@@ -3742,6 +3742,121 @@ mod tests {
         assert!(!entries.iter().any(|e| e.kind == "rearmed"), "it is not rearmed as if nothing happened");
     }
 
+    /// A run that timed out blocked was waiting for a person, not for the
+    /// infrastructure to recover. Retrying it dispatched an agent only to ask
+    /// the same question again, and buried the one already asked under a
+    /// newer attempt -- the finance close re-blocked on an unchanged inbox
+    /// this way. The task is blocked on the question instead, with no retry
+    /// queued, and an answer still resumes that very attempt (`#373`).
+    #[tokio::test]
+    async fn a_scheduled_run_that_timed_out_blocked_is_not_retried_but_left_on_its_question() {
+        let scope_dir = temp_dir("retry-blocked-timeout");
+        let engine = test_engine(scope_dir.clone());
+        // The instance default (3 attempts, 5 minutes apart) applies, and
+        // would retry any other failure.
+        let task = weekly_task(&engine, None).await;
+        let regular_next_run = task.next_run_at.unwrap();
+        let run = run_for(&engine, &task.id, Trigger::Schedule).await;
+
+        engine.l4_service().fail_run(&run.id, FailKind::BlockedTimeout, "nobody answered").await;
+
+        let task = engine.l4.store.get(&task.id).await.unwrap().unwrap();
+        assert!(task.pending_retry.is_none(), "no retry is queued for a question nobody answered");
+        assert_eq!(task.next_run_at, Some(regular_next_run), "the regular firing is untouched");
+        assert_eq!(task.status, TaskStatus::Blocked, "blocked on the question, not back in Scheduled");
+        assert!(task.blocked_by_failure());
+        assert_eq!(task.failure.as_ref().and_then(|f| f.kind), Some(FailKind::BlockedTimeout));
+        assert_eq!(task.failure.as_ref().and_then(|f| f.run_id.clone()), Some(run.id.clone()));
+
+        let entries = engine.l4.store.entries(&task.id, 20).await.unwrap();
+        assert!(!entries.iter().any(|e| e.kind == "retrying"), "{entries:?}");
+        assert!(
+            entries.iter().any(|e| e.kind == "blocked_on_failure" && e.message.contains("factory task answer")),
+            "the journal says how to go on from here: {entries:?}"
+        );
+
+        let answered = engine
+            .l4_service()
+            .answer_task(
+                &task.id,
+                "the export is in the inbox now",
+                &crate::operations::Asked::new(&crate::access::Caller::Owner, None),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(answered, crate::operations::Answered::Resume { ref prev, .. } if prev.id == run.id),
+            "the attempt that timed out is still the one an answer resumes"
+        );
+        std::fs::remove_dir_all(&scope_dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_times_out_blocked_ends_the_streak_instead_of_retrying_again() {
+        let scope_dir = temp_dir("retry-streak-blocked-timeout");
+        let engine = test_engine(scope_dir.clone());
+        let task = weekly_task(&engine, None).await;
+        let regular_next_run = task.next_run_at.unwrap();
+
+        let first = run_for(&engine, &task.id, Trigger::Schedule).await;
+        engine.l4_service().fail_run(&first.id, FailKind::AgentFailed, "attempt 1 failed").await;
+        let mid = engine.l4.store.get(&task.id).await.unwrap().unwrap();
+        assert_eq!(mid.pending_retry.map(|p| p.attempts), Some(1), "sanity: an ordinary failure queues a retry");
+
+        let retry = run_for(&engine, &task.id, Trigger::Retry).await;
+        engine.l4_service().fail_run(&retry.id, FailKind::BlockedTimeout, "nobody answered").await;
+
+        let task = engine.l4.store.get(&task.id).await.unwrap().unwrap();
+        assert!(
+            task.pending_retry.is_none(),
+            "the streak ends on the question, with attempts left over -- a stale one would fire it again"
+        );
+        assert_eq!(
+            task.next_run_at,
+            Some(regular_next_run),
+            "and the regular firing the streak stood in front of is restored, not left at the retry time"
+        );
+        assert_eq!(task.status, TaskStatus::Blocked);
+        assert_eq!(task.failure.as_ref().and_then(|f| f.kind), Some(FailKind::BlockedTimeout));
+        assert_eq!(task.failure.as_ref().and_then(|f| f.run_id.clone()), Some(retry.id.clone()));
+
+        let entries = engine.l4.store.entries(&task.id, 20).await.unwrap();
+        assert_eq!(
+            entries.iter().filter(|e| e.kind == "retrying").count(),
+            1,
+            "only the first, ordinary failure was retried: {entries:?}"
+        );
+        assert!(entries.iter().any(|e| e.kind == "retry_settled"), "{entries:?}");
+        assert!(entries.iter().any(|e| e.kind == "blocked_on_failure"), "{entries:?}");
+        std::fs::remove_dir_all(&scope_dir).ok();
+    }
+
+    /// The other side of it: every failure but a blocked timeout is what a
+    /// retry is for -- the infrastructure ones above all.
+    #[tokio::test]
+    async fn every_other_failure_still_queues_a_retry() {
+        let scope_dir = temp_dir("retry-other-kinds");
+        let engine = test_engine(scope_dir.clone());
+        for kind in [
+            FailKind::AckTimeout,
+            FailKind::RunTimeout,
+            FailKind::SessionGone,
+            FailKind::DispatchFailed,
+            FailKind::AgentFailed,
+            FailKind::TurnEnded,
+            FailKind::StopFailure,
+        ] {
+            let task = weekly_task(&engine, None).await;
+            let run = run_for(&engine, &task.id, Trigger::Schedule).await;
+            engine.l4_service().fail_run(&run.id, kind, "it went wrong").await;
+
+            let task = engine.l4.store.get(&task.id).await.unwrap().unwrap();
+            assert_eq!(task.pending_retry.map(|p| p.attempts), Some(1), "{kind:?}: a retry is queued");
+            assert_eq!(task.status, TaskStatus::Pending, "{kind:?}: and the task says it is retrying");
+        }
+        std::fs::remove_dir_all(&scope_dir).ok();
+    }
+
     #[tokio::test]
     async fn creating_a_retry_policy_without_a_schedule_is_refused() {
         let scope_dir = temp_dir("retry-needs-schedule");

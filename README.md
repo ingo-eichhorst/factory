@@ -4473,6 +4473,12 @@ Scheduled and says it is retrying; once the retries are used up, or with
 `retry: none`, it is blocked on the failure instead of looking healthy. Its
 schedule keeps firing, and the next run that succeeds clears the block.
 
+A blocked timeout is never retried, whatever the policy: the run was waiting
+for a person, and a retry would only dispatch an agent to ask the same
+question again and bury the one already asked under a newer attempt. It ends
+any streak in progress and leaves the task blocked on that attempt, where
+`factory task answer <id> "<text>"` resumes its conversation.
+
 Closed is `done`, or closed on purpose with a reason -- never the default
 outcome of a failure:
 
@@ -5252,6 +5258,9 @@ Three timeouts catch the rest:
   `Blocked` is exempt from the two above and given this much longer clock
   instead, counted from when the block began rather than when the run did, so
   a person has a real chance to see it and answer before the daemon gives up.
+  Giving up fails the run as `blocked_timeout`, which a scheduled task's retry
+  policy never retries: the task stays blocked on the question until someone
+  answers it.
 
 All three are daemon-wide, and a task may set any of them for itself
 (`--ack-timeout`, `--timeout`, `--blocked-timeout`). An agent may set its own
