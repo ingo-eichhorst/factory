@@ -162,6 +162,21 @@ impl Agent for HarnessAgent {
         }
     }
 
+    /// Claude Code writes `<config>/sessions/<pid>.json` for every process it
+    /// runs, and its `sessionId` is the conversation that process is in --
+    /// the config directory being `CLAUDE_CONFIG_DIR`, else `~/.claude`. No
+    /// other harness this build ships keeps one by process.
+    fn live_conversation(&self, pid: u32) -> Option<String> {
+        if self.harness != "claude" {
+            return None;
+        }
+        let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".claude")))?;
+        claude_conversation_of(&config.join("sessions"), pid).filter(|id| self.resume_spec(id).is_some())
+    }
+
     async fn prompt(&self, ctx: &AgentContext) -> Result<String> {
         let binding = ctx.binding()?;
         let task = &binding.task;
@@ -230,14 +245,32 @@ impl Agent for HarnessAgent {
         // A fresh worktree holds only what git tracks -- an agent that reaches
         // for something ignored or never committed needs to hear that here,
         // not discover it as an unexplained failure partway through.
-        if let Some(branch) = &binding.worktree_branch {
-            prompt.push_str(&format!(
+        // `#379`: a scope inside a larger repository works in its own
+        // directory of a worktree of the whole repository, and a commit made
+        // from there must not leave behind what it changed outside it.
+        let nested = binding.worktree_root.as_deref().and_then(|root| {
+            ctx.cwd.strip_prefix(root).ok().filter(|prefix| !prefix.as_os_str().is_empty()).map(|prefix| (root, prefix))
+        });
+        match (&binding.worktree_branch, nested) {
+            (Some(branch), Some((root, prefix))) => prompt.push_str(&format!(
+                "This directory is {prefix} inside a git worktree of the whole repository, \
+                 rooted at {root}, on branch {branch}. Commit your work as you go, and \
+                 include any changes outside this directory too (for example \
+                 `git -C {root} add -A`) -- a person decides what happens to the branch \
+                 afterward, so nothing here merges, rebases, or pushes it for you. \
+                 Anything the repository's git ignores or never tracked -- .env, \
+                 node_modules, target, and the like -- is not present.\n",
+                prefix = prefix.display(),
+                root = root.display(),
+            )),
+            (Some(branch), None) => prompt.push_str(&format!(
                 "This directory is a git worktree of the scope, on branch {branch}. \
                  Commit your work here as you go -- a person decides what happens to \
                  the branch afterward, so nothing here merges, rebases, or pushes it \
                  for you. Anything the scope's git ignores or never tracked -- .env, \
                  node_modules, target, and the like -- is not present.\n"
-            ));
+            )),
+            (None, _) => {}
         }
         // Direct parents only, never a transitive ancestor -- see the
         // README's Workflows section. This is task content (what upstream
@@ -280,6 +313,10 @@ impl Agent for HarnessAgent {
     }
 }
 
+/// The tools a Claude Code task run may not use: each stops the turn to wait
+/// for a person at the terminal. See `claude_turn_end_settings`.
+const CLAUDE_TASK_RUN_DENIED: [&str; 2] = ["AskUserQuestion", "EnterPlanMode"];
+
 /// Claude Code settings that make the harness itself say when a task run's
 /// turn ends: its `Stop` hook for a turn that finished, `StopFailure` for one
 /// an API error cut short. herdr only guesses a `claude` pane's state from the
@@ -293,6 +330,14 @@ impl Agent for HarnessAgent {
 /// from `FACTORY_TASK_TOKEN`, which a hook inherits from the session -- the
 /// secret stays out of the file. Claude Code merges these with the hooks in
 /// the worktree's own `.claude/settings.json` rather than replacing them.
+///
+/// The same file denies a task run the two tools that stop and wait for a
+/// person at the terminal -- `AskUserQuestion` and `EnterPlanMode` -- the way
+/// the OpenShell image already does. Nobody is at a task run's terminal: a
+/// question has to go through `factory task report --status blocked`, where
+/// the Inbox, an answer and a resume can find it, or the run sits `running`
+/// on a prompt nobody sees until its timeout. A permission deny merges with
+/// the session's other settings like a hook does.
 fn claude_turn_end_settings(ctx: &AgentContext) -> Option<String> {
     let binding = ctx.task.as_ref()?;
     let bin = shell_quote_always(&ctx.factory_bin.display().to_string());
@@ -310,6 +355,9 @@ fn claude_turn_end_settings(ctx: &AgentContext) -> Option<String> {
         "hooks": {
             "Stop": hook("stop"),
             "StopFailure": hook("stop-failure"),
+        },
+        "permissions": {
+            "deny": CLAUDE_TASK_RUN_DENIED,
         }
     });
     Some(serde_json::to_string_pretty(&settings).unwrap_or_default())
@@ -518,6 +566,18 @@ fn shell_single_quote(s: &str) -> Option<String> {
     Some(format!("'{}'", s.replace('\'', r"'\''")))
 }
 
+/// The `sessionId` in Claude Code's `<sessions>/<pid>.json`, when that file
+/// is there and says it is this process's: a record left by an earlier
+/// process that happened to have the same pid names another `pid`.
+fn claude_conversation_of(sessions: &std::path::Path, pid: u32) -> Option<String> {
+    let text = std::fs::read_to_string(sessions.join(format!("{pid}.json"))).ok()?;
+    let record: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if record.get("pid").and_then(serde_json::Value::as_u64).is_some_and(|p| p != u64::from(pid)) {
+        return None;
+    }
+    record.get("sessionId").and_then(serde_json::Value::as_str).map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,6 +596,32 @@ mod tests {
         }
         let agent = HarnessAgent::new("opencode", "opencode", "test");
         assert!(agent.resume_spec("recorded-id").is_none());
+    }
+
+    #[test]
+    fn a_claude_process_names_its_conversation_by_its_own_pid_record_only() {
+        let sessions = std::env::temp_dir().join(format!("factory-claude-sessions-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(
+            sessions.join("4242.json"),
+            r#"{"pid":4242,"sessionId":"59edd824-a565-46f8-a94a-b0555ddc645b","cwd":"/x","kind":"interactive"}"#,
+        )
+        .unwrap();
+        // A record a recycled pid left behind names a different process.
+        std::fs::write(sessions.join("7.json"), r#"{"pid":8,"sessionId":"someone-else"}"#).unwrap();
+        std::fs::write(sessions.join("9.json"), "not json").unwrap();
+        assert_eq!(
+            claude_conversation_of(&sessions, 4242).as_deref(),
+            Some("59edd824-a565-46f8-a94a-b0555ddc645b")
+        );
+        assert_eq!(claude_conversation_of(&sessions, 7), None);
+        assert_eq!(claude_conversation_of(&sessions, 9), None);
+        assert_eq!(claude_conversation_of(&sessions, 1), None, "no record at all");
+        // Only claude keeps one; the others say so rather than guess.
+        for harness in ["codex", "pi", "opencode"] {
+            assert_eq!(HarnessAgent::new(harness, harness, "test").live_conversation(4242), None);
+        }
+        std::fs::remove_dir_all(sessions).ok();
     }
 
     fn sample_task() -> Task {
@@ -605,6 +691,7 @@ mod tests {
                 attempt: 1,
                 token: "tok".into(),
                 worktree_branch,
+                worktree_root: None,
                 resumed_session: None,
                 upstream: Vec::new(),
                 knowledge: None,
@@ -641,6 +728,36 @@ mod tests {
         );
         assert!(prompt.contains("git worktree"), "and said plainly what this directory is");
         assert!(prompt.contains("Commit your work"), "and that committing is expected");
+    }
+
+    /// `#379`: a scope inside a larger repository works in its own directory
+    /// of a worktree of the whole repository. The prompt names both, and that
+    /// a commit has to take what changed outside the directory too.
+    #[tokio::test]
+    async fn a_nested_scope_is_told_where_it_sits_in_the_worktree_and_to_commit_from_the_root() {
+        let agent = HarnessAgent::claude_code();
+        let mut nested = ctx(Some("factory/t1-fix-the-flaky-test".into()));
+        nested.cwd = PathBuf::from("/tmp/worktrees/r1/company/finance");
+        nested.task.as_mut().unwrap().worktree_root = Some(PathBuf::from("/tmp/worktrees/r1"));
+        let prompt = agent.prompt(&nested).await.unwrap();
+        assert!(prompt.contains("Working directory: /tmp/worktrees/r1/company/finance\n"), "{prompt}");
+        assert!(
+            prompt.contains(
+                "This directory is company/finance inside a git worktree of the whole repository, \
+                 rooted at /tmp/worktrees/r1, on branch factory/t1-fix-the-flaky-test."
+            ),
+            "{prompt}"
+        );
+        assert!(prompt.contains("git -C /tmp/worktrees/r1 add -A"), "{prompt}");
+        assert!(!prompt.contains("a git worktree of the scope"), "{prompt}");
+
+        // The same run without a root -- a scope that is its own repository -- reads exactly as before.
+        let own = agent.prompt(&ctx(Some("factory/t1-fix-the-flaky-test".into()))).await.unwrap();
+        assert!(own.contains(
+            "This directory is a git worktree of the scope, on branch factory/t1-fix-the-flaky-test. \
+             Commit your work here as you go"
+        ), "{own}");
+        assert!(!own.contains("whole repository"), "{own}");
     }
 
     #[tokio::test]
@@ -878,6 +995,10 @@ mod tests {
             !std::fs::read_to_string(path).unwrap().contains("tok"),
             "the run token comes from the session's environment, never the file"
         );
+        let denied = settings["permissions"]["deny"].as_array().unwrap();
+        for tool in ["AskUserQuestion", "EnterPlanMode"] {
+            assert!(denied.iter().any(|d| d == tool), "a task run may not stop to ask at its terminal: {tool}");
+        }
         std::fs::remove_dir_all(&context.guides_dir).ok();
     }
 

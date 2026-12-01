@@ -501,6 +501,33 @@ impl Config {
         self.infrastructure.validate()?;
         factory_environment::secrets::validate(&self.secrets)?;
         factory_environment::channels::validate(&self.channels, &self.secrets)?;
+        if let Some(name) = &self.daemon.escalation.channel {
+            match factory_environment::channels::find(&self.channels, name) {
+                None => {
+                    return Err(FactoryError::BadRequest(format!(
+                        "daemon.escalation.channel names {name:?}, which channels: does not declare (it declares: {})",
+                        factory_environment::channels::names(&self.channels)
+                    )))
+                }
+                Some(channel) if channel.inbound.is_none() => {
+                    return Err(FactoryError::BadRequest(format!(
+                        "daemon.escalation.channel {name:?} declares no inbound:, so a reply to a question could never come back"
+                    )))
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(orchestrator) = self.daemon.orchestrator.as_ref().filter(|o| o.enabled) {
+            let root = self.scope.as_ref().ok_or_else(|| {
+                FactoryError::BadRequest("daemon.orchestrator needs the instance root's own scope:, where its agent is declared".into())
+            })?;
+            if !root.agents_with(&self.daemon.foreman).iter().any(|a| a.name() == orchestrator.agent) {
+                return Err(FactoryError::BadRequest(format!(
+                    "daemon.orchestrator.agent names {:?}, which the root scope {:?} does not declare",
+                    orchestrator.agent, root.name
+                )));
+            }
+        }
         self.validate_environments()?;
         self.validate_memory(self.scope.iter().chain(&self.scopes))?;
         for scope in self.scope.iter().chain(&self.scopes) {
@@ -514,6 +541,7 @@ impl Config {
             let roles = self.roles_for_scope(scope)?;
             for agent in scope.declared_agents() {
                 refuse_shell_args(scope, &agent)?;
+                refuse_zero_ack_timeout(scope, &agent)?;
                 refuse_bad_openshell(scope, &agent)?;
                 refuse_bad_secret_refs(&self.secrets, scope, &agent)?;
                 self.infrastructure.refuse_unknown_provider(scope, &agent)?;
@@ -654,6 +682,7 @@ impl Config {
             refuse_bad_instances(scope)?;
             for agent in scope.declared_agents() {
                 refuse_shell_args(scope, &agent)?;
+                refuse_zero_ack_timeout(scope, &agent)?;
                 refuse_bad_openshell(scope, &agent)?;
                 refuse_bad_secret_refs(&self.secrets, scope, &agent)?;
                 self.infrastructure.refuse_unknown_provider(scope, &agent)?;
@@ -923,6 +952,24 @@ fn refuse_zero_max_sessions(scope: &Scope) -> Result<()> {
                 agent.name(),
             )));
         }
+    }
+    Ok(())
+}
+
+/// An agent's `ack_timeout_seconds: 0` would fail every run of it on the
+/// first watchdog tick, before any agent could answer (`#385`). Refused at
+/// load like `max_sessions: 0`, and by a roster edit before it writes; a
+/// negative or fractional value never gets this far, because the field does
+/// not parse.
+pub fn refuse_zero_ack_timeout(scope: &Scope, agent: &ScopeAgent) -> Result<()> {
+    if agent.ack_timeout_seconds == Some(0) {
+        return Err(FactoryError::BadRequest(format!(
+            "scope {:?} at {} gives {:?} ack_timeout_seconds: 0, which would fail every run of it \
+             before it could answer; give a positive number of seconds, or leave it out for the daemon's",
+            scope.name,
+            scope.path.display(),
+            agent.name(),
+        )));
     }
     Ok(())
 }
@@ -1235,6 +1282,65 @@ pub struct DaemonConfig {
     /// skill curate` still does when asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_curation: Option<factory_agents::skills::CurationConfig>,
+    /// Where a question a run is blocked on goes, beyond the Inbox.
+    #[serde(default)]
+    pub escalation: EscalationConfig,
+    /// Who decides a blocked run's question before the owner is asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<OrchestratorConfig>,
+}
+
+/// An agent that decides a blocked run's question on the owner's behalf,
+/// within the run's own mandate, or escalates it to the owner:
+///
+/// ```yaml
+/// daemon:
+///   orchestrator:
+///     agent: orchestrator              # declared in the instance root's scope
+///     policy: .factory/orchestrator.md # what it may decide, relative to the root
+///     max_decisions_per_task: 3        # then every further question goes to the owner
+///     exclude: [assistant]             # scopes whose questions go straight to the owner
+///     # enabled: false                 # every question to the owner, as without this block
+/// ```
+///
+/// Only a question an agent asked with `report --status blocked` reaches it:
+/// never a hook-reported block (often a permission prompt nobody read) and
+/// never an approval or a failed gate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestratorConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
+    #[serde(default = "default_max_decisions")]
+    pub max_decisions_per_task: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+}
+
+fn default_max_decisions() -> u32 {
+    3
+}
+
+/// Where a run's question goes when it needs the owner:
+///
+/// ```yaml
+/// daemon:
+///   escalation:
+///     channel: owner-telegram   # a declared channel that takes messages in
+/// ```
+///
+/// Every question is in the Inbox regardless. With a channel, it is also
+/// sent there, and a reply to that message -- or a press of one of its
+/// buttons -- answers it (`task.answer`). The channel must declare
+/// `inbound:`, or no reply could ever come back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EscalationConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
 }
 
 /// How the daemon checks that a harness starts before dispatching to it.
@@ -1368,6 +1474,8 @@ impl Default for DaemonConfig {
             harness_health: HarnessHealthConfig::default(),
             improvement_agent: None,
             skill_curation: None,
+            escalation: EscalationConfig::default(),
+            orchestrator: None,
         }
     }
 }
@@ -4009,6 +4117,67 @@ mod tests {
         let e = c.validate().unwrap_err().to_string();
         assert!(e.contains("projects/demo"), "{e}");
         assert!(e.contains("max_sessions: 0"), "{e}");
+    }
+
+    /// `ack_timeout_seconds` sits in the same three places `max_sessions`
+    /// does, and is proved from both spellings for the same reason (`#385`).
+    #[test]
+    fn ack_timeout_seconds_loads_from_both_agent_spellings_and_absent_means_the_daemons() {
+        let s: Scope = serde_yaml_ng::from_str(
+            "name: a\npath: .\nagent:\n  name: local\n  harness: pi\n  ack_timeout_seconds: 600\n\
+             agents:\n  - name: slow\n    harness: codex\n    ack_timeout_seconds: 300\n\
+             \x20 - name: bare\n    harness: shell\n",
+        )
+        .unwrap();
+        let declared = s.declared_agents();
+        assert_eq!(
+            declared[0].ack_timeout_seconds,
+            Some(600),
+            "the singular agent: spelling"
+        );
+        assert_eq!(
+            declared[1].ack_timeout_seconds,
+            Some(300),
+            "the agents: list spelling"
+        );
+        assert_eq!(
+            declared[2].ack_timeout_seconds, None,
+            "absent means the daemon's"
+        );
+        // And it survives being written back, as a roster edit does.
+        let again: Scope = serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&s).unwrap()).unwrap();
+        let declared = again.declared_agents();
+        assert_eq!(declared[0].ack_timeout_seconds, Some(600));
+        assert_eq!(declared[1].ack_timeout_seconds, Some(300));
+    }
+
+    #[test]
+    fn a_zero_ack_timeout_is_refused_at_load_naming_the_scopes_path() {
+        for agents in [
+            "    agents:\n      - name: local\n        harness: pi\n        ack_timeout_seconds: 0\n",
+            "    agent:\n      name: local\n      harness: pi\n      ack_timeout_seconds: 0\n",
+        ] {
+            let c = config_with(&format!("scopes:\n  - name: demo\n    path: projects/demo\n{agents}"));
+            let e = c.validate().unwrap_err().to_string();
+            assert!(e.contains("projects/demo"), "{e}");
+            assert!(e.contains("local"), "{e}");
+            assert!(e.contains("ack_timeout_seconds: 0"), "{e}");
+        }
+    }
+
+    /// Only a positive whole number of seconds is an `ack_timeout_seconds`:
+    /// anything else is refused when the scope is read, from either
+    /// spelling, rather than loaded as the default.
+    #[test]
+    fn a_negative_fractional_or_quoted_ack_timeout_does_not_parse() {
+        for value in ["-5", "1.5", "\"600\"", "ten"] {
+            for yaml in [
+                format!("name: a\npath: .\nagents:\n  - name: local\n    harness: pi\n    ack_timeout_seconds: {value}\n"),
+                format!("name: a\npath: .\nagent:\n  name: local\n  harness: pi\n  ack_timeout_seconds: {value}\n"),
+            ] {
+                assert!(serde_yaml_ng::from_str::<Scope>(&yaml).is_err(), "{value} parsed:\n{yaml}");
+            }
+        }
     }
 
     /// `instances` sits in the same three places `max_sessions` does, and is

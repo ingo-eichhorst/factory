@@ -3,7 +3,7 @@
 //! third interface means translating to this, not inventing a new API.
 
 use crate::event::Event;
-use factory_agents::agent::{AgentSession, AttachTarget, ScaleReport, StopCheck};
+use factory_agents::agent::{AgentSession, AttachTarget, Restarted, ScaleReport, StopCheck};
 use factory_agents::role::{RoleOrigin, RoleSpec};
 use factory_agents::runtime::{RuntimeConnectionDiagnostic, Screen};
 use factory_assurance::benchmark::Configuration;
@@ -82,6 +82,17 @@ pub enum Request {
     /// asked; the attaching itself is the runtime's.
     #[serde(rename = "agent.attach")]
     AgentAttach { id: String },
+    /// Stop one idle standing instance and start it again from its
+    /// declaration as it reads now, on the harness conversation it had.
+    /// Refused, with nothing stopped, while it is worth something to
+    /// somebody (attached, working, waiting on an answer), and without a
+    /// conversation to resume unless `fresh`.
+    #[serde(rename = "agent.restart")]
+    AgentRestart {
+        id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fresh: bool,
+    },
     /// Keep `instances` standing sessions of one standing agent up, or move
     /// its count `by` that many (`#329`). Written into the scope's own config,
     /// then lined up live: missing instances start, surplus ones stop once
@@ -174,6 +185,46 @@ pub enum Request {
         id: String,
         text: String,
         reason: String,
+    },
+    /// Answer the question a task is waiting on, wherever it is now: typed
+    /// into its run's session while that session is still open, otherwise
+    /// handed to a new run that resumes the same conversation -- a session
+    /// closed by the blocked timeout, or lost, no longer leaves the question
+    /// unanswerable. Journaled with who answered and why; a person's text is
+    /// not. Answered with a line saying which of the two happened.
+    #[serde(rename = "task.answer")]
+    TaskAnswer {
+        id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// A reply, on `channel`, to the channel message `message` -- answering
+    /// the question it carried (`daemon.escalation`) as `task.answer`
+    /// would. `not_found` when that message carried no question, so the
+    /// gateway takes the reply as any other message. The owner's gateway's
+    /// alone.
+    #[serde(rename = "escalation.reply")]
+    EscalationReply {
+        channel: String,
+        message: i64,
+        text: String,
+    },
+    /// A press of one of a sent question's buttons: answers `run`'s question
+    /// with the text of its `option`. The owner's gateway's alone.
+    #[serde(rename = "escalation.choose")]
+    EscalationChoose {
+        channel: String,
+        run: String,
+        option: usize,
+    },
+    /// The orchestrator's decision on the question its decision task `id`
+    /// was made for (`daemon.orchestrator`): answer it on the owner's
+    /// behalf, or escalate it to the owner. Once per decision task.
+    #[serde(rename = "decision.resolve")]
+    DecisionResolve {
+        id: String,
+        decision: Decision,
     },
     #[serde(rename = "task.create")]
     TaskCreate(NewTask),
@@ -858,6 +909,23 @@ pub enum Request {
     /// still going.
     #[serde(rename = "bench.clean")]
     BenchRunClean { id: String },
+    /// `factory bench compose` (#388). Owner-only: a new, finished bench run
+    /// made from the settled attempts of existing runs of `dataset`, each
+    /// copied under a new id with `source_run` naming where it came from.
+    /// Dispatches nothing. Refused for an unknown run, a run of another
+    /// dataset, a run still going, and an `exclude` id that is no attempt of
+    /// any `from` run.
+    #[serde(rename = "bench.compose")]
+    BenchRunCompose {
+        dataset: String,
+        /// The source bench run ids, in the order the composed run lists them.
+        from: Vec<String>,
+        /// Attempt ids of those runs to leave out.
+        #[serde(default)]
+        exclude: Vec<String>,
+        #[serde(default)]
+        note: Option<String>,
+    },
     /// The L6 Policy tab: every applicable control's status for `scope` and
     /// every scope below it, rolled up per framework over that subtree, plus
     /// every `n/a`, finding and catalogue -- so nothing is silent. `scope:
@@ -1399,6 +1467,7 @@ impl Request {
             Request::AgentStop { .. } |
             Request::AgentStopCheck { .. } |
             Request::AgentAttach { .. } |
+            Request::AgentRestart { .. } |
             Request::AgentScale { .. } |
             Request::RoleList { .. } |
             Request::RoleDefine { .. } |
@@ -1418,6 +1487,10 @@ impl Request {
             Request::RunScreen { .. } |
             Request::RunInput { .. } |
             Request::RunAnswer { .. } |
+            Request::TaskAnswer { .. } |
+            Request::EscalationReply { .. } |
+            Request::EscalationChoose { .. } |
+            Request::DecisionResolve { .. } |
             Request::TaskCreate(..) |
             Request::TaskGet { .. } |
             Request::TaskList(..) |
@@ -1500,6 +1573,7 @@ impl Request {
             Request::BenchRunGet { .. } |
             Request::BenchRunCancel { .. } |
             Request::BenchRunClean { .. } |
+            Request::BenchRunCompose { .. } |
             Request::Metrics { .. } |
             Request::Signposts |
             Request::Quality { .. } |
@@ -1638,6 +1712,10 @@ pub enum Payload {
     /// Where `factory agent attach` takes a person (`#330`).
     Attach {
         attach: AttachTarget,
+    },
+    /// What `factory agent restart` did, and the conversation it resumed.
+    Restarted {
+        restart: Restarted,
     },
     Scopes {
         scopes: Vec<ScopeView>,
@@ -2236,6 +2314,13 @@ pub struct AgentView {
     /// above are instance 1's, as they always were.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub instances: Vec<AgentInstanceView>,
+    /// How long a run of it may go unacknowledged before it fails as an
+    /// `ack_timeout`, when its declaration sets a value that differs from
+    /// the daemon's own `ack_timeout_seconds` (`#385`). Absent when it
+    /// answers to the daemon's, and from an older daemon. A task's own
+    /// `ack_timeout_seconds` still beats it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ack_timeout_seconds: Option<u64>,
 }
 
 /// One standing instance of an agent, as the roster lists it (`#329`).
@@ -2633,6 +2718,26 @@ pub struct Notified {
     /// For a repeat: when the identical message went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Telegram's ids for the text's messages, in order -- what a reply to
+    /// one of them names. Empty for a repeat, which sent nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub message_ids: Vec<i64>,
+}
+
+/// What an orchestrator decided about a blocked run's question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Decision {
+    /// Answer it: `text` goes to the blocked agent as the answer, and
+    /// `reason` -- why, with the evidence -- into the record beside it.
+    Answer { text: String, reason: String },
+    /// The owner must decide: `reason` says why, and `options`, at most
+    /// four, become the owner's one-press answers.
+    Escalate {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        options: Vec<String>,
+    },
 }
 
 /// One journal line about something that came in on a channel (`#338`).
@@ -3422,6 +3527,9 @@ mod tests {
             attempts: vec![attempt],
             started_at: chrono::Utc::now(),
             ended_at: Some(chrono::Utc::now()),
+            composed_from: Vec::new(),
+            source_revisions: Default::default(),
+            note: None,
         };
         let results: Vec<BenchResult> = factory_assurance::bench::aggregate(&run.attempts);
         let response = Response::ok(Payload::BenchRun { run, results });

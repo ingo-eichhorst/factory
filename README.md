@@ -100,6 +100,10 @@ scope:
     - name: codex
       harness: codex
       max_sessions: 3         # at most 3 sessions of this agent at once (#179)
+    - name: local
+      harness: pi
+      args: ["--model", "qwen3.8-27b"]
+      ack_timeout_seconds: 600 # a local model's slow first turn (#385); absent = the daemon's
 ```
 
 A permanent agent is **never failed for being quiet** — being quiet is what it
@@ -173,6 +177,7 @@ factory agents                                  # a line per instance: id, state
 factory agent attach 'demo/claude#2'            # this terminal becomes #2's; detach returns
 factory agent attach 'demo/claude#2' --print    # just print the command
 factory agent stop   'demo/claude#2'            # #2 only; #1 and #3 keep running
+factory agent restart 'demo/claude#2'           # #2 back on the harness installed now, same conversation
 factory agent start  demo claude --instance 2   # #2 only
 factory agent start  'demo/claude#2'            # the same, by its id
 factory task log factory:agents                 # who started, stopped, attached to or scaled what
@@ -220,11 +225,68 @@ agent on the roster have sessions of their own and are not touched by
 stopping an instance. The CLI's `stop` does not ask: it is typed on purpose,
 and scripts rely on it.
 
-Starting, stopping, attaching and scaling are journaled with who asked, under
-the fixed journal id `factory:agents` (`agent_started`, `agent_stopped`,
-`agent_attached`, `agent_scaled`, and `agent_start_refused` for a start that
-did not happen, with the reason; `source` is `owner` or `agent`, `data.by`
-names which). L3 keeps what it was asked in a bounded log and L4 reads it from
+**Restarting one on its own conversation.** A task agent picks up a new
+harness or a changed declaration on its next run; a permanent one keeps the
+binary and the args it started with, and `stop` then `start` opens a fresh
+conversation. `factory agent restart <id>` brings one instance back on the
+harness installed now and the args declared now, in the conversation it was
+in:
+
+```sh
+factory agent restart demo/claude              # demo/claude resumed conversation 59edd824-…
+factory agent restart 'demo/claude#2' --json   # {"kind": "restarted", "restart": {"conversation": "59edd824-…", …}}
+factory agent restart demo/claude --fresh      # no conversation to go back to: start a new one
+```
+
+It is refused, with a non-zero exit and nothing stopped, while the instance
+is worth something to somebody -- the same three things a scale-down never
+stops one for: a person attached, a turn under way, a question waiting. The
+refusal names which and says `busy` (`demo/claude is busy: it is working.
+Nothing was stopped; restart it once it is idle`), so a scheduled job can read
+it as "try again on the next tick" rather than as a failure. An instance that
+is not up, or a surplus one a scale-down is draining, is refused as well.
+
+The conversation is the one the runtime's usage saw this instance's harness
+running as -- the same reading `factory task run --continue` resumes a run
+from -- and, when that names none, the one the harness itself keeps for the
+process in the session: Claude Code's `~/.claude/sessions/<pid>.json`
+(`CLAUDE_CONFIG_DIR` if set), with herdr naming the pane's processes. It is
+written on the instance's row before anything is stopped. With none found, or
+an adapter with no resume (`--resume <id>` for claude, `resume <id>` for
+codex, `--session <id>` for pi), the restart is refused unless `--fresh`, and
+the reason says what was asked and what answered. Before stopping anything it
+also checks that the harness starts (its `--version` probe, asked afresh), the
+codex model gate and the scope directory, so a restart that could not come
+back up leaves the running one alone.
+
+Then the old session is stopped and confirmed gone -- never two processes on
+one conversation; one that does not go within ten seconds is left stopped and
+says so -- and the instance is started again as the same id and instance,
+from its declaration as it reads now, with the resume arguments first, a new
+identity token (as every start gets) and any role it was given. Every start,
+stop, restart, reconcile and supervision of an instance holds that instance
+while it works and reads its row again once it has it, and the supervisor
+only tries: an instance in the middle of a restart is left to it, so nothing
+starts it a second time in between.
+
+`agent.restart` is its own grant, held by `foreman` and named by any other
+role that wants it; neither `agent.stop` nor `agent.start` implies it, since a
+restart never leaves one down and never brings up one somebody stopped. Like
+a stop it reaches the agent's own declaration with `reach: own`, its own
+scope with `reach: scope`, and its own scope and every scope below it with
+`reach: subtree` -- and, held with `reach: scope` or `reach: subtree` in the
+instance's root scope, every scope's standing agents: a harness is installed
+once for the whole host, so bringing every standing agent onto it is the
+instance's own upkeep, the way backups are.
+
+Starting, stopping, attaching, scaling and restarting are journaled with who
+asked, under the fixed journal id `factory:agents` (`agent_started`,
+`agent_stopped`, `agent_attached`, `agent_scaled`, `agent_restarted` with the
+session it left, the one it came back on and the conversation, and
+`agent_start_refused` / `agent_restart_refused` for one that did not happen,
+with the reason, and `agent_restart_failed` for one that stopped its session
+and did not come back up, naming the conversation to pick up by hand; `source`
+is `owner` or `agent`, `data.by` names which). L3 keeps what it was asked in a bounded log and L4 reads it from
 a cursor on its tick (`StandingAgentActionsFact`), the way it reads L3's
 liveness observations, so an entry can trail the action by a tick.
 
@@ -361,7 +423,7 @@ rather than ignored, and so is an agent given a role the instance never defined
 — the message says which agent it was. The grants are:
 
     task.create  task.edit  task.delete  task.run  task.cancel  task.report
-    agent.start  agent.configure  agent.stop  agent.input  run.input
+    agent.start  agent.configure  agent.stop  agent.input  agent.restart  run.input
     workflow.create  workflow.edit  workflow.delete  workflow.run  workflow.cancel
     knowledge.write  dataset.edit  bench.run  policy.attest  goals.checkin
     intake.add  intake.info  intake.triage  intake.assess  intake.decide
@@ -510,6 +572,7 @@ factory agent start demo watcher     # every instance it keeps
 factory agent start demo claude --instance 2   # one instance (or: start 'demo/claude#2')
 factory agent stop demo/watcher      # stays stopped until someone asks again
 factory agent stop 'demo/claude#2'   # one instance of several (quote the #)
+factory agent restart demo/watcher   # stop and start it again, on its own conversation
 factory agent attach 'demo/claude#2' # into its terminal; --print to only show the command
 factory agent scale demo claude 3    # keep three standing sessions up
 factory agent output demo/watcher
@@ -1173,8 +1236,9 @@ channels:
   labels `inbound.channel`, `inbound.message` and `inbound.update`. The owner
   gets an acknowledgement within seconds, and the run's `--result` comes back
   as the answer when the run ends -- there is no fixed timeout but the run's
-  own. A run that reports `blocked` has its question passed on; it is
-  answered in Factory as any other. The run is told in its reporting
+  own. A run that reports `blocked` has its question passed on, and a
+  reply to it answers it when the channel is also the escalation channel
+  (below); otherwise it is answered in Factory. The run is told in its reporting
   contract that its result is the answer. Each message is a run of its own,
   in a fresh session: the conversation carries no memory between messages
   beyond what the agent keeps itself. A waiting answer survives a restart:
@@ -1225,6 +1289,101 @@ channels:
 are the owner's alone. `notify` gains `reply_to` and `buttons`, also the
 owner's alone: a run sends its result, and an answer to a particular message
 is never another answer's repeat.
+
+### Questions to the owner, answered by a reply
+
+```yaml
+daemon:
+  escalation:
+    channel: owner-telegram   # must declare inbound:, or no reply could come back
+```
+
+With an escalation channel, every question an agent asks with `factory task
+report --status blocked` also goes to the owner there, as well as into the
+Inbox. The message names the task, its scope, the question, and which task
+and attempt asked. **A Telegram reply to it answers it**, the same way the
+Inbox's Answer does (`task.answer`): typed into the session while it is
+open, or resumed into a new attempt once the session is gone. A question
+sent with options -- what an escalation from the orchestrator carries --
+has one button per option, and pressing one answers with that option's
+text. The gateway confirms what happened ("typed into attempt 1's
+session") or says why not; a reply to a question already answered, from
+anywhere, is told so.
+
+- **Sent once per question.** An agent repeating its block sends nothing
+  new, a different question is sent.
+- **Kept in the journal:** an `escalation_sent` entry on the run holds the
+  channel, the question, its options and the message ids. A reply finds its
+  question there for 14 days.
+- **Chat tasks:** a question from a task that came in on the same channel
+  goes into that message's thread, and the gateway's own "Waiting for you"
+  notice steps aside.
+- **The owner's alone:** `escalation.reply` and `escalation.choose` are
+  requests only the owner's gateway makes. A reply that answers nothing is
+  an ordinary message, as before.
+
+### An orchestrator decides first
+
+```yaml
+daemon:
+  orchestrator:
+    agent: orchestrator              # declared in the instance root's own scope:
+    policy: .factory/orchestrator.md # what it may decide; handed to every decision
+    max_decisions_per_task: 3        # then every further question is the owner's
+    exclude: [assistant]             # scopes whose questions go straight to the owner
+```
+
+With an orchestrator, a question an agent asks with `report --status
+blocked` goes to it **at once**, before the owner. The daemon makes a
+**decision task** in the root scope for that agent. It is labelled
+`decides.task`/`decides.run`, has no worktree, and starts immediately. Its
+prompt holds:
+
+- the question;
+- the blocked task's instructions, which are its mandate;
+- the run's last 40 journal entries and the end of its screen;
+- its working directory, to read;
+- the policy file's path.
+
+The orchestrator then does exactly one of:
+
+```sh
+factory decision answer "<the answer>" --reason "<why, with evidence>"
+factory decision escalate --reason "<why the owner must decide>" --option "<choice>" --option "<choice>"
+```
+
+- **An answer** goes to the blocked agent through `task.answer`: typed into
+  its session, or resumed into a new attempt. It is recorded as
+  `orchestrator_decided`, with the text *and* the reason. A person's answer
+  text is never recorded; a decision made on the owner's behalf is.
+- **An escalation** is recorded as `orchestrator_escalated` and becomes the
+  owner's question: in the Inbox with the orchestrator's reason and its
+  options as one-press answers, and on the escalation channel with the
+  options as buttons.
+- **A decision run that ends without deciding** (failed, timed out, done
+  with neither) leaves the question with the owner (`orchestrator_silent`).
+  A decision that arrives after the question was answered some other way is
+  dropped (`decision_stale`).
+
+**What never reaches it:**
+
+- a hook-reported block, which may be a permission prompt nobody read;
+- an approval hold or a failed required step;
+- the orchestrator's own question;
+- a chat task's question, where the owner is already in the conversation;
+- an excluded scope;
+- a task past `max_decisions_per_task`.
+
+**Deciding within the mandate is the policy's job.** The prompt and the
+policy file tell it to escalate anything that widens what the task may do
+(merging outside its stated rule, releasing, publishing, sending, spending,
+deleting) and anything reasonable owners could decide differently at real
+cost. As with roles, this bounds what the orchestrator does by accident.
+It does not stop an agent that ignores its instructions.
+
+`decision.resolve` takes the decision task's id (`FACTORY_TASK_ID` in its
+session) and needs `task.report`, with the same reach as a report: the
+orchestrator answers only the question its own task was made for.
 
 ## Dependencies
 
@@ -1675,7 +1834,21 @@ to it. A case names a scope, carries instructions, and may pin a `base`
 commit, a `reset` command that runs before an attempt starts, and a `gate`
 command whose exit status is the verdict. `gate` and `reset` run as the owner
 inside the attempt's own worktree — the same trust as the `shell` agent, and
-the dataset view says so. Datasets are built three ways: by hand
+the dataset view says so. They run at the worktree's root, which is the root
+of the scope's repository: for a scope inside a larger repository, a path in
+them is relative to that repository, not to the scope, and existing datasets
+depend on that. The agent's session works somewhere else for such a scope:
+in the scope's own directory inside the worktree (`<worktree>/company/finance`
+for a scope at `company/finance`), where a `--no-worktree` run of it starts
+too, so it reads the scope's own `AGENTS.md` (#379). Its relative `--artifact`
+and `notify --file` paths start there too, and must stay inside the worktree;
+outside the bench, so do a policy's required gates and a workflow exit's
+`check:`. If the case's `base` has nothing committed in that directory, the
+attempt is not started in the root instead: it ends before dispatch with an
+`error` verdict naming the missing path. The run's recorded worktree, which
+`bench clean` removes, is still the root. A scope that is its own repository
+sees no difference. An attempt in an OpenShell sandbox is the exception: the
+sandbox is still handed the worktree root. Datasets are built three ways: by hand
 (`factory dataset create` and `case add`), generated from recorded tasks
 (`factory dataset from-tasks`, which copies title, instructions and scope,
 records `origin` for reference only, and never sets a `gate`), or
@@ -1725,6 +1898,26 @@ remove exactly that run's worktrees and branches, explicitly, and only for
 the owner. Restarting the daemon mid-run resumes it: an attempt already
 settled but not yet judged is judged, one that never started is started, and
 one still in flight is left to the ordinary run watchdog.
+
+`factory bench compose <dataset> --from <run>... [--exclude <attempt>...]
+[--note "<text>"]` (owner only) puts results that could only be run one at a
+time side by side — a local model that holds the machine, an agent that
+cannot run beside another — without running anything again. It makes a new,
+`done` bench run from the settled attempts of finished runs of that dataset:
+each attempt is copied as it is (task, run, verdict, gate exit code and
+output, timings, configuration) under a new id, with `source_run` naming the
+run it came from, so the results table still has one row per configuration.
+It dispatches nothing, makes no worktree and runs no gate, and refuses an
+unknown run, a run of another dataset, a run still going, a run that is
+itself composed, and an `--exclude` that is no attempt of a `--from` run.
+The composed run spans its sources' earliest start to their latest end, at
+the highest dataset revision among them, with `concurrency` 0; its cases are
+the newest source's plus any only an older one has. `bench show` prints what
+it was composed from and its note, marks each attempt with its source, and
+says when the sources were at different dataset revisions. `bench clean` and
+`bench cancel` refuse a composed run — its attempts' worktrees belong to the
+sources — while cleaning a source stays allowed and the composed run keeps
+its records.
 
 ## Policies
 
@@ -3748,7 +3941,7 @@ to process attention.
 |---|---|---|
 | `blocked` | the run is `Blocked`, said by its agent or a lifecycle hook; the reason is its own words | high |
 | `suspected_stuck` | the runtime suspects the run is waiting, or it has said nothing past the p95 of its history -- always marked a **suspicion**, never a status | medium |
-| `failed_exhausted` | the newest run failed and no retry is left; a failing run that will be retried is a `retrying` count in Flow instead | high |
+| `failed_exhausted` | the newest run failed and no retry is left; a failing run that will be retried is a `retrying` count in Flow instead. If its agent's last word was a `blocked` question nobody answered, the reason leads with that question and **Answer** is offered first | high |
 | `aging` | running past the p85 (medium) or p95 (high) of its history | medium/high |
 | `schedule_late` | a slot passed two ticks ago and nothing was dispatched | medium |
 | `schedule_missed` | slots the scheduler passed over (`schedule_skipped`) in the last day | medium |
@@ -3767,8 +3960,31 @@ factory task cancel <id> --reason "..."       # journals cancel_requested; count
 factory task close <id> --reason not_planned --note "..."   # task.close; journals closed
 factory task edit <id> --pause-schedule --reason "stop the line"
 factory task skip-next <id> --reason "..."    # task.skip_next; journals slot_skipped
+factory task answer <id> "text" [--reason "..."]   # task.answer: typed, or resumed
 factory run answer <run-id> "text" --reason "..."   # run.answer
 ```
+
+**Answering a question** (`task.answer`). An agent that needs a person
+reports `blocked` with the question, and the Inbox shows it with an
+**Answer** button -- as it shows the question of a run that *failed* while
+it waited (the blocked timeout closed its session, or the session was lost).
+One answer reaches the agent either way:
+
+- **The session is still open:** the text is typed into it and enter is
+  pressed, as `run.answer` does.
+- **It is gone, or the run already failed:** a new attempt resumes the same
+  conversation, as `--continue` does, with the question and the answer in
+  its prompt. If the harness cannot resume, it falls back to a fresh session
+  (journaled `continue_fallback`) that still carries both.
+
+The reason is optional, the text is never journaled, and a run held for an
+approval or a failed gate is answered by approve, reject or accept-rework
+instead. A run's `task_timeout_seconds` counts only time *not* spent
+blocked (`Run::blocked_secs`), so a run answered in the morning is not
+failed for the night it waited. A Claude Code task run is denied
+`AskUserQuestion` and `EnterPlanMode` in its per-run settings: both stop at
+the terminal for a person nobody is watching for, so its questions go
+through `report --status blocked` instead.
 
 `task.cancel` takes an optional `run` (`run_id` over HTTP): the attempt the
 caller was shown. If another run is the task's active one by then -- a
@@ -3794,9 +4010,10 @@ otherwise; an agent that unblocks itself in the moment between the check
 and the typing gets the answer in whatever it is doing next. Over HTTP: `POST /api/tasks/{id}/run`, `.../cancel` and
 `.../skip-next` take an optional `{"reason": ...}` body (skip-next also
 `slot`), `PATCH
-/api/tasks/{id}` a `reason` beside the patch's fields, and `POST
-/api/runs/{id}/answer` `{text, reason}`. Skipping is `task.edit`, like
-pausing; answering is `run.input`, with the same reach -- no new grants.
+/api/tasks/{id}` a `reason` beside the patch's fields, `POST
+/api/tasks/{id}/answer` `{text, reason?}`, and `POST /api/runs/{id}/answer`
+`{text, reason}`. Skipping is `task.edit`, like pausing; answering, either
+way, is `run.input`, with the same reach -- no new grants.
 
 **Interventions** are what the record shows the owner doing: a manual run
 of a task whose previous attempt failed or was cancelled, a cancel by the
@@ -4794,8 +5011,10 @@ edges:
   by.
 - **Ordered exits.** A task node's `exits:` are checked top to bottom after
   its agent reports `done`; the first match wins. `check:` runs a bounded
-  shell command in that node's worktree (`0` holds, `1` does not, any other
-  result blocks the node with its output). `agent:` holds only when the agent
+  shell command in that node's session directory -- the scope's own
+  directory, inside the node's worktree or not, as a required gate does
+  (#379): `0` holds, `1` does not, any other result blocks the node with its
+  output. `agent:` holds only when the agent
   reports `done --send-to <to>`; the reporting contract lists the allowed
   targets, their exact rules, and rounds left. If nothing matches, all plain
   outgoing edges remain the default. A forward exit needs a matching plain
@@ -4909,9 +5128,14 @@ The same `requires:` list goes on an attribute of a quality profile
   reporting contract.
 - **`verifying`, and the `done` gate.** A run with required steps that reports
   `done` becomes `verifying`. The daemon runs each gate itself -- the bench
-  gate runner, `sh -c` in the run's worktree (the scope directory for a
-  `--no-worktree` task), exit 0 passes, ten minutes unless the requirement
-  says otherwise -- in plan order, stopping at the first failure. Every gate
+  gate runner, `sh -c` in the run's session directory, exit 0 passes, ten
+  minutes unless the requirement says otherwise -- in plan order, stopping at
+  the first failure. The session directory is the scope's own directory: the
+  scope itself for a `--no-worktree` task, and the same directory inside the
+  run's worktree otherwise (`<worktree>/company/finance` for a scope at
+  `company/finance` in a larger repository, #379), so a scope-relative gate
+  passes or fails the same with or without a worktree. The tree it judges is
+  still the whole worktree. Every gate
   appends an **attestation**: the step, who ran it (`factory-daemon`), the
   verdict, exit code, output tail, and the commit and dirtiness of the tree
   it judged. The run is `done` only when every required step has a passing
@@ -5030,12 +5254,43 @@ Three timeouts catch the rest:
   the probe below; an acknowledgement timeout also makes the next dispatch to
   that harness probe it again rather than trust an earlier answer.
 - `task_timeout_seconds` (3600 by default) — a cap on the whole run, counted
-  from `started_at`: the run has not finished within this many seconds,
-  however often it has reported in between.
+  from `started_at` less the time it spent blocked: the run has not finished
+  within this many seconds of work, however often it has reported in
+  between.
 - `blocked_timeout_seconds` (86400 by default) — a run a hook reported
   `Blocked` is exempt from the two above and given this much longer clock
   instead, counted from when the block began rather than when the run did, so
   a person has a real chance to see it and answer before the daemon gives up.
+
+All three are daemon-wide, and a task may set any of them for itself
+(`--ack-timeout`, `--timeout`, `--blocked-timeout`). An agent may set its own
+`ack_timeout_seconds` too, in its declaration next to `harness` and `args`
+(`#385`), for an agent whose first turn is slow on every task. A local model is
+the usual case: pi with Qwen3.8 27B on a local server spent 35 s on prefill and
+then about 140 s reasoning before its first tool call, so it was failed at 180 s
+while it was working. Raising the daemon-wide value would let every other agent
+sit on a trust prompt or a login for as long before anyone noticed; declaring
+`ack_timeout_seconds: 600` on that one agent leaves them alone. Its runs,
+benchmark attempts included, answer to that value; a task that sets its own
+still beats it; and `factory agents` shows it as `ack 600s` when it differs
+from the daemon's. It must be a positive whole number of seconds, or the
+config is refused at load. The other two timeouts have no per-agent form.
+
+A run whose session is no longer there fails `session_gone`, `Blocked` or not,
+because it can never report again. Failing a run closes its session, so the
+daemon makes sure first:
+
+- **Only herdr itself saying `pane_not_found` reads as gone.** herdr must be
+  running and asked. Its server not running, `herdr` failing to start, or an
+  answer that is not herdr's JSON is `unknown`, which fails nothing.
+- **The pane must read gone on three ticks in a row**, which is ten to fifteen
+  seconds at the default tick.
+
+On 2026-10-22 a single failed probe did this to a live, blocked session that
+was waiting on its owner's answer. The daemon was out of file descriptors, so
+`herdr` never started, and that was read as gone. The daemon now raises its
+soft open-file limit at startup from launchd's 256 towards the hard limit,
+capped at 10240, and logs the change.
 
 None of the three above notice a host that cannot execute at all. A run's
 `task_timeout_seconds` is spent by wall clock, and wall clock keeps moving
@@ -5232,8 +5487,10 @@ journal entry naming the one reason it fell back.
 - **Falls back to fresh, journaled with the reason, when:** the task's agent
   or adapter changed since the previous run; no session id was recorded; the
   adapter declares no resume; the worktree is gone or on another branch;
-  the guide, role, declaration or observed harness version changed (legacy
-  runs with no compatibility checkpoint also fall back); eight consecutive
+  the guide, role, declaration or the harness's release series changed --
+  `2.1` for Claude Code `2.1.306`, so the nightly patch upgrade does not cut
+  off a run blocked overnight, while a minor release does (legacy runs with
+  no compatibility checkpoint also fall back); eight consecutive
   resumes have been used; or the runtime does not
   confirm the previous session is gone (`AgentRuntime::status`, asked at
   `--continue` time) -- Factory never runs two processes on one conversation,
@@ -5403,7 +5660,8 @@ scope:
 An agent declaration, in `agents:` or the singular `agent:` block, takes
 `name` (default: the harness), `harness`, `lifetime` (`task`, `permanent` or
 `temporary`), `role`, `autostart`, `args`, `sandbox`/`openshell`,
-`provider`, `max_sessions` and, for a standing agent, `instances` -- see
+`provider`, `max_sessions`, `ack_timeout_seconds` (see the three timeouts
+in "How a task actually runs") and, for a standing agent, `instances` -- see
 "Task agents and standing agents" above. A name may not contain `/` or `#`:
 `#` is what a standing instance's id carries its number behind.
 
@@ -6125,7 +6383,7 @@ limit), `GET /api/benchmarks`, dataset CRUD under `/api/datasets` (plus
 `DELETE /api/datasets/{name}/cases/{id}`), bench runs under
 `POST /api/bench/runs`, `GET /api/bench/runs[?dataset=]`,
 `GET /api/bench/runs/{id}`, `POST /api/bench/runs/{id}/cancel` and
-`.../clean`, policy status and detail under `GET /api/policy?scope=` and
+`.../clean`, `POST /api/bench/runs/compose`, policy status and detail under `GET /api/policy?scope=` and
 `GET /api/policy/controls/{framework}/{id}?scope=`, attestations under
 `POST /api/policy/attestations` and
 `POST /api/policy/attestations/{id}/withdraw`, closing a gap under

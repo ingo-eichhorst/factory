@@ -218,7 +218,8 @@ impl Engine {
             Request::TaskSkipNext { .. } => Grant::TaskEdit,
             // The harness saying a turn ended is a report on the run in
             // everything but who is speaking: same token, same authority.
-            Request::TaskReport { .. } | Request::TaskTurnEnded { .. } => Grant::TaskReport,
+            // An orchestrator's decision is its decision task's report.
+            Request::TaskReport { .. } | Request::TaskTurnEnded { .. } | Request::DecisionResolve { .. } => Grant::TaskReport,
             // `#339`: changing the scope's memory or improving one of its
             // skills is part of doing the task, from inside its run, with
             // the run's own token -- the same authority as reporting on it.
@@ -269,10 +270,16 @@ impl Engine {
             Request::HostPowerModeSet { .. } => Grant::HostPower,
             // Asking what stopping one would cost is part of stopping it (`#330`).
             Request::AgentStop { .. } | Request::AgentStopCheck { .. } => Grant::AgentStop,
+            // Its own grant, not `agent.stop` and `agent.start` together: a
+            // restart never leaves one down and never brings up one somebody
+            // stopped, so a nightly job may hold it without holding either.
+            Request::AgentRestart { .. } => Grant::AgentRestart,
             Request::AgentInput { .. } => Grant::AgentInput,
             Request::RunInput { .. } => Grant::RunInput,
-            // Typing into a run's session, however narrowed (`#106`).
-            Request::RunAnswer { .. } => Grant::RunInput,
+            // Typing into a run's session, however narrowed (`#106`) -- or
+            // resuming its conversation with the answer, which reaches the
+            // same agent the same way.
+            Request::RunAnswer { .. } | Request::TaskAnswer { .. } => Grant::RunInput,
             Request::RunApprove { .. } | Request::RunReject { .. } | Request::RunRework { .. } => Grant::RunApprove,
             Request::WorkflowCreate(_) => Grant::WorkflowCreate,
             Request::WorkflowUpdate { .. } => Grant::WorkflowEdit,
@@ -441,6 +448,10 @@ impl Engine {
             // Explicit, destructive, and rare: only the owner cleans a bench
             // run's worktrees and branches away.
             Request::BenchRunClean { .. } => return Needs::Owner,
+            // #388: a composed run is a statement about which results belong
+            // side by side -- which runs, which attempts left out -- and that
+            // is the owner's to make, as cleaning is.
+            Request::BenchRunCompose { .. } => return Needs::Owner,
             // Restore materializes the whole company into a new root. Unlike
             // run/verify, no role grant opens it: choosing a cutover candidate
             // is the owner's decision alone (#153).
@@ -456,6 +467,9 @@ impl Engine {
             // in speaks for the owner's gateway. Both are the owner's alone
             // -- the daemon's own Telegram gateway calls them as the owner.
             Request::ChannelPoll { .. } | Request::ChannelRecord { .. } => return Needs::Owner,
+            // A reply on the owner's channel answers in the owner's name;
+            // only the owner's gateway relays one.
+            Request::EscalationReply { .. } | Request::EscalationChoose { .. } => return Needs::Owner,
             // `#339`: whether a run's change to a skill is accepted is a
             // person's decision -- the point of `learn: propose` -- and so is
             // what curation archives and brings back.
@@ -702,6 +716,7 @@ impl Engine {
 
             Request::TaskDelete { id }
             | Request::TaskRun { id, .. }
+            | Request::TaskAnswer { id, .. }
             | Request::TaskCancel { id, .. }
             | Request::TaskClose { id, .. }
             | Request::TaskReopen { id, .. }
@@ -741,6 +756,7 @@ impl Engine {
 
             Request::TaskReport { id, .. }
             | Request::TaskTurnEnded { id, .. }
+            | Request::DecisionResolve { id, .. }
             | Request::MemoryWrite { id, .. }
             | Request::SkillSubmit { id, .. }
             | Request::TaskAttach { id, .. } => {
@@ -783,9 +799,25 @@ impl Engine {
             // An instance id, as the L3 service will read it: `#1` is the bare
             // id (`#330`). Its own reach covers every instance of its own
             // declaration -- two instances of one declaration are one agent.
-            Request::AgentStop { id } | Request::AgentInput { id, .. } | Request::AgentStopCheck { id } => match def.reach {
+            //
+            // A restart has one more door. A harness is installed once for
+            // the whole host, so bringing every standing agent onto the one
+            // installed now is the instance's own upkeep: scope or subtree
+            // reach held in the root scope covers every scope's standing
+            // agents, the way the root scope alone holds backups. Anywhere
+            // else it is its own scope's (or, for subtree, its own scope's
+            // and those below it), as for a stop.
+            Request::AgentStop { id }
+            | Request::AgentInput { id, .. }
+            | Request::AgentStopCheck { id }
+            | Request::AgentRestart { id, .. } => match def.reach {
                 Reach::Scope | Reach::Subtree => match self.l4.store.get_agent(&AgentSession::canonical_id(id)).await? {
-                    Some(agent) => in_scope(&agent.scope),
+                    Some(agent) => match request {
+                        Request::AgentRestart { .. } => {
+                            in_scope(&agent.scope).or_else(|outside| in_root_scope().map_err(|_| outside))
+                        }
+                        _ => in_scope(&agent.scope),
+                    },
                     None => Ok(()),
                 },
                 Reach::Own if AgentSession::declaration_id(&AgentSession::canonical_id(id)) == AgentSession::id_for(scope, name) => {
@@ -1418,6 +1450,42 @@ mod tests {
         assert!(!allowed(&e, &wearing("everything"), request.clone()).await);
         assert!(!allowed(&e, &foreman(), request.clone()).await);
         assert!(!allowed(&e, &worker("w"), request).await);
+    }
+
+    /// #388: composing a bench run is the owner's alone, as cleaning one is
+    /// -- no grant opens either, not even every grant at scope reach, and
+    /// not `bench.run`, which starts and cancels runs.
+    #[tokio::test]
+    async fn bench_compose_and_clean_are_the_owners_alone_even_when_a_role_has_every_grant() {
+        let e = engine_with_roles(
+            "roles:\n  everything:\n    grants: ['*']\n    reach: scope\n  bencher:\n    grants: [bench.run]\n    reach: scope\n",
+        );
+        let compose = Request::BenchRunCompose {
+            dataset: "finance".into(),
+            from: vec!["r1".into(), "r2".into()],
+            exclude: vec!["a1".into()],
+            note: Some("side by side".into()),
+        };
+        let clean = Request::BenchRunClean { id: "r1".into() };
+        for request in [compose, clean] {
+            assert!(
+                allowed(&e, &Caller::Owner, request.clone()).await,
+                "{request:?}"
+            );
+            assert!(
+                !allowed(&e, &wearing("everything"), request.clone()).await,
+                "{request:?}"
+            );
+            assert!(
+                !allowed(&e, &wearing("bencher"), request.clone()).await,
+                "{request:?}"
+            );
+            assert!(
+                !allowed(&e, &foreman(), request.clone()).await,
+                "{request:?}"
+            );
+            assert!(!allowed(&e, &worker("w"), request).await);
+        }
     }
 
     /// `deploy.record` is checked against the environment's own scope; own
@@ -2580,6 +2648,50 @@ mod tests {
         assert!(allowed(&e, &worker("w"), Request::AgentAttach { id: "other/x#2".into() }).await);
     }
 
+    /// `agent.restart` is its own grant, read off the instance's row like a
+    /// stop, and scope reach held in the root scope covers every scope's
+    /// standing agents -- what a nightly harness refresh in the root needs.
+    #[tokio::test]
+    async fn restart_reaches_its_own_scope_and_every_scope_from_the_root() {
+        let e = engine_with_roles_and_root_scope(
+            "demo",
+            "roles:\n  refresher:\n    grants: [agent.restart]\n    reach: scope\n  \
+             self-refresher:\n    grants: [agent.restart]\n    reach: own\n  \
+             stop-and-start:\n    grants: [agent.stop, agent.start]\n    reach: scope\n",
+        );
+        let row = |scope: &str, name: &str, instance: u32| {
+            AgentSession::new(scope, name, "claude-code", "herdr", factory_core::agent::Lifetime::Permanent, Role::worker())
+                .as_instance(instance)
+        };
+        e.l4.store.put_agent(&row("other", "keeper", 1)).await.unwrap();
+        e.l4.store.put_agent(&row("demo", "keeper", 2)).await.unwrap();
+        e.l4.store.put_agent(&row("demo", "w", 2)).await.unwrap();
+        let restart = |id: &str| Request::AgentRestart { id: id.into(), fresh: false };
+        let caller = |scope: &str, role: &str| Caller::Agent {
+            scope: scope.into(),
+            name: "w".into(),
+            role: Role::new(role),
+            run_id: None,
+        };
+
+        // From the root scope: its own scope's, and every other scope's.
+        assert!(allowed(&e, &caller("demo", "refresher"), restart("demo/keeper#2")).await);
+        assert!(allowed(&e, &caller("demo", "refresher"), restart("other/keeper")).await);
+        // From anywhere else: its own scope's only, and the refusal says where it works.
+        assert!(allowed(&e, &caller("other", "refresher"), restart("other/keeper")).await);
+        let refused = e.authorize(&caller("other", "refresher"), &restart("demo/keeper#2")).await.unwrap_err();
+        assert!(refused.to_string().contains("works in other, not in demo"), "{refused}");
+        // Own reach: every instance of itself, nobody else.
+        assert!(allowed(&e, &caller("demo", "self-refresher"), restart("demo/w#2")).await);
+        assert!(!allowed(&e, &caller("demo", "self-refresher"), restart("demo/keeper#2")).await);
+        // Its own grant: stopping and starting do not add up to it, and a
+        // worker holds none of it.
+        assert!(!allowed(&e, &caller("demo", "stop-and-start"), restart("demo/keeper#2")).await);
+        assert!(!allowed(&e, &worker("w"), restart("demo/w#2")).await);
+        assert!(allowed(&e, &foreman(), restart("other/keeper")).await, "a root-scope foreman holds it");
+        assert!(allowed(&e, &Caller::Owner, restart("other/keeper")).await);
+    }
+
     #[tokio::test]
     async fn scope_reach_over_an_instance_is_read_off_its_row_and_a_hash_one_is_the_bare_id() {
         let e = engine_with_roles("roles:\n  stopper:\n    grants: [agent.stop]\n    reach: scope\n");
@@ -3279,6 +3391,52 @@ mod tests {
         e.shared.factory.write().unwrap().config.scopes.push(late);
         assert!(allowed(&e, &supervisor("x"), run.clone()).await, "the same engine reads the live snapshot");
         assert!(!allowed(&e, &supervisor("a"), run).await);
+    }
+
+    /// `agent.restart` (merged in from main after #376 was written) follows
+    /// the subtree like a stop: its own scope and those below, never a
+    /// sibling or an ancestor -- and, held in the root scope, every scope's
+    /// standing agents, as `reach: scope` there does.
+    #[tokio::test]
+    async fn a_subtree_restart_reaches_below_and_from_the_root_everywhere() {
+        let e = engine_subtree();
+        for scope in ["company", "x", "x-inner", "a"] {
+            e.l4.store
+                .put_agent(&AgentSession::new(
+                    scope,
+                    "keeper",
+                    "shell",
+                    "herdr",
+                    Lifetime::Permanent,
+                    Role::worker(),
+                ))
+                .await
+                .unwrap();
+        }
+        let restart = |scope: &str| Request::AgentRestart {
+            id: AgentSession::id_for(scope, "keeper"),
+            fresh: false,
+        };
+        assert!(allowed(&e, &supervisor("x"), restart("x")).await);
+        assert!(allowed(&e, &supervisor("x"), restart("x-inner")).await);
+        assert!(
+            !allowed(&e, &supervisor("x"), restart("a")).await,
+            "a sibling"
+        );
+        assert!(
+            !allowed(&e, &supervisor("x"), restart("company")).await,
+            "an ancestor"
+        );
+        assert!(
+            !allowed(&e, &supervisor("x-inner"), restart("x")).await,
+            "its parent"
+        );
+        for scope in ["company", "x", "x-inner", "a"] {
+            assert!(
+                allowed(&e, &supervisor("company"), restart(scope)).await,
+                "{scope}"
+            );
+        }
     }
 
     /// The superset property: wherever a foreman is allowed in its own scope,
