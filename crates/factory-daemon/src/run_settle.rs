@@ -723,9 +723,31 @@ impl L4Service<'_> {
     /// A scheduled task's run just failed. Either queue its next retry --
     /// moving `next_run_at` to `now + backoff` without disturbing the regular
     /// firing this streak is standing in front of -- or, if the policy
-    /// forbids retrying at all or this streak has used up its attempts, let
-    /// it end and fall back to that regular firing.
+    /// forbids retrying at all, this streak has used up its attempts, or the
+    /// run timed out waiting for an answer, let it end and fall back to that
+    /// regular firing.
     async fn queue_or_end_retry(&self, task: &Task, run: &Run) {
+        // A blocked timeout is not the transient failure a retry is for: the
+        // run was waiting for a person -- an answer to its question, or an
+        // approval -- and nobody came. A retry would dispatch an agent only to
+        // end up waiting on the same thing again, since nothing has changed,
+        // and bury what the first attempt asked under a newer one. So
+        // whatever the policy, the streak ends here, and the task stays
+        // blocked on that attempt, where an answer resumes its conversation
+        // (`answer_task`, `#373`).
+        if run.fail_kind == Some(FailKind::BlockedTimeout) {
+            let why = format!(
+                "attempt {} timed out waiting for a person; not retried -- a retry would only wait \
+                 on the same thing again. Answer its question with `factory task answer {}` to \
+                 resume that attempt's conversation, or run it again once what it waited for is there",
+                run.attempt, task.id
+            );
+            if let Some(pending) = &task.pending_retry {
+                self.end_retry_streak(task, pending.resume_at, &why).await;
+            }
+            self.block_on_failure(&task.id, &why).await;
+            return;
+        }
         let policy = task
             .retry
             .unwrap_or(self.wiring.snapshot().config.daemon.default_retry);
