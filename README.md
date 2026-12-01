@@ -416,8 +416,9 @@ The grants decide **which** requests an agent may make; the reach decides
 agent's own work, `scope` everything in its scope, and `subtree` everything in
 its scope and in every registered scope below it — by whole path components,
 so `projects/factory-other` is not below `projects/factory`, and never an
-ancestor or a sibling. A stored scope name is resolved first, and one that
-names no scope, or more than one, is refused rather than guessed. `task.*`,
+ancestor or a sibling. For `subtree`, a stored scope name is resolved first,
+and one that names no scope, or more than one, is refused rather than guessed;
+`own` and `scope` compare the name exactly, as they always have. `task.*`,
 `agent.*` and `*` are wildcards; a grant that names nothing is refused at load
 rather than ignored, and so is an agent given a role the instance never defined
 — the message says which agent it was. The grants are:
@@ -6545,8 +6546,8 @@ scope and write its own `.factory/config.yaml` — `scope.roles`, or the top-lev
 `roles:` for the instance root — leaving every other line of the file where it
 was. **Override here** copies an inherited role into this scope for editing; a
 child never edits its parent's file. Grants are picked from the daemon's own
-list and reach from own or scope, never typed. Changing a role definition is
-the owner's alone (`role.define` and `role.delete` need the owner, not
+list and reach from own, scope or subtree, never typed. Changing a role
+definition is the owner's alone (`role.define` and `role.delete` need the owner, not
 `agent.configure`): an agent that could rewrite a role would not be bounded by
 the one it holds. Redefining `worker` or `foreman` is refused, and so is
 deleting a definition any agent still resolves to — declared or given, in that
