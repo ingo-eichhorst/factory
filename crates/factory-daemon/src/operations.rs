@@ -879,6 +879,71 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// Closing a task leaves its last run failed, so the dead set has to
+    /// read the task's status, not only its newest run: closed as completed
+    /// or as not planned, through the real close, it is gone from the queue.
+    #[tokio::test]
+    async fn a_failed_task_someone_closed_leaves_the_dead_set() {
+        let (engine, _, root) = test_engine();
+        for reason in [CloseReason::Completed, CloseReason::NotPlanned] {
+            let task = task_in(&engine, "demo", "breaks", None).await;
+            let run = run_of(&engine, &task.id).await;
+            engine.l4_service().fail_run(&run.id, FailKind::AgentFailed, "exit 1").await;
+            let exhausted = |report: &OperationsReport| {
+                report.attention.iter().any(|e| e.kind == ExceptionKind::FailedExhausted && e.task_id.as_deref() == Some(task.id.as_str()))
+            };
+            let report = engine.operations_report(None, HealthWindow::Week, false).await.unwrap();
+            assert!(exhausted(&report), "blocked on its failure, it is in the dead set: {:?}", report.attention);
+
+            let closed = engine.l4_service().close_task(&task.id, reason, None, &owner("dealt with")).await.unwrap();
+            assert_eq!(closed.status, reason.status());
+            let run = engine.l4.store.get_run(&run.id).await.unwrap().unwrap();
+            assert_eq!(run.status, RunStatus::Failed, "closing keeps the failure");
+            let report = engine.operations_report(None, HealthWindow::Week, false).await.unwrap();
+            assert!(!exhausted(&report), "{reason:?}: {:?}", report.attention);
+        }
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// `#234`: `sandbox_not_ready` is raised for the scheduled tasks a
+    /// sandbox that is not ready would hold up. Nothing fires a closed task,
+    /// so a closed one is held up by nothing: it raises no such item, and
+    /// the slot closing left standing is not late either.
+    #[tokio::test]
+    async fn a_closed_scheduled_task_is_neither_late_nor_held_up_by_its_sandbox() {
+        use factory_core::openshell::{Readiness, ReadinessState};
+        let (engine, _, root) = test_engine();
+        let task = task_in(&engine, "demo", "hourly", Some(Schedule::Every { seconds: 3600 })).await;
+        engine
+            .l4.store
+            .update(&task.id, &TaskPatch { next_run_at: Some(Utc::now() - Duration::hours(1)), ..Default::default() })
+            .await
+            .unwrap();
+        let at = Utc::now();
+        engine.l2.provision.set_for_test(
+            &("demo".to_string(), task.agent.clone()),
+            Readiness {
+                state: ReadinessState::Needs,
+                thing: Some("the OpenShell gateway openshell, which is stopped".into()),
+                command: None,
+                since: at,
+                checked_at: at,
+                image: None,
+                image_build_failure: None,
+                notes: vec![],
+                expiring: vec![],
+            },
+        );
+        let report = engine.operations_report(None, HealthWindow::Week, false).await.unwrap();
+        assert!(kinds(&report).contains(&ExceptionKind::SandboxNotReady), "{:?}", report.attention);
+        assert!(kinds(&report).contains(&ExceptionKind::ScheduleLate), "{:?}", report.attention);
+
+        engine.l4_service().close_task(&task.id, CloseReason::NotPlanned, None, &owner("not needed")).await.unwrap();
+        let report = engine.operations_report(None, HealthWindow::Week, false).await.unwrap();
+        assert!(report.attention.is_empty(), "{:?}", report.attention);
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[tokio::test]
     async fn a_run_past_the_p95_of_its_task_is_aging() {
         let (engine, _, root) = test_engine();

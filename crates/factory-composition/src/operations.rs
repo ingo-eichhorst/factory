@@ -77,7 +77,9 @@
 //! something a person must do something about; everything else is a
 //! number in Flow or Health. A run that failed and will be retried is not
 //! in it -- it is [`Flow::retrying`], a count -- and only one whose retries
-//! are spent is (Dagster's *degraded* against *warning*). A screen-read
+//! are spent is (Dagster's *degraded* against *warning*). A task someone
+//! closed (`Done` or `Cancelled`) is in it for none of its own reasons: not
+//! for the failure it was closed on, nor for its schedule. A screen-read
 //! suspicion is shown as a suspicion ([`Exception::suspicion`]) and never
 //! as a status (`AGENTS.md`). A permanent agent is only ever judged on
 //! whether its session is there, never on being quiet, and is never
@@ -936,11 +938,14 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
 
         // The dead set: failed, and nothing will try again on its own. A
         // bench attempt's failure is the benchmark's data, not the line's.
+        // A closed task is not in it: closing one keeps its last run's
+        // failure, but whoever closed it has already dealt with it.
         if let Some(run) = newest.get(task.id.as_str()) {
             if run.status == RunStatus::Failed
                 && task.pending_retry.is_none()
                 && !active
                 && task.bench_origin.is_none()
+                && !task.status.is_terminal()
             {
                 let since = run.ended_at.unwrap_or(run.started_at);
                 let question = input.questions.get(&run.id);
@@ -1016,7 +1021,10 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             retrying: task.pending_retry.is_some(),
         });
 
-        if task.schedule_paused {
+        // Nothing fires a closed task (`Task::fires`), though closing it
+        // leaves its schedule and `next_run_at` standing: a slot of one
+        // passing, or slots it skipped before, are nothing to act on.
+        if task.schedule_paused || task.status.is_terminal() {
             continue;
         }
         let schedule_actions = |active: bool| {
@@ -2122,6 +2130,77 @@ mod tests {
             run("c", "bench", 1, RunStatus::Failed, 30, Some(25)),
         ];
         assert!(report(&input(&tasks, &runs)).attention.is_empty());
+    }
+
+    /// A task the owner closed -- done, or cancelled -- has been dealt with,
+    /// even though closing it leaves its last run failed. The same task
+    /// still blocked on that failure is what the dead set is for.
+    #[test]
+    fn a_closed_task_with_an_exhausted_failure_is_not_in_the_dead_set_and_a_blocked_one_is() {
+        let report_for = |status: TaskStatus| {
+            let mut t = task("t", "demo");
+            t.status = status;
+            t.failure = Some(factory_process::task::TaskFailure {
+                kind: Some(FailKind::AgentFailed),
+                run_id: Some("x1".into()),
+                attempt: Some(2),
+                at: ago(25),
+            });
+            let mut failed = run("x1", "t", 2, RunStatus::Failed, 30, Some(25));
+            failed.error = Some("exit 1".into());
+            report(&input(&[t], &[failed]))
+        };
+        let blocked = report_for(TaskStatus::Blocked);
+        assert_eq!(
+            kinds_of(&blocked),
+            vec![(ExceptionKind::FailedExhausted, "t".to_string())]
+        );
+        for closed in [TaskStatus::Done, TaskStatus::Cancelled] {
+            let r = report_for(closed);
+            assert!(r.attention.is_empty(), "{closed:?}: {:?}", r.attention);
+        }
+    }
+
+    /// Nothing fires a closed task (`Task::fires`), and closing one leaves
+    /// its schedule and `next_run_at` as they were -- so a slot of a closed
+    /// task passing, or slots it skipped before it was closed, are nothing
+    /// for a person to act on. Still late while it is open.
+    #[test]
+    fn a_closed_scheduled_task_is_never_late_or_missed() {
+        let report_for = |status: TaskStatus| {
+            let mut t = scheduled(task("t", "demo"), ago(30));
+            t.status = status;
+            let tasks = vec![t];
+            let mut inp = input(&tasks, &[]);
+            inp.skipped = vec![SkippedSlots {
+                task_id: "t".into(),
+                at: ago(50),
+                count: 2,
+                first: ago(120),
+                last: ago(60),
+                reason: Some("not_running".into()),
+            }];
+            report(&inp)
+        };
+        let open = report_for(TaskStatus::Pending);
+        assert_eq!(
+            kinds_of(&open),
+            vec![
+                (ExceptionKind::ScheduleMissed, "t".to_string()),
+                (ExceptionKind::ScheduleLate, "t".to_string())
+            ]
+        );
+        for closed in [TaskStatus::Done, TaskStatus::Cancelled] {
+            let r = report_for(closed);
+            assert!(r.attention.is_empty(), "{closed:?}: {:?}", r.attention);
+        }
+    }
+
+    fn kinds_of(r: &OperationsReport) -> Vec<(ExceptionKind, String)> {
+        r.attention
+            .iter()
+            .map(|e| (e.kind, e.task_id.clone().unwrap_or_default()))
+            .collect()
     }
 
     #[test]
