@@ -2371,7 +2371,7 @@ pub struct RoleView {
     pub describe: String,
     /// What it may do, written the way the config writes it.
     pub grants: Vec<String>,
-    /// `own` or `scope`.
+    /// `own`, `scope` or `subtree`.
     pub reach: String,
     /// Where this definition was written.
     #[serde(default)]
