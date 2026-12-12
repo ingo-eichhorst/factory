@@ -34,7 +34,7 @@ import { refreshMac, renderMac, wireMac } from "./mac.js";
 import { refreshDates, wireDates, loadDateBadges } from "./dates.js";
 import { refreshEnvironments, wireEnvironments } from "./environments.js";
 import { isEnvironmentsEvent } from "./environments-model.js";
-import { loadPolicy, reloadPolicy, wirePolicy } from "./policy.js";
+import { loadPolicy, policyTailNow, readPolicyTailNow, reloadPolicy, wirePolicy } from "./policy.js";
 import { loadGoals, reloadGoals, wireGoals } from "./goals.js";
 import { loadQuality, reloadQuality, wireQuality } from "./quality.js";
 import { loadSuggestions, reloadSuggestions, wireSuggestions } from "./suggestions.js";
@@ -72,7 +72,9 @@ const VIEWS = {
   // changes only when somebody attests or withdraws, which arrives as
   // `policy_changed` (`onEvent` below), the same no-poll rule `roles.js`
   // already follows for the same reason.
-  policy: { onShow: loadPolicy },
+  // A policy's own page is the tab's tail (`#…/policy/<owner>/<framework>`):
+  // the list and one policy's controls are one view, two screens.
+  policy: { onShow: loadPolicy, tail: { write: policyTailNow, read: readPolicyTailNow } },
   // Same reasoning as Policy: two small YAML files and a handful of already-
   // cached metric computations, re-read on every request, and a change only
   // ever arrives as `goals_changed` (a check-in), not on a clock.

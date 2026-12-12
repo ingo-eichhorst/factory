@@ -2040,6 +2040,21 @@ descendants have no policy for a framework, and which template controls
 each scope left unselected or marked `n/a`. `compliance.<framework>` and
 `open_controls.<framework>` at `S` are this same aggregate rollup.
 
+**The L6 Policy tab** is a list and a detail. The list is every policy in
+the subtree selected on the rail — one row per (scope, framework), labelled
+with the scope that owns it, with its non-zero status counts and whether it
+is compliant — so a parent scope's list is the aggregate of its
+descendants'. A row opens that policy's own page,
+`#<scope>/dir/policy/<owner>/<framework>`: its controls, open and stale
+first, each with what would close it and a "Create task" button; its `n/a`
+controls with their rationale; the template controls it left unselected;
+and the workflows whose injected steps it requires. A control opens the
+detail modal, where it is attested or an attestation withdrawn. What
+concerns the subtree rather than one policy is folded away beneath the
+list: the reporting clock, scopes with no policy for a framework another
+scope there uses, the templates, every finding, and the workflow
+enforcement no listed policy requires.
+
 **Legacy `policies:` blocks.** Earlier versions bound frameworks centrally:
 the root's top-level `policies:` (`frameworks` with `scopes`/`except`,
 `tighten`, `not_applicable`) and a nested scope's `scope.policies`. Factory
@@ -2261,7 +2276,7 @@ spawning a duplicate. `POST /api/policy/remediate` (`{control, scope,
 agent?}`) answers the same way `POST /api/tasks` does, `{"kind":"task",
 "task":{...}}` — a remediation task is an ordinary task in every way but how
 it was asked for. The L6 tab offers a "Create task" button on every open or
-stale row and in the control-detail modal (never on a satisfied, attested,
+stale control of a policy's page and in the control-detail modal (never on a satisfied, attested,
 or n/a control); after it creates one, the button becomes a link straight to
 it, and a refusal shows inline, next to the button — this page uses neither
 `alert()` nor `confirm()` anywhere.
@@ -2357,7 +2372,9 @@ surfaces —
   own exception kinds.
 - **L6 Policy** shows every item on the clock over the selected subtree —
   `finding:` and `report:` alike, including an excluded finding's own note —
-  in its own section, read independently of the framework board above it.
+  in the folded section beneath its list of policies, read independently of
+  the policy report. It is the one page that lists every item, not only the
+  overdue and due-soon ones.
 
 A clock read failure degrades gracefully everywhere: the rest of each page
 still renders, and the clock's own section or badges simply have nothing to

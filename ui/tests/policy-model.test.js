@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import {
   applicabilityRows,
   applicabilityRule,
-  notSelectedRows,
   templateRows,
   attestBody,
   canRemediate,
@@ -15,11 +14,17 @@ import {
   findingLabel,
   findingsByKind,
   frameworkCards,
+  frameworkOf,
   frameworkTitle,
-  gapRows,
+  countParts,
+  policyDetail,
+  policyRows,
+  policySummary,
+  policyTail,
+  readPolicyTail,
+  unclaimedWorkflowEnforcement,
   kindLabel,
   looksLikeExpiry,
-  notApplicableRows,
   openTaskFor,
   policyClockRows,
   reasonCheckKinds,
@@ -182,74 +187,11 @@ test("frameworkCards joins the rollup with the catalogue title and kind, and tot
   });
 });
 
-test("gapRows is one row per (scope, control) that is open or stale, sorted by control then scope", () => {
-  const rows = gapRows(report);
-  assert.deepEqual(
-    rows.map((r) => r.control),
-    ["cra/annex-i-2-1", "cra/annex-i-2-3", "cra/annex-i-2-5"],
-    "attested and not_applicable are left out",
-  );
-  assert.equal(rows[0].scope, "demo");
-  assert.equal(rows[0].status, "open");
-  assert.deepEqual(rows[0].reasons, report.rows[0].statuses[0].reasons);
-});
-
-test("gapRows carries no open task when the row's open_tasks is absent from the wire", () => {
-  // `ScopePolicy.open_tasks` is skipped when empty, so the captured answer
-  // above has none at all.
-  assert.deepEqual(gapRows(report).map((r) => r.openTask), [null, null, null]);
-});
-
-test("gapRows names the open remediation task per (scope, control), from that row's own open_tasks", () => {
-  // #98: two scopes with the same gap, a task open in only one of them --
-  // the other still gets "Create task". A satisfied control's stray entry
-  // makes no row of its own.
-  const two = {
-    rows: [
-      {
-        scope: "demo",
-        statuses: [
-          { control: "cra/a", title: "A", kind: "regulation", status: "open", reasons: [] },
-          { control: "cra/b", title: "B", kind: "regulation", status: "stale", reasons: [] },
-          { control: "cra/c", title: "C", kind: "regulation", status: "satisfied", reasons: [] },
-        ],
-        open_tasks: { "cra/a": "task-demo-a", "cra/c": "task-demo-c" },
-      },
-      {
-        scope: "other",
-        statuses: [{ control: "cra/a", title: "A", kind: "regulation", status: "open", reasons: [] }],
-      },
-    ],
-  };
-  assert.deepEqual(
-    gapRows(two).map((r) => [r.control, r.scope, r.openTask]),
-    [
-      ["cra/a", "demo", "task-demo-a"],
-      ["cra/a", "other", null],
-      ["cra/b", "demo", null],
-    ],
-  );
-});
-
 test("openTaskFor reads the daemon's framework/id key and falls back to null", () => {
   assert.equal(openTaskFor({ open_tasks: { "cra/a": "t1" } }, "cra/a"), "t1");
   assert.equal(openTaskFor({ open_tasks: { "cra/a": "t1" } }, "cra/b"), null);
   assert.equal(openTaskFor({ scope: "demo" }, "cra/a"), null);
   assert.equal(openTaskFor(null, "cra/a"), null);
-});
-
-test("notApplicableRows recovers the title from any row's own ControlStatus", () => {
-  const rows = notApplicableRows(report);
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].control, "cra/annex-i-2-4");
-  assert.equal(rows[0].title, "Security updates are provided without undue delay");
-  assert.equal(rows[0].scope, "demo");
-  assert.match(rows[0].rationale, /ships no updates of its own/);
-});
-
-test("notApplicableRows falls back to the control id when no row mentions it", () => {
-  const thin = { rows: [], not_applicable: [{ control: "cra/x", scope: "demo", rationale: "r" }] };
-  assert.equal(notApplicableRows(thin)[0].title, "cra/x");
 });
 
 test("findingsByKind groups by the wire's snake_case kind, and findingLabel translates it", () => {
@@ -429,61 +371,6 @@ test("refLinks never links an attestation ref -- the modal's own table already s
 
 // ------------------------------------------------------ reporting clock
 
-test("policyClockRows flattens a report to a task link and a finding to Dependencies, one row per deadline (#157/#170 phase 2)", () => {
-  const clock = {
-    now: "2026-09-24T12:00:00Z",
-    items: [
-      {
-        item: { kind: "report", item: "task-1" },
-        scope: "demo",
-        awareness_at: "2026-09-20T12:00:00Z",
-        reported_now: true,
-        deadlines: [
-          { deadline: "early_warning", due_at: "2026-09-21T12:00:00Z", state: "met", submission: { attestation: "a1", at: "2026-09-21T00:00:00Z", by: "owner" } },
-          { deadline: "notification", due_at: "2026-09-23T12:00:00Z", state: "overdue", submission: null },
-        ],
-      },
-      {
-        item: { kind: "finding", scope: "demo", vulnerability: "CVE-2026-1234" },
-        scope: "demo",
-        awareness_at: "2026-09-23T12:00:00Z",
-        reported_now: false,
-        excluded: "not_affected",
-        deadlines: [],
-      },
-    ],
-  };
-  const rows = policyClockRows(clock, "2026-09-24T12:00:00Z");
-  assert.equal(rows.length, 3, "two deadlines for the report, one row for the excluded finding");
-
-  const [met, overdue, excluded] = rows;
-  assert.equal(met.href, "#demo/tasks/task/task-1", "a report opens its own task");
-  assert.equal(met.itemText, "report task-1");
-  assert.equal(met.state, "met");
-  assert.equal(met.submission.by, "owner");
-
-  assert.equal(overdue.key, "report:task-1:notification");
-  assert.equal(overdue.state, "overdue");
-  assert.equal(overdue.submission, null);
-
-  assert.equal(excluded.href, "#demo/dependencies", "a finding has no task of its own");
-  assert.equal(excluded.itemText, "CVE-2026-1234");
-  assert.equal(excluded.excluded, "not_affected");
-  assert.equal(excluded.label, null, "no deadline of its own to show");
-  assert.match(met.text, /awaiting corrective-measure evidence/);
-  clock.items[0].corrective_measure = { available_at: "2026-09-22T12:00:00Z", evidence: "fix" };
-  clock.items[0].deadlines.push({ deadline: "final_report", due_at: "2026-10-06T12:00:00Z", state: "due", submission: null });
-  const updated = policyClockRows(clock, clock.now);
-  assert.equal(updated.length, 4);
-  assert.equal(updated[2].label, "14-day final report");
-  assert.equal(updated[2].state, "due");
-  assert.doesNotMatch(updated[0].text, /awaiting corrective-measure evidence/);
-});
-
-test("policyClockRows degrades to [] with no clock, same as clockRows itself", () => {
-  assert.deepEqual(policyClockRows(null, "2026-09-24T12:00:00Z"), []);
-});
-
 test("attestBody refuses empty evidence or expiry with a sentence, and drops an empty note", () => {
   assert.throws(() => attestBody("cra/annex-i-2-1", "demo", { evidence: "", expires: "30d" }), /Evidence/);
   assert.throws(() => attestBody("cra/annex-i-2-1", "demo", { evidence: "x", expires: " " }), /Expiry/);
@@ -537,21 +424,232 @@ test("applicabilityRows draws nothing for one owning scope alone, then names eve
   assert.equal(findingLabel("unknown_scope"), "unknown_scope", "a kind this build no longer has falls back to its raw spelling");
 });
 
-test("notSelectedRows lists every unselected template control by scope, and templateRows who uses each", () => {
-  const report = {
-    rows: [
-      { scope: "web", statuses: [], not_selected: [{ control: "cra/hw", title: "Hardware" }] },
-      { scope: "app", statuses: [], not_selected: [{ control: "cra/b", title: "B" }, { control: "cra/a", title: "A" }] },
-      { scope: "bare", statuses: [] },
-    ],
-    templates: [{ template: "cra", title: "Cyber Resilience Act", kind: "regulation", controls: 12, used_by: ["app", "web"] }],
-  };
+// ------------------------------------------------------- the list and detail
+
+/// Two scopes under `projects`: alpha with a CRA policy, beta with CRA and
+/// DSGVO, the second of which has picked nothing yet -- only unselected
+/// template controls name it.
+const subtree = {
+  scope: "projects",
+  rows: [
+    {
+      scope: "beta",
+      statuses: [
+        { control: "cra/annex-i-2-1", title: "SBOM", kind: "regulation", status: "satisfied", reasons: ["attestation: ok"] },
+        { control: "cra/annex-i-2-4", title: "Updates", kind: "regulation", status: "not_applicable", reasons: ["marked not applicable at beta: nothing ships"] },
+      ],
+      rollup: [
+        {
+          framework: "cra",
+          counts: { satisfied: 1, attested: 0, stale: 0, open: 0, not_applicable: 1 },
+          best_practice: { satisfied: 0, attested: 0, stale: 0, open: 0, not_applicable: 0 },
+          compliant: true,
+        },
+      ],
+      not_selected: [
+        { control: "dsgvo/art-5", title: "Principles" },
+        { control: "cra/annex-i-2-5", title: "Disclosure policy" },
+      ],
+    },
+    {
+      scope: "alpha",
+      statuses: [
+        { control: "cra/annex-i-2-1", title: "SBOM", kind: "regulation", status: "open", reasons: ["task: no task named `sbom-export` in this scope"] },
+        { control: "cra/annex-i-2-2", title: "Procedure", kind: "regulation", status: "stale", reasons: ["attestation: expired"] },
+        { control: "cra/annex-i-1-2-d", title: "Access", kind: "regulation", status: "satisfied", reasons: [] },
+        { control: "cra/house-1", title: "Pairing", kind: "best-practice", status: "open", reasons: [] },
+      ],
+      rollup: [
+        {
+          framework: "cra",
+          counts: { satisfied: 1, attested: 0, stale: 1, open: 1, not_applicable: 0 },
+          best_practice: { satisfied: 0, attested: 0, stale: 0, open: 1, not_applicable: 0 },
+          compliant: false,
+        },
+      ],
+      open_tasks: { "cra/annex-i-2-2": "task-7" },
+    },
+  ],
+  rollup: [],
+  not_applicable: [
+    { control: "cra/annex-i-2-4", scope: "beta", rationale: "nothing ships" },
+    { control: "cra/annex-i-2-4", scope: "alpha", rationale: "not this one" },
+  ],
+  findings: [],
+  workflow_enforcement: [
+    { workflow: "wf-1", name: "release", scope: "alpha", node: "publish", step: "review", kind: "review", required_by: ["cra/annex-i-2-1"] },
+    { workflow: "wf-2", name: "deploy", scope: "beta", node: "ship", step: "gate", kind: "gate", required_by: ["iso27001/a-8-8"] },
+  ],
+  catalogues: [
+    { framework: "cra", title: "Cyber Resilience Act", kind: "regulation", controls: 6 },
+    { framework: "dsgvo", title: "DSGVO", kind: "regulation", controls: 0 },
+  ],
+  templates: [
+    { template: "cra", title: "Cyber Resilience Act", kind: "regulation", controls: 12, used_by: ["alpha", "beta"] },
+    { template: "iso27001", title: "ISO 27001", kind: "standard", controls: 20 },
+  ],
+};
+
+test("frameworkOf reads ControlRef's own framework/id spelling", () => {
+  assert.equal(frameworkOf("cra/annex-i-2-1"), "cra");
+  assert.equal(frameworkOf("finance"), "finance");
+});
+
+test("policyRows is one entry per (scope, framework), a framework named only by unselected controls included", () => {
+  const rows = policyRows(subtree);
   assert.deepEqual(
-    notSelectedRows(report).map((r) => `${r.scope} ${r.control}`),
-    ["app cra/a", "app cra/b", "web cra/hw"],
+    rows.map((r) => [r.scope, r.framework, r.verdict, r.notSelected]),
+    [
+      ["alpha", "cra", "not_compliant", 0],
+      ["beta", "cra", "compliant", 1],
+      ["beta", "dsgvo", "not_counted", 1],
+    ],
+    "sorted by scope, then title; a policy that picked nothing is not counted, never compliant",
   );
-  assert.deepEqual(templateRows(report), [
-    { template: "cra", title: "Cyber Resilience Act", kind: "regulation", controls: 12, usedBy: ["app", "web"] },
+  assert.equal(rows[0].title, "Cyber Resilience Act");
+  assert.equal(rows[0].kind, "regulation");
+  assert.equal(rows[0].countedTotal, 3);
+  assert.equal(rows[0].bestPracticeTotal, 1);
+  assert.deepEqual(rows[2].counts, { satisfied: 0, attested: 0, stale: 0, open: 0, not_applicable: 0 });
+});
+
+test("policyRows puts the selected scope's own policies first", () => {
+  assert.deepEqual(policyRows(subtree, "beta").map((r) => r.scope), ["beta", "beta", "alpha"]);
+});
+
+test("a policy of best practice only is not counted, whatever its open controls", () => {
+  const onlyBestPractice = {
+    rows: [{
+      scope: "root",
+      statuses: [],
+      rollup: [{
+        framework: "house",
+        counts: { satisfied: 0, attested: 0, stale: 0, open: 0, not_applicable: 0 },
+        best_practice: { satisfied: 0, attested: 0, stale: 0, open: 1, not_applicable: 0 },
+        compliant: true,
+      }],
+    }],
+  };
+  assert.equal(policyRows(onlyBestPractice)[0].verdict, "not_counted");
+});
+
+test("countParts keeps the non-zero counts, gaps first", () => {
+  assert.deepEqual(
+    countParts({ satisfied: 2, attested: 0, stale: 1, open: 3, not_applicable: 1 }),
+    [
+      { status: "open", count: 3 },
+      { status: "stale", count: 1 },
+      { status: "satisfied", count: 2 },
+      { status: "not_applicable", count: 1 },
+    ],
+  );
+  assert.deepEqual(countParts({ satisfied: 0, attested: 0, stale: 0, open: 0, not_applicable: 0 }), []);
+});
+
+test("policySummary names the scopes only when there is more than one", () => {
+  assert.equal(policySummary(policyRows(subtree)), "3 policies in 2 scopes");
+  assert.equal(policySummary(policyRows(subtree).slice(0, 1)), "1 policy");
+  assert.equal(policySummary([]), "0 policies");
+});
+
+test("policyTail and readPolicyTail round-trip a policy, and a short tail names none", () => {
+  assert.deepEqual(policyTail({ scope: "alpha", framework: "cra" }), ["alpha", "cra"]);
+  assert.deepEqual(policyTail(null), []);
+  assert.deepEqual(readPolicyTail(["alpha", "cra"]), { scope: "alpha", framework: "cra" });
+  assert.equal(readPolicyTail(["alpha"]), null);
+  assert.equal(readPolicyTail([]), null);
+});
+
+test("policyDetail lists one policy's controls, gaps first, with its open task and its own scope's rationale", () => {
+  const alpha = policyDetail(subtree, "alpha", "cra");
+  assert.deepEqual(alpha.controls.map((c) => [c.control, c.status]), [
+    ["cra/annex-i-2-1", "open"],
+    ["cra/house-1", "open"],
+    ["cra/annex-i-2-2", "stale"],
+    ["cra/annex-i-1-2-d", "satisfied"],
   ]);
-  assert.deepEqual(templateRows({}), []);
+  assert.equal(alpha.controls.find((c) => c.control === "cra/annex-i-2-2").openTask, "task-7");
+  assert.equal(alpha.controls[0].openTask, null);
+  assert.deepEqual(alpha.workflows.map((w) => w.name), ["release"], "a workflow in alpha requiring a CRA control");
+  assert.deepEqual(alpha.notSelected, []);
+
+  const beta = policyDetail(subtree, "beta", "cra");
+  assert.equal(beta.controls.at(-1).rationale, "nothing ships", "beta's own rationale, never alpha's");
+  assert.deepEqual(beta.notSelected, [{ control: "cra/annex-i-2-5", title: "Disclosure policy" }]);
+  assert.deepEqual(beta.workflows, [], "deploy requires an iso27001 control, not one of this policy's");
+
+  const dsgvo = policyDetail(subtree, "beta", "dsgvo");
+  assert.deepEqual(dsgvo.controls, []);
+  assert.deepEqual(dsgvo.notSelected.map((c) => c.control), ["dsgvo/art-5"]);
+});
+
+test("policyDetail is null for a policy the report does not hold", () => {
+  assert.equal(policyDetail(subtree, "gamma", "cra"), null);
+  assert.equal(policyDetail(subtree, "alpha", "dsgvo"), null);
+});
+
+test("unclaimedWorkflowEnforcement keeps what no listed policy requires", () => {
+  assert.deepEqual(unclaimedWorkflowEnforcement(subtree).map((w) => w.name), ["deploy"]);
+});
+
+test("templateRows lists every template and the scopes picking from it", () => {
+  assert.deepEqual(templateRows(subtree), [
+    { template: "cra", title: "Cyber Resilience Act", kind: "regulation", controls: 12, usedBy: ["alpha", "beta"] },
+    { template: "iso27001", title: "ISO 27001", kind: "standard", controls: 20, usedBy: [] },
+  ]);
+});
+
+test("policyClockRows flattens a report to a task link and a finding to Dependencies, one row per deadline (#157/#170 phase 2)", () => {
+  const clock = {
+    now: "2026-09-24T12:00:00Z",
+    items: [
+      {
+        item: { kind: "report", item: "task-1" },
+        scope: "demo",
+        awareness_at: "2026-09-20T12:00:00Z",
+        reported_now: true,
+        deadlines: [
+          { deadline: "early_warning", due_at: "2026-09-21T12:00:00Z", state: "met", submission: { attestation: "a1", at: "2026-09-21T00:00:00Z", by: "owner" } },
+          { deadline: "notification", due_at: "2026-09-23T12:00:00Z", state: "overdue", submission: null },
+        ],
+      },
+      {
+        item: { kind: "finding", scope: "demo", vulnerability: "CVE-2026-1234" },
+        scope: "demo",
+        awareness_at: "2026-09-23T12:00:00Z",
+        reported_now: false,
+        excluded: "not_affected",
+        deadlines: [],
+      },
+    ],
+  };
+  const rows = policyClockRows(clock, "2026-09-24T12:00:00Z");
+  assert.equal(rows.length, 3, "two deadlines for the report, one row for the excluded finding");
+
+  const [met, overdue, excluded] = rows;
+  assert.equal(met.href, "#demo/tasks/task/task-1", "a report opens its own task");
+  assert.equal(met.itemText, "report task-1");
+  assert.equal(met.state, "met");
+  assert.equal(met.submission.by, "owner");
+
+  assert.equal(overdue.key, "report:task-1:notification");
+  assert.equal(overdue.state, "overdue");
+  assert.equal(overdue.submission, null);
+
+  assert.equal(excluded.href, "#demo/dependencies", "a finding has no task of its own");
+  assert.equal(excluded.itemText, "CVE-2026-1234");
+  assert.equal(excluded.excluded, "not_affected");
+  assert.equal(excluded.label, null, "no deadline of its own to show");
+  assert.match(met.text, /awaiting corrective-measure evidence/);
+  clock.items[0].corrective_measure = { available_at: "2026-09-22T12:00:00Z", evidence: "fix" };
+  clock.items[0].deadlines.push({ deadline: "final_report", due_at: "2026-10-06T12:00:00Z", state: "due", submission: null });
+  const updated = policyClockRows(clock, clock.now);
+  assert.equal(updated.length, 4);
+  assert.equal(updated[2].label, "14-day final report");
+  assert.equal(updated[2].state, "due");
+  assert.doesNotMatch(updated[0].text, /awaiting corrective-measure evidence/);
+});
+
+test("policyClockRows degrades to [] with no clock, same as clockRows itself", () => {
+  assert.deepEqual(policyClockRows(null, "2026-09-24T12:00:00Z"), []);
 });
