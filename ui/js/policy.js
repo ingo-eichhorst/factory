@@ -6,12 +6,24 @@
 //! and wires clicks -- the same split `roles.js` keeps, for the same reason:
 //! a Node test needs no DOM to exercise the shaping logic.
 //!
+//! Two screens, one route. The list is every policy over the asked subtree
+//! -- one per (scope, framework), a parent scope's being the aggregate of
+//! its descendants' (#390) -- with what concerns the whole instance
+//! (templates, scopes with no policy, findings) folded away beneath it. A
+//! policy's own page, `#<scope>/dir/policy/<owner>/<framework>`, lists its
+//! controls; a control opens the detail modal, where it is attested.
+//!
 //! Rail semantics: nothing selected fetches the whole instance
 //! (`GET /api/policy`, whose `rollup` is the company-wide one); a scope
 //! selected fetches `GET /api/policy?scope=<name>` (that scope and its
 //! descendants) -- the daemon does the narrowing itself
 //! (`Engine::policy_report`), the same pattern `roles.js`'s `loadRoles`
-//! already follows for `GET /api/roles?scope=`.
+//! already follows for `GET /api/roles?scope=`. A policy left open whose
+//! scope the new subtree does not hold falls back to the list.
+//!
+//! The CRA Art. 14 reporting clock sits in the folded section too: the
+//! Inbox shows only its overdue and due-soon deadlines, so this is the one
+//! page that lists every item on it.
 //!
 //! "Owner" actions -- Attest, Withdraw -- are shown unconditionally: the web
 //! UI always runs as the owner (every agent shares the one socket; a person
@@ -20,20 +32,23 @@
 
 import { $, api, esc, state } from "./core.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
+import { routeHref, writeHash } from "./scopes.js";
 import {
   applicabilityRows,
   attestBody,
   checkTarget,
   closingLinks,
+  countParts,
   describeCheck,
   findingLabel,
   findingsByKind,
-  frameworkCards,
-  gapRows,
   kindLabel,
-  notApplicableRows,
-  notSelectedRows,
   policyClockRows,
+  policyDetail,
+  policyRows,
+  policySummary,
+  policyTail,
+  readPolicyTail,
   refLinks,
   remediateAction,
   remediateBody,
@@ -41,6 +56,7 @@ import {
   statusOf,
   taskHref,
   templateRows,
+  unclaimedWorkflowEnforcement,
 } from "./policy-model.js";
 import { nowFromClock } from "./clock-model.js";
 
@@ -51,11 +67,15 @@ let asked = 0;
 
 /// The last `/api/policy/clock` answer (`#157`/`#170` phase 2), fetched
 /// alongside `/api/policy` under the same `asked` guard. `null` covers both
-/// "not read" and "the read failed": either way the clock section below
-/// just has nothing to show, the same "an optional addition, not the
-/// report itself" treatment the Inbox gives it (`dashboard.js`) -- it never
-/// blanks the rest of the tab, which still draws off `state.policy` alone.
+/// "not read" and "the read failed": either way the clock section just has
+/// nothing to show -- it never blanks the rest of the tab, which still
+/// draws off `state.policy` alone.
 let clock = null;
+
+/// The policy whose page is open, `{scope, framework}`, or `null` for the
+/// list. Routed: the URL's tail names it (`policyTailNow`/`readPolicyTailNow`),
+/// so back, forward and a pasted link all land on the same screen.
+let selected = null;
 
 /// The control detail modal currently open, `{scope, control}`, or `null`.
 /// Not routed into the URL -- like `roles.js`'s edit form and
@@ -71,8 +91,15 @@ function statusBadge(kind) {
   return `<span class="badge s-${esc(kind)}">${esc(statusLabel(kind))}</span>`;
 }
 
-function complianceBadge(compliant) {
-  return `<span class="badge ${compliant ? "pol-compliant" : "pol-not-compliant"}">${compliant ? "compliant" : "not compliant"}</span>`;
+const VERDICTS = {
+  compliant: ["pol-compliant", "compliant"],
+  not_compliant: ["pol-not-compliant", "not compliant"],
+  not_counted: ["pol-not-counted", "not counted"],
+};
+
+function verdictBadge(verdict) {
+  const [cls, label] = VERDICTS[verdict] || VERDICTS.not_counted;
+  return `<span class="badge ${cls}">${label}</span>`;
 }
 
 function countsChips(counts) {
@@ -81,48 +108,104 @@ function countsChips(counts) {
     .join("");
 }
 
-// -------------------------------------------------------------------- cards
-
-function frameworkCard(card) {
-  // A framework made only of best practice has nothing that counts, so it
-  // is neither compliant nor not: its own counts are the whole card, and the
-  // badge says why they do not decide anything.
-  const onlyBestPractice = card.countedTotal === 0 && card.bestPracticeTotal > 0;
-  return `<article class="pol-card">
-    <div class="pol-card-head">
-      <h3>${esc(card.title)}</h3>
-      <code class="id">${esc(card.framework)}</code>
-      <span class="sp"></span>
-      ${onlyBestPractice ? `<span class="badge pol-not-counted">not counted</span>` : complianceBadge(card.compliant)}
-    </div>
-    ${card.kind ? `<div class="sub">${esc(kindLabel(card.kind))}</div>` : ""}
-    <div class="pol-counts">${countsChips(onlyBestPractice ? card.bestPractice : card.counts)}</div>
-    ${card.bestPracticeTotal && !onlyBestPractice
-      ? `<div class="sub pol-bp">best practice (shown, never counted)</div>
-         <div class="pol-counts">${countsChips(card.bestPractice)}</div>`
-      : ""}
-  </article>`;
+/// The list row's short form: only what is there, gaps first.
+function countsLine(counts) {
+  const parts = countParts(counts);
+  return parts.length
+    ? parts.map((p) => `<span class="pol-count s-${p.status}">${p.count} ${esc(statusLabel(p.status))}</span>`).join("")
+    : `<span class="sub">no control picked</span>`;
 }
 
-// --------------------------------------------------------------------- gaps
+// --------------------------------------------------------------------- list
 
-function gapRow(row) {
-  const links = closingLinks(row.scope, row.reasons);
+function policyHref(policy) {
+  const tail = policyTail(policy).map(encodeURIComponent).join("/");
+  return `${routeHref(state.scope, "policy")}/${tail}`;
+}
+
+function listRow(policy) {
+  const counted = policy.countedTotal ? policy.counts : policy.bestPractice;
+  const extra = [
+    policy.kind ? esc(kindLabel(policy.kind)) : "",
+    policy.countedTotal && policy.bestPracticeTotal ? `${policy.bestPracticeTotal} best practice, not counted` : "",
+    policy.notSelected ? `${policy.notSelected} not selected` : "",
+  ].filter(Boolean).join(" · ");
+  return `<tr class="row" data-policy-href="${esc(policyHref(policy))}">
+    <td><a class="pol-name" href="${esc(policyHref(policy))}">${esc(policy.title)}</a>
+      <code class="id">${esc(policy.framework)}</code>
+      ${extra ? `<div class="sub">${extra}</div>` : ""}</td>
+    <td>${esc(policy.scope)}</td>
+    <td><div class="pol-counts pol-counts-inline">${countsLine(counted)}</div></td>
+    <td>${verdictBadge(policy.verdict)}</td>
+  </tr>`;
+}
+
+// ------------------------------------------------------------------- detail
+
+function controlRow(policy, row) {
+  const gap = row.status === "open" || row.status === "stale";
+  const links = gap ? closingLinks(policy.scope, row.reasons) : [];
+  const why = row.status === "not_applicable" && row.rationale ? [row.rationale] : row.reasons;
   return `<tr>
-    <td><button type="button" class="linklike" data-open-control="${esc(row.control)}" data-open-scope="${esc(row.scope)}">
-      <div class="title">${esc(row.title)}</div><code class="id">${esc(row.control)}</code>
-    </button></td>
-    <td>${esc(row.scope)}</td>
+    <td><button type="button" class="linklike" data-open-control="${esc(row.control)}" data-open-scope="${esc(policy.scope)}">
+      <div class="title">${esc(row.title)}</div></button>
+      <code class="id">${esc(row.control)}</code>
+      ${row.kind === "best-practice" ? `<div class="sub">best practice, never counted</div>` : ""}</td>
     <td>${statusBadge(row.status)}</td>
-    <td class="sub">${row.reasons.map(esc).join("; ")}</td>
+    <td class="sub">${why.map(esc).join("; ")}</td>
     <td>
-      <div class="pol-links">${links.length
-        ? links.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>`).join("")
-        : `<span class="sub">—</span>`}</div>
-      ${remediateHtml(row.control, row.scope, remediateAction(row.status, row.openTask))}
+      ${links.length ? `<div class="pol-links">${links.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>`).join("")}</div>` : ""}
+      ${remediateHtml(row.control, policy.scope, remediateAction(row.status, row.openTask))}
     </td>
   </tr>`;
 }
+
+function notSelectedRow(row) {
+  return `<tr>
+    <td><div class="title">${esc(row.title)}</div><code class="id">${esc(row.control)}</code></td>
+  </tr>`;
+}
+
+function detailHtml(policy) {
+  const listHref = routeHref(state.scope, "policy");
+  return `
+    <a class="pol-back" href="${esc(listHref)}">← All policies</a>
+    <div class="pol-detail-head">
+      <h3>${esc(policy.title)}</h3>
+      <code class="id">${esc(policy.framework)}</code>
+      <span class="sp"></span>
+      ${verdictBadge(policy.verdict)}
+    </div>
+    <div class="sub">${policy.kind ? `${esc(kindLabel(policy.kind))} · ` : ""}policy of <b>${esc(policy.scope)}</b></div>
+    <div class="pol-counts">${countsChips(policy.counts)}</div>
+    ${policy.bestPracticeTotal
+      ? `<div class="sub pol-bp">best practice (shown, never counted)</div>
+         <div class="pol-counts">${countsChips(policy.bestPractice)}</div>`
+      : ""}
+
+    <h3 class="pol-sub-head">Controls</h3>
+    ${policy.controls.length
+      ? `<table class="pol-controls">
+          <thead><tr><th>Control</th><th>Status</th><th>Reasons</th><th>Close it</th></tr></thead>
+          <tbody>${policy.controls.map((row) => controlRow(policy, row)).join("")}</tbody>
+        </table>`
+      : `<div class="empty">This policy picks no control yet.</div>`}
+
+    ${policy.notSelected.length
+      ? `<h3 class="pol-sub-head">Not selected</h3>
+         <p class="sub pol-note">Template controls this policy neither picked nor marked n/a: listed so the Statement
+           of Applicability accounts for the whole template, never counted.</p>
+         <table class="pol-not-selected"><tbody>${policy.notSelected.map(notSelectedRow).join("")}</tbody></table>`
+      : ""}
+
+    ${policy.workflows.length
+      ? `<h3 class="pol-sub-head">Workflow enforcement</h3>
+         <p class="sub pol-note">Workflows in ${esc(policy.scope)} whose injected steps this policy's controls require.</p>
+         ${workflowEnforcementHtml(policy.workflows, [])}`
+      : ""}`;
+}
+
+// --------------------------------------------------------------------- more
 
 function applicabilityRow(row) {
   return `<tr>
@@ -132,27 +215,12 @@ function applicabilityRow(row) {
   </tr>`;
 }
 
-function notSelectedRow(row) {
-  return `<tr>
-    <td><div class="title">${esc(row.title)}</div><code class="id">${esc(row.control)}</code></td>
-    <td>${esc(row.scope)}</td>
-  </tr>`;
-}
-
 function templateRow(row) {
   return `<tr>
     <td><div class="title">${esc(row.title)}</div><code class="id">${esc(row.template)}</code></td>
     <td>${esc(kindLabel(row.kind))}</td>
     <td>${esc(String(row.controls))}</td>
     <td>${row.usedBy.length ? row.usedBy.map(esc).join(", ") : `<span class="sub">no scope yet</span>`}</td>
-  </tr>`;
-}
-
-function naRow(row) {
-  return `<tr>
-    <td><div class="title">${esc(row.title)}</div><code class="id">${esc(row.control)}</code></td>
-    <td>${esc(row.scope)}</td>
-    <td class="sub">${esc(row.rationale)}</td>
   </tr>`;
 }
 
@@ -169,16 +237,23 @@ function findingsHtml(findings) {
     .join("");
 }
 
-function workflowEnforcementHtml(report) {
-  const controls = (report.workflow_enforcement || []).map((row) => `<li>
+function workflowEnforcementHtml(enforcement, workflowFindings) {
+  const controls = enforcement.map((row) => `<li>
     <code>${esc(row.name)}</code> · ${esc(row.kind)} <b>${esc(row.step)}</b> on ${esc(row.node)}
     ${row.actor ? ` · ${esc(row.actor)}` : row.kind === "review" ? " · no independent functionary" : ""}
     ${(row.required_by || []).length ? ` · required by ${esc(row.required_by.join(", "))}` : ""}
   </li>`).join("");
-  const findings = (report.workflow_findings || []).map((row) => `<li class="fault">
+  const findings = workflowFindings.map((row) => `<li class="fault">
     <code>${esc(row.name)}</code> · ${esc(row.detail)}
   </li>`).join("");
-  return controls || findings ? `<ul>${controls}${findings}</ul>` : "";
+  return controls || findings ? `<ul class="pol-workflows">${controls}${findings}</ul>` : "";
+}
+
+/// The folded-away section's own one-line summary, so a closed `<details>`
+/// still says whether anything in it needs a look.
+function moreSummary(parts) {
+  const words = parts.filter(([n]) => n > 0).map(([n, one, many]) => `${n} ${n === 1 ? one : many}`);
+  return words.length ? words.join(" · ") : "nothing";
 }
 
 // -------------------------------------------------------------- remediate
@@ -236,115 +311,6 @@ async function remediate(button) {
   }
 }
 
-// ------------------------------------------------------------------- board
-
-export function renderPolicy() {
-  const note = $("policy-scope-note");
-  if (note) {
-    note.textContent = state.scope === null
-      ? "No scope selected: this is the whole instance's rollup, every configured scope folded in."
-      : `${state.scope} and every scope below it.`;
-  }
-  const failed = $("policy-error");
-  if (failed) {
-    failed.textContent = state.policyError || "";
-    failed.hidden = !state.policyError;
-  }
-  // Set unconditionally, before the failed-fetch early return below -- a
-  // stale `href` from before a fetch failed would otherwise silently keep
-  // pointing at the last scope that loaded rather than the one now
-  // selected.
-  const exportLink = $("policy-export");
-  if (exportLink) {
-    const query = state.scope === null ? "" : `?scope=${encodeURIComponent(state.scope)}`;
-    exportLink.href = `/api/policy/export${query}`;
-  }
-
-  // Its own read, independent of `report` below: a failed `/api/policy`
-  // fetch never hides a clock that did come back, and a failed clock read
-  // never blanks the rest of this tab -- see `clock`'s own comment.
-  renderClockSection();
-
-  const report = state.policyError ? null : state.policy;
-  const cardsEl = $("policy-cards");
-  const countEl = $("policy-count");
-  const emptyEl = $("policy-empty");
-  const gapsBody = $("policy-gaps");
-  const naBody = $("policy-na");
-  const findingsEl = $("policy-findings");
-  const workflowEnforcementEl = $("policy-workflow-enforcement");
-  const applicabilityEl = $("policy-applicability");
-  const applicabilitySection = $("policy-applicability-section");
-  const notSelectedBody = $("policy-not-selected");
-  const templatesBody = $("policy-templates");
-
-  if (!report) {
-    if (applicabilityEl) applicabilityEl.innerHTML = "";
-    if (applicabilitySection) applicabilitySection.hidden = true;
-    if (notSelectedBody) notSelectedBody.innerHTML = "";
-    if (templatesBody) templatesBody.innerHTML = "";
-    if (cardsEl) cardsEl.innerHTML = "";
-    if (countEl) countEl.textContent = "";
-    if (gapsBody) gapsBody.innerHTML = "";
-    if (naBody) naBody.innerHTML = "";
-    if (findingsEl) findingsEl.innerHTML = "";
-    if (workflowEnforcementEl) workflowEnforcementEl.innerHTML = "";
-    for (const id of ["policy-empty", "policy-no-gaps", "policy-no-na", "policy-no-not-selected", "policy-no-templates", "policy-no-findings", "policy-no-workflow-enforcement"]) {
-      const el = $(id);
-      if (el) el.hidden = true;
-    }
-    return;
-  }
-
-  const cards = frameworkCards(report);
-  if (countEl) countEl.textContent = `${cards.length} framework${cards.length === 1 ? "" : "s"}`;
-  if (cardsEl) cardsEl.innerHTML = cards.map(frameworkCard).join("");
-  if (emptyEl) emptyEl.hidden = cards.length !== 0;
-
-  // #390: which scopes in the subtree own a policy for each framework, and
-  // which have none -- listed, never counted -- once there is more than the
-  // selected scope alone to speak of.
-  const applicability = applicabilityRows(report);
-  if (applicabilityEl) applicabilityEl.innerHTML = applicability.map(applicabilityRow).join("");
-  if (applicabilitySection) applicabilitySection.hidden = applicability.length === 0;
-
-  const gaps = gapRows(report);
-  if (gapsBody) {
-    gapsBody.innerHTML = gaps.map(gapRow).join("");
-    for (const b of gapsBody.querySelectorAll("[data-open-control]")) {
-      b.onclick = () => openControlDetail(b.dataset.openScope, b.dataset.openControl);
-    }
-    wireRemediateButtons(gapsBody);
-  }
-  const noGaps = $("policy-no-gaps");
-  if (noGaps) noGaps.hidden = gaps.length !== 0;
-
-  const na = notApplicableRows(report);
-  if (naBody) naBody.innerHTML = na.map(naRow).join("");
-  const noNa = $("policy-no-na");
-  if (noNa) noNa.hidden = na.length !== 0;
-
-  const notSelected = notSelectedRows(report);
-  if (notSelectedBody) notSelectedBody.innerHTML = notSelected.map(notSelectedRow).join("");
-  const noNotSelected = $("policy-no-not-selected");
-  if (noNotSelected) noNotSelected.hidden = notSelected.length !== 0;
-
-  const templates = templateRows(report);
-  if (templatesBody) templatesBody.innerHTML = templates.map(templateRow).join("");
-  const noTemplates = $("policy-no-templates");
-  if (noTemplates) noTemplates.hidden = templates.length !== 0;
-
-  if (findingsEl) findingsEl.innerHTML = findingsHtml(report.findings);
-  const noFindings = $("policy-no-findings");
-  if (noFindings) noFindings.hidden = (report.findings || []).length !== 0;
-  if (workflowEnforcementEl) workflowEnforcementEl.innerHTML = workflowEnforcementHtml(report);
-  const noWorkflowEnforcement = $("policy-no-workflow-enforcement");
-  if (noWorkflowEnforcement) {
-    noWorkflowEnforcement.hidden = (report.workflow_enforcement || []).length !== 0
-      || (report.workflow_findings || []).length !== 0;
-  }
-}
-
 // ------------------------------------------------------------ reporting clock
 
 function clockTableRow(row) {
@@ -365,18 +331,152 @@ function clockTableRow(row) {
   </tr>`;
 }
 
-/// The Policy tab's own CRA Art. 14 reporting clock section (`#157`/`#170`
-/// phase 2): drawn from `clock` alone, independent of the framework board
-/// above -- called from `renderPolicy` before its own failed-fetch early
-/// return, so neither read's failure ever hides the other's answer. Only
-/// 24h/72h run from awareness, and the 14-day final report appears once
-/// evidenced corrective-measure availability has been recorded.
+/// Drawn from `clock` alone, independent of the report: called before the
+/// board's failed-fetch early return, so neither read's failure ever hides
+/// the other's answer. Returns how many rows it drew, for the folded
+/// section's summary line.
 function renderClockSection() {
   const body = $("policy-clock");
   const emptyEl = $("policy-no-clock");
   const rows = clock ? policyClockRows(clock, nowFromClock(clock)) : [];
   if (body) body.innerHTML = rows.map(clockTableRow).join("");
   if (emptyEl) emptyEl.hidden = rows.length !== 0;
+  return rows.length;
+}
+
+// ------------------------------------------------------------------- board
+
+/// Every element the board writes, cleared when there is no report to draw
+/// -- a failed fetch never leaves the last answer standing.
+function clearBoard() {
+  for (const id of ["policy-list", "policy-detail", "policy-applicability", "policy-templates", "policy-findings", "policy-workflow-enforcement"]) {
+    const el = $(id);
+    if (el) el.innerHTML = "";
+  }
+  for (const [id, text] of [["policy-count", ""], ["policy-more-count", ""]]) {
+    const el = $(id);
+    if (el) el.textContent = text;
+  }
+  for (const id of ["policy-empty", "policy-list-table", "policy-more", "policy-detail"]) {
+    const el = $(id);
+    if (el) el.hidden = true;
+  }
+}
+
+export function renderPolicy() {
+  const note = $("policy-scope-note");
+  if (note) {
+    note.textContent = state.scope === null
+      ? "No scope selected: every policy in the instance."
+      : `The policies of ${state.scope} and of every scope below it.`;
+  }
+  const failed = $("policy-error");
+  if (failed) {
+    failed.textContent = state.policyError || "";
+    failed.hidden = !state.policyError;
+  }
+  // Set unconditionally, before the failed-fetch early return below -- a
+  // stale `href` from before a fetch failed would otherwise silently keep
+  // pointing at the last scope that loaded rather than the one now
+  // selected.
+  const exportLink = $("policy-export");
+  if (exportLink) {
+    const query = state.scope === null ? "" : `?scope=${encodeURIComponent(state.scope)}`;
+    exportLink.href = `/api/policy/export${query}`;
+  }
+
+  const report = state.policyError ? null : state.policy;
+  clearBoard();
+  const deadlines = renderClockSection();
+  if (!report) return;
+
+  const rows = policyRows(report, state.scope);
+  const countEl = $("policy-count");
+  if (countEl) countEl.textContent = policySummary(rows);
+
+  const detail = selected && policyDetail(report, selected.scope, selected.framework);
+  const listView = $("policy-list-view");
+  if (listView) listView.hidden = !!detail;
+  if (detail) {
+    renderDetail(detail);
+    return;
+  }
+
+  const emptyEl = $("policy-empty");
+  if (emptyEl) emptyEl.hidden = rows.length !== 0;
+  const table = $("policy-list-table");
+  if (table) table.hidden = rows.length === 0;
+  const listBody = $("policy-list");
+  if (listBody) {
+    listBody.innerHTML = rows.map(listRow).join("");
+    for (const tr of listBody.querySelectorAll("[data-policy-href]")) {
+      // The title is the link; the rest of the row follows it, so the whole
+      // row is the target without a second, competing navigation.
+      tr.onclick = (e) => {
+        if (e.target.closest("a")) return;
+        location.hash = tr.dataset.policyHref;
+      };
+    }
+  }
+  renderMore(report, deadlines);
+}
+
+function renderDetail(detail) {
+  const el = $("policy-detail");
+  if (!el) return;
+  el.hidden = false;
+  el.innerHTML = detailHtml(detail);
+  for (const b of el.querySelectorAll("[data-open-control]")) {
+    b.onclick = () => openControlDetail(b.dataset.openScope, b.dataset.openControl);
+  }
+  wireRemediateButtons(el);
+}
+
+/// Everything that concerns the subtree rather than one policy, folded away
+/// beneath the list: the reporting clock, scopes with no policy for a
+/// framework another scope uses, the templates on disk, every finding, and
+/// the workflow enforcement no listed policy claims.
+function renderMore(report, deadlines) {
+  const applicability = applicabilityRows(report);
+  const templates = templateRows(report);
+  const findings = report.findings || [];
+  const enforcement = unclaimedWorkflowEnforcement(report);
+  const workflowFindings = report.workflow_findings || [];
+  // Distinct scopes, not (scope, framework) pairs: a scope missing two
+  // frameworks is one scope to look at.
+  const noPolicy = new Set(applicability.flatMap((a) => a.noPolicy)).size;
+
+  const more = $("policy-more");
+  if (more) more.hidden = false;
+  const count = $("policy-more-count");
+  if (count) {
+    count.textContent = moreSummary([
+      [findings.length + workflowFindings.length, "finding", "findings"],
+      [deadlines, "reporting deadline", "reporting deadlines"],
+      [noPolicy, "scope misses a policy", "scopes miss a policy"],
+      [templates.length, "template", "templates"],
+    ]);
+  }
+
+  const applicabilityEl = $("policy-applicability");
+  if (applicabilityEl) applicabilityEl.innerHTML = applicability.map(applicabilityRow).join("");
+  const applicabilitySection = $("policy-applicability-section");
+  if (applicabilitySection) applicabilitySection.hidden = applicability.length === 0;
+
+  const templatesBody = $("policy-templates");
+  if (templatesBody) templatesBody.innerHTML = templates.map(templateRow).join("");
+  const noTemplates = $("policy-no-templates");
+  if (noTemplates) noTemplates.hidden = templates.length !== 0;
+
+  const findingsEl = $("policy-findings");
+  if (findingsEl) findingsEl.innerHTML = findingsHtml(findings);
+  const noFindings = $("policy-no-findings");
+  if (noFindings) noFindings.hidden = findings.length !== 0;
+
+  const workflowEl = $("policy-workflow-enforcement");
+  if (workflowEl) workflowEl.innerHTML = workflowEnforcementHtml(enforcement, workflowFindings);
+  const workflowSection = $("policy-workflow-section");
+  if (workflowSection) workflowSection.hidden = enforcement.length === 0 && workflowFindings.length === 0;
 }
 
 async function fetchPolicyReport(query) {
@@ -402,19 +502,38 @@ async function fetchClock(query) {
 export async function loadPolicy() {
   const mine = ++asked;
   const query = state.scope === null ? "" : `?scope=${encodeURIComponent(state.scope)}`;
-  const [policyResult, clockResult] = await Promise.all([fetchPolicyReport(query), fetchClock(query)]);
+  const [{ report, error }, clockResult] = await Promise.all([fetchPolicyReport(query), fetchClock(query)]);
   if (mine !== asked) return;
-  state.policy = policyResult.report;
-  state.policyError = policyResult.error;
+  state.policy = report;
+  state.policyError = error;
   clock = clockResult;
+  // A policy page whose policy this answer does not hold -- the rail moved
+  // to a subtree without its scope, or the file is gone -- falls back to the
+  // list, and the URL says so (a correction, not a new navigation).
+  if (report && selected && !policyDetail(report, selected.scope, selected.framework)) {
+    selected = null;
+    writeHash(true);
+  }
   renderPolicy();
+}
+
+/// The router's two halves of the tail (`VIEWS.policy.tail` in `app.js`):
+/// what this tab is showing, and a link's segments put back. `again` is the
+/// router saying the tab is already on screen with a report loaded, so the
+/// new selection is drawn at once; otherwise `onShow`'s load draws it.
+export function policyTailNow() {
+  return policyTail(selected);
+}
+
+export function readPolicyTailNow(tail, again) {
+  selected = readPolicyTail(tail);
+  if (again) renderPolicy();
 }
 
 /// `policy_changed` (an attestation recorded or withdrawn, anywhere in the
 /// tree): the board's own rollup can change even when the control named is
-/// not the one on screen -- an ancestor's attestation reaches every
-/// descendant's evaluation too -- and the open control modal, if any, is
-/// showing exactly the thing that just changed.
+/// not the one on screen, and the open control modal, if any, is showing
+/// exactly the thing that just changed.
 export function reloadPolicy() {
   loadPolicy();
   if (openControl && $("cd-body")) refreshControlDetail(controlAsked);
