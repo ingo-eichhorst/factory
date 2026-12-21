@@ -175,7 +175,9 @@ impl Engine {
 
     /// Every sandboxed agent's readiness (`#234`), with the scheduled tasks
     /// that would run it -- what raises `sandbox_not_ready` the moment the
-    /// provisioner knows, instead of at the due time.
+    /// provisioner knows, instead of at the due time. A closed task keeps
+    /// its schedule and `next_run_at`, but nothing fires it, so it is not
+    /// one of them.
     fn sandbox_attention(&self, snapshot: &factory_core::config::Factory, tasks: &[factory_core::task::Task]) -> Vec<factory_core::operations::SandboxAttention> {
         self.l2.provision
             .all()
@@ -183,7 +185,7 @@ impl Engine {
             .map(|((scope, agent), readiness)| {
                 let scheduled = tasks
                     .iter()
-                    .filter(|t| t.schedule.is_some() && !t.schedule_paused && t.next_run_at.is_some())
+                    .filter(|t| t.schedule.is_some() && !t.schedule_paused && t.next_run_at.is_some() && !t.status.is_terminal())
                     .filter(|t| t.agent == agent && snapshot.canonical_scope_name(&t.scope) == scope)
                     .map(|t| (t.id.clone(), t.title.clone()))
                     .collect();
