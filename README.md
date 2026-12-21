@@ -1947,9 +1947,14 @@ shown but never counted in a resolve rate (`pass / (pass + fail)`; `null`
 when nothing was gated at all). A case whose reset command fails is
 `skipped` before the agent is ever dispatched — a case is never run dirty.
 An agent that does not resolve in a case's own scope is `skipped` with the
-reason, and the run continues past it. A run cancelled mid-flight settles
-every remaining attempt `cancelled`, even one whose judgement was already
-queued or under way — that verdict, once written, is never overwritten by a
+reason, and the run continues past it. An attempt whose dispatch failed
+because the scope's workspace cap was already full (`#387`) is `skipped`
+too, the same as a reset failure — the agent was never involved, so it
+never counts against the configuration's resolve rate. Free capacity with
+`factory bench clean <id>...` (several ids at once) and rerun the missing
+attempts. A run cancelled mid-flight settles every remaining attempt
+`cancelled`, even one whose judgement was already queued or under way —
+that verdict, once written, is never overwritten by a
 late judgement landing after the cancel. One lost, timed out, or that never
 got as far as a report before its run ended is `error`. Cost and tokens are
 still not recorded, and the payload says so rather than showing a `0`.
@@ -1958,7 +1963,10 @@ still not recorded, and the payload says so rather than showing a `0`.
 [--concurrency N] [--case <id>]` starts a run; `factory bench runs`, `show`,
 `cancel` and `clean` list, inspect, stop, and — once a run is finished —
 remove exactly that run's worktrees and branches, explicitly, and only for
-the owner. Restarting the daemon mid-run resumes it: an attempt already
+the owner. `clean` takes one or more run ids (`#387`), one request per id,
+so freeing several old runs is one command rather than one call each; a
+refused id (still running, composed, unknown) is reported and does not stop
+the rest. Restarting the daemon mid-run resumes it: an attempt already
 settled but not yet judged is judged, one that never started is started, and
 one still in flight is left to the ordinary run watchdog.
 
