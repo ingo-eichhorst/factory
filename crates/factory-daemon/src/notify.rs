@@ -109,9 +109,11 @@ fn file_path(dirs: Option<(&Path, &Path)>, asked: &str) -> Result<PathBuf> {
         return std::fs::canonicalize(given).map_err(|e| refused(format!("{asked:?}: {e}")));
     };
     let path = std::fs::canonicalize(session.join(given)).map_err(|e| refused(format!("{asked:?}: {e}")))?;
+    // `#382`: refuse by naming `dir` -- the worktree -- rather than
+    // `session`, the working directory the two differ for (`#379`).
     let inside = path
         .strip_prefix(dir)
-        .map_err(|_| refused(format!("{asked:?} is not inside this run's working directory; a run sends only its own files")))?;
+        .map_err(|_| refused(format!("{asked:?} is not inside this run's worktree; a run sends only its own files")))?;
     if inside.components().any(|c| c.as_os_str() == ".git" || c.as_os_str() == ".factory") {
         return Err(refused("Git internals and Factory state are not sent"));
     }
@@ -717,7 +719,11 @@ mod tests {
 
     /// `#379`: a worktree run of a scope inside a larger repository works in
     /// the scope's own directory of a worktree of the whole repository. A
-    /// relative `--file` starts there, and must stay inside the worktree.
+    /// relative `--file` starts there, and must stay inside the worktree --
+    /// `#382` pins that boundary as the worktree root, not the scope's own
+    /// directory: a path that leaves the scope but stays in the worktree
+    /// (`../../README.md`, the whole repository's own file) is accepted, and
+    /// only leaving the worktree itself is refused.
     #[test]
     fn a_nested_scopes_relative_file_starts_in_its_own_directory_inside_the_worktree() {
         let base = std::env::temp_dir().join(format!("factory-notify-nested-{}", uuid::Uuid::new_v4()));
@@ -726,12 +732,18 @@ mod tests {
         std::fs::create_dir_all(session.join("out")).unwrap();
         std::fs::create_dir_all(worktree.join(".git")).unwrap();
         std::fs::write(session.join("out/report.pdf"), "the report").unwrap();
+        std::fs::write(worktree.join("README.md"), "the whole repository's own file").unwrap();
         std::fs::write(worktree.join(".git/config"), "git's own").unwrap();
         std::fs::write(base.join("outside.txt"), "not the run's").unwrap();
         let (worktree, session) = (std::fs::canonicalize(&worktree).unwrap(), std::fs::canonicalize(&session).unwrap());
         let dirs = Some((worktree.as_path(), session.as_path()));
 
         assert_eq!(super::file_path(dirs, "out/report.pdf").unwrap(), session.join("out/report.pdf"));
+        assert_eq!(
+            super::file_path(dirs, "../../README.md").unwrap(),
+            worktree.join("README.md"),
+            "leaves the scope's own directory but stays inside the worktree"
+        );
         assert!(super::file_path(dirs, "../../../outside.txt").is_err(), "outside the worktree");
         assert!(super::file_path(dirs, "../../.git/config").is_err(), "git's internals");
         std::fs::remove_dir_all(&base).ok();
@@ -749,7 +761,7 @@ mod tests {
         let outside = rig.root.join("outside.txt");
         std::fs::write(&outside, "not the run's").unwrap();
         let message = refusal(rig.send(Some("tok-l"), "owner-telegram", "with a file", vec![outside.display().to_string()]).await);
-        assert!(message.contains("not inside this run's working directory"), "{message}");
+        assert!(message.contains("not inside this run's worktree"), "{message}");
 
         // Over Telegram's 50 MB: refused before anything is read or sent.
         let big = rig.scope_dir().join("out/big.bin");

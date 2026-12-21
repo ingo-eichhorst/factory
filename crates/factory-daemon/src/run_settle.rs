@@ -276,6 +276,25 @@ impl L4Service<'_> {
         )
         .await;
 
+        // A scope with nothing committed at the base has no directory in the
+        // checkout. Making one would hand the agent an empty directory, not
+        // the scope, so the run ends here instead -- a bench attempt with an
+        // `error` verdict and this reason, never `skipped`: the text must not
+        // say "reset failed". This has to run before the reset below (#382):
+        // a reset such as `cd <scope> && ...` fails on a missing directory
+        // too, and its "reset failed" prefix would read the case `skipped`
+        // rather than naming the missing scope. The old order ran reset
+        // first because a reset could once remove a directory Factory had
+        // made for the scope; Factory no longer makes one, so there is
+        // nothing left for that order to protect.
+        let session = session_dir(&dir, scope_path).await?;
+        if !session.is_dir() {
+            return Err(FactoryError::BadRequest(format!(
+                "the scope's directory {} is not in the checked-out base: the scope has nothing committed there, \
+                 so the run was not started in the worktree root instead",
+                session.display()
+            )));
+        }
         // A bench case is never run dirty: its reset command, when it has
         // one, runs in the fresh worktree before the agent is handed
         // anything. A non-zero exit ends the run here -- `fail_run` gives it
@@ -289,19 +308,6 @@ impl L4Service<'_> {
                     return Err(FactoryError::BadRequest(format!("reset failed: {detail}")));
                 }
             }
-        }
-        // A scope with nothing committed at the base has no directory in the
-        // checkout. Making one would hand the agent an empty directory, not
-        // the scope, so the run ends here instead -- a bench attempt with an
-        // `error` verdict and this reason, never `skipped`: the text must not
-        // say "reset failed".
-        let session = session_dir(&dir, scope_path).await?;
-        if !session.is_dir() {
-            return Err(FactoryError::BadRequest(format!(
-                "the scope's directory {} is not in the checked-out base: the scope has nothing committed there, \
-                 so the run was not started in the worktree root instead",
-                session.display()
-            )));
         }
         Ok((session, run))
     }

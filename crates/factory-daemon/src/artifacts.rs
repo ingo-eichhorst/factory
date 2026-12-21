@@ -102,9 +102,11 @@ async fn source(dir: &Path) -> Result<ArtifactSource> {
 fn artifact_path(root: &Path, session: &Path, asked: &str) -> Result<PathBuf> {
     let path = std::fs::canonicalize(session.join(asked))
         .map_err(|e| refused(format!("artifact {asked:?}: {e}")))?;
+    // `#382`: refuse by naming `root` -- the worktree -- rather than
+    // `session`, the scope's own directory the two differ for (`#379`).
     let relative = path
         .strip_prefix(root)
-        .map_err(|_| refused("an artifact must be inside this run's working directory"))?;
+        .map_err(|_| refused("an artifact must be inside this run's worktree"))?;
     if relative
         .components()
         .any(|c| c.as_os_str() == ".git" || c.as_os_str() == ".factory")
@@ -440,5 +442,43 @@ pub(crate) mod tests {
             assert!(hash_file(&fifo).is_err());
             assert!(open_artifact(&fifo).is_err());
         }
+    }
+
+    /// `#382`: pins the worktree-root boundary for a nested scope (`#379`),
+    /// where `root` (the worktree) and `session` (the scope's own directory)
+    /// differ. A relative artifact that leaves the scope's directory but
+    /// stays inside the worktree (`../../README.md`, the whole repository's
+    /// own file) is accepted; only leaving the worktree itself is refused.
+    #[test]
+    fn a_relative_artifact_leaving_the_scope_but_staying_inside_the_worktree_is_accepted() {
+        let root = std::env::temp_dir().join(format!(
+            "factory-artifact-nested-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let worktree = root.join("worktree");
+        let session = worktree.join("projects").join("demo");
+        std::fs::create_dir_all(session.join("out")).unwrap();
+        std::fs::write(
+            worktree.join("README.md"),
+            "the whole repository's own file",
+        )
+        .unwrap();
+        std::fs::write(root.join("outside.txt"), "not this worktree's").unwrap();
+        let (worktree, session) = (
+            std::fs::canonicalize(&worktree).unwrap(),
+            std::fs::canonicalize(&session).unwrap(),
+        );
+
+        assert_eq!(
+            artifact_path(&worktree, &session, "../../README.md").unwrap(),
+            worktree.join("README.md"),
+            "leaves the scope's own directory but stays inside the worktree"
+        );
+        assert!(
+            artifact_path(&worktree, &session, "../../../outside.txt").is_err(),
+            "outside the worktree is still refused"
+        );
+
+        std::fs::remove_dir_all(&root).ok();
     }
 }
