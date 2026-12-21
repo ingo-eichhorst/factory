@@ -746,7 +746,8 @@ pub(crate) mod tests {
         use factory_core::adapter::{AgentRuntime, StartRequest};
         use factory_core::config::{Config, DaemonConfig, Factory, Instance, Scope};
         use factory_core::protocol::Payload;
-        use factory_core::task::{NewTask, SessionRef};
+        use factory_core::run::FailKind;
+        use factory_core::task::{NewTask, RetryPolicy, Schedule, SessionRef};
         use factory_plugins::{HarnessAgent, Registry, SqliteStore};
 
         struct QuietRuntime;
@@ -982,6 +983,116 @@ pub(crate) mod tests {
             assert!(task.error.is_none(), "the reason does not outlive the hold: {:?}", task.error);
             assert!(kinds(&engine, &t.id).await.contains(&RELEASED_ENTRY.to_string()));
             assert!(engine.l3.harness.rows(&[], None)[0].held.is_empty());
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        /// `#393`: once `release_recovered` has released a task, the task's
+        /// own later trouble -- its run (and every retry) failing -- is not
+        /// the harness being down again. The stale `harness_unhealthy` entry
+        /// from before the release must not make the next recheck treat the
+        /// task as held and dispatch it a second time.
+        #[tokio::test]
+        async fn a_released_task_that_then_exhausts_its_retries_is_not_re_dispatched() {
+            let dir = scratch("gate-release-then-fail");
+            let marker = dir.join("stuck");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&marker, "").unwrap();
+            let bin = fake_harness(&dir, "codex", &format!("[ -e '{}' ] && sleep 30; echo ok", marker.display()));
+            let engine = engine(&dir, &bin, HarnessHealthConfig { retry_seconds: 0, ..fast() });
+            // A recurring task, like the one in #393, so a run that fails and
+            // whose retries (there are none, here) run out is journaled
+            // `blocked_on_failure` rather than just sitting blocked silently.
+            let t = engine
+                .l4_service()
+                .create(NewTask {
+                    title: "weekly on a flaky harness".into(),
+                    instructions: "true".into(),
+                    scope: Some("demo".into()),
+                    agent: Some("fake".into()),
+                    worktree: Some(false),
+                    schedule: Some(Schedule::Cron("0 9 * * 1".into())),
+                    retry: Some(RetryPolicy::None),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            engine.l4_service().start_run(&t.id, Trigger::Schedule).await;
+            assert_eq!(engine.l4.store.get(&t.id).await.unwrap().unwrap().status, TaskStatus::Blocked, "held on the harness");
+
+            // Repaired: released and dispatched, exactly as above.
+            std::fs::remove_file(&marker).unwrap();
+            let config = engine.factory_snapshot().config.daemon.harness_health.clone();
+            engine.release_recovered(&config).await;
+            let e = engine.clone();
+            let id = t.id.clone();
+            eventually(|| {
+                let (e, id) = (e.clone(), id.clone());
+                async move { e.l4.store.runs(&id, 10).await.unwrap().len() == 1 }
+            })
+            .await;
+            assert!(kinds(&engine, &t.id).await.contains(&RELEASED_ENTRY.to_string()));
+
+            // That run fails. With `retry: none` the task is blocked on the
+            // failure immediately -- the harness itself is healthy.
+            let run = engine.l4.store.runs(&t.id, 10).await.unwrap()[0].clone();
+            engine.l4_service().fail_run(&run.id, FailKind::AckTimeout, "no ack").await;
+            let blocked = engine.l4.store.get(&t.id).await.unwrap().unwrap();
+            assert_eq!(blocked.status, TaskStatus::Blocked);
+            assert!(kinds(&engine, &t.id).await.contains(&"blocked_on_failure".to_string()));
+
+            // The recheck must not mistake the old `harness_unhealthy` entry
+            // for a current hold: it predates both the release and the run
+            // that followed it.
+            engine.release_recovered(&config).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let after = engine.l4.store.get(&t.id).await.unwrap().unwrap();
+            assert_eq!(after.status, TaskStatus::Blocked, "still waiting for a person, not re-dispatched");
+            assert_eq!(engine.l4.store.runs(&t.id, 10).await.unwrap().len(), 1, "no second run was started");
+            assert_eq!(
+                kinds(&engine, &t.id).await.iter().filter(|k| k.as_str() == RELEASED_ENTRY).count(),
+                1,
+                "released once, not again"
+            );
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        /// The same stale-hold hazard, reached a different way: a person's
+        /// own `task run` (`Trigger::Manual`) dispatches past a hold without
+        /// ever journaling a release (see
+        /// `a_manual_run_probes_again_rather_than_trusting_a_cached_failure`
+        /// above). If that run then fails, only the task's `last_run_at`
+        /// -- not a `harness_recovered` entry -- says the old hold is dead.
+        #[tokio::test]
+        async fn a_task_manually_run_past_a_hold_that_then_fails_is_not_re_dispatched() {
+            let dir = scratch("gate-manual-then-fail");
+            let marker = dir.join("stuck");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&marker, "").unwrap();
+            let bin = fake_harness(&dir, "codex", &format!("[ -e '{}' ] && exit 1; echo ok", marker.display()));
+            let engine = engine(&dir, &bin, fast());
+            let t = task(&engine, "fake").await;
+            engine.l4_service().start_run(&t.id, Trigger::Schedule).await;
+            assert_eq!(engine.l4.store.get(&t.id).await.unwrap().unwrap().status, TaskStatus::Blocked, "held on the harness");
+
+            // Repaired, and a person runs it by hand rather than waiting for
+            // the recheck -- no `harness_recovered` entry is written for this.
+            std::fs::remove_file(&marker).unwrap();
+            engine.l4_service().start_run(&t.id, Trigger::Manual).await;
+            assert_eq!(engine.l4.store.runs(&t.id, 10).await.unwrap().len(), 1, "the person's run went ahead");
+            assert!(!kinds(&engine, &t.id).await.contains(&RELEASED_ENTRY.to_string()), "a manual run journals no release");
+
+            let run = engine.l4.store.runs(&t.id, 10).await.unwrap()[0].clone();
+            engine.l4_service().fail_run(&run.id, FailKind::AckTimeout, "no ack").await;
+            assert_eq!(engine.l4.store.get(&t.id).await.unwrap().unwrap().status, TaskStatus::Blocked, "blocked on the failure, not the harness");
+
+            let config = engine.factory_snapshot().config.daemon.harness_health.clone();
+            engine.release_recovered(&config).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert_eq!(
+                engine.l4.store.runs(&t.id, 10).await.unwrap().len(),
+                1,
+                "the stale hold from before the manual run must not dispatch it again"
+            );
             std::fs::remove_dir_all(dir).ok();
         }
 
