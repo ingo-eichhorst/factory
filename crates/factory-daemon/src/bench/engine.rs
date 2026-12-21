@@ -646,9 +646,17 @@ impl L5Service<'_> {
                 }
             }
             RunStatus::Blocked => {
-                // The gate runs exactly as for `done` and `failed`, in the
-                // run's worktree; the agent is waiting on an answer, not
-                // writing.
+                // #384: close the session before the gate runs, not merely
+                // by the time `end_blocked_attempt`'s own cancel gets to it
+                // below -- the settle hint wakes this judge within
+                // milliseconds of the agent's own report, often before its
+                // `task report` call has even returned, and anything the
+                // harness goes on to write in the worktree in that window
+                // could otherwise still change what the gate reads. This is
+                // the same pre-cancel run `judge_bench_attempt` already
+                // holds, so `reported: blocked` below never depended on the
+                // later cancel to mean it.
+                self.wiring.l4().port().close_blocked_session(&task_run.id).await;
                 attempt.reported = Some("blocked".to_string());
                 self.judge_with_gate_or_unverified(&mut attempt, case.as_ref(), &task_run).await;
             }
@@ -693,7 +701,21 @@ impl L5Service<'_> {
             .cancel_task_run(task_id, Some(run_id), factory_core::run::FailKind::CancelledWithParent)
             .await
         {
-            tracing::debug!(task = %task_id, run = %run_id, "blocked bench attempt already ended: {e}");
+            // #384: a concurrent `cancel_bench_run` ending this same run
+            // first is the one error this is written to expect -- see this
+            // function's own doc comment -- and is not news. Anything else
+            // means a bench attempt is left agent-blocked with nothing left
+            // to retry ending it, which a reviewer needs to see.
+            let expected = match self.latest_run(task_id).await {
+                Ok(Some(r)) => r.id != run_id || r.status.is_terminal(),
+                Ok(None) => true,
+                Err(_) => false,
+            };
+            if expected {
+                tracing::debug!(task = %task_id, run = %run_id, "blocked bench attempt already ended: {e}");
+            } else {
+                tracing::warn!(task = %task_id, run = %run_id, "could not end a blocked bench attempt: {e}");
+            }
         }
     }
 
@@ -992,9 +1014,47 @@ impl L5Service<'_> {
                 return;
             }
         };
-        for run in runs {
+        for run in &runs {
             if let Err(e) = self.advance_bench_run(&run.id, spawner).await {
                 tracing::warn!(bench_run = run.id, "could not recover bench run: {e}");
+            }
+        }
+        self.recover_blocked_bench_attempts().await;
+    }
+
+    /// #384: a crash between `finish_bench_judgement` recording a blocked
+    /// attempt's verdict and `end_blocked_attempt`'s own cancel leaves that
+    /// run agent-blocked forever otherwise -- `advance_bench_run` above only
+    /// starts pending attempts, and `poll_bench_attempts` skips any attempt
+    /// that already has a verdict, so nothing short of either would ever
+    /// notice. Finish what that judgement started: an attempt already
+    /// judged `reported: blocked` whose run is still agent-blocked is
+    /// cancelled now, the same way `judge_bench_attempt` would have gone on
+    /// to do had the daemon not died first.
+    ///
+    /// Reads `blocked_judged_attempts()` rather than scanning `active_runs()`
+    /// above: `finish_bench_judgement` flips a run's own status to `done`
+    /// the instant its last attempt gets a verdict, which can be exactly the
+    /// moment a crash lands, before the cancel below ever runs -- the
+    /// run-level scan above would miss that run entirely. An attempt whose
+    /// run was already cancelled, however long ago, matches that query just
+    /// as much as one a crash actually left stuck; `reported_blocked` below
+    /// is the live read that tells them apart, so acting on this list stays
+    /// cheap even as its history grows.
+    async fn recover_blocked_bench_attempts(&self) {
+        let attempts = match self.state.bench.blocked_judged_attempts().await {
+            Ok(attempts) => attempts,
+            Err(e) => {
+                tracing::warn!("could not load blocked bench attempts for recovery: {e}");
+                return;
+            }
+        };
+        for attempt in attempts {
+            let Some(task_id) = &attempt.task_id else { continue };
+            if let Ok(Some(task_run)) = self.latest_run(task_id).await {
+                if reported_blocked(&task_run) {
+                    self.end_blocked_attempt(task_id, &task_run.id).await;
+                }
             }
         }
     }
@@ -1012,13 +1072,21 @@ mod tests {
     //! misfile a verdict rather than fail loudly.
 
     use super::*;
-    use factory_core::adapter::TaskStore;
+    use factory_core::adapter::{AgentRuntime, RuntimeStatus, StartRequest, TaskStore};
     use factory_core::config::{Config, DaemonConfig, Factory, Instance, Scope};
-    use factory_core::run::{NewRun, RunPatch, Trigger};
-    use factory_core::task::{NewTask, TaskReport};
+    use factory_core::run::{FailKind, NewRun, RunPatch, Trigger};
+    use factory_core::task::{NewTask, SessionRef, TaskReport};
     use factory_plugins::{Registry, SqliteStore};
 
     fn build_engine(scope_path: std::path::PathBuf) -> Arc<Engine> {
+        build_engine_with_registry(scope_path, Registry::with_builtins())
+    }
+
+    /// [`build_engine`], with a registry of the caller's choosing -- the
+    /// #384 session-ordering test registers its own recording runtime, so a
+    /// bench attempt's session is something real to close rather than the
+    /// deliberately unregistered name `dispatched_run` otherwise gives it.
+    fn build_engine_with_registry(scope_path: std::path::PathBuf, registry: Registry) -> Arc<Engine> {
         let config = Config {
             instance: Instance { id: "test".into(), name: "test".into() },
             // `power_assertion` off: these tests dispatch real bench
@@ -1038,10 +1106,8 @@ mod tests {
             root: std::env::temp_dir().join(format!("factory-bench-engine-test-{}", uuid::Uuid::new_v4())),
             config,
         };
-        let registry = Registry::with_builtins();
         let store: Arc<dyn TaskStore> = Arc::new(SqliteStore::in_memory().unwrap());
-        let engine = Arc::new(Engine::new(factory, registry, store, std::path::PathBuf::from("factory"), Vec::new()));
-        engine
+        Arc::new(Engine::new(factory, registry, store, std::path::PathBuf::from("factory"), Vec::new()))
     }
 
     fn test_engine(scope_path: std::path::PathBuf) -> Arc<Engine> {
@@ -1100,11 +1166,19 @@ mod tests {
         (origin, task)
     }
 
+    /// Waits for every attempt of `run_id` to have a verdict *and* for the
+    /// run's own status to have moved off `Running` -- not just the former.
+    /// `finish_bench_judgement` writes the attempt's verdict (`put_attempt`)
+    /// before it writes the run's own status (`put_run`), as two separate
+    /// awaited store calls; a poll landing in that gap would otherwise see
+    /// every attempt verdicted on a run that still reads back `Running`.
+    /// Every run seeded by this module's tests is a single attempt, so the
+    /// two moments coincide for every caller here.
     async fn verdict_within(engine: &Arc<Engine>, run_id: &str, limit: std::time::Duration) -> Option<std::time::Duration> {
         let started = std::time::Instant::now();
         while started.elapsed() < limit {
             if let Ok(Some(run)) = engine.l5.bench.get_run(run_id).await {
-                if run.attempts.iter().all(|a| a.verdict.is_some()) {
+                if run.attempts.iter().all(|a| a.verdict.is_some()) && run.status != BenchRunStatus::Running {
                     return Some(started.elapsed());
                 }
             }
@@ -1658,7 +1732,13 @@ mod tests {
     }
 
     /// A dispatched bench attempt's run, active and ready for its agent to
-    /// report on with token `tok`, its worktree at `dir`.
+    /// report on with token `tok`, its worktree at `dir`. Carries a session
+    /// (#384) on a runtime name this module never registers, so
+    /// `close_session` finds no runtime to call and only clears the field --
+    /// enough for a test asserting the session was cleared once the run
+    /// ends to be proving something: before this, `dispatched_run` never
+    /// gave a run a session at all, so that assertion held trivially whether
+    /// or not anything actually closed one.
     async fn dispatched_run(engine: &Arc<Engine>, task: &Task, dir: &std::path::Path) -> Run {
         let task_run = engine
             .l4
@@ -1683,6 +1763,11 @@ mod tests {
                 &RunPatch {
                     status: Some(RunStatus::Running),
                     worktree_path: Some(dir.to_string_lossy().to_string()),
+                    session: Some(SessionRef {
+                        runtime: "quiet".into(),
+                        handle: task_run.id.clone(),
+                        meta: Default::default(),
+                    }),
                     ..Default::default()
                 },
             )
@@ -1798,6 +1883,241 @@ mod tests {
         let ordinary_task = engine.l4.store.get(&ordinary.id).await.unwrap().unwrap();
         assert_eq!(ordinary_task.status, TaskStatus::Blocked, "{ordinary_task:?}");
         assert!(!ordinary_task.is_settled(), "{ordinary_task:?}");
+    }
+
+    /// A runtime a test registers for itself, so a bench attempt's session
+    /// is something real to close rather than the deliberately unregistered
+    /// name `dispatched_run` otherwise gives it (`"quiet"`). `stop` marks
+    /// `marker` the instant it runs, which is what lets a gate prove the
+    /// session closed *before* it ran, not merely by the time the later
+    /// cancel gets to it.
+    struct RecordingRuntime {
+        marker: std::path::PathBuf,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRuntime for RecordingRuntime {
+        fn name(&self) -> &str {
+            "recording"
+        }
+        async fn start(&self, _req: &StartRequest) -> Result<SessionRef> {
+            unimplemented!("not exercised by this test")
+        }
+        async fn submit(&self, _session: &SessionRef, _text: &str) -> Result<()> {
+            unimplemented!("not exercised by this test")
+        }
+        async fn status(&self, _session: &SessionRef) -> Result<RuntimeStatus> {
+            Ok(RuntimeStatus::Blocked)
+        }
+        async fn send_text(&self, _session: &SessionRef, _text: &str) -> Result<()> {
+            unimplemented!("not exercised by this test")
+        }
+        async fn send_keys(&self, _session: &SessionRef, _keys: &[String]) -> Result<()> {
+            unimplemented!("not exercised by this test")
+        }
+        async fn read(&self, _session: &SessionRef, _lines: u32) -> Result<String> {
+            Ok(String::new())
+        }
+        async fn stop(&self, _session: &SessionRef) -> Result<()> {
+            std::fs::write(&self.marker, "stopped").unwrap();
+            Ok(())
+        }
+    }
+
+    /// #384 (item 1): the session must close before the gate runs, not
+    /// merely by the time `end_blocked_attempt`'s own cancel gets to it
+    /// afterward. The gate here only passes if `RecordingRuntime::stop`'s
+    /// marker file already exists when it runs, so a `Pass` verdict is only
+    /// possible if the session closed first -- an ordering assertion, not a
+    /// timing one: everything up to the gate itself runs sequentially on one
+    /// task, so there is no window for the gate to start before
+    /// `close_blocked_session` actually returns.
+    #[tokio::test]
+    async fn a_blocked_attempts_session_is_closed_before_its_gate_runs() {
+        let scope_dir = temp_dir("blocked-session-order");
+        let marker = scope_dir.join("session-stopped");
+        let mut registry = Registry::with_builtins();
+        registry.add_runtime(Arc::new(RecordingRuntime { marker: marker.clone() }), "test");
+        let engine = build_engine_with_registry(scope_dir.clone(), registry);
+
+        let case = Case {
+            id: "case-1".into(),
+            title: "closes before the gate".into(),
+            scope: "demo".into(),
+            instructions: "do the thing".into(),
+            gate: Some(format!("test -f {}", marker.display())),
+            reset: None,
+            base: None,
+            timeout_seconds: Some(5),
+            origin: None,
+        };
+        let (origin, task) = seed(&engine, "run-blocked-session-order", case, "shell").await;
+        let task_run = dispatched_run(&engine, &task, &scope_dir).await;
+        engine
+            .l4
+            .store
+            .update_run(
+                &task_run.id,
+                &RunPatch {
+                    session: Some(SessionRef {
+                        runtime: "recording".into(),
+                        handle: task_run.id.clone(),
+                        meta: Default::default(),
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        engine.l4_service().report(&task.id, blocked_report("the owner decides")).await.unwrap();
+
+        let interval = std::time::Duration::from_millis(200);
+        engine.spawn_bench_judge_with(interval);
+        verdict_within(&engine, &origin.bench_run_id, interval * 3)
+            .await
+            .expect("the blocked attempt was judged within the judge's normal cadence");
+
+        let settled = engine.l5.bench.get_run(&origin.bench_run_id).await.unwrap().unwrap();
+        assert_eq!(
+            settled.attempts[0].verdict,
+            Some(Verdict::Pass),
+            "the gate only passes if the session was already closed when it ran: {:?}",
+            settled.attempts[0]
+        );
+        assert!(marker.exists(), "the session's stop must have run");
+    }
+
+    /// #384 (item 2): a crash between a blocked attempt's verdict landing
+    /// and `end_blocked_attempt`'s own cancel must not leave the run
+    /// agent-blocked forever -- recovery finishes what the judgement
+    /// started. Simulated directly, by calling `finish_bench_judgement` the
+    /// way `judge_bench_attempt` would have (a verdict, `reported: blocked`)
+    /// without ever reaching its own call to `end_blocked_attempt`, exactly
+    /// the state a crash in between the two would leave behind.
+    #[tokio::test]
+    async fn recovery_cancels_a_run_still_blocked_behind_an_already_judged_attempt() {
+        let scope_dir = temp_dir("recover-blocked-crash");
+        let engine = build_engine(scope_dir.clone()); // no judge worker running: a cold start
+        let case = Case {
+            id: "case-1".into(),
+            title: "case one".into(),
+            scope: "demo".into(),
+            instructions: "do the thing".into(),
+            gate: None,
+            reset: None,
+            base: None,
+            timeout_seconds: Some(5),
+            origin: None,
+        };
+        let (origin, task) = seed(&engine, "run-recover-blocked", case, "shell").await;
+        let task_run = dispatched_run(&engine, &task, &scope_dir).await;
+        engine.l4_service().report(&task.id, blocked_report("the owner decides")).await.unwrap();
+
+        let run = engine.l5.bench.get_run(&origin.bench_run_id).await.unwrap().unwrap();
+        let mut attempt = run.attempts[0].clone();
+        attempt.reported = Some("blocked".into());
+        attempt.verdict = Some(Verdict::Unverified);
+        attempt.run_id = Some(task_run.id.clone());
+        attempt.started_at = Some(task_run.started_at);
+        attempt.ended_at = Some(Utc::now());
+        engine.l5_service().finish_bench_judgement(&origin.bench_run_id, &task, attempt).await.unwrap();
+
+        // This is a one-attempt run, so the verdict above already settled
+        // it to `done` -- the exact reason `active_runs()` alone (status
+        // `running` only) cannot be what finds this attempt again; a
+        // regression that kept the run `running` would let the old
+        // `active_runs()`-only scan pass this test without actually
+        // exercising the fix.
+        let bench_run_after_verdict = engine.l5.bench.get_run(&origin.bench_run_id).await.unwrap().unwrap();
+        assert_eq!(bench_run_after_verdict.status, BenchRunStatus::Done, "{bench_run_after_verdict:?}");
+
+        // Before recovery: the verdict landed, but nothing has cancelled the
+        // run yet -- exactly what a crash right there would leave behind.
+        let still = engine.l4.store.get_run(&task_run.id).await.unwrap().unwrap();
+        assert_eq!(still.status, RunStatus::Blocked, "{still:?}");
+
+        engine.recover_bench_runs().await;
+
+        let ended = engine.l4.store.get_run(&task_run.id).await.unwrap().unwrap();
+        assert_eq!(ended.status, RunStatus::Cancelled, "{ended:?}");
+        assert_eq!(ended.fail_kind, Some(FailKind::CancelledWithParent), "{ended:?}");
+        let task_after = engine.l4.store.get(&task.id).await.unwrap().unwrap();
+        assert_eq!(task_after.status, TaskStatus::Cancelled, "{task_after:?}");
+
+        // Exactly one `bench_blocked` entry: the judge never ran in this
+        // test (only `finish_bench_judgement` did, directly), so recovery's
+        // own call to `end_blocked_attempt` is the only one that could have
+        // written it. A future reordering that let recovery re-run for an
+        // already-settled attempt would double this.
+        let entries = engine.l4.store.entries(&task.id, 200).await.unwrap();
+        assert_eq!(entries.iter().filter(|e| e.kind == "bench_blocked").count(), 1, "{entries:?}");
+    }
+
+    /// #384 (item 3): `report()`'s own mirror call can go stale -- a
+    /// concurrent cancel (the bench judge's, chiefly) may already have moved
+    /// the same run past `Blocked` by the time it actually runs.
+    /// `mirror_to_task` must read the run fresh rather than trust the
+    /// snapshot its caller is holding, or a task can be left `Blocked`
+    /// forever behind a run that already settled `Cancelled`.
+    #[tokio::test]
+    async fn mirror_to_task_reads_the_run_fresh_rather_than_a_stale_snapshot() {
+        let scope_dir = temp_dir("mirror-race");
+        let engine = build_engine(scope_dir.clone());
+        let task = engine
+            .l4_service()
+            .create(NewTask {
+                title: "an ordinary task".into(),
+                scope: Some("demo".into()),
+                agent: Some("shell".into()),
+                worktree: Some(false),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let task_run = dispatched_run(&engine, &task, &scope_dir).await;
+
+        // What `report()` would just have written for a blocked report -- the
+        // very snapshot a caller's own later `mirror_to_task(&run)` call
+        // would still be holding if something else moved the run further
+        // before that call actually ran.
+        let stale = engine
+            .l4
+            .store
+            .update_run(
+                &task_run.id,
+                &RunPatch {
+                    status: Some(RunStatus::Blocked),
+                    blocked_source: Some(BlockSource::Agent),
+                    blocked_since: Some(Utc::now()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        // The race: a concurrent cancel lands first and settles both the run
+        // and the task to `Cancelled`.
+        engine
+            .l4_service()
+            .cancel_task_run(&task.id, Some(&task_run.id), FailKind::CancelledWithParent)
+            .await
+            .unwrap();
+        assert_eq!(
+            engine.l4.store.get(&task.id).await.unwrap().unwrap().status,
+            TaskStatus::Cancelled,
+            "sanity: the cancel's own mirror landed"
+        );
+
+        // `report()`'s own mirror call, finally running against its by-then
+        // stale `Blocked` snapshot: it must not revert the settled task.
+        engine.l4_service().mirror_to_task(&stale).await;
+
+        let task_after = engine.l4.store.get(&task.id).await.unwrap().unwrap();
+        assert_eq!(
+            task_after.status,
+            TaskStatus::Cancelled,
+            "a stale mirror must never revert a task past where its run actually settled: {task_after:?}"
+        );
     }
 
     /// The other side of #381's line: a block the agent never reported -- a

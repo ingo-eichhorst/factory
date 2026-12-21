@@ -107,4 +107,10 @@ impl L4Port<'_> {
     pub(crate) async fn release_workspaces(&self, paths: &[std::path::PathBuf]) {
         let _ = crate::assignments::release(&self.0.state.workspaces, paths).await;
     }
+
+    /// End a run's live session ahead of the run itself (#384) -- see
+    /// `L4Service::close_blocked_session`.
+    pub(crate) async fn close_blocked_session(&self, run_id: &str) {
+        self.0.close_blocked_session(run_id).await
+    }
 }

@@ -281,6 +281,37 @@ impl BenchStore {
         }
         Ok(out)
     }
+
+    /// Every attempt ever judged `reported: blocked`, across every run
+    /// regardless of its own status -- #384's crash recovery needs exactly
+    /// these. `finish_bench_judgement` flips a run to `done` the instant its
+    /// last attempt gets a verdict, which can be the very moment a crash
+    /// lands, before `end_blocked_attempt`'s own cancel ever runs --
+    /// `active_runs()` alone (status `running` only) would miss that run
+    /// entirely. An attempt whose run was already cancelled, however long
+    /// ago, matches this query just as much as one a crash actually left
+    /// behind; the caller tells them apart with a live read of the run,
+    /// which is what keeps acting on this list cheap even as it grows.
+    pub async fn blocked_judged_attempts(&self) -> Result<Vec<BenchAttempt>> {
+        let rows: Vec<(String, String)> = self
+            .with_conn(move |conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, data FROM bench_attempts \
+                         WHERE json_extract(data, '$.reported') = 'blocked' \
+                           AND json_extract(data, '$.verdict') IS NOT NULL",
+                    )
+                    .map_err(error)?;
+                let rows = stmt
+                    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                    .map_err(error)?
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(error)?;
+                Ok(rows)
+            })
+            .await?;
+        Ok(decode_all::<BenchAttempt>(rows, "bench_attempts"))
+    }
 }
 
 #[cfg(test)]
@@ -351,6 +382,41 @@ mod tests {
         let active = store.active_runs().await.unwrap();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].id, "running-run");
+    }
+
+    /// #384: `blocked_judged_attempts` finds a judged-blocked attempt
+    /// regardless of its own run's status -- unlike `active_runs` above, on
+    /// purpose, since `finish_bench_judgement` flips the run to `done` the
+    /// instant its last attempt gets a verdict, which can be before the
+    /// attempt's own cancel ever runs. An attempt with no verdict yet, or
+    /// one the agent never reported `blocked` on, must not come back.
+    #[tokio::test]
+    async fn blocked_judged_attempts_finds_them_regardless_of_run_status() {
+        let store = BenchStore::in_memory().unwrap();
+        let mut done = run("done-run");
+        done.status = BenchRunStatus::Done;
+        store.put_run(&done).await.unwrap();
+
+        let mut judged = BenchAttempt::pending("judged".into(), "case-a".into(), "shell".into(), 1);
+        judged.reported = Some("blocked".into());
+        judged.verdict = Some(crate::bench::Verdict::Pass);
+        store.put_attempt(&done.id, &judged).await.unwrap();
+
+        // Not yet judged: a verdict has not landed, so this is still in
+        // flight, not a crash recovery is meant to find.
+        let mut unverdicted = BenchAttempt::pending("unverdicted".into(), "case-b".into(), "shell".into(), 1);
+        unverdicted.reported = Some("blocked".into());
+        store.put_attempt(&done.id, &unverdicted).await.unwrap();
+
+        // Judged, but not on a blocked report -- an ordinary `done` verdict.
+        let mut ordinary = BenchAttempt::pending("ordinary".into(), "case-c".into(), "shell".into(), 1);
+        ordinary.reported = Some("done".into());
+        ordinary.verdict = Some(crate::bench::Verdict::Pass);
+        store.put_attempt(&done.id, &ordinary).await.unwrap();
+
+        let found = store.blocked_judged_attempts().await.unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].id, "judged");
     }
 
     /// #388: rows written before `composed_from`, `source_revisions`, `note`

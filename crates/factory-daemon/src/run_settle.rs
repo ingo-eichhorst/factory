@@ -874,7 +874,23 @@ impl L4Service<'_> {
     /// moved into or out of `Blocked` the same way `report` does here --
     /// the same pattern as `record_gone`, which already crosses this
     /// boundary the other way.
+    ///
+    /// Reads the run fresh rather than trust the snapshot a caller is
+    /// holding (#384): `report()`'s own non-terminal path writes the run,
+    /// publishes, and only then calls this with the row it just wrote --
+    /// uncontended for an ordinary task, but a bench attempt's judge can
+    /// cancel that same run (verdict first, then `end_blocked_attempt`'s own
+    /// `finish_run` and its own call here) in the gap between those two
+    /// steps. Without this, the cancel's `Cancelled` mirror could land first
+    /// and then be overwritten back to `Blocked` by `report`'s own stale
+    /// snapshot, leaving the task blocked forever behind a run that already
+    /// settled. A caller's `run` still names which row to mirror; only the
+    /// status (and everything derived from it) it is mirrored *with* comes
+    /// from the fresh read, falling back to the given snapshot only if the
+    /// row has since vanished entirely.
     pub(crate) async fn mirror_to_task(&self, run: &Run) {
+        let fresh = self.state.store.get_run(&run.id).await.ok().flatten();
+        let run = fresh.as_ref().unwrap_or(run);
         let recurring = self
             .state.store
             .get(&run.task_id)
@@ -1088,6 +1104,34 @@ impl L4Service<'_> {
             run.id.clone(),
             Arc::new(crate::commands::EntryNotes::new(self.state.store.clone(), self.wiring.bus().clone())),
         );
+    }
+    /// #384: end a run's live session on its own, ahead of whatever settles
+    /// the run itself. Bench's judge calls this for a run its agent reported
+    /// `blocked` on, right before running the case's gate in that run's
+    /// worktree: nobody answers a bench run's question, so that report is
+    /// the last word the agent gets, and the settle hint can wake the judge
+    /// within milliseconds of it -- often before the harness's own call has
+    /// even returned. Closing the session first, rather than leaving it open
+    /// until `end_blocked_attempt`'s later cancel, closes that window: the
+    /// gate's verdict can no longer depend on whatever the harness goes on
+    /// to write in the meantime. The run itself is left exactly as it was --
+    /// still `Blocked`, still agent-blocked -- only its session goes.
+    ///
+    /// Idempotent like `close_session` itself: a run with no live session
+    /// (never had one, or this already ran once) is a no-op, which is what
+    /// makes the later cancel's own `close_session` call safe to still
+    /// happen -- it finds nothing left to close.
+    pub(crate) async fn close_blocked_session(&self, run_id: &str) {
+        let Ok(Some(run)) = self.state.store.get_run(run_id).await else { return };
+        if run.session.is_none() {
+            return;
+        }
+        self.close_session(&run).await;
+        if let Ok(updated) =
+            self.state.store.update_run(run_id, &RunPatch { clear_session: true, ..Default::default() }).await
+        {
+            self.wiring.bus().publish(Event::RunUpdated { run: updated });
+        }
     }
     /// The daemon's own http bind, when it serves the http interface at
     /// all -- what a sandboxed run reports back to.
