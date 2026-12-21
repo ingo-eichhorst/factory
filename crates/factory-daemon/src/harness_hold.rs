@@ -32,8 +32,10 @@ impl Engine {
     /// takes its whole timeout to say so, and the tick has other work.
     ///
     /// The journal is the record of a hold: a task is held while it is
-    /// `blocked` with no run and its newest `harness_unhealthy` entry is
-    /// recent, which is also what makes a restart lose nothing.
+    /// `blocked` with no run and its newest `harness_unhealthy` entry is both
+    /// recent and still the last word -- not outdated by a later release or
+    /// by a run that has started since (`#393`) -- which is also what makes
+    /// a restart lose nothing.
     pub(crate) fn recheck_harnesses(self: &Arc<Self>) {
         let config = self.factory_snapshot().config.daemon.harness_health.clone();
         if !config.enabled || !crate::commands::l3(self).port().claim_recheck(Duration::from_secs(config.retry_seconds.max(1))) {
@@ -107,21 +109,44 @@ impl L4Service<'_> {
 
     pub(crate) async fn release_recovered(&self, config: &HarnessHealthConfig, spawner: &L4Spawner) {
         let since = Utc::now() - chrono::Duration::days(HELD_LOOKBACK_DAYS);
-        let entries = match self.state.store.entries_of_kinds(&[HELD_ENTRY], since).await {
+        let entries = match self.state.store.entries_of_kinds(&[HELD_ENTRY, RELEASED_ENTRY], since).await {
             Ok(entries) => entries,
             Err(e) => {
                 tracing::warn!("could not look for tasks held on a harness: {e}");
                 return;
             }
         };
-        // Oldest first, so the newest hold of each task is the one kept.
-        let newest: BTreeMap<String, TaskEntry> = entries.into_iter().collect();
+        // Oldest first, so collecting each kind into its own map keeps only
+        // the newest entry of that kind per task.
+        let mut newest_held: BTreeMap<String, TaskEntry> = BTreeMap::new();
+        let mut newest_released_at: BTreeMap<String, chrono::DateTime<Utc>> = BTreeMap::new();
+        for (task_id, entry) in entries {
+            if entry.kind == HELD_ENTRY {
+                newest_held.insert(task_id, entry);
+            } else {
+                newest_released_at.insert(task_id, entry.at);
+            }
+        }
         let mut held: Vec<(Task, Trigger, Option<HealthProbe>)> = Vec::new();
-        for (task_id, entry) in newest {
+        for (task_id, entry) in newest_held {
             let Ok(Some(task)) = self.state.store.get(&task_id).await else {
                 continue;
             };
             if task.status != TaskStatus::Blocked || !matches!(self.state.store.active_run(&task_id).await, Ok(None)) {
+                continue;
+            }
+            // A hold this old is stale, not current, when something has
+            // already answered it: a release that came after it (the
+            // ordinary path, `release_held` below), or a run that started
+            // after it regardless of how (a person's own `task run`, which
+            // probes fresh but never journals a release). Either way the
+            // task's later `blocked` is about something else -- its retries
+            // failing, say -- and waits for a person, not a healthy harness
+            // (`#393`).
+            if newest_released_at.get(&task_id).is_some_and(|at| *at >= entry.at) {
+                continue;
+            }
+            if task.last_run_at.is_some_and(|at| at >= entry.at) {
                 continue;
             }
             let trigger = entry
