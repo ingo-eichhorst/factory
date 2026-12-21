@@ -1159,11 +1159,19 @@ mod tests {
         (origin, task)
     }
 
+    /// Waits for every attempt of `run_id` to have a verdict *and* for the
+    /// run's own status to have moved off `Running` -- not just the former.
+    /// `finish_bench_judgement` writes the attempt's verdict (`put_attempt`)
+    /// before it writes the run's own status (`put_run`), as two separate
+    /// awaited store calls; a poll landing in that gap would otherwise see
+    /// every attempt verdicted on a run that still reads back `Running`.
+    /// Every run seeded by this module's tests is a single attempt, so the
+    /// two moments coincide for every caller here.
     async fn verdict_within(engine: &Arc<Engine>, run_id: &str, limit: std::time::Duration) -> Option<std::time::Duration> {
         let started = std::time::Instant::now();
         while started.elapsed() < limit {
             if let Ok(Some(run)) = engine.l5.bench.get_run(run_id).await {
-                if run.attempts.iter().all(|a| a.verdict.is_some()) {
+                if run.attempts.iter().all(|a| a.verdict.is_some()) && run.status != BenchRunStatus::Running {
                     return Some(started.elapsed());
                 }
             }
