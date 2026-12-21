@@ -6,8 +6,8 @@
 
 use factory_core::agent::Lifetime;
 use factory_core::config::{
-    refuse_bad_instances, refuse_misplaced_scope_policies, refuse_misplaced_scope_roles, AgentRef, Config,
-    Scope, ScopeAgent, CONFIG_FILE, FACTORY_DIR,
+    refuse_bad_instances, refuse_misplaced_scope_roles, AgentRef, Config, Scope, ScopeAgent,
+    CONFIG_FILE, FACTORY_DIR,
 };
 use factory_core::dashboard::{DashboardConfig, Tile};
 use factory_core::error::{FactoryError, Result};
@@ -40,7 +40,6 @@ fn read_document(path: &Path) -> Result<(String, Value, Scope)> {
     let document: Value = serde_yaml_ng::from_str(&text)
         .map_err(|error| bad(format!("parsing scope config {}: {error}", path.display())))?;
     refuse_misplaced_scope_roles(&document, path)?;
-    refuse_misplaced_scope_policies(&document, path)?;
     // Deliberately no `refuse_misplaced_scope_infrastructure` here, unlike
     // discovery's `read_scope`: this also reads the instance root's own file
     // when the roster edits the root scope, and that file is exactly where
@@ -955,6 +954,7 @@ impl Engine {
             .infrastructure
             .refuse_unknown_provider(&from_file, &agent)?;
         factory_core::config::refuse_bad_openshell(&from_file, &agent)?;
+        factory_core::config::refuse_zero_ack_timeout(&from_file, &agent)?;
         if agent.lifetime == Lifetime::Task && agent.autostart.is_some() {
             return Err(bad("a task agent cannot set autostart"));
         }
@@ -2083,6 +2083,7 @@ mod tests {
             provider: None,
             max_sessions: None,
             instances: None,
+            ack_timeout_seconds: None,
         }
     }
 
@@ -2259,6 +2260,43 @@ mod tests {
 
         assert!(engine.configure_agent("demo", invalid).is_err());
         assert_eq!(fs::read(path).unwrap(), before);
+    }
+
+    /// `#385`: an agent added from the roster keeps its own
+    /// acknowledgement timeout on disk and in the live snapshot, and a zero
+    /// is refused before the file is touched -- the same refusal a load
+    /// would make, so the edit cannot leave a config the daemon will not start.
+    #[test]
+    fn an_added_agent_keeps_its_ack_timeout_and_a_zero_is_refused_before_writing() {
+        let yaml = "version: 1\nscope: { id: scope-id, name: demo }\n";
+        let scratch = Scratch::new("ack-timeout", yaml);
+        let engine = engine(&scratch);
+        let path = scratch.0.join(FACTORY_DIR).join(CONFIG_FILE);
+        let before = fs::read(&path).unwrap();
+
+        let zero = ScopeAgent {
+            ack_timeout_seconds: Some(0),
+            ..agent("local")
+        };
+        let error = engine
+            .configure_agent("demo", zero)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("ack_timeout_seconds: 0"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        let local = ScopeAgent {
+            ack_timeout_seconds: Some(600),
+            ..agent("local")
+        };
+        engine.configure_agent("demo", local).unwrap();
+        let yaml: Value = serde_yaml_ng::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            yaml["scope"]["agents"][0]["ack_timeout_seconds"].as_u64(),
+            Some(600)
+        );
+        let (_, _, declared) = engine.resolve_agent("demo", "local").unwrap();
+        assert_eq!(declared.unwrap().ack_timeout_seconds, Some(600));
     }
 
     #[test]
@@ -2849,6 +2887,21 @@ mod tests {
         assert_eq!(grants(&yaml, "reviewer"), ["task.create"], "replaced, never merged");
         assert_eq!(yaml["scope"]["roles"]["reviewer"]["reach"].as_str(), Some("scope"));
         assert_eq!(grants(&yaml, "lead"), ["task.run"]);
+    }
+
+    #[tokio::test]
+    async fn defining_a_subtree_role_writes_the_reach_as_it_reads() {
+        // `#376`: the Roles view and `/api/roles` define through here.
+        let instance = Instance::new("subtree", ROOT, &[("projects", "version: 1\nscope:\n  id: p\n  name: projects\n")]);
+        let engine = instance.engine();
+        engine
+            .define_role("projects", "supervisor", spec("runs the project scopes under it", &["task.run"], "subtree"), false)
+            .await
+            .unwrap();
+        let yaml = instance.yaml("projects");
+        assert_eq!(yaml["scope"]["roles"]["supervisor"]["reach"].as_str(), Some("subtree"));
+        let roles = engine.roles_for("projects");
+        assert_eq!(roles.get(&Role::new("supervisor")).unwrap().reach, factory_core::role::Reach::Subtree);
     }
 
     #[tokio::test]

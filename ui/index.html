@@ -316,77 +316,83 @@
 
   <div id="view-policy" hidden>
     <div class="bar">
-      <h2>Policy</h2>
+      <h2>Policies</h2>
       <span class="sub" id="policy-count"></span>
       <span class="sp"></span>
       <a class="btn" id="policy-export" href="/api/policy/export" download>Export</a>
       <button class="btn" id="policy-refresh">Refresh</button>
     </div>
-    <p class="env-note" id="policy-scope-note"></p>
+    <p class="env-note bad" id="policy-error" hidden></p>
+
+    <div id="policy-list-view">
+      <p class="sub pol-scope-note" id="policy-scope-note"></p>
+      <div class="empty" id="policy-empty" hidden>No scope here has a policy yet. A policy belongs to one scope:
+        write it at <code class="id">&lt;scope&gt;/.factory/policies/&lt;framework&gt;.yaml</code>, picking controls from a
+        template (<code>factory policy templates</code>) and giving each one that scope's own evidence.</div>
+      <table class="pol-list" id="policy-list-table" hidden>
+        <thead><tr><th>Policy</th><th>Scope</th><th>Controls</th><th>Status</th></tr></thead>
+        <tbody id="policy-list"></tbody>
+      </table>
+
+      <details class="pol-more" id="policy-more" hidden>
+        <summary>More <span class="sub" id="policy-more-count"></span></summary>
+
+        <section>
+          <h3 class="pol-sub-head">Reporting clock</h3>
+          <p class="sub pol-note">The CRA Art. 14 24-hour early warning and 72-hour notification, for every exploited
+            dependency finding and confirmed security report. The 14-day vulnerability final report runs from evidenced
+            corrective-measure availability, recorded with <code>factory policy attest --corrective-item</code>.
+            Until then its timestamp is unknown, never inferred from a task or commit. The Inbox shows the overdue and
+            due-soon ones.</p>
+          <table>
+            <thead><tr><th>Item</th><th>Scope</th><th>Deadline</th><th>Due</th><th>State</th><th>Detail</th></tr></thead>
+            <tbody id="policy-clock"></tbody>
+          </table>
+          <div class="empty" id="policy-no-clock" hidden>Nothing on the reporting clock over this subtree.</div>
+        </section>
+
+        <section id="policy-applicability-section" hidden>
+          <h3 class="pol-sub-head">Scopes without a policy</h3>
+          <p class="sub pol-note">Nothing is inherited: a scope without its own policy for a framework another scope here
+            uses is listed, never counted as compliant.</p>
+          <table>
+            <thead><tr><th>Framework</th><th>Policy at</th><th>No policy at</th></tr></thead>
+            <tbody id="policy-applicability"></tbody>
+          </table>
+        </section>
+
+        <section>
+          <h3 class="pol-sub-head">Templates</h3>
+          <p class="sub pol-note">Lists of possible controls, with no evidence, in
+            <code class="id">.factory/policies/templates/</code>. <code>factory policy template show &lt;name&gt; --scope S</code>
+            says what a scope selected.</p>
+          <table>
+            <thead><tr><th>Template</th><th>Kind</th><th>Controls</th><th>Used by</th></tr></thead>
+            <tbody id="policy-templates"></tbody>
+          </table>
+          <div class="empty" id="policy-no-templates" hidden>No templates on disk.</div>
+        </section>
+
+        <section>
+          <h3 class="pol-sub-head">Findings</h3>
+          <div id="policy-findings"></div>
+          <div class="empty" id="policy-no-findings" hidden>No findings.</div>
+        </section>
+
+        <section id="policy-workflow-section" hidden>
+          <h3 class="pol-sub-head">Workflow enforcement</h3>
+          <p class="sub pol-note">Injected workflow steps no policy above requires, and the workflows' own ordering gaps.</p>
+          <div id="policy-workflow-enforcement"></div>
+        </section>
+      </details>
+    </div>
+
+    <div id="policy-detail" hidden></div>
+
     <!-- In the markup, not the fetched answer, so it survives a failed fetch
          -- the sentence ADR 0004 asks this tab to say in so many words. -->
-    <p class="env-note">"Compliant" means the evidence is complete for every regulation and standard that
+    <p class="sub pol-disclaimer">"Compliant" means the evidence is complete for every regulation and standard that
       applies here -- never that anything is certified. A best-practice control is shown but never counted.</p>
-    <p class="env-note bad" id="policy-error" hidden></p>
-    <div class="empty" id="policy-empty" hidden>No framework applies here yet -- declare one under
-      <code class="id">policies:</code> in the instance root's config, or <code class="id">scope.policies</code>
-      in a scope's own.</div>
-
-    <div class="pol-cards" id="policy-cards"></div>
-
-    <section id="policy-applicability-section" hidden>
-      <h3>Applicability</h3>
-      <p class="env-note">Where each framework applies. Only the instance root's
-        <code class="id">policies.frameworks</code> may limit one with <code class="id">scopes</code> or
-        <code class="id">except</code>; a framework excluded here has no card above.</p>
-      <table>
-        <thead><tr><th>Framework</th><th>Bound</th><th>Applies at</th><th>Excluded at</th></tr></thead>
-        <tbody id="policy-applicability"></tbody>
-      </table>
-    </section>
-
-    <section>
-      <h3>Open and stale controls</h3>
-      <table>
-        <thead><tr><th>Control</th><th>Scope</th><th>Status</th><th>Reasons</th><th>Close it</th></tr></thead>
-        <tbody id="policy-gaps"></tbody>
-      </table>
-      <div class="empty" id="policy-no-gaps" hidden>Every applicable control is satisfied, attested, or marked not applicable.</div>
-    </section>
-
-    <section style="margin-top:14px">
-      <h3>Not applicable</h3>
-      <table>
-        <thead><tr><th>Control</th><th>Scope</th><th>Rationale</th></tr></thead>
-        <tbody id="policy-na"></tbody>
-      </table>
-      <div class="empty" id="policy-no-na" hidden>Nothing is marked not applicable.</div>
-    </section>
-
-    <section style="margin-top:14px">
-      <h3>Reporting clock</h3>
-      <p class="env-note">The CRA Art. 14 24-hour early warning and 72-hour notification, for every exploited
-        dependency finding and confirmed security report. The 14-day vulnerability final report runs from evidenced
-        corrective-measure availability, recorded with <code>factory policy attest --corrective-item</code>.
-        Until then its timestamp is unknown, never inferred from a task or commit.</p>
-      <table>
-        <thead><tr><th>Item</th><th>Scope</th><th>Deadline</th><th>Due</th><th>State</th><th>Detail</th></tr></thead>
-        <tbody id="policy-clock"></tbody>
-      </table>
-      <div class="empty" id="policy-no-clock" hidden>Nothing on the reporting clock over this subtree.</div>
-    </section>
-
-    <section style="margin-top:14px">
-      <h3>Findings</h3>
-      <div id="policy-findings"></div>
-      <div class="empty" id="policy-no-findings" hidden>No findings.</div>
-    </section>
-
-    <section style="margin-top:14px">
-      <h3>Workflow enforcement</h3>
-      <div id="policy-workflow-enforcement"></div>
-      <div class="empty" id="policy-no-workflow-enforcement" hidden>No stored workflow requires injected controls.</div>
-    </section>
   </div>
 
   <div id="view-scenarios" hidden>

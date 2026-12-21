@@ -3,19 +3,27 @@
 //! repository's other tests cannot stand in for, because they all talk to an
 //! in-process `Engine` with a fake runtime.
 //!
-//! Skips (prints why, does not fail) rather than asserting anything when
-//! `herdr` is not on PATH or the `factory` binary is not built next to
-//! `factory-daemon`. The second check is not incidental: `ShellAgent::prompt`
-//! (see `crates/factory-plugins/src/builtin/agents.rs`) writes the literal
-//! shell command `{factory_bin} task report {id} --status done ...` into the
-//! session -- a task's terminal status comes from that binary actually
-//! running, not from herdr's own idea of whether the pane looks busy. Without
-//! it, no task here could ever reach `done` and the test would prove nothing
-//! by passing.
+//! Fails, saying why, when `herdr` is not on PATH or the `factory` binary is
+//! not built next to `factory-daemon`. The second check is not incidental:
+//! `ShellAgent::prompt` (see `crates/factory-plugins/src/builtin/agents.rs`)
+//! writes the literal shell command `{factory_bin} task report {id} --status
+//! done ...` into the session -- a task's terminal status comes from that
+//! binary actually running, not from herdr's own idea of whether the pane
+//! looks busy. Without it, no task here could ever reach `done`.
 //!
-//! Never shells out to `cargo build`: that would contend on the cargo lock
-//! with whatever invoked this test. If the `factory` binary has not been
-//! built, the fix is `cargo build --workspace` (or `--bin factory`) first.
+//! It used to skip instead, and a skip is a pass: the test harness keeps a
+//! passing test's stderr to itself, so every test here reported `ok` in 0.00s
+//! and the reason was never shown. On a machine that cannot run them, set
+//! `FACTORY_QA_SKIP_E2E=1` to skip on purpose; it only turns a missing
+//! prerequisite into a skip, and changes nothing where both are there.
+//!
+//! `cargo test --workspace` builds a current `factory` itself, because
+//! `factory-cli` has an integration test (`crates/factory-cli/tests/smoke.rs`).
+//! `cargo test -p factory-daemon` builds only this package's targets, so the
+//! fix there is `cargo build --workspace` (or `--bin factory`) first. Never
+//! shells out to `cargo build` itself: it would have to work out the profile,
+//! target triple and target directory from where `factory-daemon` lives, and
+//! every test in this file would race to start it.
 //!
 //! Needs no herdr server of its own and is safe to run from anywhere --
 //! including a Factory run's shell or a herdr pane, whose environment points
@@ -595,8 +603,8 @@ fn task_inventory_links_follow_real_shell_completion_and_restart() {
     let mut daemon = provision();
     daemon.sigterm();
     let path = daemon.root.join(".factory/config.yaml");
-    let mut config: serde_yaml_ng::Value = serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config["policies"] = serde_yaml_ng::to_value(json!({"frameworks": ["house"]})).unwrap();
+    let mut config: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     config["quality"] = serde_yaml_ng::to_value(json!(["inventory"])).unwrap();
     std::fs::write(&path, serde_yaml_ng::to_string(&config).unwrap()).unwrap();
     std::fs::create_dir_all(daemon.root.join(".factory/policies")).unwrap();
@@ -1205,24 +1213,26 @@ fn a_no_worktree_scope_in_the_instance_repo_reports_artifacts_through_the_shell_
         "the store is visible to the instance repository");
 }
 
-/// `true` (and prints why) when this binary and the environment cannot run
-/// any test in this file -- shared so a second test does not have to repeat
-/// (or drift from) the same two checks.
+/// Fails, saying why, when this binary and the environment cannot run any
+/// test in this file -- or, with `FACTORY_QA_SKIP_E2E=1`, prints why and
+/// returns `true` so the test skips. Shared so a second test does not have to
+/// repeat (or drift from) the same two checks.
 fn missing_prerequisites() -> bool {
-    if find_on_path("herdr").is_none() {
-        eprintln!("skipping: herdr is not on PATH");
+    let missing = if find_on_path("herdr").is_none() {
+        "herdr is not on PATH"
+    } else if find_factory_bin().is_none() {
+        "the `factory` binary is not built next to factory-daemon \
+         (run `cargo build --workspace` or `cargo build --bin factory` first) -- \
+         the shell agent's own prompt calls back into it to report status, so \
+         without it no task here could ever reach `done`"
+    } else {
+        return false;
+    };
+    if std::env::var_os("FACTORY_QA_SKIP_E2E").is_some_and(|value| value == "1") {
+        eprintln!("skipping (FACTORY_QA_SKIP_E2E=1): {missing}");
         return true;
     }
-    if find_factory_bin().is_none() {
-        eprintln!(
-            "skipping: the `factory` binary is not built next to factory-daemon \
-             (run `cargo build --workspace` or `cargo build --bin factory` first) -- \
-             the shell agent's own prompt calls back into it to report status, so \
-             without it no task here could ever reach `done`"
-        );
-        return true;
-    }
-    false
+    panic!("{missing}; set FACTORY_QA_SKIP_E2E=1 to skip the end-to-end tests instead");
 }
 
 /// `#330` against a real daemon, a real herdr and the real `factory` CLI: two
@@ -1475,9 +1485,12 @@ fn promotion_is_pinned_policy_gated_owner_approved_and_verified_after_restart() 
     let marker = daemon.root.join(".factory/promoted");
     let permit = daemon.root.join(".factory/gate-allowed");
     let config_path = daemon.root.join(".factory/config.yaml");
-    let mut config: serde_yaml_ng::Value = serde_yaml_ng::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
-    config["scope"]["agents"] = serde_yaml_ng::from_str("[{ name: releaser, harness: shell, lifetime: task, role: foreman, max_sessions: 1 }]").unwrap();
-    config["policies"] = serde_yaml_ng::from_str("{ frameworks: [house] }").unwrap();
+    let mut config: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    config["scope"]["agents"] = serde_yaml_ng::from_str(
+        "[{ name: releaser, harness: shell, lifetime: task, role: foreman, max_sessions: 1 }]",
+    )
+    .unwrap();
     config["scope"]["environments"] = serde_yaml_ng::to_value(json!([
         { "name": "staging", "promotes_to": "production", "checks": [{ "name": "source", "kind": "command", "command": "true", "every": "5s", "timeout": "2s" }] },
         { "name": "production", "checks": [{ "name": "installed", "kind": "command", "command": format!("test -f '{}'", marker.display()), "every": "5s", "timeout": "2s" }],
@@ -2523,7 +2536,6 @@ fn policy_intent_rereads_catalogues_and_receipts_after_shell_completion_and_rest
     let config_path = daemon.root.join(".factory/config.yaml");
     let mut config: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
-    config["policies"] = serde_yaml_ng::from_str("frameworks: [cra]").unwrap();
     std::fs::write(&config_path, serde_yaml_ng::to_string(&config).unwrap()).unwrap();
     let directory = daemon.root.join(".factory/policies");
     std::fs::create_dir_all(&directory).unwrap();
@@ -2657,7 +2669,6 @@ fn policy_service_uses_live_l5_check_results_and_maps_real_reported_runs_after_r
     let config_path = daemon.root.join(".factory/config.yaml");
     let mut config: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
-    config["policies"] = serde_yaml_ng::from_str("frameworks: [cra]").unwrap();
     std::fs::write(config_path, serde_yaml_ng::to_string(&config).unwrap()).unwrap();
     let directory = daemon.root.join(".factory/policies");
     std::fs::create_dir_all(&directory).unwrap();
@@ -2859,7 +2870,6 @@ fn policy_clock_owner_reads_confirmed_intake_and_keeps_receipts_through_real_res
     let config_path = daemon.root.join(".factory/config.yaml");
     let mut config: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
-    config["policies"] = serde_yaml_ng::from_str("frameworks: [cra]").unwrap();
     std::fs::write(config_path, serde_yaml_ng::to_string(&config).unwrap()).unwrap();
     let directory = daemon.root.join(".factory/policies");
     std::fs::create_dir_all(&directory).unwrap();
@@ -3000,7 +3010,6 @@ fn scenarios_owner_reads_live_files_metrics_and_promotes_id_only_work_through_tw
     let config_path = daemon.root.join(".factory/config.yaml");
     let mut config: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
-    config["policies"] = serde_yaml_ng::from_str("frameworks: [house]").unwrap();
     std::fs::write(config_path, serde_yaml_ng::to_string(&config).unwrap()).unwrap();
     let policies = daemon.root.join(".factory/policies");
     std::fs::create_dir_all(policies.join("drafts")).unwrap();
@@ -3165,8 +3174,8 @@ fn workflow_preview_owners_read_live_requirements_but_dispatch_freezes_its_own_p
     if missing_prerequisites() { return; }
     let mut daemon = provision(); daemon.sigterm();
     let path = daemon.root.join(".factory/config.yaml");
-    let mut config: serde_yaml_ng::Value = serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    config["policies"] = serde_yaml_ng::from_str("frameworks: [house]").unwrap();
+    let mut config: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     config["quality"] = serde_yaml_ng::from_str("[base]").unwrap();
     config["scope"]["agents"] = serde_yaml_ng::from_str("[{name: critic, harness: shell, lifetime: task}]").unwrap();
     std::fs::write(path, serde_yaml_ng::to_string(&config).unwrap()).unwrap();

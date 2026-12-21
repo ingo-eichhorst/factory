@@ -24,6 +24,7 @@ use futures_util::{sink::SinkExt, stream::StreamExt};
 use std::sync::Arc;
 
 use crate::engine::Engine;
+use crate::pages::ConferenceChoice;
 
 pub struct HttpInterface;
 
@@ -165,6 +166,10 @@ fn router(engine: Arc<Engine>) -> Router {
         )
         .route("/api/policy/remediate", post(policy_remediate))
         .route("/api/policy/export", get(policy_export))
+        // #390: the templates a scope picks its policy from, and each
+        // scope's selection from one.
+        .route("/api/policy/templates", get(policy_templates))
+        .route("/api/policy/templates/{name}", get(policy_template))
         .route("/api/metrics", get(metrics))
         .route("/api/dashboard", get(dashboard).put(dashboard_set).delete(dashboard_reset))
         .route("/api/costs", get(costs))
@@ -213,6 +218,7 @@ fn router(engine: Arc<Engine>) -> Router {
         .route("/api/datasets/{name}/from-tasks", post(dataset_from_tasks))
         .route("/api/datasets/{name}/cases/{id}", delete(delete_dataset_case))
         .route("/api/bench/runs", get(list_bench_runs).post(start_bench_run))
+        .route("/api/bench/runs/compose", post(compose_bench_run))
         .route("/api/bench/runs/{id}", get(get_bench_run))
         .route("/api/bench/runs/{id}/cancel", post(cancel_bench_run))
         .route("/api/bench/runs/{id}/clean", post(clean_bench_run))
@@ -252,6 +258,7 @@ fn router(engine: Arc<Engine>) -> Router {
         .route("/api/pages", get(pages_list))
         .route("/api/pages/page", get(page_get))
         .route("/api/pages/data", get(page_data))
+        .route("/api/pages/conference-choices", get(conference_choices).post(conference_choice_set))
         .route("/api/pages/rollback", post(page_rollback))
         // A page itself: agent-authored HTML, served under its own strict
         // CSP and never as part of the UI's own documents.
@@ -264,6 +271,7 @@ fn router(engine: Arc<Engine>) -> Router {
         .route("/api/tasks/{id}/cancel", post(cancel_task))
         .route("/api/tasks/{id}/close", post(close_task))
         .route("/api/tasks/{id}/reopen", post(reopen_task))
+        .route("/api/tasks/{id}/answer", post(answer_task))
         .route("/api/tasks/{id}/skip-next", post(skip_next_task))
         .route("/api/tasks/{id}/report", post(report_task))
         .route("/api/tasks/{id}/suggest", post(suggest_task))
@@ -743,6 +751,30 @@ async fn policy_clock(State(engine): State<Arc<Engine>>, Query(q): Query<PolicyQ
     run(
         &engine,
         Request::PolicyClock {
+            scope: q.scope.filter(|s| !s.trim().is_empty()),
+        },
+    )
+    .await
+}
+
+/// `GET /api/policy/templates` -- every template on disk and the scopes
+/// whose policies pick from it (#390).
+async fn policy_templates(State(engine): State<Arc<Engine>>) -> AxumResponse {
+    run(&engine, Request::PolicyTemplates).await
+}
+
+/// `GET /api/policy/templates/{name}?scope=` -- one template and each
+/// scope's selection from it: `scope` alone, or every scope picking from
+/// it when `scope` is empty or absent (#390).
+async fn policy_template(
+    State(engine): State<Arc<Engine>>,
+    Path(name): Path<String>,
+    Query(q): Query<PolicyQuery>,
+) -> AxumResponse {
+    run(
+        &engine,
+        Request::PolicyTemplate {
+            name,
             scope: q.scope.filter(|s| !s.trim().is_empty()),
         },
     )
@@ -1733,6 +1765,27 @@ async fn page_data(State(engine): State<Arc<Engine>>, Query(q): Query<PageQuery>
 }
 
 #[derive(serde::Deserialize)]
+struct ConferenceChoicesQuery {
+    scope: String,
+    name: String,
+}
+
+fn conference_choice_answer(result: Result<Vec<crate::pages::ConferenceChoiceRow>>) -> AxumResponse {
+    match result {
+        Ok(choices) => (StatusCode::OK, Json(serde_json::json!({"status":"ok","data":{"choices":choices}}))).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(Response::error("bad_request", e.to_string()))).into_response(),
+    }
+}
+
+async fn conference_choices(State(engine): State<Arc<Engine>>, Query(q): Query<ConferenceChoicesQuery>) -> AxumResponse {
+    conference_choice_answer(engine.conference_choices(&q.scope, &q.name).await)
+}
+
+async fn conference_choice_set(State(engine): State<Arc<Engine>>, Json(choice): Json<ConferenceChoice>) -> AxumResponse {
+    conference_choice_answer(engine.save_conference_choice(choice).await)
+}
+
+#[derive(serde::Deserialize)]
 struct PageRollbackBody {
     scope: String,
     name: String,
@@ -1945,6 +1998,33 @@ async fn start_bench_run(
             attempts: body.attempts,
             concurrency: body.concurrency,
             cases: body.cases,
+        },
+    )
+    .await
+}
+
+/// `POST /api/bench/runs/compose` (#388), the body `bench.compose` takes.
+#[derive(serde::Deserialize)]
+struct ComposeBenchRun {
+    dataset: String,
+    from: Vec<String>,
+    #[serde(default)]
+    exclude: Vec<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn compose_bench_run(
+    State(engine): State<Arc<Engine>>,
+    Json(body): Json<ComposeBenchRun>,
+) -> AxumResponse {
+    run(
+        &engine,
+        Request::BenchRunCompose {
+            dataset: body.dataset,
+            from: body.from,
+            exclude: body.exclude,
+            note: body.note,
         },
     )
     .await
@@ -2681,6 +2761,26 @@ async fn run_answer(
     .await
 }
 
+/// `POST /api/tasks/{id}/answer`'s body: `{"text": "...", "reason": "..."}`,
+/// the reason optional.
+#[derive(serde::Deserialize)]
+struct TaskAnswerBody {
+    text: String,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+/// `POST /api/tasks/{id}/answer` -- answer the question a task is waiting
+/// on: typed into its session, or resumed into a new attempt if the
+/// session is gone (`Request::TaskAnswer`).
+async fn answer_task(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+    Json(body): Json<TaskAnswerBody>,
+) -> AxumResponse {
+    run(&engine, Request::TaskAnswer { id, text: body.text, reason: body.reason }).await
+}
+
 async fn ws_upgrade(State(engine): State<Arc<Engine>>, ws: WebSocketUpgrade) -> AxumResponse {
     ws.on_upgrade(move |socket| ws_stream(engine, socket))
 }
@@ -2857,7 +2957,7 @@ mod tests {
 
     use super::*;
     use factory_core::adapter::TaskStore;
-    use factory_core::config::{Config, DaemonConfig, Factory, Instance, PolicyDeclaration, Scope};
+    use factory_core::config::{Config, DaemonConfig, Factory, Instance, Scope};
     use factory_plugins::{Registry, SqliteStore};
     use std::path::PathBuf;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2946,6 +3046,55 @@ mod tests {
         };
         let store: Arc<dyn factory_core::adapter::TaskStore> = Arc::new(SqliteStore::in_memory().unwrap());
         Arc::new(Engine::new(Factory { root, config }, Registry::with_builtins(), store, PathBuf::from("factory"), Vec::new()))
+    }
+
+    /// #388: `POST /api/bench/runs/compose` takes the body `bench.compose`
+    /// takes -- `exclude` and `note` optional -- and answers with the
+    /// composed run; a refusal is the ordinary 4xx envelope.
+    #[tokio::test]
+    async fn bench_runs_compose_is_routed_beside_start() {
+        let engine = engine_with_quality();
+        for id in ["run-a", "run-b"] {
+            let run: factory_core::bench::BenchRun = serde_json::from_value(serde_json::json!({
+                "id": id, "dataset": "finance", "dataset_revision": 1, "cases": [], "case_bases": {},
+                "agents": ["shell"], "attempts_per_case": 1, "concurrency": 1, "status": "done",
+                "attempts": [{"id": format!("{id}-1"), "case_id": "c1", "agent": "shell", "attempt": 1, "verdict": "pass"}],
+                "started_at": "2026-11-01T10:00:00Z", "ended_at": "2026-11-01T11:00:00Z"
+            }))
+            .unwrap();
+            engine.l5.bench.put_run_with_attempts(&run).await.unwrap();
+        }
+
+        let (status, body) = request(
+            engine.clone(),
+            "POST",
+            "/api/bench/runs/compose",
+            Some(r#"{"dataset":"finance","from":["run-a","run-b"],"exclude":["run-b-1"]}"#),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            body["data"]["run"]["composed_from"],
+            serde_json::json!(["run-a", "run-b"])
+        );
+        assert_eq!(body["data"]["run"]["attempts"].as_array().unwrap().len(), 1);
+        assert_eq!(body["data"]["run"]["attempts"][0]["source_run"], "run-a");
+
+        let (status, body) = request(
+            engine,
+            "POST",
+            "/api/bench/runs/compose",
+            Some(r#"{"dataset":"finance","from":["nope"]}"#),
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("no such bench run: nope"),
+            "{body}"
+        );
     }
 
     /// `#343`: the UI itself carries a baseline CSP: scripts only from
@@ -3465,23 +3614,31 @@ mod tests {
         assert!(json["message"].as_str().unwrap_or_default().contains("already met"), "{json}");
     }
 
-    /// `#332`: the root binds `cra` to every scope but the `finance`
-    /// subtree; `cra/b` is open wherever it applies.
-    fn engine_with_excluded_scope() -> Arc<Engine> {
+    /// #390: the root scope (`company`) owns a CRA policy picked from a
+    /// template; `finance` below it owns none, and still carries a legacy
+    /// `scope.policies` block.
+    fn engine_with_scope_policies() -> Arc<Engine> {
         let root = std::env::temp_dir().join(format!("factory-http-test-{}", uuid::Uuid::new_v4()));
         let dir = root.join(".factory").join("policies");
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("templates")).unwrap();
+        std::fs::write(
+            dir.join("templates/cra.yaml"),
+            "template: cra\ntitle: Cyber Resilience Act\nkind: regulation\ncontrols:\n\
+             \x20 - { id: b, title: Control B }\n\x20 - { id: c, title: Control C }\n",
+        )
+        .unwrap();
         std::fs::write(
             dir.join("cra.yaml"),
-            "framework: cra\ntitle: Cyber Resilience Act\nkind: regulation\ncontrols:\n\
-             \x20 - { id: b, title: Control B, evidence: [{ check: attestation }] }\n",
+            "framework: cra\ntemplate: cra\ncontrols:\n  - { id: b, evidence: [{ check: attestation }] }\n",
         )
         .unwrap();
         let mut company: Scope =
             serde_yaml_ng::from_str("id: company-id\nname: company\n").unwrap();
         company.path = PathBuf::from(".");
-        let mut finance: Scope =
-            serde_yaml_ng::from_str("id: finance-id\nname: finance\n").unwrap();
+        let mut finance: Scope = serde_yaml_ng::from_str(
+            "id: finance-id\nname: finance\npolicies:\n  frameworks: [{name: cra, except: [finance]}]\n",
+        )
+        .unwrap();
         finance.path = PathBuf::from("finance");
         let config = Config {
             instance: Instance {
@@ -3490,10 +3647,6 @@ mod tests {
             },
             scope: Some(company.clone()),
             scopes: vec![company, finance],
-            policies: serde_yaml_ng::from_str::<PolicyDeclaration>(
-                "frameworks: [{name: cra, except: [finance]}]",
-            )
-            .unwrap(),
             ..Default::default()
         };
         let store: Arc<dyn factory_core::adapter::TaskStore> =
@@ -3508,53 +3661,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn policy_routes_leave_a_root_excluded_framework_out_of_that_scope_and_name_the_exclusion(
+    async fn policy_routes_resolve_in_the_owning_scope_and_list_templates_and_scopes_without_a_policy(
     ) {
-        let engine = engine_with_excluded_scope();
+        let engine = engine_with_scope_policies();
         let (status, json) =
             request(engine.clone(), "GET", "/api/policy?scope=finance", None).await;
         assert_eq!(status, 200, "{json}");
         let report = &json["data"]["report"];
-        assert_eq!(report["rows"], serde_json::json!([]), "{json}");
-        assert_eq!(report["rollup"], serde_json::json!([]), "{json}");
-        assert_eq!(report["applicability"][0]["framework"], "cra");
-        assert_eq!(report["applicability"][0]["restricted_by"], "company");
         assert_eq!(
-            report["applicability"][0]["excluded"],
-            serde_json::json!(["finance"])
+            report["rows"],
+            serde_json::json!([]),
+            "nothing is inherited: {json}"
         );
+        assert_eq!(report["rollup"], serde_json::json!([]), "{json}");
+        assert_eq!(report["findings"][0]["kind"], "legacy_policies", "{json}");
 
         let (_, json) = request(engine.clone(), "GET", "/api/policy", None).await;
+        let report = &json["data"]["report"];
+        assert_eq!(report["rows"][0]["scope"], "company");
+        assert_eq!(report["rows"][0]["not_selected"][0]["control"], "cra/c");
         assert_eq!(
-            json["data"]["report"]["applicability"][0]["covers"],
+            report["applicability"][0]["covers"],
             serde_json::json!(["company"])
         );
-        assert_eq!(json["data"]["report"]["rows"][0]["scope"], "company");
+        assert_eq!(
+            report["applicability"][0]["no_policy"],
+            serde_json::json!(["finance"])
+        );
+        assert_eq!(
+            report["templates"][0]["used_by"],
+            serde_json::json!(["company"])
+        );
 
+        let (status, json) = request(engine.clone(), "GET", "/api/policy/templates", None).await;
+        assert_eq!(status, 200, "{json}");
+        assert_eq!(json["data"]["kind"], "policy_templates", "{json}");
+        assert_eq!(json["data"]["templates"][0]["template"], "cra");
         let (status, json) = request(
             engine.clone(),
             "GET",
-            "/api/policy/export?scope=finance&format=json",
+            "/api/policy/templates/cra?scope=company",
             None,
         )
         .await;
         assert_eq!(status, 200, "{json}");
-        assert_eq!(
-            json["report"]["applicability"][0]["except"],
-            serde_json::json!(["finance"])
-        );
+        let controls = &json["data"]["view"]["scopes"][0]["controls"];
+        assert_eq!(controls[0]["selection"], "selected", "{json}");
+        assert_eq!(controls[1]["selection"], "not_selected", "{json}");
 
         let body = r#"{"control":"cra/b","scope":"finance"}"#;
         let (status, json) =
             request(engine.clone(), "POST", "/api/policy/remediate", Some(body)).await;
         assert_eq!(status, 400, "{json}");
         let message = json["message"].as_str().unwrap_or_default();
-        assert!(message.contains("does not apply at \"finance\""), "{json}");
-        assert!(message.contains("except: [finance]"), "{json}");
+        assert!(
+            message.contains("\"finance\" has no cra policy of its own"),
+            "{json}"
+        );
 
         let body = r#"{"control":"cra/b","scope":"company"}"#;
         let (status, json) = request(engine, "POST", "/api/policy/remediate", Some(body)).await;
-        assert_eq!(status, 200, "cra still applies at the root: {json}");
+        assert_eq!(status, 200, "the owning scope remediates: {json}");
     }
 
     fn engine_with_dashboard() -> Arc<Engine> {

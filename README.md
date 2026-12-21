@@ -100,6 +100,10 @@ scope:
     - name: codex
       harness: codex
       max_sessions: 3         # at most 3 sessions of this agent at once (#179)
+    - name: local
+      harness: pi
+      args: ["--model", "qwen3.8-27b"]
+      ack_timeout_seconds: 600 # a local model's slow first turn (#385); absent = the daemon's
 ```
 
 A permanent agent is **never failed for being quiet** — being quiet is what it
@@ -173,6 +177,7 @@ factory agents                                  # a line per instance: id, state
 factory agent attach 'demo/claude#2'            # this terminal becomes #2's; detach returns
 factory agent attach 'demo/claude#2' --print    # just print the command
 factory agent stop   'demo/claude#2'            # #2 only; #1 and #3 keep running
+factory agent restart 'demo/claude#2'           # #2 back on the harness installed now, same conversation
 factory agent start  demo claude --instance 2   # #2 only
 factory agent start  'demo/claude#2'            # the same, by its id
 factory task log factory:agents                 # who started, stopped, attached to, scaled or renamed what
@@ -220,12 +225,75 @@ agent on the roster have sessions of their own and are not touched by
 stopping an instance. The CLI's `stop` does not ask: it is typed on purpose,
 and scripts rely on it.
 
-Starting, stopping, attaching, scaling and renaming are journaled with who
+**Restarting one on its own conversation.** A task agent picks up a new
+harness or a changed declaration on its next run; a permanent one keeps the
+binary and the args it started with, and `stop` then `start` opens a fresh
+conversation. `factory agent restart <id>` brings one instance back on the
+harness installed now and the args declared now, in the conversation it was
+in:
+
+```sh
+factory agent restart demo/claude              # demo/claude resumed conversation 59edd824-…
+factory agent restart 'demo/claude#2' --json   # {"kind": "restarted", "restart": {"conversation": "59edd824-…", …}}
+factory agent restart demo/claude --fresh      # no conversation to go back to: start a new one
+```
+
+It is refused, with a non-zero exit and nothing stopped, while the instance
+is worth something to somebody -- the same three things a scale-down never
+stops one for: a person attached, a turn under way, a question waiting. The
+refusal names which and says `busy` (`demo/claude is busy: it is working.
+Nothing was stopped; restart it once it is idle`), so a scheduled job can read
+it as "try again on the next tick" rather than as a failure. An instance that
+is not up, or a surplus one a scale-down is draining, is refused as well.
+
+The conversation is the one the runtime's usage saw this instance's harness
+running as -- the same reading `factory task run --continue` resumes a run
+from -- and, when that names none, the one the harness itself keeps for the
+process in the session: Claude Code's `~/.claude/sessions/<pid>.json`
+(`CLAUDE_CONFIG_DIR` if set), or the `thread-writer-locks/<thread>.lock` a
+codex process holds open in `~/.codex` (`CODEX_HOME` if set; asked of `lsof`,
+of `/proc` on Linux), with herdr naming the pane's processes. It is written on
+the instance's row before anything is stopped. codex writes a thread's
+rollout at its first turn, so a thread with none under `sessions/` or
+`archived_sessions/` has had nothing said in it: there is nothing to resume
+and nothing to lose, and the restart starts it fresh without `--fresh` and
+says so (`demo/codex restarted fresh: nothing had been said in conversation
+01a18d99-…`). With none found, or
+an adapter with no resume (`--resume <id>` for claude, `resume <id>` for
+codex, `--session <id>` for pi), the restart is refused unless `--fresh`, and
+the reason says what was asked and what answered. Before stopping anything it
+also checks that the harness starts (its `--version` probe, asked afresh), the
+codex model gate and the scope directory, so a restart that could not come
+back up leaves the running one alone.
+
+Then the old session is stopped and confirmed gone -- never two processes on
+one conversation; one that does not go within ten seconds is left stopped and
+says so -- and the instance is started again as the same id and instance,
+from its declaration as it reads now, with the resume arguments first, a new
+identity token (as every start gets) and any role it was given. Every start,
+stop, restart, reconcile and supervision of an instance holds that instance
+while it works and reads its row again once it has it, and the supervisor
+only tries: an instance in the middle of a restart is left to it, so nothing
+starts it a second time in between.
+
+`agent.restart` is its own grant, held by `foreman` and named by any other
+role that wants it; neither `agent.stop` nor `agent.start` implies it, since a
+restart never leaves one down and never brings up one somebody stopped. Like
+a stop it reaches the agent's own declaration with `reach: own`, its own
+scope with `reach: scope`, and its own scope and every scope below it with
+`reach: subtree` -- and, held with `reach: scope` or `reach: subtree` in the
+instance's root scope, every scope's standing agents: a harness is installed
+once for the whole host, so bringing every standing agent onto it is the
+instance's own upkeep, the way backups are.
+
+Starting, stopping, attaching, scaling, restarting and renaming are journaled with who
 asked, under the fixed journal id `factory:agents` (`agent_started`,
-`agent_stopped`, `agent_attached`, `agent_scaled`, `agent_renamed`, and
-`agent_start_refused` for a start that
-did not happen, with the reason; `source` is `owner` or `agent`, `data.by`
-names which). L3 keeps what it was asked in a bounded log and L4 reads it from
+`agent_stopped`, `agent_attached`, `agent_scaled`, `agent_renamed`, `agent_restarted` with the
+session it left, the one it came back on and the conversation, and
+`agent_start_refused` / `agent_restart_refused` for one that did not happen,
+with the reason, and `agent_restart_failed` for one that stopped its session
+and did not come back up, naming the conversation to pick up by hand; `source`
+is `owner` or `agent`, `data.by` names which). L3 keeps what it was asked in a bounded log and L4 reads it from
 a cursor on its tick (`StandingAgentActionsFact`), the way it reads L3's
 liveness observations, so an entry can trail the action by a tick.
 
@@ -343,7 +411,7 @@ roles:
   runner:
     describe: starts the work that is already on the board, and nothing else
     grants: [task.run, task.cancel]
-    reach: scope          # own (its own work) or scope (everything in it)
+    reach: scope          # own (its own work), scope (everything in it) or subtree (it and every scope below)
   reviewer:
     describe: works its own tasks and says what it found
     grants: [task.edit, task.report]
@@ -351,13 +419,19 @@ roles:
 ```
 
 The grants decide **which** requests an agent may make; the reach decides
-**whose** tasks, agents and sessions it may make them about. `task.*`,
+**whose** tasks, agents and sessions it may make them about: `own` is the
+agent's own work, `scope` everything in its scope, and `subtree` everything in
+its scope and in every registered scope below it — by whole path components,
+so `projects/factory-other` is not below `projects/factory`, and never an
+ancestor or a sibling. For `subtree`, a stored scope name is resolved first,
+and one that names no scope, or more than one, is refused rather than guessed;
+`own` and `scope` compare the name exactly, as they always have. `task.*`,
 `agent.*` and `*` are wildcards; a grant that names nothing is refused at load
 rather than ignored, and so is an agent given a role the instance never defined
 — the message says which agent it was. The grants are:
 
     task.create  task.edit  task.delete  task.run  task.cancel  task.report
-    agent.start  agent.configure  agent.stop  agent.input  run.input
+    agent.start  agent.configure  agent.stop  agent.input  agent.restart  run.input
     workflow.create  workflow.edit  workflow.delete  workflow.run  workflow.cancel
     knowledge.write  dataset.edit  bench.run  policy.attest  goals.checkin
     intake.add  intake.info  intake.triage  intake.assess  intake.decide
@@ -448,7 +522,14 @@ is somewhere else is not below `projects`.
   cannot touch a task in `projects/demo`, and a `reach: scope` role inherited
   from `projects` cannot touch a task in `projects`, in a sibling, or in a
   scope below the agent's own. Inheritance decides which roles exist where,
-  never how far one reaches.
+  never how far one reaches. `reach: subtree` is the explicit opt-in to reach
+  below: it covers the agent's own scope and every scope under it, and still
+  never an ancestor, a sibling, or a company-wide grant only the root scope
+  holds. One narrow exception follows a link Factory
+  recorded itself: a role holding `task.close` may close and reopen an
+  improvement task in the root scope when every suggestion tasked into it is
+  in the role's reach (see [Dismiss and done](#suggestions)) -- closing and
+  reopening only, never editing, running or deleting it.
 
 The instance root writes its roles only in its top-level `roles:`; a
 `scope.roles` block in the root's config is refused at startup, because one
@@ -499,6 +580,7 @@ factory agent start demo watcher     # every instance it keeps
 factory agent start demo claude --instance 2   # one instance (or: start 'demo/claude#2')
 factory agent stop demo/watcher      # stays stopped until someone asks again
 factory agent stop 'demo/claude#2'   # one instance of several (quote the #)
+factory agent restart demo/watcher   # stop and start it again, on its own conversation
 factory agent attach 'demo/claude#2' # into its terminal; --print to only show the command
 factory agent scale demo claude 3    # keep three standing sessions up
 factory agent rename demo watcher lookout   # its config, waiting tasks and sessions
@@ -1217,8 +1299,9 @@ channels:
   labels `inbound.channel`, `inbound.message` and `inbound.update`. The owner
   gets an acknowledgement within seconds, and the run's `--result` comes back
   as the answer when the run ends -- there is no fixed timeout but the run's
-  own. A run that reports `blocked` has its question passed on; it is
-  answered in Factory as any other. The run is told in its reporting
+  own. A run that reports `blocked` has its question passed on, and a
+  reply to it answers it when the channel is also the escalation channel
+  (below); otherwise it is answered in Factory. The run is told in its reporting
   contract that its result is the answer. Each message is a run of its own,
   in a fresh session: the conversation carries no memory between messages
   beyond what the agent keeps itself. A waiting answer survives a restart:
@@ -1269,6 +1352,101 @@ channels:
 are the owner's alone. `notify` gains `reply_to` and `buttons`, also the
 owner's alone: a run sends its result, and an answer to a particular message
 is never another answer's repeat.
+
+### Questions to the owner, answered by a reply
+
+```yaml
+daemon:
+  escalation:
+    channel: owner-telegram   # must declare inbound:, or no reply could come back
+```
+
+With an escalation channel, every question an agent asks with `factory task
+report --status blocked` also goes to the owner there, as well as into the
+Inbox. The message names the task, its scope, the question, and which task
+and attempt asked. **A Telegram reply to it answers it**, the same way the
+Inbox's Answer does (`task.answer`): typed into the session while it is
+open, or resumed into a new attempt once the session is gone. A question
+sent with options -- what an escalation from the orchestrator carries --
+has one button per option, and pressing one answers with that option's
+text. The gateway confirms what happened ("typed into attempt 1's
+session") or says why not; a reply to a question already answered, from
+anywhere, is told so.
+
+- **Sent once per question.** An agent repeating its block sends nothing
+  new, a different question is sent.
+- **Kept in the journal:** an `escalation_sent` entry on the run holds the
+  channel, the question, its options and the message ids. A reply finds its
+  question there for 14 days.
+- **Chat tasks:** a question from a task that came in on the same channel
+  goes into that message's thread, and the gateway's own "Waiting for you"
+  notice steps aside.
+- **The owner's alone:** `escalation.reply` and `escalation.choose` are
+  requests only the owner's gateway makes. A reply that answers nothing is
+  an ordinary message, as before.
+
+### An orchestrator decides first
+
+```yaml
+daemon:
+  orchestrator:
+    agent: orchestrator              # declared in the instance root's own scope:
+    policy: .factory/orchestrator.md # what it may decide; handed to every decision
+    max_decisions_per_task: 3        # then every further question is the owner's
+    exclude: [assistant]             # scopes whose questions go straight to the owner
+```
+
+With an orchestrator, a question an agent asks with `report --status
+blocked` goes to it **at once**, before the owner. The daemon makes a
+**decision task** in the root scope for that agent. It is labelled
+`decides.task`/`decides.run`, has no worktree, and starts immediately. Its
+prompt holds:
+
+- the question;
+- the blocked task's instructions, which are its mandate;
+- the run's last 40 journal entries and the end of its screen;
+- its working directory, to read;
+- the policy file's path.
+
+The orchestrator then does exactly one of:
+
+```sh
+factory decision answer "<the answer>" --reason "<why, with evidence>"
+factory decision escalate --reason "<why the owner must decide>" --option "<choice>" --option "<choice>"
+```
+
+- **An answer** goes to the blocked agent through `task.answer`: typed into
+  its session, or resumed into a new attempt. It is recorded as
+  `orchestrator_decided`, with the text *and* the reason. A person's answer
+  text is never recorded; a decision made on the owner's behalf is.
+- **An escalation** is recorded as `orchestrator_escalated` and becomes the
+  owner's question: in the Inbox with the orchestrator's reason and its
+  options as one-press answers, and on the escalation channel with the
+  options as buttons.
+- **A decision run that ends without deciding** (failed, timed out, done
+  with neither) leaves the question with the owner (`orchestrator_silent`).
+  A decision that arrives after the question was answered some other way is
+  dropped (`decision_stale`).
+
+**What never reaches it:**
+
+- a hook-reported block, which may be a permission prompt nobody read;
+- an approval hold or a failed required step;
+- the orchestrator's own question;
+- a chat task's question, where the owner is already in the conversation;
+- an excluded scope;
+- a task past `max_decisions_per_task`.
+
+**Deciding within the mandate is the policy's job.** The prompt and the
+policy file tell it to escalate anything that widens what the task may do
+(merging outside its stated rule, releasing, publishing, sending, spending,
+deleting) and anything reasonable owners could decide differently at real
+cost. As with roles, this bounds what the orchestrator does by accident.
+It does not stop an agent that ignores its instructions.
+
+`decision.resolve` takes the decision task's id (`FACTORY_TASK_ID` in its
+session) and needs `task.report`, with the same reach as a report: the
+orchestrator answers only the question its own task was made for.
 
 ## Dependencies
 
@@ -1719,7 +1897,21 @@ to it. A case names a scope, carries instructions, and may pin a `base`
 commit, a `reset` command that runs before an attempt starts, and a `gate`
 command whose exit status is the verdict. `gate` and `reset` run as the owner
 inside the attempt's own worktree — the same trust as the `shell` agent, and
-the dataset view says so. Datasets are built three ways: by hand
+the dataset view says so. They run at the worktree's root, which is the root
+of the scope's repository: for a scope inside a larger repository, a path in
+them is relative to that repository, not to the scope, and existing datasets
+depend on that. The agent's session works somewhere else for such a scope:
+in the scope's own directory inside the worktree (`<worktree>/company/finance`
+for a scope at `company/finance`), where a `--no-worktree` run of it starts
+too, so it reads the scope's own `AGENTS.md` (#379). Its relative `--artifact`
+and `notify --file` paths start there too, and must stay inside the worktree;
+outside the bench, so do a policy's required gates and a workflow exit's
+`check:`. If the case's `base` has nothing committed in that directory, the
+attempt is not started in the root instead: it ends before dispatch with an
+`error` verdict naming the missing path. The run's recorded worktree, which
+`bench clean` removes, is still the root. A scope that is its own repository
+sees no difference. An attempt in an OpenShell sandbox is the exception: the
+sandbox is still handed the worktree root. Datasets are built three ways: by hand
 (`factory dataset create` and `case add`), generated from recorded tasks
 (`factory dataset from-tasks`, which copies title, instructions and scope,
 records `origin` for reference only, and never sets a `gate`), or
@@ -1770,6 +1962,26 @@ the owner. Restarting the daemon mid-run resumes it: an attempt already
 settled but not yet judged is judged, one that never started is started, and
 one still in flight is left to the ordinary run watchdog.
 
+`factory bench compose <dataset> --from <run>... [--exclude <attempt>...]
+[--note "<text>"]` (owner only) puts results that could only be run one at a
+time side by side — a local model that holds the machine, an agent that
+cannot run beside another — without running anything again. It makes a new,
+`done` bench run from the settled attempts of finished runs of that dataset:
+each attempt is copied as it is (task, run, verdict, gate exit code and
+output, timings, configuration) under a new id, with `source_run` naming the
+run it came from, so the results table still has one row per configuration.
+It dispatches nothing, makes no worktree and runs no gate, and refuses an
+unknown run, a run of another dataset, a run still going, a run that is
+itself composed, and an `--exclude` that is no attempt of a `--from` run.
+The composed run spans its sources' earliest start to their latest end, at
+the highest dataset revision among them, with `concurrency` 0; its cases are
+the newest source's plus any only an older one has. `bench show` prints what
+it was composed from and its note, marks each attempt with its source, and
+says when the sources were at different dataset revisions. `bench clean` and
+`bench cancel` refuse a composed run — its attempts' worktrees belong to the
+sources — while cleaning a source stays allowed and the composed run keeps
+its records.
+
 ## Policies
 
 A **policy** is a catalogue of **controls** — a regulation, a standard, or the
@@ -1781,117 +1993,150 @@ picture of the plant, not a policy engine — design §8 of the company spec
 defers a rule language evaluated at runtime, and this does not narrow that.
 See `.specs/adr/0004-policy-controls.md` in the company repository.
 
-**The catalogue.** `<root>/.factory/policies/<framework>.yaml` — authored
-content, like the knowledge vault and datasets: hand-written, re-parsed on
-every read, never written by Factory. One file per framework:
+**A policy belongs to one scope** (`#390`). A scope that needs one writes it
+in its own directory, `<scope>/.factory/policies/<framework>.yaml`; the root
+scope's own policies are `<root>/.factory/policies/<framework>.yaml`. A
+scope without one has none — nothing is inherited down the tree. Each
+control states its evidence in that scope's own terms: its tasks,
+workflows, metrics, datasets. All of it is authored content, like the
+knowledge vault and datasets: hand-written, re-parsed on every read, never
+written by Factory.
+
+**Templates** are lists of possible controls — the CRA, ISO 27001, the
+GDPR, the AI Act — with no evidence. They only help a scope pick its
+controls. They live at `<root>/.factory/policies/templates/<name>.yaml`, and
+Factory ships starter templates for all four in
+`examples/policies/templates/` (ISO 27001's carries the Annex A ids and our
+own titles only — the norm text is copyrighted, ADR 0004):
 
 ```yaml
-# .factory/policies/cra.yaml
-framework: cra
+# .factory/policies/templates/cra.yaml
+template: cra
 title: Cyber Resilience Act
-kind: regulation                # regulation | standard | best-practice
+kind: regulation                  # regulation | standard | best-practice
 controls:
-  - id: annex-i-2-1             # [a-z0-9][a-z0-9-]*, referenced as cra/annex-i-2-1
+  - id: annex-i-2-1               # [a-z0-9][a-z0-9-]*
     title: Identify and document components (SBOM)
-    max_age: 30d                # Nd, Nh, or Nw
-    maps_to: [iso27001/a-8-8]
+    maps_to: [iso27001/a-5-9]
+    remediation: |
+      Generic guidance on what evidence usually closes this.
+```
+
+A template control with `evidence:` is a finding (`template_evidence`), and
+the evidence is ignored. **A scope's policy** picks controls from a template
+by id and gives each one that scope's evidence:
+
+```yaml
+# projects/irrlicht/.factory/policies/cra.yaml
+framework: cra                    # must equal the file stem
+template: cra                     # optional: lets controls be picked by id
+controls:
+  - id: annex-i-2-1               # title, kind, maps_to, remediation come from the template
     evidence:
-      - check: knowledge        # a vault page tagged control/cra/annex-i-2-1
-      - check: attestation      # a person's recorded word, with an expiry
-      - check: task              # the task's newest *finished* run, done within max_age
+      - check: task
         task: sbom-export
         max_age: 30d
+  - id: annex-i-2-3
+    not_applicable: "No product data leaves the host"   # n/a needs a rationale
+  # a picked control may set its own `remediation:`, which replaces the template's
 ```
 
-See `examples/policies/cra.yaml` for a complete one and
-`crates/factory-core/src/policy.rs` for every field. `kind` is set per
-framework and may be overridden per control; only `regulation` and `standard`
-controls count towards a rollup's `compliant` — `best-practice` controls are
-shown but never counted, since nobody is out of compliance for skipping a
-recommendation. `maps_to` names equivalent controls in other frameworks,
-declared one way and read both, one hop only — so one piece of evidence
-satisfies every framework asking for the same fact, and deliberately not
-transitive, so a chain of loosely related controls can never bootstrap each
-other into looking compliant. A file that fails to parse, names a `framework`
-other than its own file stem, or repeats a control id is a finding naming the
-file; every other file still loads.
-
-**Applicability, down the tree.** Which frameworks bind a scope is `policies:`
-at the instance root and `scope.policies` in a nested scope's own config — the
-same root-to-leaf chain `Engine::roles_for` walks for roles, resolved fresh
-from the live config on every read, never a second copy kept in step. Unlike
-roles, where the nearest definition wins, a policy layer may only **add or
-tighten**: name another framework, shorten a control's `max_age`, or mark one
-`n/a` with a rationale — never drop or loosen a commitment an ancestor already
-made, or a child project could opt itself out of the GDPR. A control's
-effective `max_age` is the minimum across the catalogue's own value, its
-checks' own value, and every layer's tightening, root to leaf; a `tighten`
-that would not lower that running minimum has no effect and is reported as a
-finding rather than silently ignored. `n/a` needs a non-empty rationale — an
-empty one is a finding and the control stays applicable — and every `n/a`, at
-whichever scope declared it, is always listed rather than left silent: ISO
-27001 calls this a Statement of Applicability, and ADR 0004 keeps the name.
-
-**Where a framework applies, decided at the root** (`#332`). Additive-only
-leaves one thing unsaid: a framework the root binds holds everywhere, even in
-a scope it has nothing to say about — the CRA in a `finance` scope that ships
-no product. So the root, and only the root, may say per framework where it
-applies. Each entry of the root's `policies.frameworks` is a name or an object:
+A policy without `template:` declares its own controls, each with a
+`title` and its `evidence` — the shape a scope-specific policy such as a
+finance department's (`framework: finance`, its own metrics and its monthly
+close task) always had:
 
 ```yaml
-# .factory/config.yaml                  (instance root)
-policies:
-  frameworks:
-    - name: cra
-      except: [finance]          # the whole tree minus these subtrees
-    - name: dsgvo
-      except: [finance]
-    - name: finance
-      scopes: [finance]          # only these subtrees
-    - iso27001                   # a plain name: the whole tree, as before
+# company/finance/.factory/policies/finance.yaml
+framework: finance
+title: Finance
+kind: regulation
+controls:
+  - id: belege
+    title: Every booking references its source document (§146 AO, GoBD)
+    max_age: 35d                  # Nd, Nh, or Nw; also per check
+    evidence:
+      - check: metric
+        metric: reported.finance.bookings_without_beleg
+        below: 0
+        max_age: 35d
 ```
 
-`scopes` is the named scopes and everything below each (absent: the whole
-tree); `except` removes subtrees from that set, applied after `scopes`. Both
-may be given. Names are configured scope names — not paths, not leaf
-aliases — and ancestry is the path tree, the same as every chain above, so
-`except: [finance]` reaches `finance/ledger` but never a `finance-archive`
-beside it. Naming the root scope itself is the whole tree. A plain string,
-or an object with neither key, means exactly what a string always meant, so
-an existing config loads unchanged. A name no scope carries is a finding on
-the board (`unknown_scope`), never a load failure — a renamed scope must not
-stop the daemon — and the framework applies as if the name were absent: an
-unknown `except` removes nothing, and a `scopes` list of nothing but unknown
-names applies nowhere, which the board says rather than guessing a whole
-tree. Listing a framework twice with `scopes` or `except` on either entry is
-refused at load, since a person would be left guessing which one decides.
+See `examples/policies/cra.yaml` for a complete scope policy and
+`crates/factory-direction/src/policy.rs` for every field. The rules:
 
-The invariant above survives because a nested scope still only adds or
-tightens: its own `scope.policies` has no `scopes` or `except` — the daemon
-refuses one at load, naming the scope — but it may bind a framework the root
-left out for it, and then the root's tightening and `n/a` for that framework
-hold there as they would anywhere it applies. Adding is always allowed;
-dropping still is not. The root's own `scope:` block still refuses
-`policies` altogether. Resolution happens in one place,
-`policy_intent::chain_for_scope` (`Config::policy_chain_for_scope` calls
-it): the root's layer is narrowed to what applies at the scope being asked
-about, so everything that reads a chain — the board and its rollups, control
-detail, attestation, remediation, a control plan's `requires:`, the agent
-guide's list of frameworks, `compliance.<framework>` — agrees without
-knowing exclusions exist. A scope that no longer exists gets the root's
-layer as it applies at the root itself.
+- A picked control inherits the template's `title`, `kind`, `maps_to` and
+  `remediation`; the scope's own `remediation:` replaces the template's. A
+  picked control that sets `title`, `kind` or `maps_to` is a finding
+  (`template_override`) and the template's value holds.
+- An unknown `template:` (`unknown_template`) or a control id the template
+  does not define (`unknown_control`) is a finding. With an unknown
+  template, the controls still load, each under its own title or its id.
+- A picked control with no evidence is a finding (`no_evidence`) and stays
+  `open`, so it is still counted.
+- `not_applicable` needs a non-empty rationale; an empty one is a finding
+  (`empty_rationale`) and the control stays applicable.
+- Template controls the scope neither picks nor marks `n/a` are **not
+  selected**: listed per scope on the board, in `factory policy` and in the
+  export, and never counted. A Statement of Applicability so still accounts
+  for every control of the template.
+- A control's `max_age` is the minimum of its own and each of its checks'.
+- `kind` is set per policy (or template) and may be overridden per control.
+  Only `regulation` and `standard` controls count towards a rollup's
+  `compliant`; `best-practice` controls are shown but never counted.
+- `maps_to` names equivalent controls in other frameworks, declared one way
+  and read both, one hop only — never transitive, so loosely related
+  controls cannot bootstrap each other into looking compliant. It is
+  evaluated **within one scope**: evidence for `iso27001/a-8-8` in project A
+  satisfies `cra/annex-i-2-1` in project A, and never in project B. A
+  `maps_to` naming no control of any loaded template or policy is a finding.
+- A file that fails to parse, names a `framework` (or `template`) other than
+  its own file stem, or repeats a control id is a finding naming the file;
+  every other file still loads. Neither `templates/` nor `drafts/` is ever
+  read as a policy, at any level.
+- A policy file at the instance root when the root is not a configured
+  scope belongs to nobody and is a finding (`no_owning_scope`).
 
-Nothing about it is silent. `factory policy --scope S` and the L6 tab leave a
-framework excluded at `S` out of its rows and rollup, and say where it does
-apply instead; the instance-wide board says which scopes each framework
-covers. The report's `applicability` lists, per framework, the layers binding
-it, every scope it covers, the root's `scopes`/`except` (unknown names left
-out) and every scope that restriction excludes, with the root as the layer
-that decided it; `factory policy export` prints it as the Statement of
-Applicability's own section. `factory policy show`, `attest` and `remediate`
-refuse a control in a scope its framework is excluded from, and name the
-exclusion: `cra/annex-i-2-1 does not apply at "finance": the instance root
-("company") excludes cra from the "finance" subtree (except: [finance])`.
+**The subtree aggregate.** The board at scope `S` shows `S`'s own policies
+and every descendant's, one row per owning scope (ancestry by whole path
+components, the canonical L0 scope tree — `projects/factory` never
+aggregates `projects/factory-other`). An organizational scope with no
+policy of its own (`company/`, `projects/`) shows only the aggregate; the
+root's view is the whole instance. A framework's rollup at `S` counts every
+(scope, control) pair in the subtree, so `S` is compliant for a framework
+only when every scope in its subtree that has a policy for it is. A scope in
+the subtree **without** a policy for a framework another scope there uses is
+listed as "no policy" — never counted as compliant. This is the guarantee
+in place of inheritance: visibility. A parent's aggregate shows which
+descendants have no policy for a framework, and which template controls
+each scope left unselected or marked `n/a`. `compliance.<framework>` and
+`open_controls.<framework>` at `S` are this same aggregate rollup.
+
+**The L6 Policy tab** is a list and a detail. The list is every policy in
+the subtree selected on the rail — one row per (scope, framework), labelled
+with the scope that owns it, with its non-zero status counts and whether it
+is compliant — so a parent scope's list is the aggregate of its
+descendants'. A row opens that policy's own page,
+`#<scope>/dir/policy/<owner>/<framework>`: its controls, open and stale
+first, each with what would close it and a "Create task" button; its `n/a`
+controls with their rationale; the template controls it left unselected;
+and the workflows whose injected steps it requires. A control opens the
+detail modal, where it is attested or an attestation withdrawn. What
+concerns the subtree rather than one policy is folded away beneath the
+list: the reporting clock, scopes with no policy for a framework another
+scope there uses, the templates, every finding, and the workflow
+enforcement no listed policy requires.
+
+**Legacy `policies:` blocks.** Earlier versions bound frameworks centrally:
+the root's top-level `policies:` (`frameworks` with `scopes`/`except`,
+`tighten`, `not_applicable`) and a nested scope's `scope.policies`. Factory
+no longer reads either. A config that still has one loads and the daemon
+starts — the block is kept verbatim, so a roster rewrite never drops it —
+and the board reports a `legacy_policies` finding on that scope naming the
+migration: move each framework into that scope's
+`.factory/policies/<framework>.yaml`, picking from a template, and delete
+the block. A top-level `policies:` written in a nested scope's own file
+(where nothing ever read it) is carried into the same finding.
 
 **Checks and statuses.** Evidence is evaluated per check kind, and all thirteen
 are evaluated for real: `knowledge` (a vault page tagged
@@ -2052,27 +2297,36 @@ same root-scope rule as `knowledge.write`: an attestation speaks for the
 company, not for one project, so only the owner or a foreman whose own scope
 *is* the instance root may record or withdraw one.
 
-**The subtree rollup.** Asking about a scope, or the whole instance, folds
-every scope in that subtree's own evaluation into one status per control: a
-scope where the control is `n/a` has nothing to say about it, and among the
-rest the worst status wins — `open` beats `stale` beats `attested` beats
-`satisfied` — so a control counts compliant only when every scope it applies
-to is, not merely one.
-
 `factory policy [status] [--scope S] [--framework F] [--json]` shows this:
-every applicable control's status, findings, and every `n/a` in scope, rolled
-up per framework — and, once the root restricts any framework, an
-APPLICABILITY section saying where each one applies. `factory policy show <fw>/<id> [--scope S] [--json]` is one
-control's full detail, including its whole attestation history. `factory
+the aggregate rollup per framework, every open and stale (scope, control)
+pair labelled with its owning scope, every unselected template control, the
+findings — and, once more than one scope is involved, an APPLICABILITY
+section naming the scopes with a policy for each framework and those
+without one. `factory policy show <fw>/<id> [--scope S] [--json]` is one
+control's full detail in the scope that owns it, including its whole
+attestation history there; a scope that does not own the control is
+refused, naming the scopes below it that do. `factory
 policy attest <fw>/<id> --scope S --evidence <pointer> --expires
-<30d|2027-01-01> [--note N]` records one; `factory policy withdraw
-<attestation-id> --reason R` withdraws it. `factory policy frameworks
-[--json]` lists every loaded catalogue. The same requests answer over HTTP:
+<30d|2027-01-01> [--note N]` records one, in the scope that owns the
+control; `factory policy withdraw <attestation-id> --reason R` withdraws
+it. An attestation speaks only for the scope it is recorded at — an
+ancestor's never covers a descendant's policy. `factory policy frameworks
+[--json]` lists every framework some scope has a policy for.
+
+**Choosing controls.** `factory policy templates` lists the templates and
+the scopes picking from each. `factory policy template show <name>
+[--scope S]` lists each control and whether `S` (or, without `--scope`,
+every scope picking from it) selected it, marked it `n/a` with its
+rationale, or did not select it. `factory policy template skeleton <name>
+[--framework F]` prints a policy picking every control to stdout, to save as
+`<scope>/.factory/policies/<framework>.yaml` and fill in — Factory never
+writes authored content itself. The same requests answer over HTTP:
 `GET /api/policy?scope=`, `GET /api/policy/controls/{framework}/{id}?scope=`,
-`POST /api/policy/attestations`, and `POST /api/policy/attestations/{id}/withdraw`.
+`POST /api/policy/attestations`, `POST /api/policy/attestations/{id}/withdraw`,
+`GET /api/policy/templates` and `GET /api/policy/templates/{name}?scope=`.
 
 **Closing a gap.** `factory policy remediate <fw>/<id> --scope S [--agent A]`
-creates an ordinary task in `S` through the exact path `factory task create`
+creates an ordinary task in `S` — the scope that owns the control — through the exact path `factory task create`
 itself uses (`Engine::create`) — its validation, its worktree, its
 `Event::TaskCreated`, none of it a hand-rolled copy — titled `Close
 <fw>/<id>: <title>` and labelled `policy=<fw>/<id>`. Its instructions are the
@@ -2080,20 +2334,21 @@ catalogue's own `remediation:` text (if the control carries one), the
 missing evidence — each unsatisfied check and why, verbatim, the same
 reasons the L6 tab and `policy show` themselves print — and a closing line
 naming every check that would satisfy the control
-(`policy::remediation_instructions`). It needs `task.create` in `S`, under
+(`policy::remediation_instructions`). The remediation text is the scope's
+own `remediation:`, or the template's when the scope set none. It needs `task.create` in `S`, under
 the exact reach rule `Request::TaskCreate` itself is checked against
 (`access.rs` maps both to the same grant and the same caller's-own-scope
 check) — this is not a second door into creating a task, it is the one
 door. Refused outright when the control is already `satisfied`, `attested`,
-or `n/a` at `S` — there is nothing to remediate; refused, naming the
-exclusion, when the root excludes the control's framework from `S`; refused, naming the
+or `n/a` at `S` — there is nothing to remediate; refused, naming the scopes
+that do own it, when `S` has no policy with the control; refused, naming the
 existing task by id and title, when a non-terminal task already carries
 that label in `S` — a second `remediate` finds the same task rather than
 spawning a duplicate. `POST /api/policy/remediate` (`{control, scope,
 agent?}`) answers the same way `POST /api/tasks` does, `{"kind":"task",
 "task":{...}}` — a remediation task is an ordinary task in every way but how
 it was asked for. The L6 tab offers a "Create task" button on every open or
-stale row and in the control-detail modal (never on a satisfied, attested,
+stale control of a policy's page and in the control-detail modal (never on a satisfied, attested,
 or n/a control); after it creates one, the button becomes a link straight to
 it, and a refusal shows inline, next to the button — this page uses neither
 `alert()` nor `confirm()` anywhere.
@@ -2101,14 +2356,16 @@ it, and a refusal shows inline, next to the button — this page uses neither
 **Exporting for an audit.** `factory policy export [--scope S] [--format
 md|json]` prints a snapshot to stdout: an instance/scope/produced-at header
 and the "compliant means evidence complete, not certified" sentence, then
-each framework's applicability — the layers binding it, every scope it
-covers, and every subtree the root excluded and by which rule — then per
-framework its rollup, then — scope by scope — every control that
-framework applies to there with its status, reasons, `refs` (the task, run,
-workflow run, bench run or attestation id behind it, never a page's own
-text), and its whole attestation history at that scope (evidence pointer,
-by, attested, expires, withdrawn — an audit trail, so a withdrawn or expired
-one is shown, not dropped), then every `n/a` with its rationale and
+each framework's applicability — every scope in the subtree with a policy
+for it and every scope without one — then per framework its aggregate
+rollup, then — scope by scope — every control that scope's own policy
+selects, with its status, reasons, `refs` (the task, run, workflow run,
+bench run or attestation id behind it, never a page's own text), and its
+whole attestation history at that scope (evidence pointer, by, attested,
+expires, withdrawn — an audit trail, so a withdrawn or expired one is
+shown, not dropped), then the **Statement of Applicability per scope**:
+every template control selected (with its status), `n/a` with its
+rationale, or not selected — then every `n/a` with its rationale and
 declaring scope, then every finding. No page text anywhere in it, only
 pointers. `format` defaults to `md`; `json` is the same data
 (`policy_export::PolicyExport`, wrapping the `Request::Policy` report plus
@@ -2187,7 +2444,9 @@ surfaces —
   own exception kinds.
 - **L6 Policy** shows every item on the clock over the selected subtree —
   `finding:` and `report:` alike, including an excluded finding's own note —
-  in its own section, read independently of the framework board above it.
+  in the folded section beneath its list of policies, read independently of
+  the policy report. It is the one page that lists every item, not only the
+  overdue and due-soon ones.
 
 A clock read failure degrades gracefully everywhere: the rest of each page
 still renders, and the clock's own section or badges simply have nothing to
@@ -2253,8 +2512,8 @@ design §8 the same way a policy check does. `factory metrics` (or `GET
 | `scrap_rate` | `scrapped/finished`, trailing 28 days | `production.rs`'s daily grid |
 | `agent_hours` | hours covered by run blocks, with overlaps for one agent counted once | occupancy `busy_seconds` |
 | `blocked_hours` | blocked hours inside those run blocks, included in rather than subtracted from agent hours | occupancy `blocked_seconds` |
-| `compliance.<framework>` | share of counted controls satisfied, attested, or n/a | the selected scope's policy subtree rollup |
-| `open_controls.<framework>` | count of counted controls still open or stale | the selected scope's policy subtree rollup |
+| `compliance.<framework>` | share of counted (scope, control) pairs satisfied, attested, or n/a | the selected scope's subtree aggregate (#390) |
+| `open_controls.<framework>` | count of counted (scope, control) pairs still open or stale | the selected scope's subtree aggregate (#390) |
 | `conformance_rate.<category>` | `conforms()/held()` (every enforced required step's newest non-self attestation passed, among runs held to at least one) over finished runs of `category`, trailing 28 days; a held run whose own failure never reached an agent (`FailKind::is_infrastructure`: an ack timeout, a run timeout, a vanished session, a dispatch that never happened) is excluded from both sides of the ratio | `Engine::attested_runs`'s finished runs and `StepAttestation`s (`factory_core::conformance`, #158) |
 | `gate_fail_rate` | failed gate attestations over every gate attestation, across every category and re-verification round, trailing 28 days | `Engine::attested_runs`'s finished runs and `StepAttestation`s (`factory_core::conformance`, #158) |
 | `review_reject_rate` | failed independent review decisions over all review decisions on finished runs, trailing 28 days; each step/round counts once (newest duplicate wins), excluding self-review and actors other than the frozen reviewer; missing reviews are unknown | the same L4 `AttestedRun` fact port and append-only run attestations (#158); available in Goals, Scenarios, signposts and dashboard tiles through the existing registry |
@@ -2541,8 +2800,8 @@ assumptions: |
   required from the 2027 deadline.
 from: 2026-09-01        # when the horizon below is measured from -- see "Staleness"
 horizon: 26w             # Nd/Nh/Nw; defaults to 26 weeks
-policy:                  # an overlay on the real chain -- add or tighten only
-  add_frameworks: [ai-act]      # a real catalogue's framework, or a draft's (below)
+policy:                  # an overlay on each scope's own policies -- add or tighten only
+  add_frameworks: [ai-act]      # a draft policy's framework (below), or a template's
   tighten: { cra/annex-i-2-1: { max_age: 14d } }
   drop_not_applicable: []       # controls whose n/a no longer holds in this scenario
 drivers:                 # overrides on the built-in driver tree -- see "Drivers"
@@ -2558,24 +2817,26 @@ narrative:                # the qualitative workshop layer -- carried verbatim, 
   premortem: [We under-resourced human oversight and missed the deadline]
 ```
 
-**Drafts.** `<root>/.factory/policies/drafts/<framework>.yaml` — a
-framework not yet real enough for `.factory/policies/`, only for a
-scenario's own `add_frameworks` to name (`policy::load_all`'s own
-non-recursion into subdirectories keeps a draft from ever affecting the
-real Policy tab by accident — see `examples/policies/drafts/ai-act.yaml`).
-A draft whose `framework` collides with an already-loaded real one is
-dropped whole from the merge and reported as a
-`FindingKind::DraftCollidesWithReal` finding — a draft is a stand-in for a
-framework that does not exist yet, never a second, competing definition of
-one that already does; the real catalogue always wins.
+**Drafts.** `<root>/.factory/policies/drafts/<framework>.yaml` — a policy
+(with or without a `template:`) not yet real enough for any scope, only for
+a scenario's own `add_frameworks` to name. No policy loader reads
+`drafts/`, so a draft never affects the real Policy tab — see
+`examples/policies/drafts/ai-act.yaml`. The overlay applies per scope in
+the asked subtree (#390): for each scope, `add_frameworks` adds the draft of
+that name resolved as if the scope owned it — or, with no draft, every
+control of the template of that name with no evidence ("what if this scope
+adopted it") — unless the scope already has a real policy for the
+framework, which then wins (a draft naming it too is a
+`FindingKind::DraftCollidesWithReal` finding). `tighten` shortens a
+control's `max_age` in the scope's own policies and never lengthens it;
+`drop_not_applicable` clears an `n/a` there.
 
 **Three layers, never mixed into one number** (`scenario.rs`'s own module
 doc comment, the issue's own guardrail):
 
-- **Exact:** the policy delta. `overlay_chain` builds the overlaid chain
-  from the real one (`Engine::policy_chain`, root through every ancestor);
-  `policy::applicable`/`evaluate` run against it exactly the way the real
-  Policy tab's own evaluation does — same evidence-gathering
+- **Exact:** the policy delta. `overlay_policies` overlays each scope's own
+  resolved policies (#390); `evaluate` runs against them exactly the way the
+  real Policy tab's own evaluation does — same evidence-gathering
   (`policies::Engine::dataset_level_facts`/`evidence_for_scope`, extracted
   from `policy_report` for exactly this reuse, so a scenario's overlay
   asking a check kind the baseline never needed — an `add_frameworks`
@@ -2798,9 +3059,9 @@ tradeoffs:
 
 **Declaration.** The instance root's top-level `quality: [profile, …]`
 applies everywhere; a scope's own `scope.quality: [profile, …]` adds
-profiles for itself and every scope below it by path — the policy chain
-exactly (`Config::quality_chain_for_scope`, ancestry by `Scope.path`, never
-by name). Down the chain a descendant may only **add** (attributes,
+profiles for itself and every scope below it by path
+(`Config::quality_chain_for_scope`, ancestry by `Scope.path`, never by
+name). Down the chain a descendant may only **add** (attributes,
 scenarios) or **tighten** (raise importance, raise `above`, lower `below`,
 shorten `max_age`); anything looser is a finding and the inherited value is
 kept. A scope whose chain binds nothing is left out of the report: an
@@ -2995,7 +3256,14 @@ field -- it never silently falls back to the complaining agent's own scope.
 **Dismiss and done.** `factory suggestion dismiss <id> --reason "..."` and
 `factory suggestion done <id>` (`POST /api/suggestions/{id}/dismiss` and
 `.../done`) move a suggestion to a terminal state; both are refused, saying
-so, once it has already reached one.
+so, once it has already reached one. Closing the improvement task itself
+(`factory task close`/`reopen`) takes `task.close` too, and although the
+task lives in the root scope, an agent outside it may do so when every
+suggestion tasked into that task is in its reach (`#365`) -- so the agent
+that answered the suggestions can also close the task. A group that
+includes a suggestion from a scope the agent cannot reach, or a task no
+suggestion is tied to any more (one tasked again elsewhere moves its tie),
+stays a person's to close.
 
 **Ask the agent.** Because a suggestion records the agent and its harness
 session, `factory suggestion ask <id> "<question>"`
@@ -3351,8 +3619,10 @@ the one deviation from the issue that first asked for this (below).
   against that literal reading — AGENTS.md's "a scope owns only its
   `.factory/config.yaml`", and `backup::AUTHORED`, which only ever walks
   paths under the instance root — so every definition lives under the
-  instance root instead, exactly as quality profiles and policy catalogues
-  already do, and a nested scope opts in with a name rather than a path.
+  instance root instead, exactly as quality profiles do, and a nested scope
+  opts in with a name rather than a path. (Policies are the one later
+  exception, `#390`: a policy is a scope's own commitment, so it lives in
+  that scope's `.factory/policies/` and backups take it from there.)
 
 `factory intake [--scope S]` (or `factory intake list --scope S`) prints the
 board: every open item by column, the routes it can go to, and — since
@@ -3785,7 +4055,7 @@ to process attention.
 |---|---|---|
 | `blocked` | the run is `Blocked`, said by its agent or a lifecycle hook; the reason is its own words | high |
 | `suspected_stuck` | the runtime suspects the run is waiting, or it has said nothing past the p95 of its history -- always marked a **suspicion**, never a status | medium |
-| `failed_exhausted` | the newest run failed and no retry is left; a failing run that will be retried is a `retrying` count in Flow instead | high |
+| `failed_exhausted` | the newest run failed and no retry is left; a failing run that will be retried is a `retrying` count in Flow instead. If its agent's last word was a `blocked` question nobody answered, the reason leads with that question and **Answer** is offered first | high |
 | `aging` | running past the p85 (medium) or p95 (high) of its history | medium/high |
 | `schedule_late` | a slot passed two ticks ago and nothing was dispatched | medium |
 | `schedule_missed` | slots the scheduler passed over (`schedule_skipped`) in the last day | medium |
@@ -3804,8 +4074,31 @@ factory task cancel <id> --reason "..."       # journals cancel_requested; count
 factory task close <id> --reason not_planned --note "..."   # task.close; journals closed
 factory task edit <id> --pause-schedule --reason "stop the line"
 factory task skip-next <id> --reason "..."    # task.skip_next; journals slot_skipped
+factory task answer <id> "text" [--reason "..."]   # task.answer: typed, or resumed
 factory run answer <run-id> "text" --reason "..."   # run.answer
 ```
+
+**Answering a question** (`task.answer`). An agent that needs a person
+reports `blocked` with the question, and the Inbox shows it with an
+**Answer** button -- as it shows the question of a run that *failed* while
+it waited (the blocked timeout closed its session, or the session was lost).
+One answer reaches the agent either way:
+
+- **The session is still open:** the text is typed into it and enter is
+  pressed, as `run.answer` does.
+- **It is gone, or the run already failed:** a new attempt resumes the same
+  conversation, as `--continue` does, with the question and the answer in
+  its prompt. If the harness cannot resume, it falls back to a fresh session
+  (journaled `continue_fallback`) that still carries both.
+
+The reason is optional, the text is never journaled, and a run held for an
+approval or a failed gate is answered by approve, reject or accept-rework
+instead. A run's `task_timeout_seconds` counts only time *not* spent
+blocked (`Run::blocked_secs`), so a run answered in the morning is not
+failed for the night it waited. A Claude Code task run is denied
+`AskUserQuestion` and `EnterPlanMode` in its per-run settings: both stop at
+the terminal for a person nobody is watching for, so its questions go
+through `report --status blocked` instead.
 
 `task.cancel` takes an optional `run` (`run_id` over HTTP): the attempt the
 caller was shown. If another run is the task's active one by then -- a
@@ -3831,9 +4124,10 @@ otherwise; an agent that unblocks itself in the moment between the check
 and the typing gets the answer in whatever it is doing next. Over HTTP: `POST /api/tasks/{id}/run`, `.../cancel` and
 `.../skip-next` take an optional `{"reason": ...}` body (skip-next also
 `slot`), `PATCH
-/api/tasks/{id}` a `reason` beside the patch's fields, and `POST
-/api/runs/{id}/answer` `{text, reason}`. Skipping is `task.edit`, like
-pausing; answering is `run.input`, with the same reach -- no new grants.
+/api/tasks/{id}` a `reason` beside the patch's fields, `POST
+/api/tasks/{id}/answer` `{text, reason?}`, and `POST /api/runs/{id}/answer`
+`{text, reason}`. Skipping is `task.edit`, like pausing; answering, either
+way, is `run.input`, with the same reach -- no new grants.
 
 **Interventions** are what the record shows the owner doing: a manual run
 of a task whose previous attempt failed or was cancelled, a cancel by the
@@ -4301,6 +4595,13 @@ A scheduled task keeps its retry streak: while a retry is queued it stays in
 Scheduled and says it is retrying; once the retries are used up, or with
 `retry: none`, it is blocked on the failure instead of looking healthy. Its
 schedule keeps firing, and the next run that succeeds clears the block.
+
+A blocked timeout is never retried, whatever the policy: the run was waiting
+for a person -- an answer or an approval -- and a retry would only dispatch an
+agent to end up waiting on the same thing again, burying what the first
+attempt asked under a newer one. It ends any streak in progress and leaves the
+task blocked on that attempt, where `factory task answer <id> "<text>"`
+resumes its conversation with the answer.
 
 Closed is `done`, or closed on purpose with a reason -- never the default
 outcome of a failure:
@@ -4831,8 +5132,10 @@ edges:
   by.
 - **Ordered exits.** A task node's `exits:` are checked top to bottom after
   its agent reports `done`; the first match wins. `check:` runs a bounded
-  shell command in that node's worktree (`0` holds, `1` does not, any other
-  result blocks the node with its output). `agent:` holds only when the agent
+  shell command in that node's session directory -- the scope's own
+  directory, inside the node's worktree or not, as a required gate does
+  (#379): `0` holds, `1` does not, any other result blocks the node with its
+  output. `agent:` holds only when the agent
   reports `done --send-to <to>`; the reporting contract lists the allowed
   targets, their exact rules, and rounds left. If nothing matches, all plain
   outgoing edges remain the default. A forward exit needs a matching plain
@@ -4926,12 +5229,13 @@ The same `requires:` list goes on an attribute of a quality profile
   category. A category is a name (`[a-z0-9][a-z0-9_-]*`); nothing else is
   checked.
 - **The control plan** for a scope and category is resolved from what already
-  applies there, down the same chain `policies:` and `quality:` use: add or
-  tighten only. A scope adds a framework and with it the framework's
-  requirements; the same step and command required twice is one step naming
-  both controls; the same step with two commands runs both; a timeout only
-  shortens. The one way a requirement leaves the plan is an `n/a` with a
-  rationale on its control, and the plan lists that as a waiver.
+  applies there: the `requires:` of the run's own scope's policies (#390 —
+  nothing is inherited from an ancestor's policy), plus the `quality:`
+  chain, add or tighten only. The same step and command required twice is
+  one step naming both controls; the same step with two commands runs both;
+  a timeout only shortens. The one way a requirement leaves the plan is an
+  `n/a` with a rationale on its control, and the plan lists that as a
+  waiver.
 - **Injection at dispatch.** When a workflow run starts, each task node's plan
   is merged into the run's immutable snapshot as locked control nodes.
   `approval` is a prerequisite before the task launches; deterministic `gate`
@@ -4946,9 +5250,14 @@ The same `requires:` list goes on an attribute of a quality profile
   reporting contract.
 - **`verifying`, and the `done` gate.** A run with required steps that reports
   `done` becomes `verifying`. The daemon runs each gate itself -- the bench
-  gate runner, `sh -c` in the run's worktree (the scope directory for a
-  `--no-worktree` task), exit 0 passes, ten minutes unless the requirement
-  says otherwise -- in plan order, stopping at the first failure. Every gate
+  gate runner, `sh -c` in the run's session directory, exit 0 passes, ten
+  minutes unless the requirement says otherwise -- in plan order, stopping at
+  the first failure. The session directory is the scope's own directory: the
+  scope itself for a `--no-worktree` task, and the same directory inside the
+  run's worktree otherwise (`<worktree>/company/finance` for a scope at
+  `company/finance` in a larger repository, #379), so a scope-relative gate
+  passes or fails the same with or without a worktree. The tree it judges is
+  still the whole worktree. Every gate
   appends an **attestation**: the step, who ran it (`factory-daemon`), the
   verdict, exit code, output tail, and the commit and dirtiness of the tree
   it judged. The run is `done` only when every required step has a passing
@@ -5067,12 +5376,46 @@ Three timeouts catch the rest:
   the probe below; an acknowledgement timeout also makes the next dispatch to
   that harness probe it again rather than trust an earlier answer.
 - `task_timeout_seconds` (3600 by default) — a cap on the whole run, counted
-  from `started_at`: the run has not finished within this many seconds,
-  however often it has reported in between.
+  from `started_at` less the time it spent blocked: the run has not finished
+  within this many seconds of work, however often it has reported in
+  between.
 - `blocked_timeout_seconds` (86400 by default) — a run a hook reported
   `Blocked` is exempt from the two above and given this much longer clock
   instead, counted from when the block began rather than when the run did, so
   a person has a real chance to see it and answer before the daemon gives up.
+  Giving up fails the run as `blocked_timeout`, which a scheduled task's retry
+  policy never retries: the task stays blocked on that attempt until someone
+  acts on it.
+
+All three are daemon-wide, and a task may set any of them for itself
+(`--ack-timeout`, `--timeout`, `--blocked-timeout`). An agent may set its own
+`ack_timeout_seconds` too, in its declaration next to `harness` and `args`
+(`#385`), for an agent whose first turn is slow on every task. A local model is
+the usual case: pi with Qwen3.8 27B on a local server spent 35 s on prefill and
+then about 140 s reasoning before its first tool call, so it was failed at 180 s
+while it was working. Raising the daemon-wide value would let every other agent
+sit on a trust prompt or a login for as long before anyone noticed; declaring
+`ack_timeout_seconds: 600` on that one agent leaves them alone. Its runs,
+benchmark attempts included, answer to that value; a task that sets its own
+still beats it; and `factory agents` shows it as `ack 600s` when it differs
+from the daemon's. It must be a positive whole number of seconds, or the
+config is refused at load. The other two timeouts have no per-agent form.
+
+A run whose session is no longer there fails `session_gone`, `Blocked` or not,
+because it can never report again. Failing a run closes its session, so the
+daemon makes sure first:
+
+- **Only herdr itself saying `pane_not_found` reads as gone.** herdr must be
+  running and asked. Its server not running, `herdr` failing to start, or an
+  answer that is not herdr's JSON is `unknown`, which fails nothing.
+- **The pane must read gone on three ticks in a row**, which is ten to fifteen
+  seconds at the default tick.
+
+On 2026-10-22 a single failed probe did this to a live, blocked session that
+was waiting on its owner's answer. The daemon was out of file descriptors, so
+`herdr` never started, and that was read as gone. The daemon now raises its
+soft open-file limit at startup from launchd's 256 towards the hard limit,
+capped at 10240, and logs the change.
 
 None of the three above notice a host that cannot execute at all. A run's
 `task_timeout_seconds` is spent by wall clock, and wall clock keeps moving
@@ -5269,8 +5612,10 @@ journal entry naming the one reason it fell back.
 - **Falls back to fresh, journaled with the reason, when:** the task's agent
   or adapter changed since the previous run; no session id was recorded; the
   adapter declares no resume; the worktree is gone or on another branch;
-  the guide, role, declaration or observed harness version changed (legacy
-  runs with no compatibility checkpoint also fall back); eight consecutive
+  the guide, role, declaration or the harness's release series changed --
+  `2.1` for Claude Code `2.1.306`, so the nightly patch upgrade does not cut
+  off a run blocked overnight, while a minor release does (legacy runs with
+  no compatibility checkpoint also fall back); eight consecutive
   resumes have been used; or the runtime does not
   confirm the previous session is gone (`AgentRuntime::status`, asked at
   `--continue` time) -- Factory never runs two processes on one conversation,
@@ -5440,7 +5785,8 @@ scope:
 An agent declaration, in `agents:` or the singular `agent:` block, takes
 `name` (default: the harness), `harness`, `lifetime` (`task`, `permanent` or
 `temporary`), `role`, `autostart`, `args`, `sandbox`/`openshell`,
-`provider`, `max_sessions` and, for a standing agent, `instances` -- see
+`provider`, `max_sessions`, `ack_timeout_seconds` (see the three timeouts
+in "How a task actually runs") and, for a standing agent, `instances` -- see
 "Task agents and standing agents" above. A name may not contain `/` or `#`:
 `#` is what a standing instance's id carries its number behind. To change a
 name, `factory agent rename <scope> <from> <to>` (or the roster's
@@ -5457,50 +5803,26 @@ Discovery is performed at daemon startup; add or remove a marker, then restart
 to refresh the scope list. Duplicate IDs and names, malformed files, and
 missing IDs or names stop startup with the files involved named in the error.
 
-### Policy applicability (#332)
+### Policies live in each scope (#390)
 
-The instance root's top-level `policies:` binds frameworks, tightens
-controls and marks them `n/a`; a nested scope's `scope.policies` does the
-same for its subtree, additive only (see "Policies" above). Only at the root
-may a `frameworks` entry say where it applies:
+There is no policy block in any config file. A scope's policies are files in
+its own directory — `<scope>/.factory/policies/<framework>.yaml`, the root
+scope's in `<root>/.factory/policies/` — picking controls from the
+templates in `<root>/.factory/policies/templates/` (see "Policies" above):
 
-```yaml
-# root .factory/config.yaml, top level (like `roles:`)
-policies:
-  frameworks:
-    - cra                        # the whole tree
-    - name: dsgvo                # the same as `- dsgvo`
-    - name: finance
-      scopes: [finance]          # these scopes and everything below them
-    - name: iso27001
-      scopes: [engineering, finance]
-      except: [sandbox]          # subtrees removed, after `scopes`
-  tighten:
-    cra/annex-i-2-1: { max_age: 14d }
-  not_applicable:
-    - { control: dsgvo/art-37, rationale: fewer than 20 people process personal data }
+```text
+.factory/policies/templates/cra.yaml          # a template: possible controls, no evidence
+.factory/policies/dsgvo.yaml                  # the root scope's own policy
+projects/irrlicht/.factory/policies/cra.yaml  # irrlicht's own CRA policy
+company/finance/.factory/policies/finance.yaml
 ```
 
-| key | where | meaning |
-| --- | --- | --- |
-| `frameworks[]: <name>` | root, nested | binds the framework to the whole tree (root) or the scope's subtree (nested) |
-| `frameworks[].name` | root, nested | the framework, a catalogue's file stem |
-| `frameworks[].scopes` | root only | configured scope names; the framework applies to each and everything below it. Absent: the whole tree |
-| `frameworks[].except` | root only | configured scope names whose subtrees are removed, applied after `scopes` |
-| `tighten`, `not_applicable` | root, nested | unchanged; the root's for an excluded framework hold only where something binds it back |
-
-```yaml
-# a nested scope: projects/demo/.factory/config.yaml
-scope:
-  name: demo
-  policies:
-    frameworks: [ai-act]         # add only: `scopes`/`except` here is refused at load
-```
-
-An unknown name is an `unknown_scope` finding on the board, not a load
-failure; a framework listed twice with `scopes`/`except` on either entry, and
-a misspelt key inside the object form, are refused at load like any other
-typo in a policy declaration.
+The root's top-level `policies:` and a nested scope's `scope.policies` —
+`frameworks` with `scopes`/`except` (#332), `tighten` and `not_applicable` —
+are no longer read. A config that still carries either loads unchanged and
+the daemon starts; the Policy board reports a `legacy_policies` finding on
+that scope naming the migration. A backup takes every scope's own
+`.factory/policies/` along with the root's.
 
 ### Where a scope's tasks live
 
@@ -6169,7 +6491,7 @@ limit), `GET /api/benchmarks`, dataset CRUD under `/api/datasets` (plus
 `DELETE /api/datasets/{name}/cases/{id}`), bench runs under
 `POST /api/bench/runs`, `GET /api/bench/runs[?dataset=]`,
 `GET /api/bench/runs/{id}`, `POST /api/bench/runs/{id}/cancel` and
-`.../clean`, policy status and detail under `GET /api/policy?scope=` and
+`.../clean`, `POST /api/bench/runs/compose`, policy status and detail under `GET /api/policy?scope=` and
 `GET /api/policy/controls/{framework}/{id}?scope=`, attestations under
 `POST /api/policy/attestations` and
 `POST /api/policy/attestations/{id}/withdraw`, closing a gap under
@@ -6331,8 +6653,8 @@ scope and write its own `.factory/config.yaml` — `scope.roles`, or the top-lev
 `roles:` for the instance root — leaving every other line of the file where it
 was. **Override here** copies an inherited role into this scope for editing; a
 child never edits its parent's file. Grants are picked from the daemon's own
-list and reach from own or scope, never typed. Changing a role definition is
-the owner's alone (`role.define` and `role.delete` need the owner, not
+list and reach from own, scope or subtree, never typed. Changing a role
+definition is the owner's alone (`role.define` and `role.delete` need the owner, not
 `agent.configure`): an agent that could rewrite a role would not be bounded by
 the one it holds. Redefining `worker` or `foreman` is refused, and so is
 deleting a definition any agent still resolves to — declared or given, in that
@@ -6676,8 +6998,8 @@ Only the small shared slug/identifier validator moves from dataset to L0;
 no task, run, intake, workflow, plan compilation or usage accounting enters
 the kernel.
 
-L6's `factory-direction` now owns authored policy catalogues, applicability,
-classification/rollups, goals scoring, scenario overlays/forecasts, budget
+L6's `factory-direction` now owns authored policy templates and scope
+policies, their subtree aggregate (#390), classification/rollups, goals scoring, scenario overlays/forecasts, budget
 intent and reporting-clock arithmetic. It depends only on L0 and L5, with no
 Core/facade, skipped-level or plugin dev dependency. Declaration projection
 into L5 plan sources belongs to L6, and the sole plan compiler stays in L5.
@@ -6828,13 +7150,13 @@ request-local L5 read-phase diagnostic preserves their error priority; it is
 never evidence, a cached metric/status, or something a level reader uses.
 Goal label execution goes through the same ladder.
 
-L6's live policy-intent service now owns authored catalogue reads, current
-policy receipts, applicability and raw budget inputs for metrics, Goals,
+L6's live policy-intent service now owns template and scope-policy reads
+(#390), current policy receipts and raw budget inputs for metrics, Goals,
 Signposts, Policy, Quality and Scenarios. Its knowledge-tag read uses the
 actual L5 capability through `Facts<L6>`. Policy configuration canonically
-re-exports L6's declaration type and uses the same L6 path-chain algorithm;
-the service receives fresh raw scope declarations, never a resolved chain or
-Policy report. It rereads limits only when a check or Quality plan needs them,
+re-exports L6's declaration type, now only an opaque legacy block reported
+as a finding; the service receives fresh raw scope identities, never
+resolved policies or a Policy report. It rereads limits only when a check or Quality plan needs them,
 preserving invalid authored intent as error data for the L5 evaluator. No
 spend or compliance judgement is computed in this input service.
 

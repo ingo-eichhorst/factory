@@ -3,20 +3,36 @@
 
 use chrono::{DateTime, Utc};
 use factory_core::adapter::runtime::RuntimeStatus;
-use factory_core::run::{FailKind, RunStatus, Trigger};
+use factory_core::run::{FailKind, Run, RunStatus, Trigger};
+use factory_core::task::Task;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::engine::Engine;
+use crate::l4_service::L4Service;
+
+/// The daemon's own patience, in seconds: what a run answers to when neither
+/// its task nor its agent says otherwise.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Patience {
+    pub(crate) ack: u64,
+    pub(crate) timeout: u64,
+    pub(crate) blocked: u64,
+}
 
 pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver<bool>) {
     let factory = engine.factory_snapshot();
     let tick = Duration::from_secs(factory.config.daemon.tick_seconds.max(1));
-    let default_timeout = factory.config.daemon.task_timeout_seconds as i64;
-    let default_ack = factory.config.daemon.ack_timeout_seconds as i64;
-    let default_blocked = factory.config.daemon.blocked_timeout_seconds as i64;
+    let defaults = Patience {
+        ack: factory.config.daemon.ack_timeout_seconds,
+        timeout: factory.config.daemon.task_timeout_seconds,
+        blocked: factory.config.daemon.blocked_timeout_seconds,
+    };
     let mut ticker = tokio::time::interval(tick);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // How many ticks in a row each active run's session has read `Gone`.
+    let mut gone_streaks: HashMap<String, u32> = HashMap::new();
 
     loop {
         tokio::select! {
@@ -136,45 +152,15 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
             }
         };
 
+        let still_active: HashSet<String> = active.iter().map(|run| run.id.clone()).collect();
+        gone_streaks.retain(|id, _| still_active.contains(id));
         for run in active {
             let now = Utc::now();
-
-            // A task may set its own patience. Read it per run rather than
-            // once before the loop, or an override would only take effect
-            // after the daemon was restarted.
-            let task = engine.l4.store.get(&run.task_id).await.ok().flatten();
-            let ack_secs = task
-                .as_ref()
-                .and_then(|t| t.ack_timeout_seconds)
-                .map(|v| v as i64)
-                .unwrap_or(default_ack);
-            let timeout_secs = task
-                .as_ref()
-                .and_then(|t| t.timeout_seconds)
-                .map(|v| v as i64)
-                .unwrap_or(default_timeout);
-            let blocked_secs = task
-                .as_ref()
-                .and_then(|t| t.blocked_timeout_seconds)
-                .map(|v| v as i64)
-                .unwrap_or(default_blocked);
-
-            if let Some((kind, why)) = overdue(
-                run.status,
-                run.started_at,
-                run.blocked_since,
-                now,
-                ack_secs,
-                timeout_secs,
-                blocked_secs,
-            ) {
-                // A run nobody acknowledged may be a harness that stopped
-                // starting since it was last probed: the next dispatch to
-                // it probes again rather than trusting the cache (#131).
-                if kind == FailKind::AckTimeout {
-                    engine.l4_service().doubt_harness_of(task.as_ref());
-                }
-                engine.l4_service().fail_run(&run.id, kind, &why).await;
+            if engine
+                .l4_service()
+                .fail_if_overdue(&run, now, defaults)
+                .await
+            {
                 continue;
             }
 
@@ -186,10 +172,10 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
             // A verifying run's agent is finished; its session going away
             // (a `shell` pane that exits) says nothing about the gates the
             // daemon is running for it.
-            if run.status != RunStatus::Verifying
+            let reads_gone = run.status != RunStatus::Verifying
                 && age > 30
-                && engine.session_status(&run).await == RuntimeStatus::Gone
-            {
+                && engine.session_status(&run).await == RuntimeStatus::Gone;
+            if confirmed_gone(&mut gone_streaks, &run.id, reads_gone) {
                 engine
                     .l4_service()
                     .fail_run(
@@ -201,6 +187,96 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
             }
         }
     }
+}
+
+impl L4Service<'_> {
+    /// Fail `run` if it has run out of patience at `now`, and say whether it
+    /// did. A task may set its own patience; read it per run rather than once
+    /// before the loop, or an override would only take effect after the
+    /// daemon was restarted.
+    pub(crate) async fn fail_if_overdue(
+        &self,
+        run: &Run,
+        now: DateTime<Utc>,
+        defaults: Patience,
+    ) -> bool {
+        let task = self.state.store.get(&run.task_id).await.ok().flatten();
+        let ack_secs = self.ack_timeout_for(task.as_ref(), run, defaults.ack) as i64;
+        let timeout_secs = task
+            .as_ref()
+            .and_then(|t| t.timeout_seconds)
+            .unwrap_or(defaults.timeout) as i64;
+        let blocked_secs = task
+            .as_ref()
+            .and_then(|t| t.blocked_timeout_seconds)
+            .unwrap_or(defaults.blocked) as i64;
+
+        // The run's clock, less every block that has ended: time spent
+        // waiting on a person is the blocked timeout's, never the run's.
+        let working_since = run.started_at + chrono::Duration::seconds(run.blocked_secs as i64);
+        let Some((kind, why)) = overdue(
+            run.status,
+            working_since,
+            run.blocked_since,
+            now,
+            ack_secs,
+            timeout_secs,
+            blocked_secs,
+        ) else {
+            return false;
+        };
+        // A run nobody acknowledged may be a harness that stopped
+        // starting since it was last probed: the next dispatch to
+        // it probes again rather than trusting the cache (#131).
+        if kind == FailKind::AckTimeout {
+            self.doubt_harness_of(task.as_ref());
+        }
+        self.fail_run(&run.id, kind, &why).await;
+        true
+    }
+
+    /// How long `run` may stay `Dispatching` before it is failed as an
+    /// `ack_timeout`: its task's own `ack_timeout_seconds`, which names this
+    /// one piece of work and so is the most specific; else the one its
+    /// agent's declaration sets (`#385`), for an agent whose first turn is
+    /// slow on every task (a local model's long prefill); else the daemon's.
+    ///
+    /// The agent is the one the run actually dispatched to, `run.agent`, not
+    /// whatever the task names now, and it is looked up in the live config,
+    /// so an edited declaration counts from the next tick. One that no longer
+    /// resolves -- removed since, or a bare adapter name that declares
+    /// nothing -- has no patience of its own, and the daemon's applies.
+    pub(crate) fn ack_timeout_for(&self, task: Option<&Task>, run: &Run, default: u64) -> u64 {
+        let Some(task) = task else { return default };
+        task.ack_timeout_seconds
+            .or_else(|| {
+                self.wiring
+                    .resolve_agent(&task.scope, &run.agent)
+                    .ok()
+                    .and_then(|(_, _, declared)| declared)
+                    .and_then(|declared| declared.ack_timeout_seconds)
+            })
+            .unwrap_or(default)
+    }
+}
+
+/// How many ticks in a row a session must read `Gone` before its run is
+/// failed for it. Failing a run closes its session, so one wrong reading is
+/// not recoverable: a blocked run once lost the live session waiting on its
+/// answer to a single probe that failed while the daemon was out of file
+/// descriptors. Three readings is ten to fifteen seconds at the default tick.
+const GONE_READINGS: u32 = 3;
+
+/// Count one tick's reading of `run`'s session; whether it has now read
+/// `Gone` `GONE_READINGS` times in a row. Any other reading starts over.
+fn confirmed_gone(streaks: &mut HashMap<String, u32>, run: &str, reads_gone: bool) -> bool {
+    if !reads_gone {
+        streaks.remove(run);
+        return false;
+    }
+    let streak = streaks.entry(run.to_string()).or_default();
+    *streak += 1;
+    *streak >= GONE_READINGS
 }
 
 /// Whether an active run has run out of patience, and why -- judged only by
@@ -217,7 +293,8 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
 /// A run sitting on a hook-reported block is not silent, so `ack_secs` never
 /// applies to it; `timeout_secs` is suspended for exactly as long as it
 /// stays blocked, in favour of `blocked_secs`, and picks back up the moment
-/// it unblocks -- see the comment below on why that reunion is often abrupt.
+/// it unblocks, where it left off: the caller passes the run's start moved on
+/// by every block that has ended (`Run::blocked_secs`) as `started_at`.
 fn overdue(
     status: RunStatus,
     started_at: DateTime<Utc>,
@@ -262,17 +339,13 @@ fn overdue(
         )));
     }
 
-    // `age` is still `now - started_at`, unmodified, which is deliberate but
-    // has a sharp edge: a run just returned from a long `Blocked` spell
-    // reaches this line with `age` counting the whole time it sat blocked,
-    // because `started_at` is never nudged forward to buy that time back --
-    // occupancy's own rule is that a blocked run still honestly occupies its
-    // bay, and shifting `started_at` to hide the wait would make that chart
-    // lie about it. In practice that means a run blocked for longer than
-    // `timeout_secs` will very likely fail here on the very next tick after
-    // it unblocks. A task that expects to sit blocked for a while wants a
-    // correspondingly generous `timeout_seconds`, the same way it would for
-    // any run that legitimately takes long.
+    // `started_at` here is the caller's working clock: the run's own
+    // `started_at` moved on by `Run::blocked_secs`, every block that has
+    // ended. The stored `started_at` is never nudged -- occupancy's rule is
+    // that a blocked run still honestly occupies its bay, and its chart
+    // reads it -- but the run timeout caps work, and a run answered after a
+    // long wait used to fail here on the first tick after it unblocked, for
+    // having waited.
     if age > timeout_secs {
         // Name the condition this actually is -- a total-duration cap on
         // `age`, not a silence watchdog -- so whoever reads the run's error
@@ -293,6 +366,30 @@ mod tests {
 
     fn at(secs: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(1_700_000_000 + secs, 0).unwrap()
+    }
+
+    #[test]
+    fn a_run_answered_after_a_long_block_is_not_failed_for_having_waited() {
+        // Started at 0 with a 1 h cap, blocked for 10 h, answered at 10 h
+        // 10 min: 10 minutes of work, so the run timeout is far off.
+        let blocked_secs = 10 * 3600;
+        let working_since = at(0) + chrono::Duration::seconds(blocked_secs);
+        assert_eq!(overdue(RunStatus::Running, working_since, None, at(blocked_secs + 600), 100, 3600, 86_400), None);
+        // And it still has a cap: an hour of work after the block fails it.
+        let (kind, _) = overdue(RunStatus::Running, working_since, None, at(blocked_secs + 3601), 100, 3600, 86_400).unwrap();
+        assert_eq!(kind, FailKind::RunTimeout);
+    }
+
+    #[test]
+    fn a_session_is_gone_only_after_three_readings_in_a_row() {
+        let mut streaks = HashMap::new();
+        // Two bad readings, a good one, two more bad: never three in a row.
+        for reads_gone in [true, true, false, true, true] {
+            assert!(!confirmed_gone(&mut streaks, "r1", reads_gone));
+        }
+        assert!(confirmed_gone(&mut streaks, "r1", true), "the third in a row confirms it");
+        // Each run counts its own.
+        assert!(!confirmed_gone(&mut streaks, "r2", true));
     }
 
     #[test]

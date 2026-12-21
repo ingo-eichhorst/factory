@@ -21,6 +21,15 @@ pub struct TaskBinding {
     /// run that used the scope directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_branch: Option<String>,
+    /// The worktree's root, set only when the run's working directory is a
+    /// subdirectory of it: a scope inside a larger repository works in its
+    /// own directory of a worktree of the whole repository (`#379`), and the
+    /// prompt says so, since a commit there must take changes outside it
+    /// too. `None` for a scope that is its own repository, a run without a
+    /// worktree, or a sandboxed run -- and absent on the wire then, like
+    /// `upstream`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_root: Option<PathBuf>,
     /// Set only when this run is `factory task run --continue` (#178) having
     /// actually resumed the harness's own conversation -- mirrors
     /// `Run::resumed_session`. Tells `reporting_contract`/`prompt` to say
@@ -336,10 +345,10 @@ pub struct AgentContext {
     /// role the agent was given -- `access.rs` then refuses every grant, so
     /// the guide says so too rather than describing one that would be denied.
     pub role: Option<RoleDef>,
-    /// The frameworks this agent's scope is committed to: the union of every
-    /// layer's `frameworks` in `Engine::policy_chain(scope)`, resolved once
-    /// at launch the same way `role` is -- never re-read once the guide is
-    /// built. Empty for a scope with no `policies:` anywhere in its chain,
+    /// The frameworks this agent's scope has its own policy for (#390): the
+    /// files in its `.factory/policies/` (`Engine::policy_frameworks`),
+    /// resolved once at launch the same way `role` is -- never re-read once
+    /// the guide is built. Empty for a scope with no policy of its own,
     /// which is the common case and not an error; `factory_guide` then says
     /// nothing about policy at all rather than naming an empty list.
     pub policy_frameworks: Vec<String>,
@@ -689,6 +698,10 @@ impl AgentContext {
                         "your own work only -- tasks assigned to you, the run you hold, yourself"
                     }
                     Reach::Scope => "everything in your scope, and nothing past it",
+                    Reach::Subtree => {
+                        "everything in your scope and in every scope below it, \
+                         and nothing above or beside it"
+                    }
                 };
                 out.push_str(&format!(
                     "Your role is {role} ({describe}). Its reach is {reach}. \
@@ -814,8 +827,10 @@ impl AgentContext {
         out.push_str(
             "Your reach stops where the boundary above says it does. Never \
              write anything of Factory's own -- like this guide -- into a \
-             scope; a scope owns only its own config.yaml, and everything \
-             else Factory keeps stays under the instance root's .factory/.",
+             scope; a scope owns only its own config.yaml and the \
+             policies a person authored in its .factory/policies/, and \
+             everything else Factory keeps stays under the instance root's \
+             .factory/.",
         );
 
         out
@@ -866,6 +881,9 @@ impl AgentContext {
                     "agent.configure -> {bin} agent scale {scope} <name> <n|+n|-n> keeps that many standing instances of an agent up; {bin} agent rename {scope} <from> <to> renames one, and the tasks waiting for it move with it; adding or deleting a declaration is the web UI's Roster, not this CLI"
                 ),
                 Grant::AgentStop => format!("agent.stop -> {bin} agent stop <id> (one instance: <scope>/<name> is the first, '<scope>/<name>#2' the second)"),
+                Grant::AgentRestart => format!(
+                    "agent.restart -> {bin} agent restart <id> [--fresh] stops one idle standing instance and starts it from its declaration as it reads now (the harness installed now, the declared args now), back on the conversation it had, and prints that conversation's id; refused with nothing stopped -- the reason says busy -- while someone is attached to it or it is working or waiting on an answer, and refused without a conversation to resume unless --fresh. Scope reach covers your own scope's standing agents, and every scope's from the instance root scope"
+                ),
                 Grant::AgentInput => {
                     format!("agent.input -> {bin} agent input <id> --text \"...\" --key enter")
                 }
@@ -1210,6 +1228,30 @@ pub trait Agent: Send + Sync {
         let _ = session_id;
         None
     }
+
+    /// The conversation a process of this harness that is running now is
+    /// in, read from where the harness itself keeps it by process id --
+    /// declared the same way as `resume_spec`, and asked only by
+    /// `factory agent restart` when the runtime's usage named none. Never
+    /// "the latest conversation in this directory": `None`, the default and
+    /// what a plugin gets, means this harness keeps no such record, and the
+    /// restart says it found no conversation rather than guessing one.
+    fn live_conversation(&self, pid: u32) -> Option<LiveConversation> {
+        let _ = pid;
+        None
+    }
+}
+
+/// What `Agent::live_conversation` hands back: the conversation a running
+/// process is in, and whether there is anything in it to go back to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveConversation {
+    /// This one, which `resume_spec` opens again.
+    In(String),
+    /// One nothing has been said in yet: the harness has written no record
+    /// of it that a resume could open, so a fresh start loses nothing. codex
+    /// keeps a thread in memory until its first turn.
+    Empty(String),
 }
 
 /// What `Agent::resume_spec` hands back: the extra arguments that make the
@@ -1259,6 +1301,7 @@ mod tests {
             attempt: 1,
             token: "tok".into(),
             worktree_branch: None,
+            worktree_root: None,
             resumed_session: None,
             upstream: Vec::new(),
             knowledge: None,
@@ -1395,6 +1438,24 @@ mod tests {
         assert!(!guide.contains("task.create"));
         assert!(!guide.contains("task.edit"));
         assert!(!guide.contains("agent.input"));
+    }
+
+    #[test]
+    fn a_subtree_role_is_told_it_reaches_below_its_scope_and_never_above() {
+        // `#376`: the third reach, and the one sentence that says how far.
+        let guide = base(Some(custom(&[Grant::TaskRun], Reach::Subtree))).factory_guide();
+        assert!(
+            guide.contains(
+                "Its reach is everything in your scope and in every scope below it, \
+                 and nothing above or beside it."
+            ),
+            "{guide}"
+        );
+        let scope_guide = base(Some(custom(&[Grant::TaskRun], Reach::Scope))).factory_guide();
+        assert!(
+            !scope_guide.contains("every scope below it"),
+            "{scope_guide}"
+        );
     }
 
     #[test]

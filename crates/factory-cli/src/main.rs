@@ -17,7 +17,7 @@ use factory_core::operations::{self as ops, HealthWindow, OperationsReport};
 use factory_core::policy::{self, ControlRef};
 use factory_core::reporting_clock::{self, ClockDeadlineKind, ClockItemRef, ClockMark};
 use factory_core::protocol::{
-    GoalsReport, Payload, PolicyControlDetail, PolicyReport, Request, Response, ScenarioPromoteResult, ScenarioResult, ScenariosReport,
+    Decision, GoalsReport, Payload, PolicyControlDetail, PolicyReport, Request, Response, ScenarioPromoteResult, ScenarioResult, ScenariosReport,
 };
 use factory_core::scenario;
 use factory_core::usage::{CostRowExt, TokenSumsExt};
@@ -157,6 +157,11 @@ enum Command {
     /// Look at individual runs.
     #[command(subcommand)]
     Run(RunCmd),
+    /// An orchestrator's decision on the question its task was made for
+    /// (`daemon.orchestrator`): answer it on the owner's behalf, or
+    /// escalate it to the owner. Run from the decision task's own session.
+    #[command(subcommand)]
+    Decision(DecisionCmd),
     /// Follow the event stream.
     Watch,
     /// Create, run, and report on tasks.
@@ -1039,8 +1044,18 @@ enum PolicyCmd {
         #[arg(long)]
         reason: Option<String>,
     },
-    /// The catalogues on disk and their control counts.
+    /// Every framework some scope has a policy for, with its title, kind
+    /// and how many (scope, control) pairs it has.
     Frameworks,
+    /// The templates in `.factory/policies/templates/` -- lists of possible
+    /// controls (the CRA, ISO 27001, ...) a scope picks its policy from --
+    /// and which scopes pick from each.
+    Templates,
+    /// One template: show each scope's selection, or print a skeleton.
+    Template {
+        #[command(subcommand)]
+        cmd: TemplateCmd,
+    },
     /// Close a gap: create the task that carries the control's own
     /// `remediation:` guidance and its current missing evidence, in
     /// `--scope`. Needs `task.create` there, under the same rule
@@ -1068,6 +1083,28 @@ enum PolicyCmd {
         scope: Option<String>,
         #[arg(long, default_value = "md")]
         format: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum TemplateCmd {
+    /// Each control of the template and whether `--scope` has selected it,
+    /// marked it n/a, or not selected it -- every scope picking from it
+    /// when `--scope` is absent.
+    Show {
+        name: String,
+        #[arg(long)]
+        scope: Option<String>,
+    },
+    /// Print a skeleton policy picking every control of the template, to
+    /// stdout -- Factory never writes a policy itself. Save it as
+    /// `<scope>/.factory/policies/<framework>.yaml` and give each control
+    /// that scope's own evidence.
+    Skeleton {
+        name: String,
+        /// The framework name for the policy file (default: the template's).
+        #[arg(long)]
+        framework: Option<String>,
     },
 }
 
@@ -1100,8 +1137,24 @@ enum BenchCmd {
     /// marks the rest cancelled.
     Cancel { id: String },
     /// Remove exactly this finished run's worktrees and branches. Owner
-    /// only; refused while the run is still going.
+    /// only; refused while the run is still going, and for a composed run.
     Clean { id: String },
+    /// Make one finished run from the settled attempts of existing runs of
+    /// the dataset, to read their results side by side. Dispatches nothing,
+    /// makes no worktree and runs no gate. Owner only.
+    Compose {
+        dataset: String,
+        /// A finished bench run of the dataset, repeatable, in the order the
+        /// composed run lists them.
+        #[arg(long = "from", required = true)]
+        from: Vec<String>,
+        /// An attempt id of one of those runs to leave out, repeatable.
+        #[arg(long = "exclude")]
+        exclude: Vec<String>,
+        /// Free text kept with the composed run.
+        #[arg(long)]
+        note: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1196,6 +1249,26 @@ enum AgentCmd {
     /// Take one instance down and leave it down: `demo/watcher` is instance
     /// 1, `'demo/watcher#2'` the second. The others keep running.
     Stop { id: String },
+    /// Stop one standing instance and start it again from its declaration as
+    /// it reads now -- the harness installed now, the args declared now --
+    /// back on the harness conversation it was in (claude `--resume`, codex
+    /// `resume`, pi `--session`). Prints that conversation's id; `--json`
+    /// returns it as `restart.conversation`.
+    ///
+    /// Refused, with nothing stopped and a non-zero exit, while it is busy:
+    /// somebody is attached to it, it is in the middle of a turn, or it is
+    /// waiting on an answer -- the refusal names which, and says "busy", so a
+    /// job can try again on its next tick. Also refused when no conversation
+    /// is known for it, or its harness cannot resume one, unless `--fresh`.
+    /// Needs `agent.restart`: scope reach covers the agent's own scope, and
+    /// every scope from the instance's root scope.
+    Restart {
+        /// One instance's id: `demo/watcher`, or `'demo/watcher#2'`.
+        id: String,
+        /// Start it on a new conversation when its own cannot be resumed.
+        #[arg(long)]
+        fresh: bool,
+    },
     /// Replace this terminal with one instance's: the daemon resolves its
     /// session and this runs the runtime's own attach command (herdr's), so
     /// detaching works the way it always does. Over `--url`, or with
@@ -1404,6 +1477,31 @@ enum RunCmd {
         text: String,
         #[arg(long)]
         reason: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum DecisionCmd {
+    /// Answer the question: the text goes to the blocked agent as the
+    /// answer, typed into its session or carried into its resumed one.
+    Answer {
+        text: String,
+        /// Why, with the evidence. Recorded beside the answer.
+        #[arg(long)]
+        reason: String,
+        /// The decision task; `FACTORY_TASK_ID` in its own session.
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// Leave the question to the owner, saying why, with up to four
+    /// options the owner can answer with one press.
+    Escalate {
+        #[arg(long)]
+        reason: String,
+        #[arg(long = "option")]
+        options: Vec<String>,
+        #[arg(long)]
+        task: Option<String>,
     },
 }
 
@@ -1639,6 +1737,17 @@ enum TaskCmd {
         /// Why, in a few words.
         #[arg(long)]
         note: Option<String>,
+    },
+    /// Answer the question a task is waiting on. Typed into its run's
+    /// session while that is still open; once the session is gone -- the
+    /// blocked timeout closed it, or it was lost -- a new attempt resumes
+    /// the same conversation with your answer. Journaled with who answered,
+    /// and why if you say; your text is not.
+    Answer {
+        id: String,
+        text: String,
+        #[arg(long)]
+        reason: Option<String>,
     },
     /// Put a closed task back to pending. Journaled with who asked, and
     /// why if you say.
@@ -2137,6 +2246,10 @@ async fn main() -> Result<()> {
                             if !a.declared {
                                 flags.push("undeclared".into());
                             }
+                            // Sent only when it differs from the daemon's (`#385`).
+                            if let Some(secs) = a.ack_timeout_seconds {
+                                flags.push(format!("ack {secs}s"));
+                            }
                             // One standing session keeps its state on the row;
                             // more than one (`#329`) is a count there. Either
                             // way every instance on record gets a line of its
@@ -2211,6 +2324,17 @@ async fn main() -> Result<()> {
 
         Command::Agent(cmd) => agent_cmd(cli.json, &client, cmd).await,
         Command::Run(cmd) => run_cmd(cli.json, &client, cmd).await,
+        Command::Decision(cmd) => {
+            let (task, decision) = match cmd {
+                DecisionCmd::Answer { text, reason, task } => (task, Decision::Answer { text, reason }),
+                DecisionCmd::Escalate { reason, options, task } => (task, Decision::Escalate { reason, options }),
+            };
+            let payload = client.send(Request::DecisionResolve { id: need_id(task)?, decision }).await?;
+            print(&payload, cli.json, |p| match p {
+                Payload::Text { text } => Some(text.clone()),
+                _ => None,
+            })
+        }
         Command::Task(cmd) => task(cli.json, &client, cmd).await,
         Command::Workflow(cmd) => workflow_cmd(cli.json, &client, cmd).await,
         Command::Dependencies { args } => {
@@ -4230,11 +4354,45 @@ async fn policy_cmd(json: bool, client: &Client, cmd: PolicyCmd) -> Result<()> {
             })
         }
 
+        PolicyCmd::Templates => {
+            let payload = client.send(Request::PolicyTemplates).await?;
+            print(&payload, json, |p| match p {
+                Payload::PolicyTemplates { templates } => Some(policy_templates_text(templates)),
+                _ => None,
+            })
+        }
+
+        PolicyCmd::Template {
+            cmd: TemplateCmd::Show { name, scope },
+        } => {
+            let payload = client.send(Request::PolicyTemplate { name, scope }).await?;
+            print(&payload, json, |p| match p {
+                Payload::PolicyTemplate { view } => Some(policy_template_text(view)),
+                _ => None,
+            })
+        }
+
+        PolicyCmd::Template {
+            cmd: TemplateCmd::Skeleton { name, framework },
+        } => {
+            let payload = client
+                .send(Request::PolicyTemplate { name, scope: None })
+                .await?;
+            print(&payload, json, |p| match p {
+                Payload::PolicyTemplate { view } => Some(
+                    policy::skeleton(&view.template, framework.as_deref())
+                        .trim_end()
+                        .to_string(),
+                ),
+                _ => None,
+            })
+        }
+
         PolicyCmd::Frameworks => {
             let payload = client.send(Request::Policy { scope: None }).await?;
             print(&payload, json, |p| match p {
                 Payload::Policy { report } => Some(if report.catalogues.is_empty() {
-                    "no catalogues on disk".to_string()
+                    "no policies on disk".to_string()
                 } else {
                     report
                         .catalogues
@@ -4338,14 +4496,14 @@ fn policy_status_text(report: &PolicyReport, framework: Option<&str>) -> String 
     }
     out.push_str("\n\"compliant\" means the evidence is complete -- not that anything is certified.\n");
 
-    // Only once the root restricts where a framework applies (#332) is there
-    // anything to say beyond the rollup: then every framework says where it
-    // applies, and one excluded at the asked scope -- absent from the
-    // rollup above -- is named here rather than silently missing.
+    // #390: a policy belongs to one scope, so the aggregate says which
+    // scopes own one for each framework -- and every scope in the subtree
+    // that has none, listed rather than counted -- whenever there is more
+    // than the one asked scope to speak of.
     if report
         .applicability
         .iter()
-        .any(|a| a.restricted_by.is_some())
+        .any(|a| !a.no_policy.is_empty() || a.covers.len() > 1)
     {
         out.push_str("\nAPPLICABILITY\n");
         for a in report
@@ -4357,21 +4515,26 @@ fn policy_status_text(report: &PolicyReport, framework: Option<&str>) -> String 
         }
     }
 
-    let per_scope: Vec<Vec<factory_core::policy::ControlStatus>> =
-        report.rows.iter().map(|r| r.statuses.clone()).collect();
-    let mut worst = factory_core::policy::worst_across_scopes(&per_scope);
-    worst.retain(|s| framework.is_none_or(|f| s.control.framework == f));
-    worst.sort_by(|a, b| a.control.cmp(&b.control));
-
+    // Every (scope, control) pair, labelled with the scope that owns it.
     let mut section = |label: &str, kind: factory_core::policy::StatusKind| {
-        let matching: Vec<&factory_core::policy::ControlStatus> =
-            worst.iter().filter(|s| s.status.kind() == kind).collect();
+        let matching: Vec<(&str, &factory_core::policy::ControlStatus)> = report
+            .rows
+            .iter()
+            .flat_map(|row| row.statuses.iter().map(move |s| (row.scope.as_str(), s)))
+            .filter(|(_, s)| s.status.kind() == kind)
+            .filter(|(_, s)| framework.is_none_or(|f| s.control.framework == f))
+            .collect();
         if matching.is_empty() {
             return;
         }
         out.push_str(&format!("\n{label}\n"));
-        for s in matching {
-            out.push_str(&format!("  {:<24} {}\n", s.control.to_string(), s.title));
+        for (scope, s) in matching {
+            out.push_str(&format!(
+                "  {:<16} {:<24} {}\n",
+                scope,
+                s.control.to_string(),
+                s.title
+            ));
             for reason in s.status.reasons() {
                 out.push_str(&format!("      {reason}\n"));
             }
@@ -4380,6 +4543,28 @@ fn policy_status_text(report: &PolicyReport, framework: Option<&str>) -> String 
     section("OPEN", factory_core::policy::StatusKind::Open);
     section("STALE", factory_core::policy::StatusKind::Stale);
 
+    let unselected: Vec<(&str, &factory_core::policy::NotSelected)> = report
+        .rows
+        .iter()
+        .flat_map(|row| {
+            row.not_selected
+                .iter()
+                .map(move |c| (row.scope.as_str(), c))
+        })
+        .filter(|(_, c)| framework.is_none_or(|f| c.control.framework == f))
+        .collect();
+    if !unselected.is_empty() {
+        out.push_str("\nNOT SELECTED (listed, never counted)\n");
+        for (scope, c) in unselected {
+            out.push_str(&format!(
+                "  {:<16} {:<24} {}\n",
+                scope,
+                c.control.to_string(),
+                c.title
+            ));
+        }
+    }
+
     if !report.findings.is_empty() {
         out.push_str("\nFINDINGS\n");
         for f in &report.findings {
@@ -4387,6 +4572,68 @@ fn policy_status_text(report: &PolicyReport, framework: Option<&str>) -> String 
         }
     }
 
+    out.trim_end().to_string()
+}
+
+fn policy_templates_text(templates: &[factory_core::protocol::TemplateSummary]) -> String {
+    if templates.is_empty() {
+        return "no templates in .factory/policies/templates/".to_string();
+    }
+    templates
+        .iter()
+        .map(|t| {
+            format!(
+                "{:<12} {:<14} {:<40} {:>3} control(s)  {}",
+                t.template,
+                policy_kind_str(t.kind),
+                t.title,
+                t.controls,
+                if t.used_by.is_empty() {
+                    "used by no scope".to_string()
+                } else {
+                    format!("used by {}", t.used_by.join(", "))
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn policy_template_text(view: &factory_core::protocol::TemplateView) -> String {
+    use factory_core::protocol::Selection;
+    let t = &view.template;
+    let mut out = format!(
+        "{}  {}  [{}]  {} control(s)\n",
+        t.template,
+        t.title,
+        policy_kind_str(t.kind),
+        t.controls.len()
+    );
+    if view.scopes.is_empty() {
+        out.push_str("\nno scope picks from it yet -- `factory policy template skeleton` prints a policy to start from\n");
+        for c in &t.controls {
+            out.push_str(&format!("  {:<20} {}\n", c.id, c.title));
+        }
+    }
+    for scope in &view.scopes {
+        match &scope.framework {
+            Some(framework) => out.push_str(&format!("\n{} (policy {framework})\n", scope.scope)),
+            None => out.push_str(&format!(
+                "\n{} (no policy from this template)\n",
+                scope.scope
+            )),
+        }
+        for c in &scope.controls {
+            let state = match c.selection {
+                Selection::Selected => "selected".to_string(),
+                Selection::NotApplicable => {
+                    format!("n/a: {}", c.rationale.as_deref().unwrap_or_default())
+                }
+                Selection::NotSelected => "not selected".to_string(),
+            };
+            out.push_str(&format!("  {:<20} {:<14} {}\n", c.id, state, c.title));
+        }
+    }
     out.trim_end().to_string()
 }
 
@@ -5632,7 +5879,53 @@ async fn bench_cmd(json: bool, client: &Client, cmd: BenchCmd) -> Result<()> {
                 _ => None,
             })
         }
+        BenchCmd::Compose {
+            dataset,
+            from,
+            exclude,
+            note,
+        } => {
+            let payload = client
+                .send(Request::BenchRunCompose {
+                    dataset,
+                    from,
+                    exclude,
+                    note,
+                })
+                .await?;
+            print(&payload, json, |p| match p {
+                Payload::BenchRun { run, results } => Some(bench_run_detail(run, results)),
+                _ => None,
+            })
+        }
     }
+}
+
+/// The first eight characters of a run id, the way `bench runs` lists it.
+fn short_id(id: &str) -> &str {
+    &id[..8.min(id.len())]
+}
+
+/// #388: `finance@3 (ca6bc9d0, ad614d2c), finance@4 (7f40d36b)` -- each
+/// source revision with the sources at it, in `--from` order -- or `None`
+/// when every source is at the same revision and there is nothing to say.
+fn source_revisions_line(r: &BenchRun) -> Option<String> {
+    let mut by_revision: std::collections::BTreeMap<u64, Vec<&str>> = Default::default();
+    for id in &r.composed_from {
+        if let Some(revision) = r.source_revisions.get(id) {
+            by_revision.entry(*revision).or_default().push(short_id(id));
+        }
+    }
+    if by_revision.len() < 2 {
+        return None;
+    }
+    Some(
+        by_revision
+            .iter()
+            .map(|(revision, ids)| format!("{}@{revision} ({})", r.dataset, ids.join(", ")))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
 }
 
 fn knowledge_write_text(p: &Payload) -> Option<String> {
@@ -5670,14 +5963,15 @@ fn knowledge_write_text(p: &Payload) -> Option<String> {
 fn bench_run_line(r: &BenchRun) -> String {
     let settled = r.attempts.iter().filter(|a| a.verdict.is_some()).count();
     format!(
-        "{}  {}@{}  agents={}  {:<9} {}/{} settled",
-        &r.id[..8.min(r.id.len())],
+        "{}  {}@{}  agents={}  {:<9} {}/{} settled{}",
+        short_id(&r.id),
         r.dataset,
         r.dataset_revision,
         r.agents.join(","),
         r.status.as_str(),
         settled,
         r.attempts.len(),
+        if r.is_composed() { "  composed" } else { "" },
     )
 }
 
@@ -5697,6 +5991,18 @@ fn bench_run_detail(r: &BenchRun, results: &[BenchResult]) -> String {
     if let Some(ended) = r.ended_at {
         out.push_str(&format!("  ended      {}\n", ended.to_rfc3339()));
     }
+    if r.is_composed() {
+        out.push_str(&format!(
+            "  composed   from {}\n",
+            r.composed_from.join(", ")
+        ));
+        if let Some(revisions) = source_revisions_line(r) {
+            out.push_str(&format!("  revisions  the sources differ: {revisions}\n"));
+        }
+    }
+    if let Some(note) = &r.note {
+        out.push_str(&format!("  note       {note}\n"));
+    }
     out.push_str("\nRESULTS\n");
     for res in results {
         out.push_str(&format!(
@@ -5715,14 +6021,22 @@ fn bench_run_detail(r: &BenchRun, results: &[BenchResult]) -> String {
     }
     out.push_str("\nATTEMPTS\n");
     for a in &r.attempts {
+        let source = a
+            .source_run
+            .as_deref()
+            .map(|s| format!("  from {}", short_id(s)))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "  {:<24} {:<12} #{:<2} {:<10} {}\n",
+            "  {:<24} {:<12} #{:<2} {:<10} {}{source}\n",
             a.case_id,
             a.agent,
             a.attempt,
             a.verdict.map(verdict_str).unwrap_or("pending"),
             a.task_id.as_deref().unwrap_or("--"),
         ));
+        if a.reported.as_deref() == Some("blocked") {
+            out.push_str("      judged on a blocked report\n");
+        }
         if let Some(reason) = &a.reason {
             out.push_str(&format!("      {reason}\n"));
         }
@@ -5767,6 +6081,13 @@ async fn agent_cmd(json: bool, client: &Client, cmd: AgentCmd) -> Result<()> {
             let payload = client.send(Request::AgentStop { id }).await?;
             print(&payload, json, |p| match p {
                 Payload::Agent { agent } => Some(agent_line(agent)),
+                _ => None,
+            })
+        }
+        AgentCmd::Restart { id, fresh } => {
+            let payload = client.send(Request::AgentRestart { id, fresh }).await?;
+            print(&payload, json, |p| match p {
+                Payload::Restarted { restart } => Some(restart.summary()),
                 _ => None,
             })
         }
@@ -6343,6 +6664,14 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                     task.id,
                     task.close_reason().map_or("closed", |r| r.label())
                 )),
+                _ => None,
+            })
+        }
+
+        TaskCmd::Answer { id, text, reason } => {
+            let payload = client.send(Request::TaskAnswer { id, text, reason }).await?;
+            print(&payload, json, |p| match p {
+                Payload::Text { text } => Some(text.clone()),
                 _ => None,
             })
         }
@@ -7881,6 +8210,258 @@ where
 
 #[cfg(test)]
 mod tests {
+    /// #381: `bench show` says which attempts were judged on a blocked
+    /// report, and says nothing of the kind for the others.
+    #[test]
+    fn bench_show_names_an_attempt_judged_on_a_blocked_report() {
+        use factory_core::bench::{BenchAttempt, BenchRunStatus};
+        let attempt = |agent: &str, reported: &str| {
+            let mut a = BenchAttempt::pending(format!("a-{agent}"), "boundary".into(), agent.into(), 1);
+            a.task_id = Some(format!("task-{agent}"));
+            a.verdict = Some(Verdict::Pass);
+            a.reported = Some(reported.into());
+            a
+        };
+        let run = BenchRun {
+            id: "8f16d6d2-0000-0000-0000-000000000000".into(),
+            dataset: "finance".into(),
+            dataset_revision: 3,
+            cases: Vec::new(),
+            case_bases: Default::default(),
+            agents: vec!["claude".into(), "kolibri".into()],
+            attempts_per_case: 1,
+            concurrency: 2,
+            status: BenchRunStatus::Done,
+            attempts: vec![attempt("claude", "blocked"), attempt("kolibri", "done")],
+            started_at: chrono::Utc::now(),
+            ended_at: None,
+            composed_from: Vec::new(),
+            source_revisions: Default::default(),
+            note: None,
+        };
+        let text = bench_run_detail(&run, &[]);
+        let attempts = text.split("ATTEMPTS").nth(1).unwrap();
+        let (claude, kolibri) = attempts.split_once("kolibri").unwrap();
+        assert!(claude.contains("judged on a blocked report"), "{text}");
+        assert!(!kolibri.contains("blocked"), "{text}");
+    }
+
+    /// #388: a composed run says where it came from, its note, which source
+    /// each attempt is from, and -- only when they differ -- the sources'
+    /// dataset revisions.
+    #[test]
+    fn bench_show_says_a_run_was_composed_and_from_what() {
+        use factory_core::bench::{BenchAttempt, BenchRunStatus};
+        let attempt = |id: &str, agent: &str, source: &str| {
+            let mut a = BenchAttempt::pending(id.into(), "boundary".into(), agent.into(), 1);
+            a.verdict = Some(Verdict::Pass);
+            a.source_run = Some(source.into());
+            a
+        };
+        let mut run = BenchRun {
+            id: "c0c0c0c0-0000-0000-0000-000000000000".into(),
+            dataset: "finance".into(),
+            dataset_revision: 4,
+            cases: Vec::new(),
+            case_bases: Default::default(),
+            agents: vec!["sonnet".into(), "qwen".into()],
+            attempts_per_case: 1,
+            concurrency: 0,
+            status: BenchRunStatus::Done,
+            attempts: vec![
+                attempt("x1", "sonnet", "ca6bc9d0-6337-4cc9-b265-c19f00c87842"),
+                attempt("x2", "qwen", "7f40d36b-38a2-4c40-a70e-607937037f61"),
+            ],
+            started_at: chrono::Utc::now(),
+            ended_at: None,
+            composed_from: vec![
+                "ca6bc9d0-6337-4cc9-b265-c19f00c87842".into(),
+                "ad614d2c-8ce2-4754-9851-836e169815a6".into(),
+                "7f40d36b-38a2-4c40-a70e-607937037f61".into(),
+            ],
+            source_revisions: [
+                ("ca6bc9d0-6337-4cc9-b265-c19f00c87842".to_string(), 3),
+                ("ad614d2c-8ce2-4754-9851-836e169815a6".to_string(), 3),
+                ("7f40d36b-38a2-4c40-a70e-607937037f61".to_string(), 4),
+            ]
+            .into(),
+            note: Some("latest of each".into()),
+        };
+        let text = bench_run_detail(&run, &[]);
+        assert!(
+            text.contains(
+                "composed   from ca6bc9d0-6337-4cc9-b265-c19f00c87842, ad614d2c-8ce2-4754-9851-836e169815a6, \
+                 7f40d36b-38a2-4c40-a70e-607937037f61"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("note       latest of each"), "{text}");
+        assert!(text.contains("revisions  the sources differ: finance@3 (ca6bc9d0, ad614d2c), finance@4 (7f40d36b)"), "{text}");
+        let attempts = text.split("ATTEMPTS").nth(1).unwrap();
+        let (sonnet, qwen) = attempts.split_once("qwen").unwrap();
+        assert!(sonnet.contains("from ca6bc9d0"), "{text}");
+        assert!(qwen.contains("from 7f40d36b"), "{text}");
+        assert!(
+            bench_run_line(&run).ends_with("  composed"),
+            "{}",
+            bench_run_line(&run)
+        );
+
+        // One revision among the sources: nothing to point out.
+        run.source_revisions.values_mut().for_each(|r| *r = 4);
+        assert!(!bench_run_detail(&run, &[]).contains("revisions"));
+
+        // An ordinary run says none of it.
+        run.composed_from.clear();
+        run.source_revisions.clear();
+        run.note = None;
+        run.attempts.iter_mut().for_each(|a| a.source_run = None);
+        let text = bench_run_detail(&run, &[]);
+        assert!(
+            !text.contains("composed") && !text.contains("from ") && !text.contains("note"),
+            "{text}"
+        );
+        assert!(!bench_run_line(&run).contains("composed"));
+    }
+
+    #[test]
+    fn bench_compose_takes_repeated_from_and_exclude() {
+        let cli = Cli::try_parse_from([
+            "factory",
+            "bench",
+            "compose",
+            "finance",
+            "--from",
+            "r1",
+            "--from",
+            "r2",
+            "--exclude",
+            "a1",
+            "--note",
+            "side by side",
+        ])
+        .unwrap();
+        let Command::Bench { cmd: Some(cmd) } = cli.command else {
+            panic!("bench")
+        };
+        let BenchCmd::Compose {
+            dataset,
+            from,
+            exclude,
+            note,
+        } = cmd
+        else {
+            panic!("bench compose")
+        };
+        assert_eq!(dataset, "finance");
+        assert_eq!(from, ["r1", "r2"]);
+        assert_eq!(exclude, ["a1"]);
+        assert_eq!(note.as_deref(), Some("side by side"));
+        assert!(
+            Cli::try_parse_from(["factory", "bench", "compose", "finance"]).is_err(),
+            "--from is required"
+        );
+    }
+
+    #[test]
+    fn policy_templates_and_template_show_and_skeleton_parse_and_render_the_selection() {
+        let cli = Cli::try_parse_from(["factory", "policy", "templates"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Policy {
+                command: Some(PolicyCmd::Templates),
+                ..
+            }
+        ));
+        let cli = Cli::try_parse_from([
+            "factory", "policy", "template", "show", "cra", "--scope", "irrlicht",
+        ])
+        .unwrap();
+        let Command::Policy {
+            command:
+                Some(PolicyCmd::Template {
+                    cmd: TemplateCmd::Show { name, scope },
+                }),
+            ..
+        } = cli.command
+        else {
+            panic!("template show")
+        };
+        assert_eq!((name.as_str(), scope.as_deref()), ("cra", Some("irrlicht")));
+        let cli = Cli::try_parse_from([
+            "factory",
+            "policy",
+            "template",
+            "skeleton",
+            "cra",
+            "--framework",
+            "cra-product",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Policy {
+                command: Some(PolicyCmd::Template {
+                    cmd: TemplateCmd::Skeleton { .. }
+                }),
+                ..
+            }
+        ));
+        assert!(
+            Cli::try_parse_from(["factory", "policy", "template", "show"]).is_err(),
+            "a name is required"
+        );
+
+        let templates: Vec<factory_core::protocol::TemplateSummary> = serde_json::from_value(serde_json::json!([
+            {"template": "cra", "title": "Cyber Resilience Act", "kind": "regulation", "controls": 12, "used_by": ["irrlicht"]},
+            {"template": "iso27001", "title": "ISO/IEC 27001", "kind": "standard", "controls": 20}
+        ]))
+        .unwrap();
+        let text = policy_templates_text(&templates);
+        assert!(
+            text.contains("cra") && text.contains("used by irrlicht"),
+            "{text}"
+        );
+        assert!(text.contains("used by no scope"), "{text}");
+        assert_eq!(
+            policy_templates_text(&[]),
+            "no templates in .factory/policies/templates/"
+        );
+
+        let view: factory_core::protocol::TemplateView = serde_json::from_value(serde_json::json!({
+            "template": {"template": "cra", "title": "Cyber Resilience Act", "kind": "regulation",
+                "controls": [{"id": "sbom", "title": "SBOM"}, {"id": "hw", "title": "Hardware"}, {"id": "cvd", "title": "Disclosure"}]},
+            "scopes": [
+                {"scope": "irrlicht", "framework": "cra", "controls": [
+                    {"id": "sbom", "title": "SBOM", "selection": "selected"},
+                    {"id": "hw", "title": "Hardware", "selection": "not_applicable", "rationale": "No hardware ships"},
+                    {"id": "cvd", "title": "Disclosure", "selection": "not_selected"}
+                ]},
+                {"scope": "projects", "controls": []}
+            ]
+        }))
+        .unwrap();
+        let text = policy_template_text(&view);
+        assert!(
+            text.starts_with("cra  Cyber Resilience Act  [regulation]  3 control(s)"),
+            "{text}"
+        );
+        assert!(text.contains("irrlicht (policy cra)"), "{text}");
+        assert!(text.contains("sbom") && text.contains("selected"), "{text}");
+        assert!(text.contains("n/a: No hardware ships"), "{text}");
+        assert!(text.contains("not selected"), "{text}");
+        assert!(
+            text.contains("projects (no policy from this template)"),
+            "{text}"
+        );
+        let skeleton = policy::skeleton(&view.template, Some("cra-product"));
+        assert!(
+            skeleton.contains("framework: cra-product\ntemplate: cra\n"),
+            "{skeleton}"
+        );
+        assert!(skeleton.contains("  - id: hw "), "{skeleton}");
+    }
+
     #[test]
     fn notify_takes_a_channel_a_text_and_files_and_never_a_recipient() {
         let cli = Cli::try_parse_from(["factory", "notify", "owner-telegram", "Radar: 2 neue CFPs", "--file", "out/a.html", "--file", "b.pdf"]).unwrap();
@@ -7952,6 +8533,21 @@ mod tests {
         assert!(matches!(cli.command, Command::Agent(AgentCmd::Start { instance: Some(2), .. })));
         let cli = Cli::try_parse_from(["factory", "agent", "attach", "demo/watcher#2", "--print"]).unwrap();
         assert!(matches!(cli.command, Command::Agent(AgentCmd::Attach { print: true, ref id }) if id == "demo/watcher#2"));
+    }
+
+    #[test]
+    fn restart_takes_one_instances_id_and_a_fresh_flag() {
+        let cli = Cli::try_parse_from(["factory", "--root", "/tmp/instance", "agent", "restart", "demo/watcher#2"]).unwrap();
+        assert!(matches!(cli.command, Command::Agent(AgentCmd::Restart { fresh: false, ref id }) if id == "demo/watcher#2"));
+        let cli = Cli::try_parse_from(["factory", "agent", "restart", "demo/watcher", "--fresh"]).unwrap();
+        assert!(matches!(cli.command, Command::Agent(AgentCmd::Restart { fresh: true, .. })));
+        assert!(Cli::try_parse_from(["factory", "agent", "restart"]).is_err(), "an id is required");
+        // What business-factory's nightly refresh asks before it restarts
+        // anything: help that exits 0 is how it learns the command exists.
+        let help = Cli::try_parse_from(["factory", "agent", "restart", "--help"]).err().unwrap();
+        assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+        assert_eq!(help.exit_code(), 0);
+        assert!(help.to_string().contains("busy"), "{help}");
     }
 
     #[test]
@@ -8766,39 +9362,51 @@ mod tests {
     }
 
     #[test]
-    fn policy_status_names_a_framework_the_root_excluded_at_the_asked_scope() {
+    fn policy_status_labels_each_pair_with_its_scope_and_lists_no_policy_and_not_selected() {
+        let status = |scope: &str, kind: &str| {
+            serde_json::json!({
+                "scope": scope,
+                "statuses": [{"control": "cra/sbom", "title": "SBOM", "kind": "regulation", "status": kind, "reasons": ["why"]}],
+                "rollup": [],
+                "not_selected": [{"control": "cra/hw", "title": "Hardware"}],
+            })
+        };
         let report: PolicyReport = serde_json::from_value(serde_json::json!({
-            "scope": "finance", "rows": [], "rollup": [], "not_applicable": [], "findings": [], "catalogues": [],
+            "scope": "projects", "rows": [status("irrlicht", "open"), status("factory", "satisfied")],
+            "rollup": [], "not_applicable": [], "findings": [], "catalogues": [],
             "applicability": [
-                {"framework": "cra", "bound_by": [], "covers": [], "restricted_by": "company",
-                 "except": ["finance"], "excluded": ["finance"]},
-                {"framework": "finance", "bound_by": ["company"], "covers": ["finance"], "restricted_by": "company",
-                 "scopes": ["finance"]}
+                {"framework": "cra", "covers": ["irrlicht", "factory"], "no_policy": ["projects"]}
             ]
         })).unwrap();
         let text = policy_status_text(&report, None);
-        assert!(
-            text.contains("no applicable frameworks"),
-            "cra has no rollup at finance: {text}"
-        );
         assert!(text.contains("\nAPPLICABILITY\n"), "{text}");
-        assert!(text.contains(
-            "  cra          the instance root (company) binds it to the whole tree minus the finance subtree(s) \
-             -- applies at no scope here; excluded at finance"
-        ), "{text}");
-        assert!(text.contains(
-            "  finance      the instance root (company) binds it to only the finance subtree(s) -- applies at finance"
-        ), "{text}");
-        assert!(!policy_status_text(&report, Some("finance")).contains("  cra "));
+        assert!(
+            text.contains("  cra          policy at irrlicht, factory; no policy at projects"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\nOPEN\n  irrlicht         cra/sbom"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("  factory          cra/sbom"),
+            "a satisfied pair is not listed: {text}"
+        );
+        assert!(
+            text.contains("NOT SELECTED (listed, never counted)"),
+            "{text}"
+        );
+        assert!(text.contains("  factory          cra/hw"), "{text}");
+        assert!(!policy_status_text(&report, Some("dsgvo")).contains("cra/hw"));
 
-        let unrestricted: PolicyReport = serde_json::from_value(serde_json::json!({
+        let alone: PolicyReport = serde_json::from_value(serde_json::json!({
             "rows": [], "rollup": [], "not_applicable": [], "findings": [], "catalogues": [],
-            "applicability": [{"framework": "cra", "bound_by": ["company"], "covers": ["company"]}]
+            "applicability": [{"framework": "cra", "covers": ["company"]}]
         }))
         .unwrap();
         assert!(
-            !policy_status_text(&unrestricted, None).contains("APPLICABILITY"),
-            "nothing restricted, nothing to add"
+            !policy_status_text(&alone, None).contains("APPLICABILITY"),
+            "one scope with its own policy, nothing to add"
         );
     }
 
@@ -9270,6 +9878,22 @@ mod tests {
         match parse(&["task", "edit", "t1", "--pause-schedule", "--reason", "stop the line"]).command {
             Command::Task(TaskCmd::Edit { pause_schedule: true, reason: Some(_), .. }) => {}
             _ => panic!("edit"),
+        }
+        match parse(&["decision", "escalate", "--reason", "widens the mandate", "--option", "Merge as-is", "--option", "Wait"]).command {
+            Command::Decision(DecisionCmd::Escalate { reason, options, task }) => {
+                assert_eq!((reason.as_str(), options, task), ("widens the mandate", vec!["Merge as-is".to_string(), "Wait".to_string()], None));
+            }
+            _ => panic!("decision escalate"),
+        }
+        match parse(&["decision", "answer", "use postgres", "--reason", "the repo already does"]).command {
+            Command::Decision(DecisionCmd::Answer { text, .. }) => assert_eq!(text, "use postgres"),
+            _ => panic!("decision answer"),
+        }
+        match parse(&["task", "answer", "t1", "merge as-is"]).command {
+            Command::Task(TaskCmd::Answer { id, text, reason }) => {
+                assert_eq!((id.as_str(), text.as_str(), reason), ("t1", "merge as-is", None));
+            }
+            _ => panic!("task answer"),
         }
         match parse(&["run", "answer", "r1", "use staging", "--reason", "it asked"]).command {
             Command::Run(RunCmd::Answer { id, text, reason }) => {

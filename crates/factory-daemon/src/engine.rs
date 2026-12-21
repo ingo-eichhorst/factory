@@ -283,6 +283,7 @@ impl Engine {
                 agents: Arc::new(crate::agent_rows::AgentRows(store.clone())),
                 liveness: Default::default(),
                 attention: Default::default(),
+                lifecycle: Default::default(),
                 learning: Default::default(),
             },
             l4: crate::state::L4State {
@@ -470,14 +471,13 @@ impl Engine {
         })
     }
 
-    /// Every policy layer in effect for `scope` right now, root first --
-    /// resolved from the live snapshot on every call for the same reason
-    /// `roles_for` is: a scope-config write holds from the next request with
-    /// nothing to invalidate. Folded into a status by `policy::applicable`
-    /// and `policy::evaluate` -- see `policy_report`, `policy_control` and
-    /// `policy_attest` in `policies/mod.rs`, which are every caller.
-    pub fn policy_chain(&self, scope: &str) -> Vec<factory_core::policy::PolicyLayer> {
-        self.factory_snapshot().policy_chain(scope)
+    /// The frameworks `scope` has its own policy for right now (#390) --
+    /// the stems of its `.factory/policies/*.yaml`, read on every call so a
+    /// new file holds from the next dispatch with nothing to invalidate.
+    /// What the agent guide names; never an ancestor's, since nothing is
+    /// inherited.
+    pub fn policy_frameworks(&self, scope: &str) -> Vec<String> {
+        self.factory_snapshot().policy_frameworks(scope)
     }
 
     /// The instance root's own `roles:`, after a write to its config.
@@ -1692,6 +1692,7 @@ mod tests {
                 provider: None,
                 max_sessions,
                 instances: None,
+                ack_timeout_seconds: None,
             }
         }
 
@@ -2060,6 +2061,179 @@ mod tests {
             }
             assert_eq!(waiting_count, 9);
         }
+
+        /// `#385`, from the dispatch to the watchdog's verdict: an agent
+        /// declaring `ack_timeout_seconds: 600` is still waited for 200 s
+        /// in, past the daemon's 180, while one that declares nothing is
+        /// failed as an `ack_timeout` at the same moment. The stub runtime
+        /// never reports, so every run sits `Dispatching` exactly as a slow
+        /// first turn does; `now` is passed in, so nothing sleeps.
+        #[tokio::test]
+        async fn an_agents_own_ack_timeout_outlasts_the_daemons_and_a_tasks_own_still_beats_it() {
+            let local = ScopeAgent {
+                ack_timeout_seconds: Some(600),
+                ..agent("local", "shell", None)
+            };
+            let engine = capacity_engine(vec![local, agent("hosted", "shell", None)], None);
+            let daemon = engine.factory_snapshot().config.daemon.clone();
+            assert_eq!(
+                daemon.ack_timeout_seconds, 180,
+                "the default this test is measured against"
+            );
+            let defaults = crate::scheduler::Patience {
+                ack: daemon.ack_timeout_seconds,
+                timeout: daemon.task_timeout_seconds,
+                blocked: daemon.blocked_timeout_seconds,
+            };
+
+            let slow = task(&engine, "local model", "local").await;
+            let quick = task(&engine, "hosted model", "hosted").await;
+            // A task that names its own patience beats its agent's.
+            let hurried = engine
+                .l4_service()
+                .create(NewTask {
+                    title: "local model, in a hurry".into(),
+                    instructions: "true".into(),
+                    scope: Some("demo".into()),
+                    agent: Some("local".into()),
+                    worktree: Some(false),
+                    ack_timeout_seconds: Some(60),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let mut runs = Vec::new();
+            for t in [&slow, &quick, &hurried] {
+                engine.l4_service().start_run(&t.id, Trigger::Manual).await;
+                let run = engine
+                    .l4
+                    .store
+                    .active_run(&t.id)
+                    .await
+                    .unwrap()
+                    .expect("dispatched");
+                assert_eq!(run.status, RunStatus::Dispatching, "{}", t.title);
+                runs.push(run);
+            }
+            let [slow_run, quick_run, hurried_run] = runs.try_into().unwrap();
+            let after = |run: &Run, secs: i64| run.started_at + chrono::Duration::seconds(secs);
+
+            assert!(
+                !engine
+                    .l4_service()
+                    .fail_if_overdue(&slow_run, after(&slow_run, 200), defaults)
+                    .await,
+                "an agent that declares 600 s is still being waited for at 200 s"
+            );
+            assert_eq!(
+                engine
+                    .l4_service()
+                    .require_run(&slow_run.id)
+                    .await
+                    .unwrap()
+                    .status,
+                RunStatus::Dispatching
+            );
+
+            assert!(
+                engine
+                    .l4_service()
+                    .fail_if_overdue(&quick_run, after(&quick_run, 200), defaults)
+                    .await,
+                "an agent that declares nothing is failed at 200 s, past the daemon's 180"
+            );
+            let failed = engine
+                .l4_service()
+                .require_run(&quick_run.id)
+                .await
+                .unwrap();
+            assert_eq!(failed.status, RunStatus::Failed);
+            assert_eq!(failed.fail_kind, Some(FailKind::AckTimeout));
+            assert!(
+                failed
+                    .error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("within 180s"),
+                "{:?}",
+                failed.error
+            );
+
+            assert!(
+                engine
+                    .l4_service()
+                    .fail_if_overdue(&hurried_run, after(&hurried_run, 200), defaults)
+                    .await,
+                "the task's own 60 s beats its agent's 600"
+            );
+            let failed = engine
+                .l4_service()
+                .require_run(&hurried_run.id)
+                .await
+                .unwrap();
+            assert_eq!(failed.fail_kind, Some(FailKind::AckTimeout));
+            assert!(
+                failed.error.as_deref().unwrap_or("").contains("within 60s"),
+                "{:?}",
+                failed.error
+            );
+
+            // And the agent's own patience is a limit, not an exemption.
+            assert!(
+                engine
+                    .l4_service()
+                    .fail_if_overdue(&slow_run, after(&slow_run, 601), defaults)
+                    .await
+            );
+            let failed = engine.l4_service().require_run(&slow_run.id).await.unwrap();
+            assert_eq!(failed.fail_kind, Some(FailKind::AckTimeout));
+            assert!(
+                failed
+                    .error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("within 600s"),
+                "{:?}",
+                failed.error
+            );
+        }
+
+        /// `factory agents` names an agent's own acknowledgement timeout
+        /// only where it changes something: a declared 600 is shown, a
+        /// declared value equal to the daemon's and an absent one are not.
+        #[tokio::test]
+        async fn the_roster_shows_an_agents_ack_timeout_only_when_it_differs_from_the_daemons() {
+            let engine = capacity_engine(
+                vec![
+                    ScopeAgent {
+                        ack_timeout_seconds: Some(600),
+                        ..agent("local", "shell", None)
+                    },
+                    ScopeAgent {
+                        ack_timeout_seconds: Some(180),
+                        ..agent("same", "shell", None)
+                    },
+                    agent("hosted", "shell", None),
+                ],
+                None,
+            );
+            let (views, _) = engine.scope_views().await.unwrap();
+            let shown = |name: &str| {
+                views[0]
+                    .agents
+                    .iter()
+                    .find(|a| a.name == name)
+                    .expect(name)
+                    .ack_timeout_seconds
+            };
+            assert_eq!(shown("local"), Some(600));
+            assert_eq!(
+                shown("same"),
+                None,
+                "the daemon's own 180, restated, changes nothing"
+            );
+            assert_eq!(shown("hosted"), None);
+        }
     }
 
     #[tokio::test]
@@ -2095,29 +2269,23 @@ mod tests {
         std::fs::remove_dir_all(scope_dir).ok();
     }
 
-    /// `policy_chain` delegates to `Factory::policy_chain` on the live
-    /// snapshot, the same way `roles_for` delegates for roles -- never a
-    /// second, flat copy of the chain.
+    /// `policy_frameworks` reads the scope's own `.factory/policies/` off
+    /// the live snapshot (#390): a legacy `policies:` block binds nothing.
     #[tokio::test]
-    async fn policy_chain_delegates_to_the_live_snapshot() {
-        let scope_dir = temp_dir("policy-chain");
+    async fn policy_frameworks_are_the_scopes_own_policy_files_only() {
+        let scope_dir = temp_dir("policy-frameworks");
         let engine = test_engine(scope_dir.clone());
         {
             let mut factory = engine.shared.factory.write().unwrap();
-            factory.config.policies = PolicyDeclaration {
-                frameworks: vec!["cra".into()],
-                ..Default::default()
-            };
-            factory.config.scopes[0].policies = PolicyDeclaration {
-                frameworks: vec!["gdpr".into()],
-                ..Default::default()
-            };
+            factory.config.policies =
+                serde_yaml_ng::from_str::<PolicyDeclaration>("frameworks: [cra]").unwrap();
         }
-
-        let chain = engine.policy_chain("demo");
-        assert_eq!(chain, engine.factory_snapshot().policy_chain("demo"));
-        let scopes: Vec<&str> = chain.iter().map(|l| l.scope.as_str()).collect();
-        assert_eq!(scopes, vec!["test", "demo"], "root layer, then the scope's own");
+        assert!(engine.policy_frameworks("demo").is_empty());
+        let scope_path = engine.factory_snapshot().scope_path("demo").unwrap();
+        let dir = factory_core::policy::policies_dir(&scope_path);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("gdpr.yaml"), "framework: gdpr\n").unwrap();
+        assert_eq!(engine.policy_frameworks("demo"), ["gdpr"]);
 
         std::fs::remove_dir_all(scope_dir).ok();
     }
@@ -2465,6 +2633,7 @@ mod tests {
                 provider: None,
                 max_sessions: None,
                 instances: None,
+                ack_timeout_seconds: None,
             });
         }
 
@@ -2884,6 +3053,7 @@ mod tests {
                 provider: None,
                 max_sessions: None,
                 instances: None,
+                ack_timeout_seconds: None,
             });
             factory.config.daemon.foreman.enabled = true;
         }
@@ -3565,6 +3735,121 @@ mod tests {
         assert!(!entries.iter().any(|e| e.kind == "rearmed"), "it is not rearmed as if nothing happened");
     }
 
+    /// A run that timed out blocked was waiting for a person, not for the
+    /// infrastructure to recover. Retrying it dispatched an agent only to ask
+    /// the same question again, and buried the one already asked under a
+    /// newer attempt -- the finance close re-blocked on an unchanged inbox
+    /// this way. The task is blocked on the question instead, with no retry
+    /// queued, and an answer still resumes that very attempt (`#373`).
+    #[tokio::test]
+    async fn a_scheduled_run_that_timed_out_blocked_is_not_retried_but_left_on_its_question() {
+        let scope_dir = temp_dir("retry-blocked-timeout");
+        let engine = test_engine(scope_dir.clone());
+        // The instance default (3 attempts, 5 minutes apart) applies, and
+        // would retry any other failure.
+        let task = weekly_task(&engine, None).await;
+        let regular_next_run = task.next_run_at.unwrap();
+        let run = run_for(&engine, &task.id, Trigger::Schedule).await;
+
+        engine.l4_service().fail_run(&run.id, FailKind::BlockedTimeout, "nobody answered").await;
+
+        let task = engine.l4.store.get(&task.id).await.unwrap().unwrap();
+        assert!(task.pending_retry.is_none(), "no retry is queued for a question nobody answered");
+        assert_eq!(task.next_run_at, Some(regular_next_run), "the regular firing is untouched");
+        assert_eq!(task.status, TaskStatus::Blocked, "blocked on the question, not back in Scheduled");
+        assert!(task.blocked_by_failure());
+        assert_eq!(task.failure.as_ref().and_then(|f| f.kind), Some(FailKind::BlockedTimeout));
+        assert_eq!(task.failure.as_ref().and_then(|f| f.run_id.clone()), Some(run.id.clone()));
+
+        let entries = engine.l4.store.entries(&task.id, 20).await.unwrap();
+        assert!(!entries.iter().any(|e| e.kind == "retrying"), "{entries:?}");
+        assert!(
+            entries.iter().any(|e| e.kind == "blocked_on_failure" && e.message.contains("factory task answer")),
+            "the journal says how to go on from here: {entries:?}"
+        );
+
+        let answered = engine
+            .l4_service()
+            .answer_task(
+                &task.id,
+                "the export is in the inbox now",
+                &crate::operations::Asked::new(&crate::access::Caller::Owner, None),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(answered, crate::operations::Answered::Resume { ref prev, .. } if prev.id == run.id),
+            "the attempt that timed out is still the one an answer resumes"
+        );
+        std::fs::remove_dir_all(&scope_dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_retry_that_times_out_blocked_ends_the_streak_instead_of_retrying_again() {
+        let scope_dir = temp_dir("retry-streak-blocked-timeout");
+        let engine = test_engine(scope_dir.clone());
+        let task = weekly_task(&engine, None).await;
+        let regular_next_run = task.next_run_at.unwrap();
+
+        let first = run_for(&engine, &task.id, Trigger::Schedule).await;
+        engine.l4_service().fail_run(&first.id, FailKind::AgentFailed, "attempt 1 failed").await;
+        let mid = engine.l4.store.get(&task.id).await.unwrap().unwrap();
+        assert_eq!(mid.pending_retry.map(|p| p.attempts), Some(1), "sanity: an ordinary failure queues a retry");
+
+        let retry = run_for(&engine, &task.id, Trigger::Retry).await;
+        engine.l4_service().fail_run(&retry.id, FailKind::BlockedTimeout, "nobody answered").await;
+
+        let task = engine.l4.store.get(&task.id).await.unwrap().unwrap();
+        assert!(
+            task.pending_retry.is_none(),
+            "the streak ends on the question, with attempts left over -- a stale one would fire it again"
+        );
+        assert_eq!(
+            task.next_run_at,
+            Some(regular_next_run),
+            "and the regular firing the streak stood in front of is restored, not left at the retry time"
+        );
+        assert_eq!(task.status, TaskStatus::Blocked);
+        assert_eq!(task.failure.as_ref().and_then(|f| f.kind), Some(FailKind::BlockedTimeout));
+        assert_eq!(task.failure.as_ref().and_then(|f| f.run_id.clone()), Some(retry.id.clone()));
+
+        let entries = engine.l4.store.entries(&task.id, 20).await.unwrap();
+        assert_eq!(
+            entries.iter().filter(|e| e.kind == "retrying").count(),
+            1,
+            "only the first, ordinary failure was retried: {entries:?}"
+        );
+        assert!(entries.iter().any(|e| e.kind == "retry_settled"), "{entries:?}");
+        assert!(entries.iter().any(|e| e.kind == "blocked_on_failure"), "{entries:?}");
+        std::fs::remove_dir_all(&scope_dir).ok();
+    }
+
+    /// The other side of it: every failure but a blocked timeout is what a
+    /// retry is for -- the infrastructure ones above all.
+    #[tokio::test]
+    async fn every_other_failure_still_queues_a_retry() {
+        let scope_dir = temp_dir("retry-other-kinds");
+        let engine = test_engine(scope_dir.clone());
+        for kind in [
+            FailKind::AckTimeout,
+            FailKind::RunTimeout,
+            FailKind::SessionGone,
+            FailKind::DispatchFailed,
+            FailKind::AgentFailed,
+            FailKind::TurnEnded,
+            FailKind::StopFailure,
+        ] {
+            let task = weekly_task(&engine, None).await;
+            let run = run_for(&engine, &task.id, Trigger::Schedule).await;
+            engine.l4_service().fail_run(&run.id, kind, "it went wrong").await;
+
+            let task = engine.l4.store.get(&task.id).await.unwrap().unwrap();
+            assert_eq!(task.pending_retry.map(|p| p.attempts), Some(1), "{kind:?}: a retry is queued");
+            assert_eq!(task.status, TaskStatus::Pending, "{kind:?}: and the task says it is retrying");
+        }
+        std::fs::remove_dir_all(&scope_dir).ok();
+    }
+
     #[tokio::test]
     async fn creating_a_retry_policy_without_a_schedule_is_refused() {
         let scope_dir = temp_dir("retry-needs-schedule");
@@ -3845,6 +4130,131 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// `#379`: a scope two levels down inside a larger repository gets a
+    /// worktree of the whole repository, recorded as the run's
+    /// `worktree_path`, but its session starts in the scope's own directory
+    /// inside it -- where a `--no-worktree` run starts. A bench case's reset
+    /// still runs at the worktree root, so existing datasets keep working.
+    #[tokio::test]
+    async fn a_scope_nested_in_a_repository_starts_in_its_own_directory_inside_the_worktree() {
+        let repo = temp_dir("nested");
+        let scope_dir = repo.join("projects").join("demo");
+        std::fs::create_dir_all(&scope_dir).unwrap();
+        std::fs::write(scope_dir.join("AGENTS.md"), "the scope's own mandate\n").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "factory@example.com"][..],
+            &["config", "user.name", "factory"][..],
+            &["add", "."][..],
+            &["commit", "-q", "-m", "base"][..],
+        ] {
+            assert!(std::process::Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+        }
+        let engine = test_engine(scope_dir.clone());
+        let root = engine.factory_snapshot().root.clone();
+
+        // A reset that only passes at the worktree root.
+        let bench = serde_json::json!({"bench_run_id":"b","case_id":"c","agent":"shell","attempt":1,"reset":"test -f projects/demo/AGENTS.md"});
+        for origin in [None, Some(bench)] {
+            let mut task = engine
+                .l4_service()
+                .create(NewTask { title: "nested".into(), instructions: "true".into(), scope: Some("demo".into()), agent: Some("shell".into()), ..Default::default() })
+                .await
+                .unwrap();
+            let trigger = if origin.is_some() { Trigger::Bench } else { Trigger::Manual };
+            task.bench_origin = origin.map(|origin| serde_json::from_value(origin).unwrap());
+            let run = engine
+                .l4
+                .store
+                .create_run(&factory_core::run::NewRun {
+                    task_id: task.id.clone(),
+                    trigger,
+                    agent: "shell".into(),
+                    adapter: "shell".into(),
+                    runtime: task.runtime.clone(),
+                    token: "tok".into(),
+                    queued_at: None,
+                    scheduled_for: None,
+                })
+                .await
+                .unwrap();
+            let worktree = engine.factory_snapshot().worktrees_dir().join(&run.id);
+
+            let (cwd, run) = engine.l4_service().place_run(&task, run, &scope_dir, Workspace::Fresh).await.unwrap();
+            assert_eq!(cwd, worktree.join("projects").join("demo"), "the session starts in the scope's own directory");
+            assert!(cwd.join("AGENTS.md").is_file(), "and finds the scope's own AGENTS.md there");
+            assert_eq!(
+                run.worktree_path.as_deref(),
+                Some(worktree.display().to_string().as_str()),
+                "worktree_path stays the worktree root"
+            );
+        }
+
+        std::fs::remove_dir_all(&repo).ok();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// `#379`: a scope with nothing committed at the base has no directory in
+    /// the checked-out worktree. The run ends before the agent is handed
+    /// anything, naming the missing path, rather than starting in a directory
+    /// made up for it -- and for a bench attempt without the "reset failed"
+    /// text that would settle it `skipped` instead of `error`.
+    #[tokio::test]
+    async fn a_scope_missing_from_the_checked_out_base_fails_the_run_naming_the_path() {
+        let repo = temp_dir("nested-missing");
+        std::fs::write(repo.join("README.md"), "the repository\n").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "factory@example.com"][..],
+            &["config", "user.name", "factory"][..],
+            &["add", "README.md"][..],
+            &["commit", "-q", "-m", "base"][..],
+        ] {
+            assert!(std::process::Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+        }
+        // On disk in the checkout the scope is registered from, never committed.
+        let scope_dir = repo.join("projects").join("demo");
+        std::fs::create_dir_all(&scope_dir).unwrap();
+        std::fs::write(scope_dir.join("AGENTS.md"), "not committed yet\n").unwrap();
+        let engine = test_engine(scope_dir.clone());
+        let root = engine.factory_snapshot().root.clone();
+
+        let bench = serde_json::json!({"bench_run_id":"b","case_id":"c","agent":"shell","attempt":1,"reset":"true"});
+        for origin in [None, Some(bench)] {
+            let mut task = engine
+                .l4_service()
+                .create(NewTask { title: "missing".into(), instructions: "true".into(), scope: Some("demo".into()), agent: Some("shell".into()), ..Default::default() })
+                .await
+                .unwrap();
+            let trigger = if origin.is_some() { Trigger::Bench } else { Trigger::Manual };
+            task.bench_origin = origin.map(|origin| serde_json::from_value(origin).unwrap());
+            let run = engine
+                .l4
+                .store
+                .create_run(&factory_core::run::NewRun {
+                    task_id: task.id.clone(),
+                    trigger,
+                    agent: "shell".into(),
+                    adapter: "shell".into(),
+                    runtime: task.runtime.clone(),
+                    token: "tok".into(),
+                    queued_at: None,
+                    scheduled_for: None,
+                })
+                .await
+                .unwrap();
+            let missing = engine.factory_snapshot().worktrees_dir().join(&run.id).join("projects").join("demo");
+
+            let error = engine.l4_service().place_run(&task, run, &scope_dir, Workspace::Fresh).await.unwrap_err().to_string();
+            assert!(error.contains(&missing.display().to_string()), "the error names the missing path: {error}");
+            assert!(!error.contains("reset failed"), "a bench attempt reads this as an error, not skipped: {error}");
+            assert!(!missing.exists(), "nothing was made up in its place");
+        }
+
+        std::fs::remove_dir_all(&repo).ok();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     // -- args land in the order the daemon promises -------------------------
 
     #[test]
@@ -4112,6 +4522,7 @@ mod tests {
             fail_kind: None,
             blocked_since: None,
             blocked_source: None,
+            blocked_secs: 0,
             block_suspected_since: None,
             turn_ended_at: None,
             turn_end_reason: None,
@@ -4171,6 +4582,7 @@ mod tests {
             fail_kind: None,
             blocked_since: None,
             blocked_source: None,
+            blocked_secs: 0,
             block_suspected_since: None,
             turn_ended_at: None,
             turn_end_reason: None,
@@ -4344,6 +4756,7 @@ mod tests {
             fail_kind: None,
             blocked_since: None,
             blocked_source: None,
+            blocked_secs: 0,
             block_suspected_since: None,
             turn_ended_at: None,
             turn_end_reason: None,
@@ -5098,6 +5511,40 @@ mod tests {
             assert_eq!(start.cwd, PathBuf::from(prev.worktree_path.clone().unwrap()));
 
             std::fs::remove_dir_all(&scope_dir).ok();
+        }
+
+        /// `#379`, through a real dispatch: the session of a scope nested two
+        /// levels down in a repository starts in the scope's own directory
+        /// inside the worktree, and a `--continue` starts there again -- the
+        /// directory a harness keys its conversation on -- while
+        /// `worktree_path` stays the root both times.
+        #[tokio::test]
+        async fn a_nested_scope_starts_and_resumes_in_its_own_directory_inside_the_worktree() {
+            let repo = git_scope_dir("continue-nested").await;
+            let scope_dir = repo.join("projects").join("demo");
+            std::fs::create_dir_all(&scope_dir).unwrap();
+            std::fs::write(scope_dir.join("AGENTS.md"), "the scope's own mandate\n").unwrap();
+            for args in [vec!["add", "."], vec!["commit", "-q", "-m", "scope"]] {
+                assert!(tokio::process::Command::new("git").args(&args).current_dir(&repo).status().await.unwrap().success());
+            }
+            let (engine, runtime) = continue_engine(scope_dir.clone(), true, RuntimeStatus::Gone);
+            let task = task_for(&engine, true).await;
+
+            let prev = dispatched_then_failed(&engine, &task, FailKind::AckTimeout).await;
+            let root = PathBuf::from(prev.worktree_path.clone().expect("the run got a worktree"));
+            assert_eq!(root, engine.factory_snapshot().worktrees_dir().join(&prev.id), "worktree_path is the worktree root");
+            let fresh = runtime.starts.lock().unwrap().last().unwrap().cwd.clone();
+            assert_eq!(fresh, root.join("projects").join("demo"), "the session starts in the scope's own directory");
+
+            seed_session_id(&engine, &prev, "sess-nested").await;
+            let prev = engine.l4.store.get_run(&prev.id).await.unwrap().unwrap();
+            let run = engine.l4_service().dispatch(&task.id, Trigger::Manual, Due::now(), Some(prev.clone())).await.unwrap();
+            assert_eq!(run.resumed_session.as_deref(), Some("sess-nested"));
+            assert_eq!(run.worktree_path, prev.worktree_path, "the same worktree root, not the subdirectory");
+            let resumed = runtime.starts.lock().unwrap().last().unwrap().cwd.clone();
+            assert_eq!(resumed, fresh, "the continuation starts where the conversation began");
+
+            std::fs::remove_dir_all(&repo).ok();
         }
 
         // ==============================================================
@@ -5938,6 +6385,7 @@ edges: [{id: next, from: implement, to: review}]
                 provider: None,
                 max_sessions: None,
                 instances: None,
+                ack_timeout_seconds: None,
             });
             let store: Arc<dyn TaskStore> = Arc::new(SqliteStore::in_memory().unwrap());
             let engine = Arc::new(Engine::new(factory, registry, store, PathBuf::from("factory"), Vec::new()));

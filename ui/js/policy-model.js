@@ -84,95 +84,184 @@ export function frameworkCards(report) {
 
 // ------------------------------------------------------------ applicability
 
-/// The rule half of `FrameworkApplicability::describe` (`policy_report.rs`,
-/// `#332`), ported word for word so this tab, `factory policy` and the
-/// export say the same thing: the subtrees the instance root bound a
-/// restricted framework to, or the layers binding an unrestricted one.
+/// `FrameworkApplicability::describe` (`policy_report.rs`, #390), ported word
+/// for word so this tab, `factory policy` and the export say the same thing:
+/// the scopes in the subtree with their own policy for a framework, and every
+/// scope without one -- listed, never counted as compliant.
 export function applicabilityRule(a) {
-  if (a.restricted_by) {
-    let set = a.scopes == null
-      ? "the whole tree"
-      : a.scopes.length === 0
-        ? "no configured scope"
-        : `only the ${a.scopes.join(", ")} subtree(s)`;
-    if ((a.except || []).length) set += ` minus the ${a.except.join(", ")} subtree(s)`;
-    return `the instance root (${a.restricted_by}) binds it to ${set}`;
-  }
-  return `bound by ${(a.bound_by || []).join(", ")}`;
+  let line = `policy at ${(a.covers || []).join(", ")}`;
+  if ((a.no_policy || []).length) line += `; no policy at ${a.no_policy.join(", ")}`;
+  return line;
 }
 
 /// One row per framework in `report.applicability` -- or none while the
-/// root restricts nothing, the same rule `factory policy` prints its
-/// APPLICABILITY section by: every framework then applies wherever it is
-/// bound, which the cards already say. A framework excluded at the asked
-/// scope has no card, so this row is where it shows instead.
+/// selected scope is the only one with anything to say, the same rule
+/// `factory policy` prints its APPLICABILITY section by: a policy belongs
+/// to one scope (#390), so the aggregate says which scopes own one and
+/// which have none whenever there is more than one scope to speak of.
 export function applicabilityRows(report) {
   const entries = report.applicability || [];
-  if (!entries.some((a) => a.restricted_by)) return [];
+  if (!entries.some((a) => (a.no_policy || []).length || (a.covers || []).length > 1)) return [];
   return entries.map((a) => ({
     framework: a.framework,
     title: frameworkTitle(report.catalogues, a.framework),
     rule: applicabilityRule(a),
     covers: a.covers || [],
-    excluded: a.excluded || [],
+    noPolicy: a.no_policy || [],
   }));
 }
 
-// --------------------------------------------------------------------- gaps
+/// The templates on disk (#390) and the scopes picking from each -- what a
+/// scope may choose its controls from.
+export function templateRows(report) {
+  return (report.templates || []).map((t) => ({
+    template: t.template,
+    title: t.title,
+    kind: t.kind,
+    controls: t.controls,
+    usedBy: t.used_by || [],
+  }));
+}
 
-/// One row per `(scope, control)` where that scope's own evaluation is
-/// `open` or `stale` -- not `policy::worst_across_scopes`, which the CLI's
-/// status board uses for its OPEN/STALE sections: that folds every scope
-/// into one row per control and loses which scope has the gap, and both the
-/// remediation link and `GET /api/policy/controls/…` need a concrete scope
-/// (unlike `GET /api/policy`, its `scope` query is required). Showing one
-/// row per scope also says plainly when a control is open in three project
-/// scopes and satisfied at the root -- three places to go fix it, not one.
-///
-/// `openTask` is the remediation task already open for that control in that
-/// scope (`ScopePolicy.open_tasks`, `#98`), or `null` -- read off the report
-/// so a reload still knows, not only the click that created it.
-export function gapRows(report) {
+// ----------------------------------------------------------------- policies
+//
+// The tab is a list and a detail (#390's L6 follow-up). A policy is one
+// scope's own commitments under one framework -- the pair (scope,
+// framework) names it, the same pair `<scope>/.factory/policies/
+// <framework>.yaml` does -- so the list has one entry per pair over the
+// asked subtree, and a parent scope's list is the aggregate of every
+// descendant's. Clicking one opens its controls.
+
+/// A control ref's framework: the part of `framework/id` before the slash
+/// (`ControlRef`'s own wire spelling).
+export function frameworkOf(control) {
+  const cut = String(control).indexOf("/");
+  return cut < 0 ? String(control) : String(control).slice(0, cut);
+}
+
+const NO_COUNTS = Object.freeze({ satisfied: 0, attested: 0, stale: 0, open: 0, not_applicable: 0 });
+
+/// A policy's verdict in one word. Nothing counted -- only best practice, or
+/// no control picked yet -- decides nothing, so it is neither compliant nor
+/// not: the same rule the old framework cards drew as "not counted".
+function verdictOf(rollup, countedTotal) {
+  if (countedTotal === 0) return "not_counted";
+  return rollup && rollup.compliant ? "compliant" : "not_compliant";
+}
+
+/// One entry per (scope, framework) over `report.rows`: a framework from the
+/// row's own rollup, or one only its unselected template controls mention (a
+/// policy that has picked nothing yet still exists, and says so). The
+/// selected scope's own policies first, then by scope, then by title.
+export function policyRows(report, selected = null) {
+  const catalogues = report.catalogues || [];
   const rows = [];
   for (const row of report.rows || []) {
-    for (const status of row.statuses || []) {
-      const s = statusOf(status);
-      if (s.status !== "open" && s.status !== "stale") continue;
+    const frameworks = new Map();
+    for (const r of row.rollup || []) frameworks.set(r.framework, r);
+    for (const c of row.not_selected || []) {
+      const framework = frameworkOf(c.control);
+      if (!frameworks.has(framework)) frameworks.set(framework, null);
+    }
+    for (const [framework, rollup] of frameworks) {
+      const cat = catalogues.find((c) => c.framework === framework);
+      const counts = rollup ? rollup.counts : NO_COUNTS;
+      const bestPractice = rollup ? rollup.best_practice : NO_COUNTS;
+      const countedTotal = countsTotal(counts);
       rows.push({
         scope: row.scope,
-        control: status.control,
-        title: status.title,
-        kind: status.kind,
-        status: s.status,
-        reasons: s.reasons,
-        openTask: openTaskFor(row, status.control),
+        framework,
+        title: cat ? cat.title : framework,
+        kind: cat ? cat.kind : null,
+        counts,
+        bestPractice,
+        countedTotal,
+        bestPracticeTotal: countsTotal(bestPractice),
+        verdict: verdictOf(rollup, countedTotal),
+        notSelected: (row.not_selected || []).filter((c) => frameworkOf(c.control) === framework).length,
       });
     }
   }
-  rows.sort((a, b) => a.control.localeCompare(b.control) || a.scope.localeCompare(b.scope));
+  const own = (p) => (p.scope === selected ? 0 : 1);
+  rows.sort((a, b) => own(a) - own(b) || a.scope.localeCompare(b.scope) || a.title.localeCompare(b.title));
   return rows;
 }
 
-/// Every control marked `n/a` somewhere in the asked-about subtree, with the
-/// title `report.not_applicable` itself does not carry -- `NotApplicableEntry`
-/// is `{control, scope, rationale}` alone, so the title is recovered from
-/// any row's own `ControlStatus` for that control (present in every row,
-/// whatever its status, `n/a` included).
-export function notApplicableRows(report) {
-  const titles = new Map();
-  for (const row of report.rows || []) {
-    for (const status of row.statuses || []) {
-      if (!titles.has(status.control)) titles.set(status.control, status.title);
-    }
-  }
-  return (report.not_applicable || [])
-    .map((na) => ({
-      control: na.control,
-      title: titles.get(na.control) || na.control,
-      scope: na.scope,
-      rationale: na.rationale,
-    }))
-    .sort((a, b) => a.control.localeCompare(b.control) || a.scope.localeCompare(b.scope));
+/// The non-zero counts of one policy, in the order a reader fixes them --
+/// open and stale first -- for a list row that should not read as a wall of
+/// zeros.
+const COUNT_ORDER = ["open", "stale", "attested", "satisfied", "not_applicable"];
+export function countParts(counts) {
+  return COUNT_ORDER.filter((k) => (counts && counts[k]) > 0).map((k) => ({ status: k, count: counts[k] }));
+}
+
+/// How many policies over how many scopes, for the bar above the list.
+export function policySummary(rows) {
+  const scopes = new Set(rows.map((r) => r.scope)).size;
+  const policies = `${rows.length} polic${rows.length === 1 ? "y" : "ies"}`;
+  return scopes > 1 ? `${policies} in ${scopes} scopes` : policies;
+}
+
+/// The URL tail naming one policy, `[scope, framework]`, and back. Anything
+/// else -- a hand-typed tail of the wrong length -- names no policy.
+export function policyTail(selection) {
+  return selection ? [selection.scope, selection.framework] : [];
+}
+
+export function readPolicyTail(tail) {
+  const [scope, framework] = tail || [];
+  return scope && framework ? { scope, framework } : null;
+}
+
+const STATUS_ORDER = { open: 0, stale: 1, attested: 2, satisfied: 3, not_applicable: 4 };
+
+/// One policy's detail, or `null` when the report has no such policy (the
+/// rail moved to a subtree without it, or a link outlived the file): its list
+/// entry, every control it commits the scope to -- the gaps first, each with
+/// its open remediation task (`#98`) and, for an n/a, the rationale its own
+/// scope gave -- the template controls it left unselected, and the workflows
+/// in that scope whose injected controls it requires.
+export function policyDetail(report, scope, framework) {
+  const row = (report.rows || []).find((r) => r.scope === scope);
+  const entry = row && policyRows(report).find((p) => p.scope === scope && p.framework === framework);
+  if (!entry) return null;
+  const rationale = new Map(
+    (report.not_applicable || []).filter((na) => na.scope === scope).map((na) => [na.control, na.rationale]),
+  );
+  const controls = (row.statuses || [])
+    .filter((s) => frameworkOf(s.control) === framework)
+    .map((s) => {
+      const st = statusOf(s);
+      return {
+        control: s.control,
+        title: s.title,
+        kind: s.kind,
+        status: st.status,
+        reasons: st.reasons,
+        rationale: rationale.get(s.control) || null,
+        openTask: openTaskFor(row, s.control),
+      };
+    })
+    .sort((a, b) => (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9) || a.control.localeCompare(b.control));
+  const notSelected = (row.not_selected || [])
+    .filter((c) => frameworkOf(c.control) === framework)
+    .map((c) => ({ control: c.control, title: c.title }))
+    .sort((a, b) => a.control.localeCompare(b.control));
+  const workflows = (report.workflow_enforcement || []).filter((w) => requiresFrom(w, scope, framework));
+  return { ...entry, controls, notSelected, workflows };
+}
+
+function requiresFrom(enforcement, scope, framework) {
+  return enforcement.scope === scope && (enforcement.required_by || []).some((c) => frameworkOf(c) === framework);
+}
+
+/// The workflow enforcement rows no policy on the list claims -- what the
+/// collapsed "More" section still has to show, so nothing goes silent.
+export function unclaimedWorkflowEnforcement(report) {
+  const policies = policyRows(report);
+  return (report.workflow_enforcement || []).filter(
+    (w) => !policies.some((p) => requiresFrom(w, p.scope, p.framework)),
+  );
 }
 
 // ---------------------------------------------------------------- findings
@@ -183,17 +272,23 @@ export function notApplicableRows(report) {
 /// of (including `ambiguous_check_target`, left as its raw wire spelling)
 /// falls back to the raw string rather than hiding it.
 const FINDING_LABELS = {
-  parse_failed: "Catalogue failed to parse",
+  parse_failed: "Policy or template failed to parse",
   duplicate_control: "Duplicate control id",
-  framework_mismatch: "Framework name does not match the file",
+  framework_mismatch: "Name does not match the file",
   unknown_maps_to: "maps_to names a control nothing defines",
-  unknown_framework: "Names a framework with no loaded catalogue",
-  unknown_control: "Names a control that is not applicable",
+  unknown_framework: "Names a framework with no draft or template",
+  unknown_control: "Names a control its template does not define",
   loosening_has_no_effect: "A tighten did not shorten the freshness window",
   empty_rationale: "n/a declared with no rationale",
   unknown_daemon_fact: "Names a daemon fact nothing recognizes",
   unknown_secrets_location: "Names a secrets location nothing recognizes",
-  unknown_scope: "Restricts a framework to a scope nothing is called",
+  unknown_template: "Names a template nothing defines",
+  template_evidence: "A template carries evidence",
+  no_evidence: "A picked control names no evidence",
+  template_override: "Overrides a field that comes from the template",
+  missing_field: "A policy or control has no title or kind",
+  legacy_policies: "A policies: block Factory no longer reads",
+  no_owning_scope: "A root policy with no root scope to own it",
 };
 export function findingLabel(kind) {
   return FINDING_LABELS[kind] || kind;

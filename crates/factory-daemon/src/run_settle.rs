@@ -194,6 +194,10 @@ impl L4Service<'_> {
     /// `git worktree add` actually made (`Workspace::Fresh`) or that a
     /// previous run already made and the task lifetime (`#178`) is reusing
     /// (`Workspace::Reuse`). There is no other path.
+    ///
+    /// The path returned is where the session starts: for a worktree, the
+    /// scope's own directory inside it (`session_dir`, `#379`). The run's
+    /// `worktree_path`, and a bench case's reset, stay at the worktree root.
     pub(crate) async fn place_run(&self, task: &Task, run: Run, scope_path: &Path, workspace: Workspace) -> Result<(PathBuf, Run)> {
         if !task.worktree {
             return Ok((scope_path.to_path_buf(), run));
@@ -279,15 +283,41 @@ impl L4Service<'_> {
         // reads this exact "reset failed" prefix back off `run.error` to
         // settle the attempt `skipped` rather than `error`, without ever
         // dispatching the agent.
-        if task.bench_origin.is_some() {
-            if reused { return Ok((dir, run)); }
+        if task.bench_origin.is_some() && !reused {
             if let Some(reset) = &placement.reset {
                 if let Err(detail) = run_workspace_reset(&dir, reset).await {
                     return Err(FactoryError::BadRequest(format!("reset failed: {detail}")));
                 }
             }
         }
-        Ok((dir, run))
+        // A scope with nothing committed at the base has no directory in the
+        // checkout. Making one would hand the agent an empty directory, not
+        // the scope, so the run ends here instead -- a bench attempt with an
+        // `error` verdict and this reason, never `skipped`: the text must not
+        // say "reset failed".
+        let session = session_dir(&dir, scope_path).await?;
+        if !session.is_dir() {
+            return Err(FactoryError::BadRequest(format!(
+                "the scope's directory {} is not in the checked-out base: the scope has nothing committed there, \
+                 so the run was not started in the worktree root instead",
+                session.display()
+            )));
+        }
+        Ok((session, run))
+    }
+    /// Where a run's session works, worked out again after dispatch -- for
+    /// its gates, its workflow exit checks and its relative `--artifact`
+    /// paths: the scope's own directory inside the run's worktree, or the
+    /// scope itself for a `--no-worktree` run. Both are the directory a
+    /// `--no-worktree` run of that scope uses (`#379`), so a scope-relative
+    /// command never passes or fails on the worktree flag. A bench case's
+    /// reset and gate are not this: they stay at the worktree root.
+    pub(crate) async fn run_session_dir(&self, run: &Run, scope: &str) -> Result<PathBuf> {
+        let scope_path = self.wiring.snapshot().scope_path(scope)?;
+        match &run.worktree_path {
+            Some(worktree) => session_dir(Path::new(worktree), &scope_path).await,
+            None => Ok(scope_path),
+        }
     }
     /// The token is what makes a call about a run come from that run --
     /// the agent's own report, or its harness's turn-end hook -- rather than
@@ -638,6 +668,9 @@ impl L4Service<'_> {
         }
         self.mirror_to_task(&run).await;
         self.settle_retry(&run).await;
+        // An orchestrator's decision run that ended without deciding leaves
+        // its question with the owner (`escalation.rs`).
+        self.settle_decision(&run).await;
         self.sweep_workspaces().await;
         if status != RunStatus::Done {
             if let Ok(Some(task)) = self.state.store.get(&run.task_id).await {
@@ -690,9 +723,31 @@ impl L4Service<'_> {
     /// A scheduled task's run just failed. Either queue its next retry --
     /// moving `next_run_at` to `now + backoff` without disturbing the regular
     /// firing this streak is standing in front of -- or, if the policy
-    /// forbids retrying at all or this streak has used up its attempts, let
-    /// it end and fall back to that regular firing.
+    /// forbids retrying at all, this streak has used up its attempts, or the
+    /// run timed out waiting for an answer, let it end and fall back to that
+    /// regular firing.
     async fn queue_or_end_retry(&self, task: &Task, run: &Run) {
+        // A blocked timeout is not the transient failure a retry is for: the
+        // run was waiting for a person -- an answer to its question, or an
+        // approval -- and nobody came. A retry would dispatch an agent only to
+        // end up waiting on the same thing again, since nothing has changed,
+        // and bury what the first attempt asked under a newer one. So
+        // whatever the policy, the streak ends here, and the task stays
+        // blocked on that attempt, where an answer resumes its conversation
+        // (`answer_task`, `#373`).
+        if run.fail_kind == Some(FailKind::BlockedTimeout) {
+            let why = format!(
+                "attempt {} timed out waiting for a person; not retried -- a retry would only wait \
+                 on the same thing again. Answer its question with `factory task answer {}` to \
+                 resume that attempt's conversation, or run it again once what it waited for is there",
+                run.attempt, task.id
+            );
+            if let Some(pending) = &task.pending_retry {
+                self.end_retry_streak(task, pending.resume_at, &why).await;
+            }
+            self.block_on_failure(&task.id, &why).await;
+            return;
+        }
         let policy = task
             .retry
             .unwrap_or(self.wiring.snapshot().config.daemon.default_retry);
@@ -1049,4 +1104,17 @@ async fn run_workspace_reset(dir: &Path, command: &str) -> std::result::Result<(
         Some(code) => Err(format!("exit {code}: {}", factory_core::bench::tail_4kib(&output))),
         None => Err(output),
     }
+}
+
+/// Where a worktree run's session works: the scope's own directory inside the worktree, the same place a
+/// `--no-worktree` run starts (`#379`). The worktree itself is the whole repository, so a scope inside a larger one
+/// is joined back to its own subdirectory; a scope that is its own repository gets the worktree unchanged. Only the
+/// path: whether it exists is `place_run`'s question, which refuses a missing one rather than making it.
+async fn session_dir(worktree: &Path, scope_path: &Path) -> Result<PathBuf> {
+    let prefix = worktree::scope_prefix(scope_path).await.map_err(|e| FactoryError::adapter("workspace", e))?;
+    // Joining an empty prefix would leave a trailing `/` on the path the prompt names.
+    if prefix.as_os_str().is_empty() {
+        return Ok(worktree.to_path_buf());
+    }
+    Ok(worktree.join(prefix))
 }
