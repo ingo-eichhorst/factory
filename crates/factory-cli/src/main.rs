@@ -1136,9 +1136,13 @@ enum BenchCmd {
     /// Cancel a bench run still going: cancels every in-flight attempt and
     /// marks the rest cancelled.
     Cancel { id: String },
-    /// Remove exactly this finished run's worktrees and branches. Owner
-    /// only; refused while the run is still going, and for a composed run.
-    Clean { id: String },
+    /// Remove each named finished run's worktrees and branches, one request
+    /// per id (`#387`). Owner only; refused while a run is still going, and
+    /// for a composed run -- a bad id among several never stops the rest.
+    Clean {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
     /// Make one finished run from the settled attempts of existing runs of
     /// the dataset, to read their results side by side. Dispatches nothing,
     /// makes no worktree and runs no gate. Owner only.
@@ -5868,16 +5872,34 @@ async fn bench_cmd(json: bool, client: &Client, cmd: BenchCmd) -> Result<()> {
                 _ => None,
             })
         }
-        BenchCmd::Clean { id } => {
-            let payload = client.send(Request::BenchRunClean { id }).await?;
-            print(&payload, json, |p| match p {
-                Payload::BenchRun { run, .. } => Some(format!(
-                    "cleaned {} worktree(s) for {}",
-                    run.attempts.iter().filter(|a| a.run_id.is_some()).count(),
-                    run.id
-                )),
-                _ => None,
-            })
+        BenchCmd::Clean { ids } => {
+            // `#387`: freeing more than one old run's worktrees used to be
+            // one invocation per id; this is still one `BenchRunClean`
+            // request per id -- no wire change -- but one command, and a
+            // refused id (still running, composed, unknown) is reported and
+            // skipped rather than aborting the rest.
+            let mut failed = Vec::new();
+            for id in ids {
+                match client.send(Request::BenchRunClean { id: id.clone() }).await {
+                    Ok(payload) => print(&payload, json, |p| match p {
+                        Payload::BenchRun { run, .. } => Some(format!(
+                            "cleaned {} worktree(s) for {}",
+                            run.attempts.iter().filter(|a| a.run_id.is_some()).count(),
+                            run.id
+                        )),
+                        _ => None,
+                    })?,
+                    Err(e) => {
+                        eprintln!("{id}: {e}");
+                        failed.push(id);
+                    }
+                }
+            }
+            if failed.is_empty() {
+                Ok(())
+            } else {
+                bail!("could not clean: {}", failed.join(", "))
+            }
         }
         BenchCmd::Compose {
             dataset,

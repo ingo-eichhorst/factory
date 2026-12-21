@@ -625,7 +625,14 @@ impl L5Service<'_> {
                     self.judge_with_gate_or_unverified(&mut attempt, case.as_ref(), &task_run).await;
                 } else {
                     let error = task_run.error.clone().unwrap_or_default();
-                    if error.contains("reset failed") {
+                    // `#387`: a dispatch that never got as far as the agent
+                    // because the scope's workspace cap was already full is
+                    // an infrastructure condition, the same as a failing
+                    // reset -- not the agent's fault, and not worth counting
+                    // against the configuration's resolve rate. `place_run`'s
+                    // `FactoryError::adapter("workspace", ...)` reads back as
+                    // `"...workspace: scope workspace cap (N) reached..."`.
+                    if error.contains("reset failed") || error.contains("workspace cap") {
                         attempt.verdict = Some(Verdict::Skipped);
                         attempt.reason = Some(error);
                     } else {
@@ -1395,6 +1402,77 @@ mod tests {
         assert_eq!(attempt.verdict, Some(Verdict::Skipped), "{attempt:?}");
         assert!(
             attempt.reason.as_deref().unwrap_or_default().contains("reset failed"),
+            "{attempt:?}"
+        );
+    }
+
+    /// `#387`: mirrors exactly what a real dispatch failure produces when the
+    /// scope's workspace cap is already full -- `place_run`'s `provision`
+    /// refuses with `FactoryError::adapter("workspace", "scope workspace cap
+    /// (128) reached; ...")`, `Display`ed as `"workspace: scope workspace cap
+    /// (128) reached; ..."`, and `start_run`'s catch arm hands that to
+    /// `fail_run` as `format!("dispatch failed: {e}")`. The agent was never
+    /// dispatched, so this must read back as `Skipped`, the same as a reset
+    /// failure, never as `Error` against the configuration's resolve rate.
+    #[tokio::test]
+    async fn a_workspace_cap_dispatch_failure_is_read_back_as_skipped_never_error() {
+        let scope_dir = temp_dir("workspace-cap");
+        let engine = test_engine(scope_dir);
+
+        let case = Case {
+            id: "case-1".into(),
+            title: "case one".into(),
+            scope: "demo".into(),
+            instructions: "do the thing".into(),
+            gate: None,
+            reset: None,
+            base: None,
+            timeout_seconds: None,
+            origin: None,
+        };
+        let (origin, task) = seed(&engine, "run-workspace-cap", case, "shell").await;
+
+        let task_run = engine
+            .l4.store
+            .create_run(&NewRun {
+                task_id: task.id.clone(),
+                trigger: Trigger::Bench,
+                agent: "shell".into(),
+                adapter: "shell".into(),
+                runtime: "local".into(),
+                token: "tok".into(),
+                queued_at: None,
+                scheduled_for: None,
+            })
+            .await
+            .unwrap();
+        engine
+            .l4.store
+            .update_run(
+                &task_run.id,
+                &RunPatch {
+                    status: Some(RunStatus::Failed),
+                    error: Some(
+                        "dispatch failed: workspace: scope workspace cap (128) reached; release \
+                         clean, backed-up closed workspaces before starting new work"
+                            .into(),
+                    ),
+                    ended_at: Some(Utc::now()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        // Deliberately no agent-authored entry: nothing reported anything --
+        // the daemon gave up before the agent ever ran.
+
+        engine.l5_service().record_bench_task_state(&task.id).await;
+
+        let settled = wait_for_settled(&engine, &origin.bench_run_id).await;
+        let attempt = &settled.attempts[0];
+        assert_eq!(attempt.verdict, Some(Verdict::Skipped), "{attempt:?}");
+        assert!(
+            attempt.reason.as_deref().unwrap_or_default().contains("workspace cap"),
             "{attempt:?}"
         );
     }
