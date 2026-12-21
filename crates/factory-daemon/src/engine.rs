@@ -4255,6 +4255,70 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// `#382`: the missing-scope check must run before a bench reset, not
+    /// after it. A reset that itself depends on the scope's own directory
+    /// (`cd projects/demo && ...`, as a real case does) used to run first and
+    /// fail there with "reset failed: ... No such file or directory" -- which
+    /// `sync_bench_for_task` reads back as `skipped`, not the intended
+    /// `error` naming the missing scope. Moving the missing-scope check above
+    /// the reset means the reset is never attempted at all.
+    #[tokio::test]
+    async fn a_missing_scope_fails_before_its_reset_runs_even_when_the_reset_depends_on_the_scope() {
+        let repo = temp_dir("nested-missing-reset-order");
+        std::fs::write(repo.join("README.md"), "the repository\n").unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "factory@example.com"][..],
+            &["config", "user.name", "factory"][..],
+            &["add", "README.md"][..],
+            &["commit", "-q", "-m", "base"][..],
+        ] {
+            assert!(std::process::Command::new("git").args(args).current_dir(&repo).status().unwrap().success());
+        }
+        // On disk in the checkout the scope is registered from, never committed.
+        let scope_dir = repo.join("projects").join("demo");
+        std::fs::create_dir_all(&scope_dir).unwrap();
+        std::fs::write(scope_dir.join("AGENTS.md"), "not committed yet\n").unwrap();
+        let engine = test_engine(scope_dir.clone());
+        let root = engine.factory_snapshot().root.clone();
+
+        let bench =
+            serde_json::json!({"bench_run_id":"b","case_id":"c","agent":"shell","attempt":1,"reset":"cd projects/demo && true"});
+        let mut task = engine
+            .l4_service()
+            .create(NewTask { title: "missing-reset".into(), instructions: "true".into(), scope: Some("demo".into()), agent: Some("shell".into()), ..Default::default() })
+            .await
+            .unwrap();
+        task.bench_origin = Some(serde_json::from_value(bench).unwrap());
+        let run = engine
+            .l4
+            .store
+            .create_run(&factory_core::run::NewRun {
+                task_id: task.id.clone(),
+                trigger: Trigger::Bench,
+                agent: "shell".into(),
+                adapter: "shell".into(),
+                runtime: task.runtime.clone(),
+                token: "tok".into(),
+                queued_at: None,
+                scheduled_for: None,
+            })
+            .await
+            .unwrap();
+        let missing = engine.factory_snapshot().worktrees_dir().join(&run.id).join("projects").join("demo");
+
+        let error = engine.l4_service().place_run(&task, run, &scope_dir, Workspace::Fresh).await.unwrap_err().to_string();
+        assert!(error.contains(&missing.display().to_string()), "the error names the missing path: {error}");
+        assert!(
+            !error.contains("reset failed"),
+            "the missing-scope check runs first, so the scope-dependent reset is never attempted: {error}"
+        );
+        assert!(!missing.exists(), "nothing was made up in its place");
+
+        std::fs::remove_dir_all(&repo).ok();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     // -- args land in the order the daemon promises -------------------------
 
     #[test]

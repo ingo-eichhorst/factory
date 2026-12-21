@@ -3216,7 +3216,7 @@ mod tests {
         std::fs::write(&outside, "not this run's").unwrap();
 
         let refused = provenance_done(&engine, &task, &[outside.to_str().unwrap()]).await.unwrap_err();
-        assert!(refused.to_string().contains("inside this run's working directory"), "{refused}");
+        assert!(refused.to_string().contains("inside this run's worktree"), "{refused}");
 
         let held = provenance_done(&engine, &task, &["out/report.txt"]).await.unwrap();
         assert_eq!(held.status, RunStatus::Verifying);
