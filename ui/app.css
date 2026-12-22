@@ -1437,9 +1437,7 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .inbox-list > p.sub, .inbox-list > .empty { padding: var(--sp-3) 0; margin: 0; }
 .dcard .inbox-list { padding: 0; }
 /* A proposed skill change's diff (#339), opened in place. */
-.inbox-item .inbox-diff { margin-top: 4px; }
-.inbox-item .inbox-diff summary { cursor: pointer; color: var(--faint); font: 400 var(--fs-1)/1.4 var(--mono); }
-.inbox-item .inbox-diff pre {
+.skill-diff {
   max-height: 320px; overflow: auto; margin: 4px 0 0; padding: 6px 8px; background: var(--sunk);
   border: 1px solid var(--line-soft); font: 400 var(--fs-1)/1.45 var(--mono); white-space: pre; color: var(--ink-2);
 }

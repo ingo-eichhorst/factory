@@ -14,7 +14,7 @@ import { legacyAgentRoute, loadRuntimeConnections, renderRuntimeConnections } fr
 import { loadRoles, wireRoles } from "./roles.js";
 import { openCreate } from "./task-form.js";
 import { acceptWorkflowEvent, loadWorkflows, readWorkflowTail, renderWorkflows, wireWorkflows, workflowTail } from "./workflows.js";
-import { loadDashboard, renderDashboard, loadInbox, renderInbox, wireDashboard, isDashboardEditorOpen } from "./dashboard.js";
+import { dashboardTabs, inboxTabs, loadDashboard, renderDashboard, loadInbox, renderInbox, wireDashboard, isDashboardEditorOpen } from "./dashboard.js";
 import { loadOperations, showOperations, hideOperations, wireOperations, operationsTail, readOperationsTail } from "./operations.js";
 import { loadIntake, showIntake, hideIntake, refreshIntake, wireIntake } from "./intake.js";
 import { touchesIntake } from "./intake-model.js";
@@ -61,14 +61,14 @@ import { showPages, hidePages, loadPages, pagesTailNow, readPagesTailNow } from 
 let activityStarted = false;
 
 const VIEWS = {
-  dashboard: { onShow: loadDashboard },
+  dashboard: { onShow: loadDashboard, tail: dashboardTabs.tail() },
   // Scope pages (`#343`): polled lightly while shown, since a new version
   // arrives with a run's report rather than an event of its own.
   pages: { onShow: showPages, onHide: hidePages, tail: { write: pagesTailNow, read: readPagesTailNow } },
   // The daemon's attention list, every scope -- the same exceptions the
   // Line tab shows per scope (`#106`), so there is one list, filtered
   // two ways, and not two derivations that can disagree.
-  inbox: { onShow: startInbox, onHide: stopAgentPoll },
+  inbox: { onShow: startInbox, onHide: stopAgentPoll, tail: inboxTabs.tail() },
   // No poll: a policy read is cheap (catalogues on disk, the knowledge index,
   // the attestations store -- see `Request::Policy`'s doc comment) and
   // changes only when somebody attests or withdraws, which arrives as

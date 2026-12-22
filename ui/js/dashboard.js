@@ -78,7 +78,7 @@
 import { $, esc, api, state } from "./core.js";
 import { inScope, routeHref, scopeLabel } from "./scopes.js";
 import { ACTION_LABELS, actionRequest, capGroups, fmtAge, groupByReason, inboxItems } from "./operations-model.js";
-import { openActionDialog, itemRow, groupedRows, hint, showAllButton, LIST_LIMIT } from "./operations.js";
+import { openActionDialog, itemRow, groupedRows, hint } from "./operations.js";
 import { inboxClockRows } from "./clock-model.js";
 import { signpostObservations } from "./signposts-model.js";
 import { fetchDates } from "./dates.js";
@@ -118,7 +118,8 @@ import {
   canReset,
   rootScopeName,
 } from "./dashboard-editor-model.js";
-import { promptDialog, relPath, toast } from "./ui.js";
+import { pageDetail } from "./detail.js";
+import { agentLink, layerLink, menu, narrow, onMenu, onMore, pageTabs, paged, promptDialog, relPath, scopeLink, setHtml, taskLink, toast } from "./ui.js";
 
 /// The three presets the window selector offers. `bin` travels with every
 /// request rather than being guessed from `minutes` server-side, so a caller
@@ -338,6 +339,15 @@ function renderDashSource() {
   el.textContent = layoutSource ? `layout from ${layoutSource}` : "";
 }
 
+/// Where each tile belongs (#415). What is not named here is about now:
+/// figures, metric tiles and scope pages.
+const TILE_TAB = {
+  production_year: "history", occupancy_strip: "history",
+  by_scope: "scopes", agent_hours_by_scope: "scopes", agent_hours_by_agent: "scopes", compliance: "scopes", cost: "scopes",
+};
+const tileTab = (tile) => TILE_TAB[tile.view] || "now";
+export const dashboardTabs = pageTabs(["now", "history", "scopes", "scenarios"], "Dashboard");
+
 export function renderDashboard() {
   renderSignposts();
   renderDashSource();
@@ -385,7 +395,20 @@ export function renderDashboard() {
   const calScrollLeft = oldCal ? oldCal.scrollLeft : 0;
 
   const ctx = { tasks, scopes, prod, everFinished };
-  patchDash(el, fresh ? startCard(ctx) : renderTiles(resolveDashboard(layoutTiles), ctx));
+  const tiles = resolveDashboard(layoutTiles);
+  const signposts = signpostReport === null || signpostObservations(signpostReport, "").length > 0;
+  const has = (id) => (id === "scenarios" ? signposts : fresh ? id === "now" : tiles.some((t) => tileTab(t) === id));
+  // A layout need not have a tile for every tab, nor for the first one.
+  if (!has(dashboardTabs.current)) dashboardTabs.open(["now", "history", "scopes", "scenarios"].find(has));
+  dashboardTabs.apply($("dash-tabs"), [
+    { id: "now", label: "Now" }, { id: "history", label: "History" }, { id: "scopes", label: "Scopes" },
+    { id: "scenarios", label: "Scenarios", els: [$("dash-signposts")] },
+  ].filter((t) => has(t.id)));
+  // Every tile stays in the page, so a live page frame survives a switch.
+  const group = (id, html) => (html ? `<div class="dash dtab${id === dashboardTabs.current ? "" : " tab-off"}" data-kind="${id}">${html}</div>` : "");
+  patchDash(el, fresh
+    ? group("now", startCard(ctx))
+    : ["now", "history", "scopes"].map((id) => group(id, renderTiles(tiles.filter((t) => tileTab(t) === id), ctx))).join(""));
   wirePageFrames(el);
 
   wireCalToggle();
@@ -1202,32 +1225,95 @@ function inboxItemRow(it, grouped) {
   // today only a reporting-clock finding, pointed at Dependencies
   // (`clockFindingHref`, `inboxRows`). `liveness_lost` is the older,
   // special-cased fallback for the same shape of thing.
+  const agent = it.kind === "liveness_lost" && it.agent && it.scope ? it.agent : "";
   const fallbackHref = it.href || (it.kind === "liveness_lost" ? routeHref(null, "roster") : "");
   const href = it.task_id ? "" : fallbackHref;
-  // The reason is the agent's own words when it gave any -- a blocked
-  // run's question, a failure's last error -- and the daemon's otherwise.
-  // `it.diff`: a skill change a run proposed (`#339`) -- the diff is what
-  // the owner decides on, so it opens right here rather than elsewhere.
-  const diff = it.diff ? `<details class="inbox-diff"><summary>diff</summary><pre>${esc(it.diff)}</pre></details>` : "";
+  // Its acts, one as the button and the rest in the menu (#415): an
+  // escalated question's options, then what the daemon offers.
   const labels = { ...ACTION_LABELS, ...SKILL_ACTION_LABELS };
-  const acts = (it.options || []).map((o, i) => `<button type="button" class="btn inbox-action" data-option="${i}" title="Answer with this">${esc(o)}</button>`).join("")
-    + (it.actions || []).filter(a => INBOX_ACTIONS.includes(a) || isSkillAction(a)).map(a => `<button type="button" class="btn inbox-action" data-action="${esc(a)}">${esc(labels[a] || a)}</button>`).join("");
+  const acts = [
+    ...(it.options || []).map((o, i) => ({ label: o, action: "option", data: { option: i }, title: "Answer with this" })),
+    ...(it.actions || []).filter((a) => INBOX_ACTIONS.includes(a) || isSkillAction(a))
+      .map((a) => ({ label: labels[a] || a, action: a, danger: a === "reject" || a === "reject_skill" })),
+  ];
+  const [first, ...rest] = narrow() ? [null, ...acts] : acts;
+  const button = first
+    ? `<button type="button" class="btn inbox-action" ${first.action === "option" ? `data-option="${first.data.option}" title="Answer with this"` : `data-action="${esc(first.action)}"`}>${esc(first.label)}</button>` : "";
   const open = `${it.task_id ? ` data-task="${esc(it.task_id)}"` : ""}${it.run_id ? ` data-run="${esc(it.run_id)}"` : ""}${it.proposal ? ` data-proposal="${esc(it.proposal)}"` : ""}${href ? ` data-href="${esc(href)}"` : ""}`;
+  const who = it.title || it.agent || "";
+  const title = it.proposal ? layerLink(["skill", it.proposal], who)
+    : it.task_id ? taskLink(it.task_id, it.run_id, { label: who, scope: it.scope })
+      : agent ? agentLink(it.scope, agent, { label: who })
+        : href ? `<a class="ref" href="${esc(href)}">${esc(who)}</a>` : esc(who);
   return itemRow({
     cls: "inbox-item",
     attrs: `${open.trim()}${it.task_id || href ? ' tabindex="0"' : ""}`,
     tone: it.tone,
-    title: it.title || it.agent || "",
+    titleHtml: title,
     label: grouped ? "" : it.label,
     flag: it.suspicion ? ` <span class="ops-suspect">suspicion</span>` : "",
     scope: it.scope,
+    scopeHtml: it.scope ? scopeLink(it.scope) : "",
     reason: grouped ? "" : it.reason,
+    reasonLines: 1,
     foldKey: `inbox:${it.run_id || it.task_id || it.title}`,
-    extra: diff,
     // An observation has no age; a dash would claim one is missing.
     age: it.observation ? "" : fmtAge(it.age),
-    acts,
+    acts: button + menu(rest, { label: `More for ${who}` }),
   });
+}
+
+/// One act on one item, from a row's button, its menu or an open diff.
+/// `done` when something was actually asked of the daemon.
+async function inboxAct(row, action, option, button) {
+  const items = () => inboxItems(inboxReport, (Date.now() - inboxReceivedAt) / 1000);
+  const reload = async () => {
+    await loadInbox();
+    if (state.tab === "dashboard") renderDashboard();
+  };
+  let req;
+  if (action === "option") {
+    // One of the options an orchestrator escalated a question with: the
+    // owner's answer, in one press.
+    const item = items().find(it => it.run_id === row?.dataset.run);
+    const text = item?.options?.[Number(option)];
+    if (!item || !text) return false;
+    req = actionRequest("answer", item, { text });
+  } else if (isSkillAction(action)) {
+    // A skill change (`#339`) is named by its proposal, not a run.
+    if (!row?.dataset.proposal) return false;
+    const reason = action === "reject_skill"
+      ? await promptDialog({ title: "Reject this skill change", label: "Reason", action: "Reject", required: true, danger: true })
+      : "";
+    if (action === "reject_skill" && !reason) return false;
+    req = skillActionRequest(action, row.dataset.proposal, { reason });
+  } else {
+    const item = items().find(it => it.run_id === row?.dataset.run);
+    if (!item) return false;
+    if (action === "answer" || action === "run_again") {
+      openActionDialog(action, item, reload);
+      return false;
+    }
+    const reason = ["approve", "reject"].includes(action)
+      ? await promptDialog({
+        title: `${ACTION_LABELS[action]}: ${item.title || "this item"}`, label: "Reason",
+        action: ACTION_LABELS[action], required: true, danger: action === "reject",
+      })
+      : "";
+    if (["approve", "reject"].includes(action) && !reason) return false;
+    req = actionRequest(action, item, { reason });
+  }
+  if (!req) return false;
+  if (button) button.disabled = true;
+  try {
+    await api(req.path, { method: req.method, body: JSON.stringify(req.body) });
+    await reload();
+    return true;
+  } catch (error) {
+    if (button) button.disabled = false;
+    toast(error.message || String(error), "bad");
+    return false;
+  }
 }
 
 /// Wires every `.inbox-item` under `host` the same way, whichever of the two
@@ -1238,89 +1324,78 @@ function wireInboxRows(host) {
       if (row.dataset.task) openTask(row.dataset.task, row.dataset.run);
       else if (row.dataset.href) location.hash = row.dataset.href;
     };
-    row.onclick = (e) => { if (!e?.target?.closest?.("button, a, summary")) go(); };
+    row.onclick = (e) => { if (!e?.target?.closest?.("button, a, summary, .menu")) go(); };
     row.onkeydown = (e) => { if (e.key === "Enter" && e.target === row) go(); };
   }
-  // Reading a skill change's diff is not opening its run.
-  for (const details of host.querySelectorAll(".inbox-diff")) {
-    details.onclick = (event) => event.stopPropagation();
-  }
   for (const button of host.querySelectorAll(".inbox-action")) {
-    button.onclick = async (event) => {
+    button.onclick = (event) => {
       event.stopPropagation();
-      const row = button.closest(".inbox-item");
-      const action = button.dataset.action;
-      let req;
-      if (button.dataset.option !== undefined) {
-        // One of the options an orchestrator escalated a question with: the
-        // owner's answer, in one press.
-        const items = inboxItems(inboxReport, (Date.now() - inboxReceivedAt) / 1000);
-        const item = items.find(it => it.run_id === row?.dataset.run);
-        const text = item?.options?.[Number(button.dataset.option)];
-        if (!item || !text) return;
-        req = actionRequest("answer", item, { text });
-      } else if (isSkillAction(action)) {
-        // A skill change (`#339`) is named by its proposal, not a run.
-        if (!row?.dataset.proposal) return;
-        const reason = action === "reject_skill"
-          ? await promptDialog({ title: "Reject this skill change", label: "Reason", action: "Reject", required: true, danger: true })
-          : "";
-        if (action === "reject_skill" && !reason) return;
-        req = skillActionRequest(action, row.dataset.proposal, { reason });
-      } else {
-        const items = inboxItems(inboxReport, (Date.now() - inboxReceivedAt) / 1000);
-        const item = items.find(it => it.run_id === row?.dataset.run);
-        if (!item) return;
-        if (action === "answer" || action === "run_again") {
-          openActionDialog(action, item, async () => {
-            await loadInbox();
-            if (state.tab === "dashboard") renderDashboard();
-          });
-          return;
-        }
-        const reason = ["approve", "reject"].includes(action)
-          ? await promptDialog({
-            title: `${ACTION_LABELS[action]}: ${item.title || "this item"}`, label: "Reason",
-            action: ACTION_LABELS[action], required: true, danger: action === "reject",
-          })
-          : "";
-        if (["approve", "reject"].includes(action) && !reason) return;
-        req = actionRequest(action, item, { reason });
-      }
-      if (!req) return;
-      button.disabled = true;
-      try {
-        await api(req.path, { method: req.method, body: JSON.stringify(req.body) });
-        await loadInbox();
-        if (state.tab === "dashboard") renderDashboard();
-      } catch (error) {
-        button.disabled = false;
-        toast(error.message || String(error), "bad");
-      }
+      return inboxAct(button.closest(".inbox-item"), button.dataset.option !== undefined ? "option" : button.dataset.action, button.dataset.option, button);
     };
   }
 }
 
-let inboxAll = false;
+/// A proposed skill change (`#339`): the diff is what the owner decides on.
+const skillDetail = pageDetail("skill", "Skill change", async ([id], pane, view) => {
+  if (skillReport === undefined) await loadInbox();
+  const it = skillInboxRows(skillReport).find((row) => row.proposal === id);
+  if (!it) {
+    view.head(esc(id), "");
+    view.el.querySelector("#m-actions")?.replaceChildren();
+    setHtml(pane, `<p class="empty">${skillReport === null ? "Skill changes are unavailable." : "This change is no longer open."}</p>`);
+    return;
+  }
+  view.head(esc(it.title), `${it.scope ? `${scopeLink(it.scope)} · ` : ""}change proposed`);
+  const actions = view.el.querySelector("#m-actions");
+  if (actions) {
+    actions.innerHTML = `<button type="button" class="btn primary" data-action="accept_skill">${esc(SKILL_ACTION_LABELS.accept_skill)}</button><button type="button" class="btn" data-action="reject_skill">${esc(SKILL_ACTION_LABELS.reject_skill)}</button>`;
+    actions.onclick = async (e) => {
+      const button = e.target.closest("[data-action]");
+      if (button && await inboxAct({ dataset: { proposal: id } }, button.dataset.action, undefined, button)) closeModal();
+    };
+  }
+  setHtml(pane, `<p>${esc(it.reason)}</p>${it.task_id ? `<p class="sub">Proposed by ${taskLink(it.task_id, it.run_id, { scope: it.scope })}</p>` : ""}<pre class="skill-diff">${esc(it.diff)}</pre>`);
+});
+
+export const inboxTabs = pageTabs(["needs", "renewals", "skills", "scenarios"], "Inbox");
 
 export function renderInbox() {
   const host = $("inbox");
   if (!host) return;
   const count = $("inbox-count");
   if (inboxReport === undefined) { host.innerHTML = "loading…"; return; }
-  const items = inboxRows((Date.now() - inboxReceivedAt) / 1000);
-  if (count) count.textContent = items.length ? `${items.length} waiting` : "";
-  if (!items.length) {
-    host.innerHTML = inboxReport && renewalReport ? `<div class="empty">Nothing waiting on a person right now.</div>` : `<div class="err">Some attention sources are unavailable; the list may be incomplete.</div>`;
-    return;
+  const elapsed = (Date.now() - inboxReceivedAt) / 1000;
+  const lists = {
+    needs: [...inboxClockRows(clockReport, elapsed, clockReportTitle, clockFindingHref), ...inboxItems(inboxReport, elapsed)],
+    renewals: renewalInboxRows(renewalReport),
+    skills: skillInboxRows(skillReport),
+  };
+  const total = lists.needs.length + lists.renewals.length + lists.skills.length;
+  if (count) count.textContent = total ? `${total} waiting` : "";
+  const observations = signpostObservations(signpostReport, "").length;
+  inboxTabs.apply($("inbox-tabs"), [
+    { id: "needs", label: "Needs you", count: lists.needs.length, dot: lists.needs.length > 0 },
+    { id: "renewals", label: "Renewals", count: lists.renewals.length, dot: lists.renewals.length > 0 },
+    { id: "skills", label: "Skill changes", count: lists.skills.length, dot: lists.skills.length > 0 },
+    { id: "scenarios", label: "Scenarios", count: observations, els: [$("inbox-signposts")] },
+  ]);
+  const tab = inboxTabs.current;
+  host.classList?.toggle("tab-off", tab === "scenarios");
+  if (tab !== "scenarios") {
+    const items = lists[tab];
+    const { rows, more } = paged(`inbox-${tab}`, items);
+    // A source that did not answer says so on whichever tab is open.
+    const missing = [
+      inboxReport ? "" : "Process attention is unavailable; this list may omit process warnings.",
+      renewalReport ? "" : "Renewal metadata is unavailable; this list may omit expiry warnings.",
+    ].filter(Boolean).map((text) => `<p class="sub">${text}</p>`).join("");
+    const empty = missing
+      ? `<div class="err">Some attention sources are unavailable; the list may be incomplete.</div>`
+      : `<div class="empty">${total ? "Nothing here. Other tabs have items waiting." : "Nothing waiting on a person right now."}</div>`;
+    setHtml(host, (items.length ? groupedRows(capGroups(groupByReason(items), rows.length), inboxItemRow) + more : empty) + missing);
+    wireInboxRows(host);
   }
-  const groups = capGroups(groupByReason(items), inboxAll ? items.length : LIST_LIMIT);
-  host.innerHTML = groupedRows(groups, inboxItemRow) + (inboxAll ? "" : showAllButton(items.length, "inbox-all"));
-  if (!inboxReport) host.innerHTML += `<p class="sub">Process attention is unavailable; this list may omit process warnings.</p>`;
-  if (!renewalReport) host.innerHTML += `<p class="sub">Renewal metadata is unavailable; this list may omit expiry warnings.</p>`;
-  wireInboxRows(host);
-  const all = items.length > LIST_LIMIT ? $("inbox-all") : null;
-  if (all) all.onclick = () => { inboxAll = true; renderInbox(); };
+  skillDetail.render();
 }
 
 /// The dashboard's own `inbox` view tile: a count and the top few items off
@@ -1363,6 +1438,13 @@ function wireCalToggle() {
 }
 
 export function wireDashboard() {
+  for (const id of ["view-inbox", "view-dashboard"]) {
+    const view = $(id);
+    if (!view?.addEventListener) continue;
+    onMenu(view, (action, data, el) => inboxAct(el.closest(".inbox-item"), action, data.option));
+    view.addEventListener("ui-tab", () => (id === "view-inbox" ? renderInbox() : renderDashboard()));
+  }
+  onMore($("view-inbox"), renderInbox);
   const btn = $("newTaskFromDash");
   if (btn) btn.onclick = () => openCreate();
 
