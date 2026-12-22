@@ -571,7 +571,7 @@ test("the Benchmarks view renders configuration cards before the 'what a score w
 
 test("a configuration card's field disclosure is open by default", () => {
   const html = configCard(CONFIGS[0]);
-  assert.match(html, /<details class="bench-details" open>/);
+  assert.match(html, /<details class="bench-details" open /);
 });
 
 // -------------------------------------------------------- readable finding headings (finding 11)

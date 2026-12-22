@@ -1374,9 +1374,20 @@ section > h3 {
 section > .empty { margin: 0; }
 
 /* ---------------------------------------------------------------- benchmarks */
-.bench-need { margin-bottom: 14px; }
-.bench-need ul { margin: 0; padding: 10px 14px 12px 30px; }
-.bench-need li { margin: 5px 0; font-size: var(--fs-2); color: var(--ink-2); }
+.bench-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin: 0 0 12px; }
+.bench-tools .sp, .bench-head .sp { flex: 1; }
+.bench-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); padding: 10px 14px; }
+.bench-head h3 { margin: 0; }
+.bench-name { font-weight: 600; color: var(--ink); }
+.bench-table tr[aria-current="true"] td { background: var(--signal-wash); }
+.bench-table td { vertical-align: middle; }
+.bench-desc { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+.bench-actions { width: 1%; text-align: right; }
+#bench-pane-datasets section, #bench-pane-runs section { overflow-x: auto; }
+.bench-need { margin-top: 14px; font-size: var(--fs-2); color: var(--muted); }
+.bench-need summary { cursor: pointer; }
+.bench-need ul { margin: 8px 0 0; padding-left: 20px; }
+.bench-need li { margin: 5px 0; color: var(--ink-2); }
 .bench-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; margin-top: 14px; }
 .bench-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); padding: 12px 14px 14px; }
 .bench-card-head { display: flex; align-items: baseline; gap: 8px; }
@@ -1459,6 +1470,7 @@ button.badge:hover { filter: brightness(1.15); }
 .bench-scatter-axis { stroke: var(--line); stroke-width: 1; }
 .bench-scatter-label { fill: var(--faint); font: 400 9px/1 var(--sans); }
 .bench-scatter-point { fill: var(--signal); fill-opacity: .8; stroke: var(--signal-ink); stroke-width: 1; }
+#bench-scatter[hidden] { display: none; }
 #bench-scatter { display: block; width: 100%; height: auto; max-width: 480px; }
 
 /* ----------------------------------------------------------------- knowledge */

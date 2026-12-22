@@ -19,7 +19,8 @@ import { $, api, esc, shortSpan, state, statusBadge } from "./core.js";
 import { writeHash } from "./scopes.js";
 import { openTask } from "./tasks.js";
 import { attemptState, attemptsByCell, matrixColumns, progress, scatterPoints, visibleCases } from "./bench-model.js";
-import { confirmDialog, pageHelp, toast } from "./ui.js";
+import { confirmDialog, menu, onMenu, pageHelp, timeText, toast } from "./ui.js";
+import { renderBenchCount } from "./benchmarks.js";
 
 const FIXED_NOTE =
   "A score without its configuration is not a measurement. Resolve rate counts gated attempts only. An " +
@@ -95,9 +96,9 @@ function benchRunRow(r) {
   const { settled, total } = progress(r.attempts);
   const on = r.id === state.benchRunId ? ` aria-current="true"` : "";
   return `<tr class="row" data-id="${esc(r.id)}"${on}>
-    <td>${esc(r.dataset)}@${esc(r.dataset_revision)}</td>
+    <td><button type="button" class="linklike bench-name">${esc(r.dataset)}@${esc(r.dataset_revision)}</button></td>
     <td class="sub">${esc((r.agents || []).join(", "))}</td>
-    <td class="sub">${esc(new Date(r.started_at).toLocaleString())}</td>
+    <td class="sub">${timeText(r.started_at, { relative: true })}</td>
     <td>${statusBadge(r.status)}${composedTag(r)}</td>
     <td class="sub">${settled}/${total} settled</td>
   </tr>`;
@@ -148,6 +149,7 @@ function renderScatter(results) {
       ? "Resolve rate (gated attempts only) against mean wall-clock. Cost is not recorded and cannot be plotted."
       : "Nothing to plot yet — no configuration in this run has both a resolve rate and a timed attempt.";
   }
+  svg.toggleAttribute?.("hidden", !points.length);
   if (!points.length) {
     svg.innerHTML = "";
     return;
@@ -204,8 +206,8 @@ function renderBenchRunDetail() {
     $("no-bench-attempts").hidden = true;
     $("bench-scatter").innerHTML = "";
     $("bench-scatter-caption").textContent = "";
-    $("bench-run-cancel").disabled = true;
-    $("bench-run-clean").disabled = true;
+    $("bench-run-cancel").hidden = true;
+    $("bench-run-menu").innerHTML = "";
     return;
   }
   const { run, results } = data;
@@ -215,8 +217,9 @@ function renderBenchRunDetail() {
     `${statusBadge(run.status)}${composedTag(run)} <span class="sub">${settled}/${total} settled · agents ${esc((run.agents || []).join(", "))}</span>`;
 
   // A composed run's worktrees are its sources': the daemon refuses both.
-  $("bench-run-cancel").disabled = run.status !== "running" || composed(run);
-  $("bench-run-clean").disabled = run.status === "running" || composed(run);
+  $("bench-run-cancel").hidden = run.status !== "running" || composed(run);
+  $("bench-run-menu").innerHTML = run.status === "running" || composed(run) ? "" : menu(
+    [{ label: "Remove worktrees…", action: "clean", danger: true }], { label: "Run actions" });
 
   $("bench-results").innerHTML = results.map(resultRow).join("");
 
@@ -262,6 +265,7 @@ export function renderBenchRunsSegment() {
       tr.onclick = () => selectBenchRun(tr.dataset.id);
     }
   }
+  renderBenchCount();
   const empty = $("no-bench-runs");
   if (empty) empty.hidden = list.length !== 0 || !!state.benchRunsError;
 
@@ -271,6 +275,12 @@ export function renderBenchRunsSegment() {
 // ------------------------------------------------------------------ actions
 
 async function cancelRun(id) {
+  const sure = await confirmDialog({
+    title: "Cancel this bench run?",
+    body: "Every attempt still in flight is cancelled.",
+    action: "Cancel run", danger: true,
+  });
+  if (!sure) return;
   try {
     await api(`/api/bench/runs/${encodeURIComponent(id)}/cancel`, { method: "POST" });
     await loadBenchRunDetail(id);
@@ -289,6 +299,7 @@ async function cleanRun(id) {
   if (!sure) return;
   try {
     await api(`/api/bench/runs/${encodeURIComponent(id)}/clean`, { method: "POST" });
+    toast("Worktrees removed");
     await loadBenchRunDetail(id);
   } catch (e) {
     toast(e.message, "bad");
@@ -299,9 +310,9 @@ export function wireBenchRuns() {
   $("bench-run-cancel").onclick = () => {
     if (state.benchRunId) cancelRun(state.benchRunId);
   };
-  $("bench-run-clean").onclick = () => {
-    if (state.benchRunId) cleanRun(state.benchRunId);
-  };
+  onMenu($("bench-run-detail"), (action) => {
+    if (action === "clean" && state.benchRunId) cleanRun(state.benchRunId);
+  });
 }
 
 // ------------------------------------------------------------------ events
