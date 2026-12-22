@@ -120,20 +120,14 @@ export function consumerName(consumer) {
   return `${consumerKindLabel(consumer.kind)} ${consumer.id}${at}`;
 }
 
-/// `{ met: n, not_met: n, ... }` over a row's consumers.
-export function statusCounts(consumers) {
-  const counts = {};
-  for (const c of consumers || []) counts[c.status] = (counts[c.status] || 0) + 1;
-  return counts;
-}
+const WORST_FIRST = ["not_met", "stale", "no_data", "draft", "met"];
 
-/// The consumers' verdicts as one line, worst first: what "Used by" shows
-/// while folded.
-export function consumerSummary(consumers) {
-  const counts = statusCounts(consumers);
-  return ["not_met", "stale", "no_data", "draft", "met"]
-    .filter((status) => counts[status])
-    .map((status) => ({ status, text: `${counts[status]} ${statusLabel(status)}` }));
+/// The consumers "Used by" names in the list, worst verdict first, and how
+/// many are left for the overlay.
+export function leadConsumers(consumers, limit = 3) {
+  const rank = (c) => (WORST_FIRST.includes(c.status) ? WORST_FIRST.indexOf(c.status) : WORST_FIRST.length);
+  const sorted = [...(consumers || [])].sort((a, b) => rank(a) - rank(b));
+  return { lead: sorted.slice(0, limit), more: Math.max(0, sorted.length - limit) };
 }
 
 /// The source cell: a label, a detail line, and -- for anything a declared

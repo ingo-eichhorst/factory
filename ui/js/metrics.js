@@ -16,8 +16,9 @@ import { pageDetail } from "./detail.js";
 import {
   betterLabel,
   consumerBounds,
+  consumerKindLabel,
   consumerName,
-  consumerSummary,
+  leadConsumers,
   countLine,
   dependencyTarget,
   filterRows,
@@ -90,16 +91,22 @@ function sourceHtml(row, full = false) {
   return `${text.from ? `<div title="${esc(detail)}">${esc(text.from)}</div>` : ""}${via}${why}`;
 }
 
-/// Who reads the metric: their verdicts here, the list over the page.
-function consumersHtml(row) {
+/// Who reads the metric, by name and worst verdict first. What each holds it
+/// to and why it says so is over the page, and so are the ones past the first
+/// few.
+export function consumersHtml(row) {
   if (!row.consumers.length) return `<span class="sub">declared by the scope; nothing reads it yet</span>`;
-  return consumerSummary(row.consumers).map((s) => chip(s.status, s.text)).join(" ");
+  const { lead, more } = leadConsumers(row.consumers);
+  const items = lead.map((c) => {
+    const where = [consumerKindLabel(c.kind), c.scope].filter(Boolean).join(" · ");
+    return `<li title="${esc(consumerBounds(c))}">${chip(c.status, statusLabel(c.status))} <span>${consumerLink(c, c.id)}<div class="sub">${esc(where)}</div></span></li>`;
+  }).join("");
+  return `<ul class="metric-used">${items}</ul>${more ? layerLink(["metric", row.id], `${more} more`) : ""}`;
 }
 
 /// A reader, linked to where it is authored: a control and a key result open
 /// over the page, a quality scenario is on its scope's Quality page (#415).
-function consumerLink(c) {
-  const name = consumerName(c);
+function consumerLink(c, name = consumerName(c)) {
   if (c.kind === "goal") return layerLink(["kr", c.id], name);
   if (c.kind === "policy" && c.scope) {
     const at = c.id.indexOf("/");

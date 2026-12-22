@@ -13,12 +13,11 @@ import {
   consumerKindLabel,
   consumerBounds,
   consumerName,
-  statusCounts,
   sourceCell,
   dependencyTarget,
   filterRows,
   countLine,
-  consumerSummary,
+  leadConsumers,
   sourceText,
 } from "../js/metrics-model.js";
 
@@ -159,11 +158,6 @@ test("a consumer is named by kind, id and scope, with its own bounds", () => {
   assert.equal(consumerBounds({ above: 0.98 }), "≥ 0.98");
 });
 
-test("statusCounts tallies a row's verdicts", () => {
-  assert.deepEqual(statusCounts(ANSWER.rows[0].consumers), { not_met: 2 });
-  assert.deepEqual(statusCounts([]), {});
-});
-
 // ------------------------------------------------------------------ source
 
 test("sourceCell names built-in, file and service sources, and a refused one as bad", () => {
@@ -228,8 +222,11 @@ test("countLine counts metrics", () => {
   assert.equal(countLine([{}, {}]), "2 metrics");
 });
 
-test("consumerSummary names the worst verdicts first (#403)", () => {
-  const summary = consumerSummary([{ status: "met" }, { status: "not_met" }, { status: "met" }]);
-  assert.deepEqual(summary, [{ status: "not_met", text: "1 not met" }, { status: "met", text: "2 met" }]);
-  assert.deepEqual(consumerSummary([]), []);
+test("leadConsumers puts the worst verdicts first and counts the ones it leaves out", () => {
+  const of = (...statuses) => statuses.map((status, n) => ({ id: `${status}-${n}`, status }));
+  const { lead, more } = leadConsumers(of("met", "new_status", "no_data", "not_met", "met"));
+  assert.deepEqual(lead.map((c) => c.id), ["not_met-3", "no_data-2", "met-0"]);
+  assert.equal(more, 2);
+  assert.deepEqual(leadConsumers(of("met", "met")).more, 0);
+  assert.deepEqual(leadConsumers(undefined), { lead: [], more: 0 });
 });

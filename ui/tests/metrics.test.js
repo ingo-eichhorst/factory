@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { state } from "../js/core.js";
-import { loadMetrics, consumerList } from "../js/metrics.js";
+import { loadMetrics, consumerList, consumersHtml } from "../js/metrics.js";
 
 const IDS = ["metrics-note", "metrics-error", "metrics-rows", "metrics-empty", "metrics-count", "metrics-findings"];
 
@@ -58,6 +58,19 @@ test("loadMetrics asks for the selected scope's listing and draws one row per me
     delete globalThis.document;
     state.scope = null;
   }
+});
+
+test("Used by names each reader in the list, linked to its control, and the rest open the metric", () => {
+  const policy = (id, status) => ({ kind: "policy", id, scope: "shop", status, below: 0 });
+  const row = { id: "reported.shop.vulns", consumers: [policy("cra/updates", "met"), policy("cra/no-known", "not_met")] };
+  const html = consumersHtml(row);
+  assert.match(html, />cra\/no-known<.*>cra\/updates</s, "both by name, the open one first");
+  assert.match(html, /policy\/shop\/cra\/no-known"/, "a link to that control");
+  assert.match(html, /control · shop/);
+  assert.doesNotMatch(html, /more</);
+  const many = consumersHtml({ ...row, consumers: [...row.consumers, policy("a/b", "met"), policy("<i>/c", "met"), policy("d/e", "met")] });
+  assert.match(many, /metric\/reported\.shop\.vulns"[^>]*>2 more</);
+  assert.doesNotMatch(consumersHtml({ id: "x", consumers: [policy("<i>/c", "met")] }), /<i>/);
 });
 
 test("a row says what it measures and where the number comes from, escaped", async () => {

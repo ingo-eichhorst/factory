@@ -3348,7 +3348,8 @@ sits on the instance root. Each row shows:
   *draft*, as on the Quality tab; a control reads a `reported.*` value the
   way the Policy tab does, `None` when the source is declared outside the
   control's own scope; a key result is met once it reaches `target` from
-  `baseline`'s side.
+  `baseline`'s side. The list names the first three, the worst verdict first
+  and each linked to its own page; the metric's overlay has all of them.
 
 `GET /api/metrics?scope=<s>` with no `ids`, and `factory metrics --scope
 <s>` with none, answer the same listing: the usual `values`, `registry` and
