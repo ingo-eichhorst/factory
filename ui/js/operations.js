@@ -599,7 +599,7 @@ function schedulesHtml() {
     : q ? `<div class="empty">No schedule matches “${esc(scheduleFilter.trim())}”.</div>`
       : `<div class="empty">No scheduled tasks${state.scope === null ? "" : ` in ${esc(scopeLabel())}`}.</div>`;
   const wf = nodes.length ? `<div class="stngrp">Blocked workflow nodes · holding back their run</div>
-    ${nodes.map((t) => { const o = describeWorkflowOrigin(t.workflow_origin); return `<div class="ops-wf">${taskLink(t)}
+    ${nodes.map((t) => { const o = describeWorkflowOrigin(t.workflow_origin); return `<div class="ops-wf"><span>${taskLink(t)}</span>
       <span class="sub">${scopeLink(t.scope)} · <a href="${esc(o.href)}">${esc(o.label)}</a></span></div>`; }).join("")}` : "";
   return `<section class="dcard ops-card">
     <h3>Schedules${hint("Late, missed and paused first. Times are yours; the cron's own zone is in each schedule's tooltip.")}${filter}</h3>
