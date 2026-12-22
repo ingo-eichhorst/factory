@@ -3345,7 +3345,7 @@ reloads when it is shown and when the rail selection changes.
 
 What a scope's agents produce for a person to look at (`#343`): an HTML page
 the scope declares, its agents publish at runtime, and Factory shows under the
-scope -- the **Pages** view beside the Dashboard -- and as a dashboard tile.
+scope -- the **Pages** view under Overview -- and as a dashboard tile.
 No daemon rebuild and no UI release: a new version is on screen the next time
 the view reads.
 
@@ -3475,7 +3475,7 @@ window.parent.postMessage({ type: "factory:page-ready" }, "*");
 so a page template can re-render from fresh data without being republished.
 `GET /api/pages/data?scope=&name=&version=` is where the UI reads it.
 
-**In the UI.** The **Pages** view (Dashboard row) lists the pages of the
+**In the UI.** The **Pages** view (Overview row) lists the pages of the
 selected scope and the scopes below it -- title, version, published when and
 by whom -- and opens one full width, with its version history: preview any
 kept version, or **Show this version** to roll back (`POST
@@ -4941,7 +4941,10 @@ not override static dependencies outside workflows or the run's control plan.
 Parent outputs are still bound at dispatch, not upfront creation, and rebound
 for each feedback run.
 
-The web UI exposes **Workflows** beside **Tasks**. Its canvas supports moving,
+The web UI exposes **Workflows** beside **Tasks**: the definitions and their
+recent runs, the canvas, and an inspector, side by side from 1000 px up and
+stacked below that. The toolbar shows only what applies to the current
+selection; duplicating and deleting are in `…` menus. Its canvas supports moving,
 connecting, duplicating and deleting task nodes, with pan/zoom, zoom/fit
 controls, and a properties inspector. A Design/Run toggle switches between
 editing the live definition and viewing one specific run: Run mode renders
@@ -6559,7 +6562,7 @@ messages in".
 
 The header is one slim row (`#403`): the wordmark, the instance's name (its
 root path is in the tooltip), the seven areas as plain text tabs, the
-connection dot and the theme switch. **Dashboard** and the six levels each
+connection dot and the theme switch. **Overview** and the six levels each
 have their views in the row below. On a narrow window the areas, the views
 and the scope list each become a row that scrolls sideways rather than
 wrapping. The scope list stays beside the view under the header and scrolls
@@ -6585,11 +6588,30 @@ blocked amber, done green, failed red. Green, amber and red also mean ok, warn
 and bad where the page speaks of health rather than of a state. There are six
 text sizes, none below 11 px outside a drawing.
 
-**Tasks** is the list; clicking one opens it in a modal with its
-runs, the selected run's journal, and its terminal. The terminal is shown from
-the moment a run exists — live from the session while it runs, and the
-transcript kept at the end once it does not — so there is never a button to
-press to find out what an agent is doing.
+**Tasks** is a board or a table (`#403`), with one filter field over title,
+scope and agent. The board's columns are Blocked, In progress, Due and waiting
+(a slot that has come due, a queued retry, a wait for a `max_sessions` slot),
+Scheduled, Manual and Closed; they are equally wide, fill the window and scroll
+by themselves, and each shows its newest 20 until "Show all". A card says the
+title, the scope and agent, and the one thing that matters now: its age, its
+schedule in words, or why it failed.
+
+Clicking a task opens it in a dialog: title and status, then what it failed on
+or produced, once; then its instructions, runs, journal, terminal and usage,
+with ids, worktree path, branch and the rest under **Details**. Run or Cancel
+is the one primary button, and Close and Delete are in the `…` menu (Delete
+asks first). The terminal is shown from the moment a run exists — live from the
+session while it runs, and the transcript kept at the end once it does not — so
+there is never a button to press to find out what an agent is doing.
+
+**New task** asks for a title, instructions, a scope, an agent and **When**
+(now, manually or on a schedule); worktree, knowledge hints, estimates,
+timeouts and labels are under **More options**, which opens by itself when an
+edited task uses any of them.
+
+**Intake** is the same board over the four stages of the quality gate. A
+dialog opens per item; closing it as won't fix and flagging it as a security
+report are in its `…` menu.
 
 Both pages show a terminal, and it is a real one. The daemon asks the runtime
 for whole frames -- the grid herdr has already rendered, roughly four times a
@@ -6736,12 +6758,18 @@ stub of one; what the daemon genuinely does not record is the *question*
 itself, and the closest thing to an answer is the journal entry the agent
 wrote when it blocked, shown if it wrote one.
 
+The **Inbox** view shows each item as a title line, a reason folded to two
+lines, its age and its action. Items that stopped for the same reason sit
+under one heading with a count, and each stays reachable and answerable on its
+own. The Line's "Needs attention" uses the same rows (`#403`).
+
 **Activity** is a live tail, not an archive: every event this page has seen
 since it was opened, filterable by kind and by free text. There is a `/ws`
 stream and a journal per task, but no queryable history behind either yet, so
 the banner says plainly that nothing earlier than "now" is shown here.
 
-**Site plan** draws the same scopes as a place: one hall per scope, and a
+**Site plan** (which says so while the first footprint walk is still out)
+draws the same scopes as a place: one hall per scope, and a
 figure for every agent actually present — never a bay, because Factory has no
 bay ("a row is an agent, not a bay", `occupancy.rs`). A second, lit three.js
 render of the same facts toggles from the same HUD, orbits, and picks the same

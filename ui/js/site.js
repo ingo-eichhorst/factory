@@ -47,6 +47,7 @@ import { inScope, scopeLabel } from "./scopes.js";
 import { agentTags } from "./agents.js";
 import { openTask } from "./tasks.js";
 import { writeHash } from "./scopes.js";
+import { relPath } from "./ui.js";
 import { focusForMode, scopesForMode } from "./site-focus.js";
 
 // ------------------------------------------------------------- the data layer
@@ -63,6 +64,7 @@ let footprintByName = {};    // scope name -> bytes, or null when unknown
 let areasByName = {};        // scope name -> { areas: ScopeArea[], truncated }
 let hallByName = {};         // scope name -> the whole ScopeFootprint the daemon served
 let footprintLoaded = false;
+let reading = false;          // the first walk is still out
 
 /// A hall's height, in grid units: one storey each, plus the ground floor's
 /// own headroom. Eight floors is the tallest `building.rs` will ever ask for,
@@ -133,6 +135,11 @@ export const layers = { agents: true, flow: true, zones: true, labels: true };
 /// than emptying the site: a hall drawn from a minute-old walk is better than
 /// one that shrinks to nothing because a fetch lost a race with a reload.
 export async function loadFootprint() {
+  // The first walk of every scope can take many seconds, and a blank canvas
+  // reads as a broken one (#403). Later reads redraw a site already there.
+  const loading = typeof document === "undefined" ? null : $("site-loading");
+  if (loading && !footprintLoaded) loading.hidden = false;
+  reading = !footprintLoaded;
   try {
     const data = (await api("/api/site")).footprint;
     footprintByName = {};
@@ -147,6 +154,9 @@ export async function loadFootprint() {
   } catch {
     // Keep whatever was already there; only the very first failure leaves the
     // site unmeasured, and `UNMEASURED` is what that draws.
+  } finally {
+    reading = false;
+    if (loading) loading.hidden = true;
   }
 }
 
@@ -974,10 +984,22 @@ function bindInput() {
 
 // ----------------------------------------------------------- the inspector
 
+/// The lists a person has asked to see in full, kept across redraws.
+const opened = new Set();
+const FOLD = 5;
+
+/// `rows` (markup) with all but the first few behind "Show all".
+function folded(key, rows) {
+  if (rows.length <= FOLD || opened.has(key)) return rows.join("");
+  return `${rows.slice(0, FOLD).join("")}<button type="button" class="btn show-all" data-more="${esc(key)}">Show all (${rows.length})</button>`;
+}
+
 function renderRail() {
   const el = $("site-rail");
   if (!el) return;
   const b = byId[sel];
+  // "Size not recorded" would be a claim about a walk that has not answered.
+  if (reading) { el.innerHTML = `<div class="empty">Reading the footprint…</div>`; return; }
   if (!b) { el.innerHTML = `<div class="empty">Nothing selected.</div>`; return; }
   const scope = b.agents; // AgentView[]
 
@@ -997,7 +1019,7 @@ function renderRail() {
       ? "floor detail partial — the walk hit its cap before it finished"
       : `${b.areas.length} area${b.areas.length === 1 ? "" : "s"} on the floor`;
   let h = `<div class="scope"><div class="head">
-      <h3>${esc(b.name)}</h3><span class="sub">${esc(b.path)}</span>
+      <h3>${esc(b.name)}</h3>${b.path && relPath(b.path) !== "." ? `<span class="sub">${relPath(b.path)}</span>` : ""}
     </div>
     <div class="agent"><div class="line">
       <span class="badge ${hallBadge[0]}">${esc(hallBadge[1])}</span>
@@ -1010,8 +1032,8 @@ function renderRail() {
   if (b.queued.length) {
     h += `<div class="agent"><div class="line"><span class="nm">At the door</span>
       <span class="sub">assigned, waiting for a run to start</span></div>
-      <div class="work">${b.queued.map((t) => `
-        <div class="job" data-task="${esc(t.id)}">${statusBadge(t.status)} <span class="jt">${esc(t.title)}</span></div>`).join("")}
+      <div class="work">${folded(`queued:${b.name}`, b.queued.map((t) => `
+        <div class="job" data-task="${esc(t.id)}">${statusBadge(t.status)} <span class="jt" title="${esc(t.title)}">${esc(t.title)}</span></div>`))}
       </div></div>`;
   }
 
@@ -1026,11 +1048,11 @@ function renderRail() {
       <div class="sub">${esc(a.description)}</div>
       ${a.error ? `<div class="err">${esc(a.error)}</div>` : ""}
       ${a.active.length
-        ? `<div class="work">${a.active.map((w) => `
+        ? `<div class="work">${folded(`active:${b.name}/${a.name}`, a.active.map((w) => `
             <div class="job" data-task="${esc(w.task_id)}" data-run="${esc(w.run_id)}">
-              ${statusBadge(w.status)} <span class="jt">${esc(w.task_title)}</span>
+              ${statusBadge(w.status)} <span class="jt" title="${esc(w.task_title)}">${esc(w.task_title)}</span>
               <span class="sub">attempt ${w.attempt} · ${esc(w.trigger)} · ${since(w.started_at)}</span>
-            </div>`).join("")}</div>`
+            </div>`))}</div>`
         : `<div class="work idle">${a.lifetime !== "task" && (a.state === "ready" || a.state === "starting") ? "up and waiting" : "nothing running"}</div>`}
     </div>`).join("");
 
@@ -1038,6 +1060,9 @@ function renderRail() {
   el.innerHTML = h;
   for (const job of el.querySelectorAll(".job[data-task]")) {
     job.onclick = () => openTask(job.dataset.task, job.dataset.run);
+  }
+  for (const more of el.querySelectorAll("[data-more]")) {
+    more.onclick = () => { opened.add(more.dataset.more); renderRail(); };
   }
 }
 
@@ -1263,7 +1288,12 @@ function init() {
   $("site-zout").onclick = () => (renderMode === 1 && renderMod ? renderMod.zoom(0.8) : zoomTo(cam.z * 0.8));
   $("site-zfit").onclick = () => (renderMode === 1 && renderMod ? renderMod.fit() : fitSite());
   document.querySelectorAll("#view-site [data-layer]").forEach((btn) => {
-    btn.onclick = () => { const k = btn.dataset.layer; layers[k] = !layers[k]; btn.classList.toggle("on", layers[k]); };
+    btn.onclick = () => {
+      const k = btn.dataset.layer;
+      layers[k] = !layers[k];
+      btn.classList.toggle("on", layers[k]);
+      btn.setAttribute("aria-pressed", String(layers[k]));
+    };
   });
   $("site-rmode").addEventListener("click", (e) => {
     const b = e.target.closest("button");

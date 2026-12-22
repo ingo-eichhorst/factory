@@ -5,12 +5,13 @@ import { $, esc, api, state, since, shortSpan, statusBadge, TERMINAL } from "./c
 import { inScope, scopeLabel, writeHash } from "./scopes.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { terminalBlock, wireTerminal, setTerminal } from "./terminal.js";
-import { openEdit, scheduleText } from "./task-form.js";
-import { scheduleLabel } from "./schedule.js";
+import { openEdit } from "./task-form.js";
+import { scheduleLabel, scheduleWords } from "./schedule.js";
 import { describeWorkflowOrigin } from "./workflows.js";
 import { entryKindLabel, entryTone } from "./operations-model.js";
 import { estimateComparisonView, newestRead, runUsageView, taskUsageLine } from "./usage-model.js";
-import { columnFor, standing, taskActions, isSettled, relationLabel, CLOSE_REASONS, closeBody } from "./task-model.js";
+import { boardColumn, matchesFilter, closedAt, standing, taskActions, relationLabel, failKindLabel, CLOSE_REASONS, closeBody } from "./task-model.js";
+import { confirmDialog, fold, menu, onMenu, relPath, shortId, timeText } from "./ui.js";
 import { notStartedNote, waitingLabel } from "./pending-model.js";
 
 export { scheduleLabel };
@@ -53,85 +54,160 @@ export function pausedTag(t) {
 }
 
 // -------------------------------------------------------------- the board
-// Columns are `TaskStatus` and nothing else (`task-model.js`'s `columnFor`).
-// Blocked is first because it is the one column a person has to act on, and
-// a failure goes there (#122): its card says the fail kind and the last
-// error, so it reads differently from an agent waiting on a question.
-// Pending splits by how it will start, so a scheduled task never sits in the
-// same pile as a manual one; dispatching and running share a column because
-// a session still opening is not yet work. Closed holds only what was done
-// or deliberately closed, and each card there says its reason.
+// Columns are `TaskStatus`, with pending split by how it will start
+// (`task-model.js`'s `boardColumn`). Blocked is first because it is the one
+// column a person has to act on, and a failure goes there (#122). Manual
+// means nothing will start it: there is no queue (`#124`). Closed holds only
+// what was done or deliberately closed.
 const KANBAN_COLUMNS = [
   { key: "blocked", label: "Blocked" },
-  // Manual means nothing will start it: there is no queue (`#124`).
-  { key: "manual", label: "Manual · not run" },
-  { key: "scheduled", label: "Scheduled" },
   { key: "active", label: "In progress" },
+  { key: "waiting", label: "Due and waiting" },
+  { key: "scheduled", label: "Scheduled" },
+  { key: "manual", label: "Manual" },
   { key: "closed", label: "Closed" },
 ];
+
+/// A list longer than this shows the newest ones and "Show all (n)" (#403):
+/// a Closed column of hundreds of cards is never put in the page unasked.
+const PAGE = 20;
+const shownAll = new Set();
+let filter = "";
 
 /// Why a task is where it is, when its status alone does not say (#122):
 /// the failure it is blocked on and its last error, a retry in flight, or
 /// how it was closed. Empty when there is nothing to add.
-export function standingHtml(t, { full = false } = {}) {
+export function standingHtml(t) {
   const s = standing(t);
   if (!s) return "";
-  const detail = standingDetail(s.detail, full);
-  const sub = detail ? `<div class="sub">${esc(detail)}</div>` : "";
-  return `<div class="standing st-${esc(s.tone)}">${esc(s.text)}${sub}</div>`;
+  const detail = s.detail ? fold(s.detail, 2, `standing:${t.id}`) : "";
+  return `<div class="standing st-${esc(s.tone)}">${esc(s.text)}${detail}</div>`;
 }
 
-/// The standing line's detail: all of it in the modal, its first line
-/// (cut to 140 characters) on a card.
-function standingDetail(detail, full) {
-  if (!detail) return "";
-  return full ? detail : detail.split("\n")[0].slice(0, 140);
+const ago = (iso) => timeText(iso, { relative: true });
+
+/// The one line of a card that says what matters about it now: its age, its
+/// schedule in words, or why it failed.
+function nowLine(t, column) {
+  const s = standing(t);
+  if (column === "blocked") {
+    if (s) return { tone: "fault", html: fold(s.detail ? `${s.text}: ${s.detail}` : s.text, 2, `card:${t.id}`) };
+    return { tone: "wait", html: t.error ? fold(t.error, 2, `card:${t.id}`) : `Waiting for an answer · ${ago(t.updated_at)}` };
+  }
+  if (column === "active") {
+    const verb = t.status === "dispatching" ? "Starting" : t.status === "verifying" ? "Verifying" : "Running";
+    return { html: `${verb} · started ${ago(t.last_run_at)}` };
+  }
+  if (column === "waiting") {
+    if (s) return { tone: "wait", html: esc(s.text) };
+    if (t.slot_wait) return { tone: "wait", html: `Waiting for a free slot since ${ago(t.slot_wait.since)}` };
+    return { tone: "wait", html: `Due ${ago(t.next_run_at)}` };
+  }
+  if (column === "scheduled") {
+    const held = waitingLabel(t, state.tasks) || (!t.schedule && s?.text);
+    if (held) return { html: esc(held) };
+    const next = t.next_run_at && !t.schedule_paused ? ` · next ${timeText(t.next_run_at)}` : "";
+    return { html: `${esc(scheduleWords(t.schedule))}${next}${pausedTag(t)}` };
+  }
+  if (column === "closed") {
+    const text = s ? s.text : "completed";
+    return { tone: "closed", html: `${esc(text)} · ${timeText(closedAt(t))}`, title: s?.detail };
+  }
+  return { html: t.runs ? `${t.runs} run${t.runs === 1 ? "" : "s"} · last ${ago(t.last_run_at)}` : `Created ${ago(t.created_at)}` };
 }
 
-/// Only what `/api/tasks` already serves: title, short id, status, scope,
-/// agent, the schedule rule or the run count, its estimate when it has one,
-/// and how long the newest run has been going.
-function taskCard(t, tasks) {
-  const bits = [];
-  bits.push(waitingLabel(t, state.tasks) || (t.schedule ? scheduleLabel(t.schedule) : (t.runs ? `${t.runs} run${t.runs === 1 ? "" : "s"}` : "no runs yet")));
-  if (t.estimate_seconds) bits.push(`est. ${shortSpan(t.estimate_seconds)}`);
-  if (!isSettled(t) && t.status !== "pending" && t.last_run_at) bits.push(since(t.last_run_at));
-  const wt = t.worktree ? ` <span class="tag" title="runs in a git worktree of its own">worktree</span>` : "";
-  const relation = relationLabel(t, tasks);
+/// Title, where it lives, and what matters now. The column already says the
+/// status, and the id is in the task's own dialog.
+function taskCard(t, column) {
+  const relation = relationLabel(t, state.tasks);
+  const where = [t.scope, t.agent, relation].filter(Boolean).join(" · ");
+  const now = nowLine(t, column);
   return `
-    <div class="kbc" data-id="${esc(t.id)}">
-      <div class="kbc-top">${statusBadge(t.status)}<code class="id">${esc(t.id.slice(0, 8))}</code></div>
-      <div class="title">${esc(t.title)}</div>
-      ${relation ? `<div class="sub">${esc(relation)}</div>` : ""}
-      <div class="sub">${esc(t.scope)} · ${esc(t.agent)}${wt}</div>
-      <div class="sub">${esc(bits.join(" · "))}${pausedTag(t)}</div>
-      ${standingHtml(t)}
+    <div class="kbc" data-id="${esc(t.id)}" tabindex="0" role="button">
+      <div class="title" title="${esc(t.title)}">${esc(t.title)}</div>
+      <div class="kbc-meta" title="${esc(where)}">${esc(where)}</div>
+      <div class="kbc-now${now.tone ? ` t-${now.tone}` : ""}"${now.title ? ` title="${esc(now.title)}"` : ""}>${now.html}</div>
     </div>`;
 }
 
+function moreButton(key, total) {
+  if (total <= PAGE || shownAll.has(key)) return "";
+  return `<button type="button" class="kb-more" data-more="${key}">Show all (${total})</button>`;
+}
+
+const capped = (key, list) => (shownAll.has(key) ? list : list.slice(0, PAGE));
+
 function renderBoard(rows) {
   const byCol = new Map(KANBAN_COLUMNS.map(c => [c.key, []]));
+  const now = Date.now();
   // An item still in intake (`#119`) is not work on the line yet: it has
   // no run and cannot start one, and it has a board of its own. Left in,
-  // `columnFor` would file it under Closed.
-  for (const t of rows) if (t.status !== "intake") byCol.get(columnFor(t)).push(t);
-  $("kanban").innerHTML = KANBAN_COLUMNS.map(c => {
+  // `boardColumn` would file it under Closed.
+  for (const t of rows) if (t.status !== "intake") byCol.get(boardColumn(t, now)).push(t);
+  byCol.get("closed").sort((a, b) => closedAt(b).localeCompare(closedAt(a)));
+  const board = $("kanban");
+  // The columns scroll by themselves, so a re-render has to put each one back.
+  const places = new Map([...board.querySelectorAll(".kbcol")].map(c => [c.dataset.col, c.querySelector(".kbcol-body")?.scrollTop || 0]));
+  const left = board.scrollLeft || 0;
+  board.innerHTML = KANBAN_COLUMNS.map(c => {
     const items = byCol.get(c.key);
     return `
       <div class="kbcol" data-col="${c.key}">
-        <div class="kbcol-head"><span>${esc(c.label)}</span><span class="kbcol-count">${items.length}</span></div>
-        <div class="kbcol-body">${items.length ? items.map(task => taskCard(task, state.tasks)).join("") : `<div class="kbcol-empty">—</div>`}</div>
+        <div class="kbcol-head"><span class="kb-dot"></span><span>${esc(c.label)}</span><span class="kbcol-count">${items.length}</span></div>
+        <div class="kbcol-body">${items.length
+          ? capped(c.key, items).map(task => taskCard(task, c.key)).join("") + moreButton(c.key, items.length)
+          : `<div class="kbcol-empty">Nothing here</div>`}</div>
       </div>`;
   }).join("");
-  for (const el of $("kanban").querySelectorAll(".kbc")) {
-    el.onclick = () => openTask(el.dataset.id);
+  for (const c of board.querySelectorAll(".kbcol")) {
+    const body = c.querySelector(".kbcol-body");
+    if (body) body.scrollTop = places.get(c.dataset.col) || 0;
   }
+  board.scrollLeft = left;
+  for (const el of board.querySelectorAll(".kbc")) {
+    el.onclick = () => openTask(el.dataset.id);
+    el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openTask(el.dataset.id); } };
+  }
+  for (const b of board.querySelectorAll("[data-more]")) b.onclick = () => { shownAll.add(b.dataset.more); renderTasks(); };
+  watchBoardEdges(board);
+}
+
+/// The shadow on the board's edge that says there is more to scroll to.
+function markBoardEdges(board) {
+  const wrap = board.parentElement;
+  if (!wrap?.classList) return;
+  wrap.classList.toggle("more-left", board.scrollLeft > 1);
+  wrap.classList.toggle("more-right", board.scrollLeft + board.clientWidth < board.scrollWidth - 1);
+}
+
+function watchBoardEdges(board) {
+  markBoardEdges(board);
+  if (board.dataset?.watched || !board.addEventListener) return;
+  board.dataset.watched = "1";
+  board.addEventListener("scroll", () => markBoardEdges(board), { passive: true });
+  if (globalThis.ResizeObserver) new ResizeObserver(() => markBoardEdges(board)).observe(board);
+}
+
+function tableRow(t) {
+  const relation = relationLabel(t, state.tasks);
+  const when = waitingLabel(t, state.tasks) || (t.schedule ? scheduleWords(t.schedule) : "manual");
+  return `
+    <tr class="row" data-id="${esc(t.id)}" tabindex="0">
+      <td><div class="title clamp2" title="${esc(t.title)}">${esc(t.title)}</div>
+          <div class="sub">${esc(relation ? `${relation} · ${when}` : when)}${pausedTag(t)}</div></td>
+      <td class="t-status">${statusBadge(t.status)}${standingHtml(t)}</td>
+      <td class="sub">${t.runs || 0}</td>
+      <td class="sub t-nowrap">${esc(t.scope)}</td>
+      <td class="sub t-nowrap">${esc(t.agent)}</td>
+    </tr>`;
 }
 
 export function renderTasks() {
   // Not while another view is up (#403): a board of hundreds of cards nobody
   // can see is work for nothing. Showing the tab draws it.
   if (state.tab !== "tasks") return;
+  const search = $("tasks-filter");
+  if (search) search.oninput = () => { filter = search.value; renderTasks(); };
   if (state.tasksLoading) {
     $("noTasks").hidden = false;
     $("noTasks").textContent = "Loading tasks…";
@@ -142,31 +218,37 @@ export function renderTasks() {
   // The selection is applied here and not by asking the daemon for one scope:
   // the socket sends the whole task list again on connect and after a lag, and
   // replaces `state.tasks` with it. A fetched subset would be flooded away.
-  const rows = [...state.tasks.values()]
+  const scoped = [...state.tasks.values()]
     .filter(t => inScope(t.scope))
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  const rows = scoped.filter(t => matchesFilter(t, filter));
   $("noTasks").hidden = rows.length > 0;
   // Empty under a selection is a fact about the scope, not about the instance.
-  $("noTasks").textContent = state.scope ? `No tasks in ${scopeLabel()}.` : "Nothing here yet.";
-  $("tasks").innerHTML = rows.map(t => `
-    <tr class="row" data-id="${esc(t.id)}">
-      <td><div class="title">${esc(t.title)}</div>
-          ${relationLabel(t, state.tasks) ? `<div class="sub">${esc(relationLabel(t, state.tasks))}</div>` : ""}
-          <div class="sub">${esc(waitingLabel(t, state.tasks) || scheduleLabel(t.schedule))}${pausedTag(t)}</div></td>
-      <td>${statusBadge(t.status)}${standingHtml(t)}</td>
-      <td class="sub">${t.runs || 0}</td>
-      <td class="sub">${esc(t.scope)}</td>
-      <td class="sub">${esc(t.agent)}${t.worktree ? ` <span class="tag" title="runs in a git worktree of its own">worktree</span>` : ""}</td>
-    </tr>`).join("");
+  $("noTasks").textContent = scoped.length ? `No tasks match “${filter.trim()}”.`
+    : state.scope ? `No tasks in ${scopeLabel()}.` : "Nothing here yet.";
+  $("tasks").innerHTML = capped("table", rows).map(tableRow).join("")
+    + (moreButton("table", rows.length) ? `<tr><td colspan="5">${moreButton("table", rows.length)}</td></tr>` : "");
   for (const tr of $("tasks").querySelectorAll("tr.row")) {
     tr.onclick = () => openTask(tr.dataset.id);
+    tr.onkeydown = (e) => { if (e.key === "Enter") openTask(tr.dataset.id); };
   }
+  for (const b of $("tasks").querySelectorAll("[data-more]")) b.onclick = () => { shownAll.add(b.dataset.more); renderTasks(); };
 
   renderBoard(rows);
   // Six empty columns say less than one sentence: with nothing to show, the
   // board steps aside for the same "Nothing here yet." the table already has.
   if (tasksView === "board") $("kanban").hidden = rows.length === 0;
+  else $("tasks-table").hidden = rows.length === 0;
 }
+
+// ---------------------------------------------------------------- the task
+
+/// The journal of the open task, and whether all of it was asked for.
+let journal = [];
+const journalAll = new Set();
+/// How many journal lines show before "Show all": enough to see how a run
+/// ended without the dialog becoming the log.
+const JOURNAL_FOLD = 8;
 
 /// A task is a place, and it opens over whichever view you were on -- the list,
 /// the dashboard's history, the roster, the occupancy chart, a hall on the site
@@ -176,20 +258,20 @@ export async function openTask(id, runId) {
   dropModal();
   state.open = id;
   state.run = runId || null;
+  journal = [];
   writeHash();
   scrim(`
     <header>
-      <div><h2 id="m-title">…</h2><code class="id" id="m-id"></code></div>
-      <button class="x" id="m-close">&times;</button>
+      <div class="m-head"><h2 id="m-title">…</h2><div class="sub" id="m-sub"></div></div>
+      <button class="x" id="m-close" aria-label="Close">&times;</button>
     </header>
     <div class="body">
-      <div class="row-btns">
+      <div class="row-btns m-actions" id="m-actions">
         <button class="btn" id="m-run">Run</button>
-        <button class="btn" id="m-cancel">Cancel</button>
-        <button class="btn" id="m-close-task">Close…</button>
+        <button class="btn" id="m-cancel">Cancel run</button>
         <button class="btn" id="m-reopen">Reopen</button>
         <button class="btn" id="m-edit">Edit</button>
-        <button class="btn danger" id="m-delete">Delete</button>
+        <span id="m-more"></span>
       </div>
       <div class="close-form" id="m-close-form" hidden>
         <div class="grid2">
@@ -201,23 +283,24 @@ export async function openTask(id, runId) {
         <label for="m-close-note">Note</label>
         <input id="m-close-note" placeholder="why, in a few words (journaled with your name)">
         <div class="row-btns">
-          <button class="btn primary" id="m-close-go">Close task</button>
-          <button class="btn" id="m-close-back">Never mind</button>
+          <button class="btn" id="m-close-go">Close task</button>
+          <button class="btn quiet" id="m-close-back">Never mind</button>
         </div>
       </div>
       <div class="err" id="m-err"></div>
       <div id="m-meta"></div>
-      <label>Runs</label>
+      <h3 class="m-h">Runs</h3>
       <div class="runs" id="m-runs"></div>
-      <label>Journal</label>
+      <h3 class="m-h">Journal</h3>
       <div class="journal" id="m-journal"></div>
-      ${terminalBlock("Terminal")}
+      <div id="m-terminal" hidden>${terminalBlock("Terminal")}</div>
+      <div id="m-usage"></div>
+      <details class="m-details"><summary>Details</summary><dl id="m-details"></dl></details>
     </div>`);
 
   $("m-close").onclick = closeModal;
   $("m-run").onclick = () => act(`/api/tasks/${state.open}/run`);
   $("m-cancel").onclick = () => act(`/api/tasks/${state.open}/cancel`);
-  $("m-close-task").onclick = () => { $("m-close-form").hidden = false; $("m-close-reason").focus(); };
   $("m-close-back").onclick = () => { $("m-close-form").hidden = true; };
   $("m-close-reason").onchange = () => { $("m-dup-wrap").hidden = $("m-close-reason").value !== "duplicate"; };
   $("m-close-go").onclick = async () => {
@@ -226,7 +309,13 @@ export async function openTask(id, runId) {
   };
   $("m-reopen").onclick = () => act(`/api/tasks/${state.open}/reopen`);
   $("m-edit").onclick = () => { const task = state.tasks.get(state.open); if (task) openEdit(task); };
-  $("m-delete").onclick = () => act(`/api/tasks/${state.open}`, "DELETE");
+  onMenu($("m-actions"), async (action) => {
+    if (action === "close") { $("m-close-form").hidden = false; $("m-close-reason").focus(); return; }
+    const task = state.tasks.get(state.open);
+    if (action !== "delete" || !task) return;
+    const sure = await confirmDialog({ title: `Delete “${task.title}”?`, body: "This cannot be undone.", action: "Delete", danger: true });
+    if (sure && state.open === task.id) act(`/api/tasks/${task.id}`, "DELETE");
+  });
   wireTerminal();
 
   await loadRuns();
@@ -237,9 +326,6 @@ export async function openTask(id, runId) {
   await loadJournal();
   retimeTerminal();
 }
-
-/// A standing agent's own window: what its terminal shows, and a way to answer
-/// it. This is what makes a trust dialog or a login something you can get past
 
 /// One of the modal's actions. `true` when the daemon took it.
 export async function act(path, method, body) {
@@ -290,7 +376,7 @@ function comparisonHtml(label, comparison, unit) {
 
 function usageHtml(usage, entry) {
   const v = runUsageView(usage);
-  let h = `<label>Usage</label><div class="usage usage-${v.tone}"><div${v.tone === "known" ? "" : ` class="sub"`}>${esc(v.headline)}</div>`;
+  let h = `<div class="usage usage-${v.tone}"><div${v.tone === "known" ? "" : ` class="sub"`}>${esc(v.headline)}</div>`;
   for (const line of v.lines) h += `<div class="sub">${esc(line)}</div>`;
   for (const note of v.notes) h += `<div class="sub warn">${esc(note)}</div>`;
   h += comparisonHtml("Original time estimate", entry?.time_comparison, "time");
@@ -312,85 +398,133 @@ function usageHtml(usage, entry) {
 export function retimeTerminal() {
   const r = selectedRun();
   const waiting = waitingLabel(state.tasks.get(state.open), state.tasks);
+  if ($("m-terminal")) $("m-terminal").hidden = !r;
   setTerminal("run", r ? r.id : null, r ? !TERMINAL.includes(r.status) : false,
     waiting ? `No run yet: ${waiting}. Starts automatically when released.` : undefined);
 }
 
 export function selectedRun() { return state.runs.find(r => r.id === state.run) || null; }
 
-export function renderModal() {
-  const t = state.tasks.get(state.open);
-  if (!t || !$("m-title")) return;
-  $("m-title").innerHTML = `${esc(t.title)} ${statusBadge(t.status)}`;
-  $("m-id").textContent = t.id;
+/// The failure, result or reason for the standing, said once at the top of
+/// the dialog: `{ tone, head, body }`, or `null` when there is nothing to
+/// say. The selected run's own words come first; the task's standing speaks
+/// for a task with none.
+export function outcomeOf(t, run) {
+  const s = standing(t);
+  const error = run?.error?.trim() || "";
+  const result = run?.result?.trim() || "";
+  if (error || result) {
+    const body = !error ? result : result.includes(error) ? result : [error, result].filter(Boolean).join("\n\n");
+    if (run.status === "failed" || error) {
+      const kind = t.failure?.run_id === run.id ? `: ${failKindLabel(t.failure.kind)}` : "";
+      return { tone: "fault", head: `Attempt ${run.attempt} failed${kind}`, body };
+    }
+    return { tone: s?.tone === "closed" ? "closed" : "done", head: s?.tone === "closed" ? `Result · ${s.text}` : "Result", body };
+  }
+  if (s) return { tone: s.tone, head: s.text, body: s.detail || "" };
+  if (t.status === "blocked") return { tone: "wait", head: "Waiting for an answer", body: t.error || "" };
+  return null;
+}
 
-  const active = state.runs.find(r => !TERMINAL.includes(r.status));
-  const can = taskActions(t, active);
-  $("m-run").disabled = !can.run;
-  $("m-cancel").disabled = !can.cancel;
-  $("m-close-task").hidden = !can.close;
-  $("m-reopen").hidden = !can.reopen;
-  if (!can.close) $("m-close-form").hidden = true;
+function capitalised(text) { return text ? text[0].toUpperCase() + text.slice(1) : text; }
 
-  let meta = `<div class="sub">${esc(t.scope)} · ${esc(t.agent)} on ${esc(t.runtime)} · ${esc(waitingLabel(t, state.tasks) || scheduleLabel(t.schedule))}${pausedTag(t)}`;
-  if (t.next_run_at && !t.schedule_paused) meta += ` · next ${new Date(t.next_run_at).toLocaleString()}`;
-  if (t.estimate?.time) meta += ` · estimate ${shortSpan(t.estimate.time.low)}–${shortSpan(t.estimate.time.high)} (expected ${shortSpan(t.estimate.time.expected)})`;
-  else if (t.estimate_seconds) meta += ` · estimate ${shortSpan(t.estimate_seconds)}`;
-  if (t.ack_timeout_seconds) meta += ` · ack ${t.ack_timeout_seconds}s`;
-  if (t.timeout_seconds) meta += ` · timeout ${t.timeout_seconds}s`;
-  if (t.worktree) meta += ` · own worktree`;
-  if (t.knowledge_hints) meta += ` · knowledge hints`;
-  if (t.deliver) meta += ` · delivers its result to ${esc(t.deliver)} (owner-approved)`;
-  meta += `</div>`;
-  meta += standingHtml(t, { full: true });
+function detailsHtml(t, r) {
+  const rows = [["Id", shortId(t.id)], ["Scope", esc(t.scope)], ["Agent", `${esc(t.agent)} on ${esc(t.runtime)}`],
+    ["Schedule", `${esc(scheduleLabel(t.schedule))}${t.schedule_paused ? " (paused)" : ""}`]];
+  if (t.next_run_at && !t.schedule_paused) rows.push(["Next run", timeText(t.next_run_at)]);
+  if (t.estimate?.time) rows.push(["Estimate", `${shortSpan(t.estimate.time.low)}–${shortSpan(t.estimate.time.high)} (expected ${shortSpan(t.estimate.time.expected)})`]);
+  else if (t.estimate_seconds) rows.push(["Estimate", shortSpan(t.estimate_seconds)]);
+  if (t.ack_timeout_seconds) rows.push(["Acknowledge within", `${t.ack_timeout_seconds}s`]);
+  if (t.timeout_seconds) rows.push(["Run timeout", `${t.timeout_seconds}s`]);
+  rows.push(["Worktree", t.worktree ? "its own git worktree" : "none"]);
+  if (t.knowledge_hints) rows.push(["Knowledge", "knowledge hints"]);
+  if (t.deliver) rows.push(["Delivers", `its result to ${esc(t.deliver)} (owner-approved)`]);
+  const labels = Object.entries(t.labels || {});
+  if (labels.length) rows.push(["Labels", labels.map(([k, v]) => `<span class="tag">${esc(k)}=${esc(v)}</span>`).join(" ")]);
   if (t.workflow_origin) {
     // R9: this task's provenance, when a workflow spawned it -- linking
     // back to the run that did, falling back to bare ids if that
     // definition is not one this view has ever cached (deleted, or the
     // Workflows tab simply has not been opened this session).
     const origin = describeWorkflowOrigin(t.workflow_origin);
-    meta += `<div class="sub">Workflow: <a href="${esc(origin.href)}">${esc(origin.label)}</a></div>`;
+    rows.push(["Workflow", `<a href="${esc(origin.href)}">${esc(origin.label)}</a>`]);
   }
-  const labels = Object.entries(t.labels || {});
-  if (labels.length) {
-    meta += `<div class="sub">${labels.map(([k, v]) => `<span class="tag">${esc(k)}=${esc(v)}</span>`).join(" ")}</div>`;
-  }
-  const idle = notStartedNote(t, state.tasks);
-  if (idle) meta += `<div class="sub">${esc(idle)}</div>`;
-  if (t.instructions) meta += `<label>Instructions</label><pre>${esc(t.instructions)}</pre>`;
+  // Where this attempt worked, for a person who wants to go and look.
+  if (r?.worktree_branch) rows.push(["Branch", `<code>${esc(r.worktree_branch)}</code>`]);
+  if (r?.worktree_path) rows.push(["Path", `<code title="${esc(r.worktree_path)}">${relPath(r.worktree_path)}</code>`]);
+  return rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("");
+}
+
+export function renderModal() {
+  const t = state.tasks.get(state.open);
+  if (!t || !$("m-title")) return;
+  $("m-title").innerHTML = `${esc(t.title)} ${statusBadge(t.status)}`;
+  $("m-sub").innerHTML = `${esc(t.scope)} · ${esc(t.agent)} · ${esc(waitingLabel(t, state.tasks) || scheduleWords(t.schedule))}${pausedTag(t)}`;
+
+  const active = state.runs.find(r => !TERMINAL.includes(r.status));
+  const can = taskActions(t, active);
+  // Run or Cancel, whichever applies, is the one primary button.
+  $("m-run").hidden = can.cancel;
+  $("m-run").disabled = !can.run;
+  $("m-run").className = "btn primary";
+  $("m-cancel").hidden = !can.cancel;
+  $("m-cancel").disabled = !can.cancel;
+  $("m-cancel").className = "btn primary";
+  $("m-reopen").hidden = !can.reopen;
+  const items = [can.close && { label: "Close…", action: "close" }, { label: "Delete", action: "delete", danger: true }];
+  $("m-more").innerHTML = menu(items.filter(Boolean));
+  if (!can.close) $("m-close-form").hidden = true;
+
   const r = selectedRun();
-  // The branch and the path this attempt worked in, next to the attach
-  // command a person would use to go look at the session itself.
-  if (r && r.worktree_branch) {
-    meta += `<div class="sub">worktree <code>${esc(r.worktree_branch)}</code>`;
-    if (r.worktree_path) meta += ` at <code>${esc(r.worktree_path)}</code>`;
-    meta += `</div>`;
-  }
-  const usageEntry = state.taskUsage?.runs?.find(entry => entry.run_id === r?.id);
-  if (r) meta += usageHtml(r.usage, usageEntry);
-  const total = state.taskUsage && state.taskUsage.task_id === t.id ? taskUsageLine(state.taskUsage.total) : null;
-  if (total) meta += `<div class="sub">${esc(total)}</div>`;
-  if (r && r.result) meta += `<label>Result</label><pre>${esc(r.result)}</pre>`;
-  if (r && r.error) meta += `<label>Error</label><pre>${esc(r.error)}</pre>`;
+  const outcome = outcomeOf(t, r);
+  let meta = outcome ? `<div class="outcome o-${esc(outcome.tone)}"><div class="o-head">${esc(capitalised(outcome.head))}</div>${
+    outcome.body ? fold(outcome.body, 6, `outcome:${r?.id || t.id}`) : ""}</div>` : "";
+  const idle = notStartedNote(t, state.tasks);
+  if (idle) meta += `<p class="m-note">${esc(idle)}</p>`;
+  if (t.instructions) meta += `<h3 class="m-h">Instructions</h3><div class="m-text">${fold(t.instructions, 6, `instructions:${t.id}`)}</div>`;
   $("m-meta").innerHTML = meta;
 
-  $("m-runs").innerHTML = state.runs.length ? state.runs.map(r => {
-    const secs = r.ended_at
-      ? Math.round((new Date(r.ended_at) - new Date(r.started_at)) / 1000) + "s"
-      : since(r.started_at);
-    return `<button class="${r.id === state.run ? "on" : ""}" data-run="${esc(r.id)}">
-      ${statusBadge(r.status)} attempt ${r.attempt}
-      <span class="sub">${esc(r.trigger)} · ${new Date(r.started_at).toLocaleTimeString()} · ${secs}</span>
-    </button>`;
-  }).join("") : `<div class="sub">Not run yet.</div>`;
+  const usageEntry = state.taskUsage?.runs?.find(entry => entry.run_id === r?.id);
+  const total = state.taskUsage && state.taskUsage.task_id === t.id ? taskUsageLine(state.taskUsage.total) : null;
+  $("m-usage").innerHTML = r ? `<h3 class="m-h">Usage</h3>${usageHtml(r.usage, usageEntry)}${total ? `<div class="sub">${esc(total)}</div>` : ""}` : "";
+  $("m-details").innerHTML = detailsHtml(t, r);
 
-  for (const b of $("m-runs").querySelectorAll("button")) {
+  const shown = journalAll.has(`runs:${t.id}`) ? state.runs : state.runs.slice(0, PAGE);
+  $("m-runs").innerHTML = state.runs.length ? shown.map(run => {
+    const secs = run.ended_at
+      ? shortSpan(Math.round((new Date(run.ended_at) - new Date(run.started_at)) / 1000))
+      : since(run.started_at);
+    return `<button class="${run.id === state.run ? "on" : ""}" data-run="${esc(run.id)}" aria-pressed="${run.id === state.run}">
+      ${statusBadge(run.status)} <span>Attempt ${run.attempt}</span>
+      <span class="sub">${esc(run.trigger)} · ${timeText(run.started_at)} · ${secs}</span>
+    </button>`;
+  }).join("") + (shown.length < state.runs.length ? `<button type="button" class="kb-more" id="m-runs-all">Show all (${state.runs.length})</button>` : "")
+    : `<div class="sub">Not run yet.</div>`;
+
+  for (const b of $("m-runs").querySelectorAll("button[data-run]")) {
     b.onclick = () => {
       state.run = b.dataset.run;
       writeHash();
       renderModal(); void loadJournal(); retimeTerminal();
     };
   }
+  if ($("m-runs-all")) $("m-runs-all").onclick = () => { journalAll.add(`runs:${t.id}`); renderModal(); };
+  // The journal leaves out what the block above already says.
+  if (journal.length) renderJournal();
+}
+
+/// A journal message with the instance root taken off the paths in it: the
+/// same forty characters in front of every worktree say nothing.
+const insideRoot = (message) => (state.root ? (message || "").split(`${state.root.replace(/\/+$/, "")}/`).join("") : message);
+
+/// The text the outcome block already shows, taken out of a journal line.
+export function withoutShown(message, shown) {
+  const text = shown?.trim() || "";
+  if (text.length < 12 || !message) return message;
+  const [first] = text.split("\n\n");
+  let out = message.split(text).join("(see above)");
+  if (first.length >= 12) out = out.split(first).join("(see above)");
+  return out;
 }
 
 /// One journal line. `owner` is a person acting through Factory -- the
@@ -398,14 +532,27 @@ export function renderModal() {
 /// apart from the daemon and the agent, since "who did this" is the point
 /// of those entries. The message already carries who asked and why; an
 /// answer's own text is never in it, and the line says so.
-function entryHtml(e) {
+function entryHtml(e, shown) {
   const tone = entryTone(e);
   const note = e.kind === "answer" ? `<div class="sub">What was typed is not recorded — only that someone answered, and why.</div>` : "";
   return `
         <div class="entry${tone ? ` e-${tone}` : ""}">
-          <div class="when">${esc(new Date(e.at).toLocaleTimeString())} · <span class="who" data-source="${esc(e.source)}">${esc(e.source)}</span> · ${esc(entryKindLabel(e.kind))}</div>
-          <div>${esc(e.message)}</div>${note}
+          <div class="when">${timeText(e.at)} · <span class="who" data-source="${esc(e.source)}">${esc(e.source)}</span> · ${esc(entryKindLabel(e.kind))}</div>
+          ${fold(withoutShown(insideRoot(e.message), shown), 2, `entry:${e.id || e.at}`)}${note}
         </div>`;
+}
+
+function renderJournal() {
+  const host = $("m-journal");
+  const t = state.tasks.get(state.open);
+  if (!host) return;
+  if (!journal.length) { host.innerHTML = `<div class="entry sub">No entries yet.</div>`; return; }
+  const shown = t ? outcomeOf(t, selectedRun())?.body : "";
+  const newest = journal.slice().reverse();
+  const all = journalAll.has(state.open);
+  host.innerHTML = (all ? newest : newest.slice(0, JOURNAL_FOLD)).map(e => entryHtml(e, shown)).join("")
+    + (!all && newest.length > JOURNAL_FOLD ? `<button type="button" class="kb-more" id="m-journal-all">Show all (${newest.length})</button>` : "");
+  if ($("m-journal-all")) $("m-journal-all").onclick = () => { journalAll.add(state.open); renderJournal(); };
 }
 
 export async function loadJournal() {
@@ -428,9 +575,8 @@ export async function loadJournal() {
     } else {
       entries = (await api(`/api/tasks/${state.open}/entries?limit=200`)).entries;
     }
-    $("m-journal").innerHTML = entries.length
-      ? entries.slice().reverse().map(entryHtml).join("")
-      : `<div class="entry sub">No entries yet.</div>`;
+    journal = entries;
+    renderJournal();
   } catch (e) {
     $("m-journal").innerHTML = `<div class="err">${esc(e.message)}</div>`;
   }

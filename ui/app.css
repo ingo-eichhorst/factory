@@ -240,12 +240,13 @@ tr.row:hover { background: var(--panel-2); }
 /* Why a task is where it is (#122): the failure it is blocked on, a retry
    in flight, or how it was closed -- under its status badge. */
 .standing { margin-top: 5px; font-size: var(--fs-1); line-height: 1.35; }
-.standing .sub { overflow-wrap: anywhere; }
+.standing .fold-text { color: var(--muted); }
 .st-fault { color: var(--st-failed); }
 .st-wait { color: var(--st-blocked); }
-.st-closed { color: var(--muted); font-style: italic; }
-.close-form { margin: 8px 0; padding: 8px; border: 1px solid var(--line); border-radius: var(--r-1); }
+.st-closed { color: var(--muted); }
+.close-form { margin: var(--sp-3) 0; padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line); }
 .close-form input { width: 100%; }
+.close-form .row-btns { margin-top: var(--sp-3); }
 /* Held in the intake gate (#119): not on the line, so no wash of its own. */
 .s-intake { color: var(--signal-ink); border-style: dashed; }
 
@@ -265,15 +266,15 @@ tr.row:hover { background: var(--panel-2); }
    The Tasks board's columns and cards, with the seven readiness axes as a
    row of marks: pass, fail, tolerated (a cheap observability gap) and not
    yet assessed. */
-#intake .kbcol[data-col="ik-needs_info"] { border-top-color: var(--wait); }
-#intake .kbcol[data-col="ik-ready"] { border-top-color: var(--run); }
+/* An empty column stays out of the way. */
+#intake .kbcol.empty-col { flex-basis: 140px; }
 .ik-marks { display: inline-flex; gap: 2px; font: 600 var(--fs-1)/1 var(--mono); }
 .ik-axis { width: 12px; text-align: center; }
 .ik-pass { color: var(--run); }
 .ik-fail { color: var(--fault); }
 .ik-tolerated { color: var(--wait); }
 .ik-unassessed { color: var(--faint); }
-.ik-chips { display: flex; gap: 6px; align-items: center; margin-top: 4px; flex-wrap: wrap; }
+.ik-chips { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .ik-p.ik-P1 { color: var(--fault); border-color: transparent; background: var(--fault-wash); }
 .ik-p.ik-P2 { color: var(--wait); border-color: transparent; background: var(--wait-wash); }
 .ik-note, .ik-q { margin-top: 3px; }
@@ -285,7 +286,7 @@ table.ik-axes.ik-form .checkrow { margin: 4px 0; }
 .ik-grid { display: flex; gap: 12px; flex-wrap: wrap; }
 .ik-grid label { flex: 1 1 140px; }
 .ik-preview { font: 500 var(--fs-1)/1.4 var(--mono); color: var(--ink-2); }
-.ik-next { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--wait); border-radius: var(--r-2); background: var(--wait-wash); }
+.ik-next { margin: var(--sp-4) 0; padding-left: var(--sp-3); border-left: 2px solid var(--wait); }
 .ik-next-item + .ik-next-item { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
 .ik-next-item p { margin: 4px 0; }
 .ik-next-item ul { margin: 4px 0 8px; padding-left: 18px; }
@@ -309,36 +310,66 @@ fieldset.ik-part legend { font: 500 var(--fs-1)/1 var(--mono); color: var(--ink-
 
 /* ---------------------------------------------------------- tasks board
    Columns are statuses and nothing else: blocked sits leftmost because it is
-   the one column a person has to act on, the two pending flavours stay apart
-   so a scheduled task never hides in a manual pile, dispatching and running
-   share a column because a session still opening is not yet work, and a
-   closed card always spells out its outcome so a failure cannot read as done.
-   No drag anywhere here -- a card is clickable and nothing else, because
-   status comes from `factory task report`, never from where a card sits. */
-.kbcols { display: flex; gap: 10px; padding: 14px; overflow-x: auto; align-items: flex-start; }
-.kbcol {
-  flex: 0 0 210px; display: flex; flex-direction: column; gap: 7px;
-  background: var(--panel-2); border: 1px solid var(--line); border-top: 2px solid var(--line);
-  border-radius: var(--r-1); padding: 9px;
-}
-.kbcol[data-col^="pending"] { border-top-color: var(--st-queued); }
-.kbcol[data-col="blocked"] { border-top-color: var(--st-blocked); }
-.kbcol[data-col="active"] { border-top-color: var(--st-running); }
+   the one column a person has to act on, and the pending flavours stay apart
+   so a scheduled task never hides in a manual pile. A column is a heading
+   over its cards, not a box round them (#403). No drag anywhere here -- a
+   card is clickable and nothing else, because status comes from `factory
+   task report`, never from where a card sits. */
+.kbcols { display: flex; gap: var(--sp-3); overflow-x: auto; align-items: stretch; padding-bottom: var(--sp-2); }
+.kbcol { flex: 0 0 280px; display: flex; flex-direction: column; min-height: 0; }
 .kbcol-head {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
-  font: 600 var(--fs-1)/1 var(--sans); color: var(--faint);
-  padding-bottom: 6px; border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; gap: var(--sp-2);
+  font: 600 var(--fs-2)/1 var(--sans); color: var(--ink-2);
+  padding: 0 2px var(--sp-2); margin-bottom: var(--sp-2); border-bottom: 1px solid var(--line);
 }
-.kbcol-count { font: 500 var(--fs-1)/1 var(--mono); color: var(--muted); }
-.kbcol-body { display: flex; flex-direction: column; gap: 7px; min-height: 6px; }
-.kbcol-empty { color: var(--faint); font-size: var(--fs-1); padding: 3px 2px; }
+.kb-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--st-queued); }
+.kbcol[data-col="blocked"] .kb-dot { background: var(--st-blocked); }
+.kbcol[data-col="active"] .kb-dot, .kbcol[data-col="ik-triaging"] .kb-dot { background: var(--st-running); }
+.kbcol[data-col="closed"] .kb-dot, .kbcol[data-col="ik-ready"] .kb-dot { background: var(--st-done); }
+.kbcol[data-col="ik-needs_info"] .kb-dot { background: var(--st-blocked); }
+.kbcol-count { margin-left: auto; font: 400 var(--fs-1)/1 var(--mono); color: var(--muted); }
+.kbcol-body { display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.kbcol-empty { color: var(--faint); font-size: var(--fs-1); padding: var(--sp-1) 2px; }
 .kbc {
-  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1);
-  padding: 8px 9px; cursor: pointer; display: flex; flex-direction: column; gap: 5px;
+  flex: 0 0 auto; background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--r-1);
+  padding: 10px var(--sp-3); cursor: pointer; display: flex; flex-direction: column; gap: var(--sp-1);
 }
 .kbc:hover { border-color: var(--signal); }
-.kbc-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.kbc .title { font-size: var(--fs-2); }
+.kbc:focus-visible { outline-offset: -2px; }
+.kbc .title, .clamp2 {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.kbc-meta { color: var(--muted); font-size: var(--fs-1); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.kbc-now { color: var(--ink-2); font-size: var(--fs-1); line-height: 1.45; overflow-wrap: anywhere; }
+.kbc-now::first-letter { text-transform: uppercase; }
+.kbc-now.t-fault { color: var(--st-failed); }
+.kbc-now.t-wait { color: var(--st-blocked); }
+.kbc-now.t-closed { color: var(--muted); }
+.kb-more {
+  flex: 0 0 auto; align-self: stretch; background: none; border: 1px dashed var(--line); color: var(--signal-ink);
+}
+/* A board takes the window: the columns scroll, the page does not. */
+#view-tasks .board-wrap, #view-intake .board-wrap { position: relative; }
+#view-tasks .kbcols { height: calc(100dvh - var(--chrome-h) - 84px); min-height: 360px; }
+main:has(#view-tasks:not([hidden])) { padding-bottom: var(--sp-2); }
+@media (max-width: 900px) { #view-tasks .kbcols { height: 72dvh; } }
+/* A shade on the side that has more to scroll to. */
+.board-wrap::before, .board-wrap::after {
+  content: ""; position: absolute; top: 0; bottom: var(--sp-2); width: 36px; pointer-events: none; opacity: 0; z-index: 1;
+}
+.board-wrap::before { left: 0; background: linear-gradient(to right, var(--canvas), transparent); }
+.board-wrap::after { right: 0; background: linear-gradient(to left, var(--canvas), transparent); }
+.board-wrap.more-left::before, .board-wrap.more-right::after { opacity: 1; }
+.board-wrap:has(> .kbcols[hidden]) { display: none; }
+section.tasks-list:has(> table[hidden]) { display: none; }
+#tasks-filter { width: 240px; flex: 0 1 240px; background: var(--panel); }
+#tasks-table .standing::first-letter { text-transform: uppercase; }
+#tasks-table td .title { font-size: var(--fs-3); }
+#tasks-table .t-nowrap { white-space: nowrap; }
+#tasks-table .t-status { min-width: 200px; }
+#tasks-table td:first-child { min-width: 220px; }
+@media (max-width: 600px) { #tasks-table td:first-child { min-width: 200px; } #tasks-table .t-status { min-width: 140px; } }
 
 /* --------------------------------------------------------------- form */
 label { display: block; margin: var(--sp-3) 0 var(--sp-1); color: var(--muted); font: 500 var(--fs-2)/1.3 var(--sans); }
@@ -363,6 +394,7 @@ textarea { min-height: 84px; resize: vertical; font: 400 var(--fs-2)/1.6 var(--m
 }
 .btn:hover:not(:disabled) { border-color: var(--signal); color: var(--signal); }
 .btn:disabled { opacity: .38; cursor: default; }
+.btn.quiet { background: none; border-color: transparent; color: var(--muted); }
 .btn.primary { background: var(--signal); border-color: var(--signal); color: var(--on-signal); }
 .btn.primary:hover:not(:disabled) { filter: brightness(1.12); color: var(--on-signal); }
 .btn.danger { color: var(--fault); }
@@ -767,25 +799,59 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
 }
 .x:hover { color: var(--ink); }
 .modal .body { padding: 14px 18px 20px; }
-.runs { display: flex; gap: 6px; flex-wrap: wrap; }
+.modal.narrow { width: min(640px, 100%); }
+.m-head { flex: 1; min-width: 0; }
+.m-head h2 { overflow-wrap: anywhere; }
+.m-head h2 .badge { vertical-align: 3px; }
+.m-actions { align-items: center; }
+.m-h { margin: var(--sp-5) 0 var(--sp-2); font: 600 var(--fs-2)/1.3 var(--sans); color: var(--muted); }
+.outcome { margin-top: var(--sp-4); padding-left: var(--sp-3); border-left: 2px solid var(--line); }
+.outcome.o-fault { border-color: var(--st-failed); }
+.outcome.o-wait { border-color: var(--st-blocked); }
+.outcome.o-done { border-color: var(--st-done); }
+.o-head { font-weight: 600; margin-bottom: var(--sp-1); }
+.outcome .fold-text { color: var(--ink-2); font: 400 var(--fs-2)/1.6 var(--mono); }
+.m-note { margin: var(--sp-3) 0 0; color: var(--muted); font-size: var(--fs-2); }
+.m-text .fold-text { color: var(--ink-2); font: 400 var(--fs-2)/1.7 var(--mono); }
+.runs { display: flex; flex-direction: column; }
 .runs button {
-  cursor: pointer; background: var(--canvas); color: var(--ink-2);
-  border: 1px solid var(--line); border-radius: var(--r-1); padding: 5px 10px; text-align: left;
+  cursor: pointer; background: none; color: var(--ink-2); display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-2);
+  border: 0; border-left: 2px solid transparent; border-radius: 0; padding: 5px var(--sp-2); text-align: left;
   font: 400 var(--fs-2)/1.4 var(--sans);
 }
-.runs button.on { border-color: var(--signal); box-shadow: inset 0 0 0 1px var(--signal); color: var(--ink); }
-.runs button .sub { display: block; }
-.journal {
-  max-height: 220px; overflow-y: auto; border: 1px solid var(--line);
-  border-radius: var(--r-1); padding: 0 12px; background: var(--panel-2);
-}
+.runs button:hover { background: var(--panel-2); }
+.runs button.on { border-left-color: var(--signal); background: var(--panel-2); color: var(--ink); }
+.runs button.kb-more { border: 1px dashed var(--line); border-radius: var(--r-1); justify-content: center; color: var(--signal-ink); }
+.journal .kb-more { width: 100%; margin: var(--sp-2) 0; }
 .entry { border-bottom: 1px solid var(--line-soft); padding: 7px 0; font-size: var(--fs-2); }
 .entry:last-child { border-bottom: 0; }
 .entry .when { color: var(--faint); font: 400 var(--fs-1)/1.5 var(--mono); font-variant-numeric: tabular-nums; }
 .entry .who { font-weight: 600; }
+#m-terminal > label { margin-top: var(--sp-5); }
+.m-details { margin-top: var(--sp-5); border-top: 1px solid var(--line); padding-top: var(--sp-3); }
+.m-details summary { cursor: pointer; color: var(--muted); font: 600 var(--fs-2)/1.3 var(--sans); }
+.m-details dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--sp-1) var(--sp-4); margin: var(--sp-3) 0 0; font-size: var(--fs-2); }
+.m-details dt { color: var(--muted); }
+.m-details dd { margin: 0; overflow-wrap: anywhere; }
+
+/* A dialog is already a box: its notes are just quiet lines (#403). */
+.modal .env-note { margin: 0; padding: 0; border: 0; background: none; color: var(--muted); }
+.modal .env-note.bad, .modal .env-note.warn { color: var(--ink); }
+
+/* The task form (#403): the few things every task needs, the rest folded. */
+.f-label { display: block; margin: var(--sp-3) 0 var(--sp-1); color: var(--muted); font: 500 var(--fs-2)/1.3 var(--sans); }
+label .hint { color: var(--faint); font-size: var(--fs-1); font-weight: 400; }
+.choice { display: flex; flex-wrap: wrap; gap: var(--sp-4); }
+.choice label { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--ink); font-size: var(--fs-3); cursor: pointer; }
+.choice input { width: auto; margin: 0; }
+details.more { margin-top: var(--sp-4); border-top: 1px solid var(--line); padding-top: var(--sp-3); }
+details.more > summary { cursor: pointer; color: var(--muted); font: 600 var(--fs-2)/1.3 var(--sans); }
+textarea.short { min-height: 52px; }
+.f-foot { margin-top: var(--sp-5); }
 
 /* ------------------------------------------------- dashboard editor (#160) */
-.de-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.de-cols { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 18px; }
+@media (max-width: 720px) { .de-cols { grid-template-columns: minmax(0, 1fr); } }
 .de-cols h3 { margin: 0 0 6px; font: 600 var(--fs-2)/1.3 var(--sans); color: var(--faint); }
 #de-tiles, #de-results { max-height: 320px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-1); }
 .de-tile, .de-result {
@@ -793,9 +859,9 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
   border-bottom: 1px solid var(--line-soft); font-size: var(--fs-2);
 }
 .de-tile:last-child, .de-result:last-child { border-bottom: 0; }
-.de-tile-name, .de-result-name { flex: 1; }
+.de-tile-name, .de-result-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .de-result-sub { color: var(--faint); font-size: var(--fs-1); }
-.de-tile select { font-size: var(--fs-2); }
+.de-tile select { font-size: var(--fs-2); flex: 0 0 96px; width: 96px; }
 .de-tile button.small, .de-result button.small { padding: 2px 8px; font-size: var(--fs-1); }
 #de-search { width: 100%; margin-bottom: 8px; box-sizing: border-box; }
 
@@ -1019,6 +1085,22 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
      scroll, because nothing ever overflows. */
   .rail-row, .rail-row.group { width: auto; flex: 0 0 auto; padding: 5px 9px; }
 }
+/* ------------------------------------------------------------- activity */
+.act-filter { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-2); }
+.act-filter input { flex: 1; max-width: 420px; }
+.act-table { width: 100%; border-collapse: collapse; font-size: var(--fs-2); }
+.act-table td { padding: 6px 8px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+.act-time { white-space: nowrap; color: var(--faint); width: 1%; }
+.act-event { white-space: nowrap; color: var(--ink); width: 1%; padding-right: var(--sp-4); }
+.act-detail { color: var(--ink-2); overflow-wrap: anywhere; }
+.act-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; border: 1px solid var(--idle); }
+.act-dot.queued { background: var(--st-queued); border-color: var(--st-queued); }
+.act-dot.running { background: var(--st-running); border-color: var(--st-running); }
+.act-dot.blocked { background: var(--st-blocked); border-color: var(--st-blocked); }
+.act-dot.done { background: var(--st-done); border-color: var(--st-done); }
+.act-dot.failed { background: var(--st-failed); border-color: var(--st-failed); }
+@media (max-width: 520px) { .act-event { white-space: normal; } .act-time { white-space: normal; } }
+
 /* ------------------------------------------------------------- site plan
    Two canvases over one stage, only one shown at a time -- Plan is a flat
    2D isometric draw, Render is the lit three.js scene. Both read the hall
@@ -1033,9 +1115,20 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .stage canvas.drag { cursor: grabbing; }
 .stage canvas.off { display: none !important; }
 .hud { position: absolute; pointer-events: none; }
-.hud.tl { top: 10px; left: 10px; display: flex; gap: 6px; flex-wrap: wrap; pointer-events: auto; }
-.hud.tr { top: 10px; right: 10px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; pointer-events: auto; }
-.hud.bl { bottom: 10px; left: 10px; }
+.hud.bl { bottom: 10px; left: 10px; pointer-events: auto; }
+.site-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.site-tools .sp { flex: 1; }
+.site-layers { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.site-loading {
+  position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; padding: var(--sp-4);
+  text-align: center; color: var(--muted); font-size: var(--fs-3); background: var(--ground2);
+}
+.slegend-box > summary {
+  cursor: pointer; display: inline-block; padding: 5px 9px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--r-1); font: 500 var(--fs-1)/1 var(--sans); color: var(--muted); list-style: none;
+}
+.slegend-box > summary::-webkit-details-marker { display: none; }
+.slegend-box .slegend { position: absolute; bottom: calc(100% + 6px); left: 0; width: max-content; max-width: min(320px, 70vw); }
 .hud.br { bottom: 10px; right: 10px; display: flex; gap: 6px; align-items: flex-end; pointer-events: auto; }
 .render-only { display: none !important; }
 .stage.rm3 .render-only { display: flex !important; }
@@ -1044,7 +1137,7 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
   font: 500 var(--fs-1)/1 var(--sans); color: var(--ink-2); display: flex; align-items: center; gap: 6px; cursor: pointer;
 }
 .hbtn:hover { border-color: var(--signal); color: var(--signal); }
-.hbtn.on { background: var(--signal); border-color: var(--signal); color: var(--on-signal); }
+.hbtn.on { background: var(--signal-wash); border-color: var(--signal); color: var(--ink); }
 .hbtn.sq { width: 28px; height: 28px; justify-content: center; padding: 0; font: 500 var(--fs-4)/1 var(--mono); }
 .hbtn:disabled { opacity: .4; cursor: default; }
 .zoomlv {
@@ -1087,6 +1180,15 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
    hall is a second door into the same facts, not a different data model. */
 .rail { flex: 0 0 300px; max-width: 340px; display: flex; flex-direction: column; gap: 10px; }
 .rail .scope, .rail .agent { font-size: var(--fs-2); }
+/* The panel scrolls with the drawing rather than growing past it, and a long
+   title wraps to two lines, never cut off mid-word (#403). */
+.site-wrap > .rail { max-height: max(460px, min(64vh, 720px)); overflow-y: auto; }
+.site-wrap .scope { flex: 0 0 auto; }
+.site-wrap .job .jt {
+  flex: 1 1 120px; min-width: 0; overflow: hidden; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+}
+.site-wrap .scope > .head { flex-wrap: wrap; overflow-wrap: anywhere; }
 .rail .empty { padding: 14px; }
 /* In a column flex container, `align-items: flex-start` on .site-wrap governs
    the cross axis -- width, now -- so without an explicit stretch here .stage
@@ -1098,18 +1200,23 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
   .site-wrap { flex-direction: column; }
   .stage { align-self: stretch; }
   .rail { flex: 1 1 auto; max-width: none; }
+  .site-wrap > .rail { max-height: none; align-self: stretch; }
 }
 
 /* --------------------------------------------------------------- dashboard */
 .dash { display: flex; flex-direction: column; gap: 14px; }
-.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+/* Six figures on one row wherever there is room beside the rail; otherwise
+   three or two, so none is ever left alone on a second row (#403). */
+.kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 960px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .kpi {
   border: 1px solid var(--line); border-radius: var(--r-1); background: var(--panel); padding: 10px 12px 11px;
   display: flex; flex-direction: column; gap: 3px; min-width: 0;
 }
 .kpi .k { font: 600 var(--fs-1)/1 var(--sans); color: var(--faint); }
 .kpi .v { font: 500 var(--fs-6)/1.15 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
-.kpi .v small { font-size: var(--fs-1); color: var(--muted); font-weight: 400; }
+.kpi .v small { font-size: var(--fs-5); color: var(--muted); font-weight: 400; margin-left: 1px; }
 .kpi .d { font: 400 var(--fs-1)/1.4 var(--sans); color: var(--muted); }
 /* `--cols` (#162): `dashboard-model.js`'s `rowTemplate` sets it inline, per
    row, to a span-weighted `grid-template-columns` -- the fallback below is
@@ -1124,25 +1231,61 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .dcard { border: 1px solid var(--line); border-radius: var(--r-1); background: var(--panel); padding: 12px 14px 14px; min-width: 0; }
 .dcard h3 {
   margin: 0 0 11px; font: 600 var(--fs-3)/1.3 var(--sans); color: var(--ink);
-  display: flex; align-items: baseline; flex-wrap: wrap; gap: 9px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 9px;
 }
 /* A card already has its own padding; a heading inside it adds none (#403). */
 .dcard > h3 { padding: 0 0 var(--sp-2); }
-.dcard h3 .r { margin-left: auto; font: 400 var(--fs-1)/1 var(--mono); color: var(--faint); }
+.dcard h3 .r { margin-left: auto; font: 400 var(--fs-1)/1.2 var(--sans); color: var(--faint); }
+.dcard h3 .seg { margin-left: var(--sp-2); align-self: center; }
+/* A card with nothing to show is its heading and one line. */
+.dcard.ops-idle > h3 { margin: 0; padding-bottom: 0; border-bottom: 0; }
+.dcard.ops-idle .r { margin-left: var(--sp-2); }
+
+/* The `?` beside a card heading (`hint`): its text on hover or focus. */
+.hint {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; align-self: center;
+  width: 16px; height: 16px; border: 1px solid var(--line); border-radius: 50%; cursor: help;
+  font: 600 var(--fs-1)/1 var(--sans); color: var(--muted);
+}
+.hint:hover, .hint:focus { color: var(--signal-ink); border-color: var(--signal); }
+.hint-pop {
+  display: none; position: absolute; z-index: 6; top: calc(100% + 6px); left: -40px; width: max-content; max-width: min(320px, 70vw);
+  padding: var(--sp-2) var(--sp-3); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-2);
+  box-shadow: var(--shadow); font: 400 var(--fs-2)/1.55 var(--sans); color: var(--ink-2); text-align: left; white-space: normal;
+}
+.hint:hover > .hint-pop, .hint:focus > .hint-pop { display: block; }
+
+/* Rows that are one exception each (`itemRow`): the Inbox, Line's attention
+   list and the dashboard's Inbox tile. A title line, the folded reason, the
+   age, then what can be done. */
+.item { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--sp-1) var(--sp-3); padding: var(--sp-3) 0; border-bottom: 1px solid var(--line-soft); }
+.item:last-child { border-bottom: 0; }
+.item[data-task], .item[data-href] { cursor: pointer; }
+.item:focus-visible { outline-offset: -2px; }
+.item > .it-dot, .group-head > .it-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; margin-top: 7px; }
+.item > .it-t { flex: 1 1 240px; min-width: 0; }
+.it-head { color: var(--muted); overflow-wrap: anywhere; }
+.it-head b { font-weight: 500; color: var(--ink); }
+.item[data-task]:hover .it-head b, .item[data-href]:hover .it-head b { color: var(--signal); }
+.it-scope { color: var(--faint); font-size: var(--fs-2); }
+.it-head .it-scope { margin-left: var(--sp-2); }
+.it-reason { font-size: var(--fs-2); color: var(--ink-2); margin-top: 2px; }
+.item > .it-age { flex: 0 0 auto; color: var(--faint); font: 400 var(--fs-1)/1.9 var(--mono); }
+.it-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-2); max-width: 100%; }
+.it-acts .btn { padding: 4px 10px; font-size: var(--fs-2); }
+.item-group { border-bottom: 1px solid var(--line-soft); }
+.item-group:last-child { border-bottom: 0; }
+.group-head { display: flex; gap: var(--sp-3); padding: var(--sp-3) 0 var(--sp-1); }
+.group-head > .it-t { flex: 1; min-width: 0; }
+.item-group > .item { margin-left: 19px; padding: var(--sp-2) 0; }
+.item-group > .item > .it-dot { display: none; }
+.show-all { margin-top: var(--sp-2); margin-bottom: var(--sp-2); }
+@media (max-width: 520px) { .it-acts { flex-basis: 100%; justify-content: flex-start; padding-left: 19px; } }
 .dcard table { font-size: var(--fs-2); }
 .dcard.wide { grid-column: 1 / -1; }
-.inbox-list { padding: 7px 14px; }
-.inbox-item {
-  display: flex; align-items: baseline; gap: 9px; padding: 7px 0; border-bottom: 1px solid var(--line-soft);
-  font-size: var(--fs-2); cursor: pointer;
-}
-.inbox-item:last-child { border-bottom: 0; }
-.inbox-item:hover .it-t { color: var(--signal); }
-.inbox-item .it-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; margin-top: 3px; }
-.inbox-item .it-t { flex: 1; min-width: 0; color: var(--ink-2); }
-.inbox-item .it-t b { color: var(--ink); font-weight: 500; }
-.inbox-item .it-t .sub { display: block; }
-.inbox-item .it-age { flex: 0 0 auto; color: var(--faint); font: 400 var(--fs-1)/1.4 var(--mono); }
+.inbox-list { padding: 0 14px; }
+.inbox-list > p.sub, .inbox-list > .empty { padding: var(--sp-3) 0; margin: 0; }
+.dcard .inbox-list { padding: 0; }
 /* A proposed skill change's diff (#339), opened in place. */
 .inbox-item .inbox-diff { margin-top: 4px; }
 .inbox-item .inbox-diff summary { cursor: pointer; color: var(--faint); font: 400 var(--fs-1)/1.4 var(--mono); }
@@ -1163,14 +1306,16 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
    KPI sparklines, the throughput chart, the on-the-line breakdown and the
    production-year grid. No rule above this line is touched. */
 
-.kpi .d.up { color: var(--run); }
-.kpi .d.down { color: var(--fault); }
-.kpi .d.flat { color: var(--faint); }
-.kpi svg { margin-top: 2px; width: 100%; height: 26px; display: block; }
+.kpi svg { margin-top: auto; width: 100%; height: 26px; display: block; }
 
 .dnote { margin: 10px 0 0; font: 400 var(--fs-1)/1.55 var(--sans); color: var(--faint); }
 
-.bigchart { width: 100%; height: auto; display: block; }
+/* The chart takes whatever height its row has, so Throughput and On the
+   line end level with nothing empty under either (#403). */
+.dcard.tput { display: flex; flex-direction: column; }
+.bigchart { width: 100%; flex: 1 1 0; min-height: 160px; display: block; }
+.bc-hit { fill: transparent; }
+.chx { display: flex; justify-content: space-between; margin-top: 4px; font: 400 var(--fs-1)/1 var(--mono); color: var(--faint); }
 .bc-run { fill: var(--run); }
 .bc-rework { fill: var(--wait); }
 .bc-mean { stroke: var(--faint); stroke-width: 1; stroke-dasharray: 3 3; }
@@ -1186,6 +1331,7 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 }
 .stngrp:first-of-type { margin-top: 0; padding-top: 0; border-top: 0; }
 .stn { display: flex; align-items: center; gap: 9px; padding: 4px 0; font-size: var(--fs-2); }
+.stn.zero .nm, .stn.zero .c { color: var(--faint); }
 .stn .nm { flex: 0 0 92px; color: var(--ink-2); }
 .stn .track { flex: 1; height: 7px; background: var(--sunk); border-radius: var(--r-1); overflow: hidden; min-width: 0; }
 .stn .track i { display: block; height: 100%; border-radius: var(--r-1); }
@@ -1195,14 +1341,17 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
    53 weeks ending today. A tile before the earliest recorded run is drawn as
    "no record", not as a zero -- see `dashboard.js`'s `calTile`. */
 .calwrap { overflow-x: auto; padding-bottom: 2px; }
-.calmon { display: flex; gap: 3px; margin: 0 0 4px 34px; min-width: 640px; }
-.calmon span { flex: 0 0 11px; min-width: 0; font: 500 var(--fs-1)/1 var(--mono); color: var(--faint); white-space: nowrap; overflow: visible; }
-.calbody { display: flex; gap: 5px; min-width: 640px; }
+.calmon { display: flex; gap: 3px; margin: 0 0 4px 34px; min-width: max-content; }
+.calmon span { flex: 0 0 var(--cal, 11px); min-width: 0; font: 500 var(--fs-1)/1 var(--mono); color: var(--faint); white-space: nowrap; overflow: visible; }
+.calbody { display: flex; gap: 5px; min-width: max-content; }
 .caldow { display: flex; flex-direction: column; gap: 3px; flex: 0 0 29px; }
-.caldow span { height: 11px; font: 400 var(--fs-1)/11px var(--mono); color: var(--faint); text-align: right; }
+.caldow span { height: var(--cal, 11px); font: 400 var(--fs-1)/var(--cal, 11px) var(--mono); color: var(--faint); text-align: right; }
 .calgrid { display: flex; gap: 3px; }
 .cw { display: flex; flex-direction: column; gap: 3px; }
-.cw i { width: 11px; height: 11px; border-radius: 2px; display: block; background: var(--sunk); }
+.cw i { width: var(--cal, 11px); height: var(--cal, 11px); border-radius: 2px; display: block; background: var(--sunk); }
+/* A young instance's chart is a few weeks wide; bigger squares keep it from
+   being a speck. */
+.calwrap.few { --cal: 16px; }
 .calwrap i.future { background: transparent; }
 .calwrap i.no-record { background: transparent; box-shadow: inset 0 0 0 1px var(--line-soft); }
 .calwrap i.l0, .calwrap i.s0 { background: var(--sunk); }
@@ -1221,7 +1370,14 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .calleg { display: flex; align-items: center; gap: 14px; margin-top: 11px; flex-wrap: wrap; font: 400 var(--fs-1)/1 var(--mono); color: var(--faint); }
 .calleg .k { display: inline-flex; align-items: center; gap: 5px; }
 .calleg i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
-.calfoot { margin: 12px 0 0; font: 400 var(--fs-1)/1.6 var(--sans); color: var(--ink-2); max-width: 96ch; }
+.byscope { width: 100%; border-collapse: collapse; }
+.byscope th, .byscope td { padding: 6px 8px; border-bottom: 1px solid var(--line-soft); text-align: left; }
+.byscope tr:last-child td { border-bottom: 0; }
+.byscope th.n, .byscope td.n { text-align: right; width: 12%; font-variant-numeric: tabular-nums; }
+.byscope td.name { overflow-wrap: anywhere; }
+.byscope td.zero { color: var(--faint); }
+.byscope td.bad { color: var(--fault); }
+.dstart p { margin: 0; color: var(--ink-2); }
 
 /* ===== workflow canvas ==================================================
    Node cards, ports and edges follow the mockup's shape (a kind label, a
@@ -1235,10 +1391,31 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 2px; }
 .btn.icon { width: 26px; padding: 0; text-align: center; }
 
-.workflow-shell { display: grid; grid-template-columns: 210px minmax(420px, 1fr) 260px; min-height: calc(100vh - 148px); border-top: 1px solid var(--line); }
+/* The list, the canvas and the inspector fit any window from 1000px up, each
+   scrolling by itself; narrower they stack (#403). */
+.workflow-shell {
+  display: grid; grid-template-columns: 210px minmax(0, 1fr) 280px; grid-template-rows: minmax(0, 1fr);
+  height: calc(100dvh - var(--chrome-h) - 84px); min-height: 520px; border-top: 1px solid var(--line);
+}
+.workflow-shell.wf-closed { grid-template-columns: 210px minmax(0, 1fr); }
+.workflow-shell.wf-closed > .workflow-editor, .workflow-shell.wf-closed > .workflow-inspector { display: none; }
+.workflow-empty { align-self: center; justify-self: center; max-width: 36ch; padding: var(--sp-5); text-align: center; color: var(--muted); }
+.workflow-empty strong { display: block; margin-bottom: var(--sp-2); color: var(--ink); font-size: var(--fs-4); }
+.workflow-empty p { margin: 0; }
+main:has(#view-workflows:not([hidden])) { padding-bottom: var(--sp-2); }
+#workflow-properties { display: flex; flex-direction: column; }
+.workflow-shell:not(.wf-running) #workflow-run-status { display: none; }
+.wf-rework > .wf-uses:last-child { margin-top: var(--sp-2); }
+/* What is selected comes first: the node's own fields, or the run's. */
+#workflow-node-fields { order: -1; border-bottom: 1px solid var(--line); margin-bottom: var(--sp-3); }
+#workflow-node-fields details.more { margin: 0 0 var(--sp-3); }
+#workflow-node-fields details.more > summary { margin-bottom: var(--sp-2); }
+.wf-running .workflow-inspector { display: flex; flex-direction: column; }
+.wf-running #workflow-run-panel { order: -1; border-bottom: 1px solid var(--line); margin-bottom: var(--sp-3); }
 .workflow-list, .workflow-inspector { background: var(--panel); padding: 12px; overflow: auto; }
 .workflow-list { border-right: 1px solid var(--line); }
-.workflow-list h3 { margin: 16px 0 8px; font: 700 var(--fs-1)/1 var(--sans); color: var(--muted); }
+.workflow-list h3 { margin: 16px 0 8px; font: 600 var(--fs-2)/1 var(--sans); color: var(--muted); }
+.wf-closed .workflow-list h3, .wf-closed #workflow-runs { display: none; }
 .workflow-inspector { border-left: 1px solid var(--line); }
 .workflow-list-item { width: 100%; display: flex; flex-direction: column; gap: 4px; padding: 10px; margin-bottom: 6px; text-align: left; color: var(--ink); background: transparent; border: 1px solid var(--line-soft); border-radius: var(--r-1); }
 .workflow-list-item:hover, .workflow-list-item.on { border-color: var(--run); background: color-mix(in srgb, var(--run) 8%, transparent); }
@@ -1249,8 +1426,10 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .wf-run-item .sub { display: block; color: var(--faint); }
 
 .workflow-editor { min-width: 0; display: flex; flex-direction: column; background: var(--sunk); }
-.workflow-toolbar { display: flex; gap: 6px; align-items: center; padding: 8px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
-.workflow-canvas { position: relative; flex: 1 1 480px; min-height: 440px; overflow: hidden; cursor: grab; outline: none; background-color: var(--sunk); background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px; }
+.workflow-toolbar { display: flex; gap: 6px; align-items: center; padding: 8px; border-bottom: 1px solid var(--line); background: var(--panel); white-space: nowrap; overflow-x: auto; }
+.workflow-toolbar > * { flex: 0 0 auto; }
+.workflow-toolbar .sp { margin-left: auto; }
+.workflow-canvas { position: relative; flex: 1 1 0; min-height: 260px; overflow: hidden; cursor: grab; outline: none; background-color: var(--sunk); background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px; }
 .workflow-canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--run); }
 .workflow-canvas.wf-run-mode { cursor: default; }
 .workflow-world { position: absolute; width: 2400px; height: 1600px; transform-origin: 0 0; }
@@ -1373,7 +1552,7 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 #workflow-run-meta dt { font: 600 var(--fs-1)/1 var(--sans); color: var(--faint); margin-top: 8px; }
 #workflow-run-meta dd { margin: 2px 0 0; font: 400 var(--fs-1)/1.4 var(--mono); color: var(--ink-2); word-break: break-word; }
 
-.workflow-summary { border-top: 1px solid var(--line); padding: 9px 12px; background: var(--panel); }
+.workflow-summary { border-top: 1px solid var(--line); padding: 9px 12px; background: var(--panel); max-height: 40%; overflow-y: auto; flex: 0 0 auto; }
 .workflow-summary summary { font: 600 var(--fs-1)/1 var(--sans); color: var(--muted); cursor: pointer; }
 .workflow-summary ol { margin: 6px 0 10px; padding-left: 24px; }
 .workflow-summary li { margin: 4px 0; font: 400 var(--fs-1)/1.4 var(--mono); color: var(--muted); }
@@ -1381,10 +1560,19 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .workflow-summary li span:last-child { color: var(--faint); }
 .workflow-summary li .wf-edge-remove { margin-left: 8px; color: var(--fault); text-decoration: underline; border: 0; background: none; padding: 0; font: inherit; cursor: pointer; }
 .loading { opacity: .55; pointer-events: none; }
-@media (max-width: 1000px) {
-  .workflow-shell { grid-template-columns: 170px minmax(360px, 1fr); }
-  .workflow-inspector { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; }
+@media (max-width: 1279px) {
+  .workflow-shell { grid-template-columns: 150px minmax(0, 1fr) 230px; }
+  .workflow-shell.wf-closed { grid-template-columns: 150px minmax(0, 1fr); }
 }
+@media (max-width: 999px) {
+  .workflow-shell, .workflow-shell.wf-closed { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; height: auto; min-height: 0; }
+  .workflow-list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 220px; }
+  .workflow-editor { min-height: 480px; }
+  .workflow-canvas { flex-basis: 380px; }
+  .workflow-inspector { border-left: 0; border-top: 1px solid var(--line); }
+  .workflow-empty { padding: var(--sp-6) var(--sp-4); }
+}
+@media (max-width: 600px) { .workflow-toolbar { flex-wrap: wrap; } }
 /* ===== site plan: hall floor =====
    A dedicated ramp for the floor treemap's tiles, read by both site
    renderers the same way they already read `--wallA` and friends. It is
@@ -2592,37 +2780,13 @@ a.goal-kr-source:hover { color: var(--signal); text-decoration: underline; }
    inline SVG stretched to their box (`preserveAspectRatio="none"`), which
    would squash text and circles, so every label and dot is HTML placed by
    percentage over the SVG instead. */
-.ops-since {
-  margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r-1);
-  background: var(--panel-2); font-size: var(--fs-2); color: var(--ink-2);
-}
+.ops-since { margin: 0; font-size: var(--fs-2); color: var(--muted); }
 .ops-since b { font: 500 var(--fs-2)/1 var(--mono); color: var(--ink); }
 .ops-card { min-width: 0; }
 .ops-card h3 { flex-wrap: wrap; row-gap: 6px; }
 .ops-card h3 .seg { margin-left: 12px; }
 .ops-bulkrow { margin: -2px 0 8px; }
-.ops-list { display: flex; flex-direction: column; }
-.ops-row {
-  display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 10px;
-  padding: 9px 2px; border-bottom: 1px solid var(--line-soft); cursor: pointer;
-}
-.ops-row:last-child { border-bottom: 0; }
-.ops-row:hover .ops-head b, .ops-row:focus-visible .ops-head b { color: var(--signal); }
-.ops-row:focus-visible { outline-offset: -2px; }
-.ops-row .it-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; margin-top: 5px; }
-.ops-main { flex: 1 1 260px; min-width: 0; }
-.ops-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
-.ops-head b { font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
-.ops-kind { font: 600 var(--fs-1)/1.3 var(--sans); }
-.ops-kind.k-high { color: var(--fault); }
-.ops-kind.k-medium { color: var(--wait); }
-.ops-kind.k-low { color: var(--muted); }
 .ops-suspect { font: italic 400 var(--fs-1)/1.3 var(--sans); color: var(--muted); }
-.ops-reason { color: var(--ink-2); font-size: var(--fs-2); margin-top: 2px; overflow-wrap: anywhere; white-space: pre-line; }
-.ops-row .it-age { flex: 0 0 auto; color: var(--faint); font: 400 var(--fs-1)/1.6 var(--mono); }
-.ops-acts { display: flex; flex-wrap: wrap; gap: 5px; }
-.ops-row .ops-acts { flex: 0 0 auto; }
-.ops-acts .btn { padding: 4px 9px; font-size: var(--fs-1); }
 .ops-calm { font-size: var(--fs-3); color: var(--ink-2); padding: 14px 2px; }
 .ops-calm .sub { display: block; margin-top: 4px; }
 
@@ -2696,14 +2860,16 @@ td.mono, .ops-sched td.mono { font: 400 var(--fs-1)/1.5 var(--mono); white-space
 .chleg i.pace-none { border: 1px solid var(--idle); }
 
 /* Health: small multiples, the previous window as a ghost behind each. */
-.ops-mults { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+/* Ten figures: two rows of five, never seven and three. */
+.ops-mults { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 800px) { .ops-mults { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .ops-mult { border: 1px solid var(--line-soft); border-radius: var(--r-1); padding: 8px 10px; background: var(--panel-2); min-width: 0; }
 .ops-mult .k { font: 600 var(--fs-1)/1.2 var(--sans); color: var(--faint); }
 .ops-mult .v { font: 500 var(--fs-5)/1.3 var(--mono); font-variant-numeric: tabular-nums; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
 .ops-mult .d { font: 400 var(--fs-1)/1.3 var(--sans); color: var(--muted); }
-.ops-mult .d.up { color: var(--run); }
-.ops-mult .d.down { color: var(--fault); }
-.ops-mult .d.flat { color: var(--faint); }
+.ops-mult .d.t-up { color: var(--run); }
+.ops-mult .d.t-down { color: var(--fault); }
+.ops-mult .d.t-flat { color: var(--faint); }
 .ops-mult svg { display: block; width: 100%; height: 44px; margin-top: 4px; overflow: visible; }
 .ops-mult polyline, .ops-mult circle { fill: none; vector-effect: non-scaling-stroke; }
 .ops-mult .cur { stroke: var(--signal); stroke-width: 1.6; }
@@ -2740,9 +2906,7 @@ td.mono, .ops-sched td.mono { font: 400 var(--fs-1)/1.5 var(--mono); white-space
 .entry.e-fault { border-left: 2px solid var(--fault); padding-left: 8px; }
 
 @media (max-width: 520px) {
-  .ops-row .ops-acts { flex-basis: 100%; padding-left: 17px; }
   .ops-card .stn .nm { flex-basis: 110px; }
-  .ops-mults { grid-template-columns: 1fr 1fr; }
 }
 /* A six-column schedule table does not fit a narrow screen; each row
    becomes a small card instead of a strip to scroll sideways. */
@@ -2830,3 +2994,10 @@ td.mono, .ops-sched td.mono { font: 400 var(--fs-1)/1.5 var(--mono); white-space
 .page-tile .page-frame { margin-top: 2px; }
 .dcard h3 .r a { color: var(--signal-ink); text-decoration: none; }
 .dcard h3 .r a:hover { text-decoration: underline; }
+/* On a phone the list keeps what tells pages apart; size and count are on the
+   page's own view (#403). */
+@media (max-width: 560px) {
+  .pages-table th:nth-child(3), .pages-table td:nth-child(3),
+  .pages-table th:nth-child(4), .pages-table td:nth-child(4),
+  .pages-table th:nth-child(6), .pages-table td:nth-child(6) { display: none; }
+}

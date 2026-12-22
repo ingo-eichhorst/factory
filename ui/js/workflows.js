@@ -53,7 +53,7 @@ import {
   workflowNodeKindLabel,
   workflowRouteTail,
 } from "./workflow-model.js";
-import { confirmDialog } from "./ui.js";
+import { confirmDialog, menu, onMenu, shortId, timeText } from "./ui.js";
 
 const uid = prefix =>
   `${prefix}-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
@@ -181,6 +181,9 @@ export function renderWorkflows() {
   for (const button of $("workflow-list").querySelectorAll("[data-id]")) {
     button.onclick = () => guardDirty(() => open(workflows.find(workflow => workflow.id === button.dataset.id)));
   }
+  $("workflow-empty-text").textContent = state.scope === null
+    ? "Choose one scope on the left to create a workflow in it."
+    : visible.length ? "Open one from the list, or create a new one." : "A workflow links tasks so each starts when the one before it is done.";
   $("workflow-new").disabled = state.scope === null;
   $("workflow-new").title = state.scope === null ? "Select one owning scope first" : "";
   renderEditor();
@@ -206,6 +209,9 @@ async function open(workflow, navigate = true, runId) {
   selectedNode = null; selectedEdge = null; connectFrom = null;
   clearDirty(); notice = null; clientErrors = []; serverError = null; pendingDiscard = null;
   mode = "design";
+  // The editor is out of the layout while nothing is open, and fitting a
+  // canvas that has no size would guess: show it first.
+  $("workflow-shell").classList.remove("wf-closed");
   const canvas = $("workflow-canvas");
   view = fitView(current.nodes, canvas?.clientWidth || 800, canvas?.clientHeight || 500);
   renderWorkflows();
@@ -231,6 +237,12 @@ function newWorkflow() {
 
 function renderEditor() {
   const has = !!current;
+  // With nothing open there is nothing to edit: the page says so, instead of
+  // showing every control greyed out (#403).
+  $("workflow-shell").classList.toggle("wf-closed", !has);
+  $("workflow-shell").classList.toggle("wf-running", has && mode === "run");
+  $("workflow-empty").hidden = has;
+  $("workflow-mode").hidden = !has;
   $("workflow-node-fields").hidden = !has || !selectedNode;
   $("workflow-run-panel").hidden = !has || mode !== "run";
   if (!has) {
@@ -828,7 +840,7 @@ function renderRunPanel() {
   const failedTitle = failed && currentRun.definition.nodes.find(node => node.id === failed.node_id)?.task.title;
   const inputs = runInputs(currentRun);
   $("workflow-run-meta").innerHTML = `<dl>
-      <dt>Run</dt><dd>${esc(currentRun.id)}</dd>
+      <dt>Run</dt><dd>${shortId(currentRun.id)}</dd>
       <dt>Status</dt><dd><span class="wf-badge ${nodeStatusClass(currentRun.status)}">${esc(currentRun.status)}</span></dd>
       <dt>Revision</dt><dd>${esc(currentRun.revision)}</dd>
       ${currentRun.failure_node_id ? `<dt>Failed node</dt><dd>${esc(failedTitle || currentRun.failure_node_id)}</dd>` : ""}
@@ -908,15 +920,35 @@ function renderButtons() {
   $("workflow-run").title = buttons.run.hint;
   $("workflow-cancel").disabled = buttons.cancel.disabled;
   const has = !!current;
-  $("workflow-delete").disabled = !current?.id;
-  $("workflow-connect").disabled = !has || !selectedNode || mode === "run";
-  $("workflow-duplicate").disabled = !has || !selectedNode || mode === "run";
-  $("workflow-delete-node").disabled = !has || !selectedNode || mode === "run";
-  $("workflow-delete-edge").disabled = !has || !selectedEdge || mode === "run";
-  $("workflow-add-node").disabled = !has || mode === "run";
+  const design = has && mode !== "run";
+  // Only what applies to what is open and selected is on screen (#403), and
+  // one button is primary: Save while there is something to save, else Run.
+  const toSave = design && (dirty || !current.id);
+  $("workflow-save").hidden = !design;
+  $("workflow-run").hidden = !design || !buttons.cancel.disabled;
+  $("workflow-cancel").hidden = !has || buttons.cancel.disabled;
+  $("workflow-save").classList.toggle("primary", toSave);
+  $("workflow-run").classList.toggle("primary", !toSave);
+  $("workflow-new").classList.toggle("primary", !has);
+  setMenu("workflow-more", current?.id ? [{ label: "Delete workflow", action: "delete", danger: true }] : []);
+  $("workflow-add-node").hidden = !design;
+  $("workflow-connect").hidden = !design || !selectedNode || !!selectedEdge;
+  $("workflow-delete-edge").hidden = !design || !selectedEdge;
+  setMenu("workflow-node-more", design && selectedNode && !selectedEdge
+    ? [{ label: "Duplicate node", action: "duplicate" }, { label: "Delete node", action: "delete-node", danger: true }] : []);
   for (const id of ["workflow-zoom-in", "workflow-zoom-out", "workflow-zoom-reset", "workflow-fit"]) {
     $(id).disabled = !has;
   }
+}
+
+/// A `…` menu written only when what it offers changes, so an open one is not
+/// redrawn under the pointer on every status event.
+function setMenu(id, items) {
+  const host = $(id);
+  const html = menu(items);
+  if (host.dataset.html === html) return;
+  host.dataset.html = html;
+  host.innerHTML = html;
 }
 
 /// Client validation errors, server errors and the dirty-switch confirmation
@@ -975,7 +1007,7 @@ function renderRunsList() {
   $("workflow-runs").innerHTML = runs.length ? runs.map(run => `
     <button type="button" class="wf-run-item${currentRun?.id === run.id ? " on" : ""}" data-run="${esc(run.id)}">
       <span class="wf-badge ${nodeStatusClass(run.status)}">${esc(run.status)}</span> · r${esc(run.revision)}
-      <span class="sub">${esc(new Date(run.created_at).toLocaleString())}</span>
+      <span class="sub">${timeText(run.created_at)}</span>
     </button>`).join("") : `<div class="empty">No runs yet.</div>`;
   for (const button of $("workflow-runs").querySelectorAll("[data-run]")) {
     button.onclick = () => selectRun(button.dataset.run);
@@ -1051,14 +1083,14 @@ function askInputs(inputs) {
   return new Promise((resolve) => {
     dropModal();
     scrim(`
-      <header><div><h2>Start ${esc(current.name)}</h2></div><button class="x" id="wi-close">&times;</button></header>
+      <header><div><h2>Start ${esc(current.name)}</h2></div><button class="x" id="wi-close" aria-label="Close">&times;</button></header>
       <div class="body">
         ${inputs.map((input, i) => `
-          <label for="wi-${i}">${esc(input.name)}${input.description ? ` <span class="sub" style="text-transform:none">${esc(input.description)}</span>` : ""}</label>
+          <label for="wi-${i}">${esc(input.name)}${input.description ? ` <span class="hint">${esc(input.description)}</span>` : ""}</label>
           <input id="wi-${i}">`).join("")}
         <div class="err" id="wi-err"></div>
-        <div class="row-btns" style="margin-top:16px"><button class="btn primary" id="wi-start">Start</button></div>
-      </div>`);
+        <div class="row-btns f-foot"><button class="btn primary" id="wi-start">Start</button></div>
+      </div>`, "narrow");
     const cancel = () => { closeModal(); resolve(null); };
     $("wi-close").onclick = cancel;
     $("wi-start").onclick = () => {
@@ -1241,10 +1273,9 @@ export function wireWorkflows() {
   $("workflow-save").onclick = save;
   $("workflow-run").onclick = run;
   $("workflow-cancel").onclick = cancel;
-  $("workflow-delete").onclick = removeWorkflow;
+  onMenu($("workflow-more"), (action) => { if (action === "delete") removeWorkflow(); });
+  onMenu($("workflow-node-more"), (action) => { if (action === "duplicate") duplicate(); if (action === "delete-node") deleteNode(); });
   $("workflow-add-node").onclick = addNode;
-  $("workflow-duplicate").onclick = duplicate;
-  $("workflow-delete-node").onclick = () => deleteNode();
   $("workflow-delete-edge").onclick = () => selectedEdge && deleteEdge(selectedEdge);
   $("workflow-input-add").onclick = addInput;
   $("workflow-node-exit-add").onclick = addExit;
