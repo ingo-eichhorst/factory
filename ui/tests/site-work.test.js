@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { layoutSite, modelScopes, nodeOf } from "../js/site-model.js";
 import {
   toneOf, troubleLine, waitingOf, quietWaiting, finishedToday, roomList, roomFor, cutRooms, occupants, floorPlan,
-  vansOf, poses, pointAt, sentence, vanText, MAX_ROOMS, SPEED, VAN,
+  vansOf, poses, pointAt, endOf, sentence, vanText, MAX_ROOMS, SPEED, VAN, ageText, workingAt, agentState,
 } from "../js/site-work.js";
 import { inboxItems } from "../js/operations-model.js";
 import { demoSite } from "./fixtures/site-demo.js";
@@ -22,7 +22,7 @@ test("waiting on a person is amber, broken is red", () => {
   assert.equal(toneOf(rows.find((r) => r.kind === "blocked")), "warn");
   assert.equal(toneOf(rows.find((r) => r.kind === "failed_exhausted")), "fault");
   assert.equal(toneOf(rows.find((r) => r.kind === "harness_unhealthy")), "fault");
-  assert.equal(troubleLine(rows.filter((r) => r.scope === "ledger")), "waits for you, 2.0h");
+  assert.equal(troubleLine(rows.filter((r) => r.scope === "ledger")), "waits for you, 2 h");
 });
 
 test("41 pending of which 2 are due are two crates and two quiet lines", () => {
@@ -175,4 +175,30 @@ test("the site in a sentence", () => {
     "5 agents are working. 1 task waits for you, 2 tasks are stuck, 1 agent does not start.");
   assert.equal(sentence([], []), "Nobody is working. Nothing is stuck.");
   assert.equal(sentence([], [], false), "Nobody is working. What is stuck could not be read.");
+});
+
+test("ages are whole units, spelled", () => {
+  assert.deepEqual([40, 17 * 60, 5.2 * 3600, 3 * 86400, undefined].map(ageText), ["40 s", "17 min", "5 h", "3 d", "—"]);
+});
+
+test("who is working comes from the site's runs alone", () => {
+  // `active` says the opposite on purpose: nothing on this page reads it.
+  const scope = { name: "s", agents: [] };
+  const agent = (name, more) => ({ name, declared: true, lifetime: "permanent", state: "ready", active: [], ...more });
+  const runs = [{ scope: "s", agent: "a", status: "running" }, { scope: "s", agent: "b", status: "blocked" }, { scope: "t", agent: "c", status: "running" }];
+  assert.deepEqual([...workingAt(runs, "s")], ["a"]);
+  assert.equal(agentState(agent("a"), scope.name, runs), "working");
+  assert.equal(agentState(agent("b"), scope.name, runs), "waits for you");
+  assert.equal(agentState(agent("c", { active: ["x"] }), scope.name, runs), "free");
+  assert.equal(agentState(agent("d", { lifetime: "task" }), scope.name, runs), "starts when needed");
+  assert.equal(agentState(agent("e", { state: "failed" }), scope.name, runs), "does not start");
+});
+
+test("a van halts on the street, short of the door", () => {
+  const d = demoSite("busy");
+  const site = layout(d);
+  const [van] = vansOf(site, d.site.runs.filter((r) => r.scope === "storefront"), NOW, new Map());
+  const door = site.nodes.get("door:storefront");
+  const at = pointAt(van.out, endOf(van));
+  assert.ok(Math.hypot(at.x - door.x, at.y - door.y) > VAN * 0.4);
 });

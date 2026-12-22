@@ -15,14 +15,15 @@
 // ------------------------------------------------------------------- measures
 
 /// Road widths. A road carries one lane each way; a driveway is one lane.
-export const ROAD = 1.6;
-export const DRIVE = 0.9;
-const PAD = 0.8;        // area edge to what is inside it
-const HEAD = 1.4;       // the band at the north edge where an area's name lies
-const GAP = 0.9;        // between neighbours in a row, and between rows
-const SETBACK = 0.8;    // from a front door to the kerb
-const EXIT = 2.6;       // the road outside the main gate
-export const YARD = { w: 6.8, d: 5.2 };
+export const ROAD = 1.3;
+export const DRIVE = 0.8;
+const PAD = 0.55;       // area edge to what is inside it
+/// The band at the north edge of an area where its name lies, and nothing else.
+export const HEAD = 1.9;
+const GAP = 0.6;        // between neighbours in a row, and between rows
+export const SETBACK = 0.55;  // from a front door to the kerb
+const EXIT = 1.8;       // the road outside the main gate
+export const YARD = { w: 8.4, d: 6.4 };
 
 /// A building's footprint and height from the shape the daemon serves. Both
 /// grow with the repository, as `building.rs` decides; the floor is raised so
@@ -31,7 +32,8 @@ export const YARD = { w: 6.8, d: 5.2 };
 export function sizeOf(shape) {
   const tenths = shape && shape.width_tenths ? shape.width_tenths : 40;
   const floors = shape && shape.floors ? shape.floors : 2;
-  const w = 4.4 + 0.6 * (tenths / 10);
+  // Buildings are what the picture is about: large against streets and gaps.
+  const w = 6.2 + 0.82 * (tenths / 10);
   return { w: round(w), d: round(w * 0.76), floors };
 }
 
@@ -130,10 +132,16 @@ export function huesOf(scopes) {
 /// The shapes an inner area is offered in.
 const SHAPES = [1.45, 0.8, 1.1, 1.9, 2.8];
 
+/// The shapes the whole site is laid out for. A stage takes the nearest, so
+/// that resizing a window does not keep moving the buildings.
+export const STAGES = [0.9, 1.45, 2.1];
+export const stageAspect = (aspect) => STAGES.reduce((a, b) =>
+  (Math.abs(Math.log(b / aspect)) < Math.abs(Math.log(a / aspect)) ? b : a));
+
 /// Pack one area so that it comes close to `aspect`. Each inner area can be
 /// had in several shapes; they are tried one at a time, keeping what makes
 /// this area better. `memo` holds each area's shapes once.
-function pack(node, aspect, memo) {
+function pack(node, aspect, memo, extra = 0) {
   const fixed = [];
   if (node.yard) fixed.push({ kind: "yard", node, w: YARD.w, d: YARD.d, door: YARD.w / 2 });
   const inner = [];
@@ -154,7 +162,7 @@ function pack(node, aspect, memo) {
   }
   let best = null;
   const attempt = (chosen) => {
-    const packed = packItems([...fixed, ...chosen], aspect);
+    const packed = packItems([...fixed, ...chosen], aspect, extra);
     if (best && packed.score >= best.score - 1e-9) return false;
     best = packed;
     return true;
@@ -185,7 +193,9 @@ function pack(node, aspect, memo) {
 }
 
 /// Rows of buildings, yard and inner areas, each row on its own street.
-function packItems(items, aspect) {
+/// `extra` is what stands below the packed rectangle (the road out), and
+/// `aspect` is asked of the two together.
+function packItems(items, aspect, extra = 0) {
   // Deepest first: the rows then pack tightly, and the big buildings stand at
   // the back, where they hide nothing from the side.
   items.sort((a, b) => b.d - a.d || b.w - a.w || compare(a.node.id || "", b.node.id || ""));
@@ -211,7 +221,10 @@ function packItems(items, aspect) {
       const packed = arrange(rows(rest, limit), beside, x0);
       // Rows that reach the spine read better than a column beside them, so
       // the column has to earn its place.
-      packed.score = packed.w * packed.h * (1 + 0.35 * Math.abs(Math.log(packed.w / packed.h / aspect))) * (1 + 0.02 * tall);
+      // What counts is how large the site is drawn on a stage of this shape:
+      // the smaller of the two fits.
+      const fit = Math.max(packed.w / aspect, packed.h + extra);
+      packed.score = fit * Math.sqrt(packed.w * (packed.h + extra)) * (1 + 0.02 * tall);
       if (!best || packed.score < best.score - 1e-9) best = packed;
     }
   }
@@ -264,12 +277,12 @@ function arrange(list, beside, x0) {
 }
 
 /// The whole site: areas, buildings, yards and the street graph.
-export function layoutSite(scopes, { aspect = 1.15 } = {}) {
+export function layoutSite(scopes, { aspect = STAGES[1] } = {}) {
   const tree = buildTree(scopes);
   const site = { tree, areas: [], buildings: [], yards: [], nodes: new Map(), edges: [], width: 0, height: 0 };
   if (!tree.children.length) return site;
 
-  const best = pack(tree, aspect, new Map());
+  const best = pack(tree, aspect, new Map(), EXIT);
   site.width = round(best.w);
   site.height = round(best.h);
 
@@ -321,6 +334,60 @@ export function layoutSite(scopes, { aspect = 1.15 } = {}) {
   node("main", at.x, at.y + EXIT, { main: true });
   edge(gate, "main", "road", tree.id);
   return site;
+}
+
+// ------------------------------------------------------------------- greenery
+
+const PLANT = 0.55;     // a tree's crown, and the room it keeps around it
+const PLANTS = 420;
+
+/// A number in [0, 1) that is always the same for the same place.
+const chance = (x, y, salt) => (hash(`${salt}:${Math.round(x * 10)}:${Math.round(y * 10)}`) % 1000) / 1000;
+
+/// Everything a plant must stay off, each with the room it needs.
+function obstacles(site) {
+  const out = [];
+  const grow = (x, y, w, h, m) => out.push({ x0: x - m, y0: y - m, x1: x + w + m, y1: y + h + m });
+  for (const b of [...site.buildings, ...site.yards]) grow(b.x, b.y, b.w, b.h, PLANT + 0.1);
+  for (const a of site.areas) {
+    // The band its name lies in, and its four kerbs.
+    grow(a.x, a.y, a.w, HEAD, 0.1);
+    for (const [x, y, w, h] of [[a.x, a.y, a.w, 0], [a.x, a.y + a.h, a.w, 0], [a.x, a.y, 0, a.h], [a.x + a.w, a.y, 0, a.h]]) grow(x, y, w, h, PLANT);
+  }
+  for (const e of site.edges) {
+    const a = site.nodes.get(e.a), b = site.nodes.get(e.b);
+    const half = (e.kind === "road" ? ROAD : DRIVE) / 2;
+    grow(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(a.x - b.x), Math.abs(a.y - b.y), half + PLANT);
+  }
+  return out;
+}
+
+/// Trees and hedge pieces for what stays empty: seeded by the place itself,
+/// never on a street, a door, a building or the band an area's name lies in.
+export function greenery(site) {
+  const taken = obstacles(site);
+  const free = (x, y) => !taken.some((o) => x > o.x0 && x < o.x1 && y > o.y0 && y < o.y1);
+  const out = [];
+  for (let gy = 0.7; gy < site.height - 0.4; gy += 1.25) {
+    for (let gx = 0.7; gx < site.width - 0.4; gx += 1.25) {
+      const x = round(gx + (chance(gx, gy, "x") - 0.5) * 0.5), y = round(gy + (chance(gx, gy, "y") - 0.5) * 0.5);
+      if (chance(gx, gy, "any") > 0.62 || !free(x, y)) continue;
+      const kind = chance(gx, gy, "kind") < 0.22 ? "bush" : chance(gx, gy, "kind") < 0.6 ? "pine" : "tree";
+      out.push({ x, y, kind, size: round(0.75 + chance(gx, gy, "size") * 0.5) });
+    }
+  }
+  // Hedges along the south side of the streets, between the driveways.
+  for (const e of site.edges) {
+    if (e.kind !== "road") continue;
+    const a = site.nodes.get(e.a), b = site.nodes.get(e.b);
+    if (Math.abs(a.y - b.y) > 0.002) continue;
+    const y = round(a.y + ROAD / 2 + 0.42);
+    for (let x = Math.min(a.x, b.x) + 1; x < Math.max(a.x, b.x) - 0.6; x += 0.8) {
+      const clear = !taken.some((o) => x > o.x0 && x < o.x1 && y > o.y0 + PLANT - 0.2 && y < o.y1 - PLANT + 0.2);
+      if (clear) out.push({ x: round(x), y, kind: "hedge", size: 1 });
+    }
+  }
+  return out.slice(0, PLANTS);
 }
 
 // --------------------------------------------------------------------- routes
@@ -430,7 +497,8 @@ export function joinAttention(site, rows) {
 /// just above it, or failing that one label-height higher. `rank` is compared
 /// part by part, higher first -- trouble, then work, then size. What does not
 /// fit is left out; zooming in makes room. An item that `insist`s -- a
-/// problem -- is also tried further off and to either side before it is.
+/// problem -- is also tried further off and to either side before it is; one
+/// that is `fixed` -- an area's name, in its own band -- only slides along it.
 export function placeLabels(items, view) {
   const order = items.slice().sort((a, b) => {
     for (let i = 0; i < Math.max(a.rank.length, b.rank.length); i++) {
@@ -443,7 +511,7 @@ export function placeLabels(items, view) {
   const placed = new Map();
   for (const item of order) {
     const step = item.h + 4;
-    const near = [[0, 0], [0, step], [0, -(item.h + 6)]];
+    const near = item.fixed ? [[0, 0], [item.w * 0.6, 0], [item.w * 1.2, 0]] : [[0, 0], [0, step], [0, -(item.h + 6)]];
     const far = item.insist ? [2, -2, 3, -3, 4].map((n) => [0, n * step]).concat(
       [0, 1, -1, 2].flatMap((n) => [[item.w / 2 + 6, n * step], [-item.w / 2 - 6, n * step]])) : [];
     for (const [aside, lift] of near.concat(far)) {

@@ -20,14 +20,14 @@
 //!
 //! Nothing here reads a terminal or guesses a status.
 
-import { $, esc, api, state, since } from "./core.js";
+import { $, esc, api, state } from "./core.js";
 import { openTask } from "./tasks.js";
 import { inScope, writeHash } from "./scopes.js";
 import { inboxItems } from "./operations-model.js";
-import { layoutSite, modelScopes, huesOf, joinAttention } from "./site-model.js";
+import { layoutSite, modelScopes, huesOf, joinAttention, stageAspect } from "./site-model.js";
 import { createScene } from "./site-scene.js";
 import {
-  waitingOf, finishedToday, troubleLine, worstTone, roomList, occupants, vansOf, vanText,
+  waitingOf, finishedToday, troubleLine, worstTone, roomList, occupants, vansOf, vanText, workingAt, ageText,
 } from "./site-work.js";
 import { stripHtml, summaryHtml, placeHtml, aboutHtml } from "./site-panel.js";
 
@@ -68,6 +68,7 @@ export async function loadFootprint() {
   $("site-loading").hidden = true;
 }
 
+const age = (iso) => ageText((Date.now() - Date.parse(iso)) / 1000);
 const tasksOf = (scope) => [...state.tasks.values()].filter((t) => t.scope === scope);
 /// How often the facts are asked for again while something runs: an agent
 /// moving to another folder announces itself to nobody.
@@ -78,14 +79,15 @@ const TICK_MS = 10000;
 function buildModel() {
   if (!footprint || !state.scopes.length) return null;
   const scopes = modelScopes(state.scopes, [...state.tasks.values()], (name) => footprint.get(name)?.shape);
-  const site = layoutSite(scopes);
+  const stage = $("site-stage");
+  const aspect = stage.clientWidth ? stageAspect(stage.clientWidth / stage.clientHeight) : undefined;
+  const site = layoutSite(scopes, { aspect });
   const rows = inboxItems(report, (Date.now() - reportAt) / 1000);
   return { site, rows, known: report != null, hues: huesOf(scopes), attention: joinAttention(site, rows) };
 }
 
 // ----------------------------------------------------------------- the drawing
 
-const working = (scope) => scope?.agents.reduce((n, a) => n + a.active.length, 0) || 0;
 const scopeNamed = (name) => state.scopes.find((s) => s.name === name);
 const kindOf = (name) => footprint.get(name)?.building?.kind || "office";
 
@@ -111,11 +113,11 @@ function labelItems({ site, attention }) {
   });
   const rowsAt = (id) => attention.at.get(id) || [];
   for (const b of site.buildings) {
-    const rows = rowsAt(b.id), runs = working(scopeNamed(b.id));
+    const rows = rowsAt(b.id), runs = workingAt(openRuns, b.id).size;
     place("building", b.id, b.id, `${b.id}, ${kindOf(b.id)} building${runs ? `, ${runs} working` : ""}`, rows, [rows.length, runs, b.w * b.h]);
   }
   for (const y of site.yards) {
-    const rows = rowsAt(y.id), runs = working(scopeNamed(y.id));
+    const rows = rowsAt(y.id), runs = workingAt(openRuns, y.id).size;
     place("yard", y.id, `${y.id} · yard`, `${y.id}, yard: the area's own work${runs ? `, ${runs} working` : ""}`, rows, [rows.length, runs, y.w * y.h]);
   }
   for (const a of site.areas) {
@@ -155,7 +157,7 @@ function floorInputs({ site, attention }) {
 }
 
 function vanList({ site }) {
-  return vansOf(site, openRuns, Date.now(), seen).map((van) => ({ ...van, text: vanText(van, since(van.run.started_at)) }));
+  return vansOf(site, openRuns, Date.now(), seen).map((van) => ({ ...van, text: vanText(van, age(van.run.started_at)) }));
 }
 
 async function ensureScene() {
@@ -170,7 +172,21 @@ async function ensureScene() {
   else scene.setView(view, { animate: false });
 }
 
+/// The drawing takes the height the window has left below the strip. The
+/// words beside it scroll within the same height.
+function fitStage() {
+  const stage = $("site-stage");
+  if (stage.hidden) return;
+  const phone = window.innerWidth <= 600;
+  const top = stage.getBoundingClientRect().top + window.scrollY;
+  const height = phone ? 300 : Math.max(460, Math.floor(window.innerHeight - top - 16));
+  stage.style.height = `${height}px`;
+  $("site-rail").style.maxHeight = window.innerWidth <= 1180 ? "" : `${height}px`;
+}
+
 function draw() {
+  renderStrip();
+  fitStage();
   model = buildModel();
   if (!model) return;
   renderText();
@@ -189,6 +205,7 @@ function draw() {
     scene.select(selected);
   }
   renderStrip();
+  fitStage();
   renderRail();
 }
 
@@ -217,6 +234,7 @@ function select(id, focus = false) {
 /// Every click in a list of rows: to a place, or to a task.
 function wireRows(el) {
   el.onclick = (e) => {
+    if (e.target.closest("[data-more]")) { el.classList.add("all"); fitStage(); return; }
     const row = e.target.closest("[data-go], [data-task]");
     if (!row) return;
     if (row.dataset.go) select(row.dataset.go, true);
@@ -266,7 +284,7 @@ function renderRail() {
     setHtml(el, summaryHtml(facts));
   } else {
     const what = selected[0] === "b" ? `${kindOf(name)} building` : selected[0] === "y" ? "yard" : "area";
-    setHtml(el, placeHtml({ ...facts, scope, what, about: aboutHtml(footprint.get(name), selected[0] === "b") }));
+    setHtml(el, placeHtml({ ...facts, scope, what, open: openRuns, about: aboutHtml(footprint.get(name), selected[0] === "b") }));
   }
   el.dataset.scope = name || "";
   if (open) el.querySelector("details.about").open = true;
@@ -302,6 +320,13 @@ function wire() {
   $("site-zout").onclick = () => scene?.zoom(1 / 1.3);
   $("site-zfit").onclick = () => scene?.fit();
   document.addEventListener("factory:theme", () => scene?.repaint());
+  // A new window shape may want the site laid out another way; asked once the
+  // dragging of its edge has paused.
+  let settle = 0;
+  window.addEventListener("resize", () => {
+    clearTimeout(settle);
+    settle = setTimeout(refreshSite, 150);
+  });
 }
 
 function setView(next) {

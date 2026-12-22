@@ -103,6 +103,26 @@ fn is_source(name: &std::ffi::OsStr) -> bool {
 /// for what it is rather than inventing a directory that does not exist.
 pub(crate) const ROOT_FILES_AREA: &str = "(files)";
 
+/// Whether `dir` is a linked git worktree: its `.git` is a file pointing into
+/// a repository's `worktrees/`. A checkout under a scope (an agent's, say) is
+/// the same code a second time, so the walk leaves it out. A submodule's
+/// `.git` points into `modules/` and still counts.
+fn is_linked_worktree(dir: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(dir.join(".git")) else {
+        // A directory, or nothing: not a worktree's pointer file.
+        return false;
+    };
+    let Some(target) = text.lines().find_map(|l| l.strip_prefix("gitdir:")) else {
+        return false;
+    };
+    // .../worktrees/<name>. A submodule that happens to be called
+    // `worktrees/x` sits under `modules/`.
+    let mut up = Path::new(target.trim()).ancestors().skip(1);
+    let parent = up.next().and_then(Path::file_name);
+    let above = up.next().and_then(Path::file_name);
+    parent.is_some_and(|n| n == "worktrees") && above.is_none_or(|n| n != "modules")
+}
+
 /// What one bounded walk of a scope found: its total size, the same bytes
 /// broken down by which top-level entry they came from, the counts the size
 /// mapping reads, and whether the walk ran out of `ENTRY_CAP` before it
@@ -133,6 +153,10 @@ struct ScopeWalk {
 /// the stack, and everything found underneath it is filed there too, so the
 /// per-area breakdown falls out of the same traversal that already summed
 /// the total rather than a second pass over the tree.
+///
+/// Directories in `SKIP` are not entered, and neither is a linked git worktree
+/// below `root` (see `is_linked_worktree`). `root` itself is walked whatever
+/// it is.
 fn walk_scope(root: &Path) -> Option<ScopeWalk> {
     if !root.is_dir() {
         return None;
@@ -171,6 +195,9 @@ fn walk_scope(root: &Path) -> Option<ScopeWalk> {
             continue;
         };
         if meta.is_dir() {
+            if is_linked_worktree(&entry.path()) {
+                continue;
+            }
             let area = entry.file_name().to_string_lossy().into_owned();
             stack.push((entry.path(), area));
         } else {
@@ -212,7 +239,9 @@ fn walk_scope(root: &Path) -> Option<ScopeWalk> {
                 continue;
             };
             if meta.is_dir() {
-                stack.push((entry.path(), area.clone()));
+                if !is_linked_worktree(&entry.path()) {
+                    stack.push((entry.path(), area.clone()));
+                }
             } else {
                 total += meta.len();
                 files += 1;
@@ -465,6 +494,33 @@ mod tests {
         fs::write(s.path().join(".factory/factory.db"), vec![0u8; 1000]).unwrap();
         let walk = walk_scope(s.path()).unwrap();
         assert_eq!(walk.total, 10);
+    }
+
+    #[test]
+    fn linked_worktrees_are_left_out_and_submodules_count() {
+        let s = Scratch::new("worktrees");
+        let put = |name: &str, body: &str| {
+            let path = s.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        };
+        // Checkouts an agent made, one at the top and one deep.
+        for dir in ["spare", ".claude/worktrees/a"] {
+            put(&format!("{dir}/.git"), "gitdir: /repo/.git/worktrees/a\n");
+            put(&format!("{dir}/big.rs"), &"x".repeat(1000));
+        }
+        put("sub/.git", "gitdir: ../.git/modules/sub\n");
+        put("sub/lib.rs", "12345");
+        put("odd/.git", "gitdir: ../.git/modules/worktrees/odd\n");
+        put("odd/lib.rs", "123");
+        put("main.rs", "12");
+
+        let walk = walk_scope(s.path()).unwrap();
+        let sources: Vec<_> = sorted_areas(&walk).into_iter().map(|(n, _)| n).collect();
+        assert!(!sources.contains(&"spare".to_string()) && !sources.contains(&".claude".to_string()));
+        assert_eq!(walk.source_files, 3);
+        // A scope that is itself a worktree is still walked.
+        assert_eq!(walk_scope(&s.path().join("spare")).unwrap().source_files, 1);
     }
 
     #[test]

@@ -10,19 +10,26 @@
 //! use; a browser without WebGL gets `null` from `createScene` and the page
 //! says why.
 
-import { ROAD, DRIVE, placeLabels } from "./site-model.js";
+import { ROAD, DRIVE, HEAD, placeLabels, greenery } from "./site-model.js";
 import { Batch, building } from "./site-kinds.js";
 import { floorPlan, poses } from "./site-work.js";
-import { floorGroup, vanGroup, markerGroup } from "./site-inside.js";
+import { floorGroup, vanGroup, frameGroup, sizeFrame, plants } from "./site-inside.js";
 
 const STILL = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 const TRAVEL_MS = 750;
 /// The two cameras. From above is straight down through a long lens, which is
-/// all but a floor plan; from the side is low, a little off the south.
+/// all but a floor plan; from the side is low, off the south-west, so that two
+/// faces of every building show and the site's depth fills the height.
 const VIEWS = {
   above: { pol: 0.0015, az: 0, fov: 14 },
-  side: { pol: 1.09, az: -0.14, fov: 24 },
+  side: { pol: 1.03, az: -0.65, fov: 24 },
+  // A place opened from the side is looked into from higher up, about 42°.
+  open: { pol: 0.84, az: -0.3, fov: 24 },
 };
+/// Screen widths, in pixels: the frames of trouble and selection, and the
+/// least a van is long.
+const FRAME_PX = 2.5;
+const VAN_PX = 19;
 
 async function loadThree() {
   if (window.THREE) return window.THREE;
@@ -44,7 +51,7 @@ function readPalette(T) {
   const number = (name) => Number.parseFloat(text(name));
   const pal = { evening: text("evening") === "1" };
   for (const name of ["table", "ground", "area1", "area2", "area3", "kerb", "road", "line", "drive", "yard",
-    "wall", "stone", "door", "pane", "glass", "zinc", "slate", "timber", "copper", "lit", "deck", "deckfloor", "paper", "edge", "mark", "warn", "fault", "busy", "sky", "bounce", "sun"]) pal[name] = colour(name);
+    "wall", "stone", "door", "pane", "glass", "zinc", "slate", "timber", "copper", "lit", "deck", "deckfloor", "paper", "edge", "mark", "warn", "fault", "leaf", "pine", "sky", "bounce", "sun"]) pal[name] = colour(name);
   for (const name of ["saturation", "accent", "floor", "sun-strength", "sky-strength", "edge-strength"]) pal[name] = number(name);
   return pal;
 }
@@ -83,6 +90,7 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
   let buildings = new Map();    // id -> { group, parts, open, box }
   let picks = [];               // meshes a click can name
   let tags = new Map();         // label key -> { el, place, rank, size }
+  let vanScale = 1;             // how much larger than built the vans are drawn
   let floors = new Map();       // place key -> { group, plan, notes }
   let markers = new Map();      // place key -> marker group
   const vans = new Map();       // run id -> { group, sig, el, crate }
@@ -97,7 +105,14 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
 
   function clear() {
     if (!world) return;
-    world.traverse((o) => o.geometry?.dispose());
+    // Geometry always; materials too where a part brought its own -- the
+    // shared three live until the next palette.
+    const shared = new Set(Object.values(materials || {}));
+    world.traverse((o) => {
+      o.geometry?.dispose();
+      if (o.material && !shared.has(o.material)) o.material.dispose();
+      if (o.isInstancedMesh) o.dispose();
+    });
     scene.remove(world);
     world = null;
   }
@@ -224,6 +239,7 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
     table.position.y = -0.32;
     table.receiveShadow = true;
     group.add(table);
+    group.add(plants(T, greenery(site), pal, materials, levelAt));
     return group;
   }
 
@@ -277,7 +293,7 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
       group.add(parts.walls, parts.fixtures, parts.roof);
       world.add(group);
       const open = buildings.get(b.id)?.open || (selected === `b:${b.id}` && view === "side" ? 1 : 0);
-      buildings.set(b.id, { group, parts, open, box: b, y });
+      buildings.set(b.id, { group, parts, open, low: 0, box: b, y });
       pickBox(`b:${b.id}`, b.x + b.w / 2, y, b.y + b.h / 2, b.w, parts.height, b.h, 2);
     }
     for (const yard of site.yards) pickBox(`y:${yard.id}`, yard.x + yard.w / 2, levelOf(areas.get(yard.id)), yard.y + yard.h / 2, yard.w, 0.4, yard.h, 1);
@@ -289,7 +305,6 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
     // The vans and their buttons outlive a rebuild; their meshes do not.
     for (const van of vans.values()) van.sig = null;
     ring = new T.Group();
-    world.add(ring);
     scene.add(world);
     furnish(true);
     makeLabels();
@@ -362,21 +377,7 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
     for (const [key, tone] of data.trouble) {
       const place = placeOf(key);
       if (!place) continue;
-      const { box } = place;
-      const group = markerGroup(T, { box, top: place.type === "a" ? 0.3 : place.height + 0.4 }, pal[tone]);
-      group.position.set(box.x + box.w / 2, place.y, box.y + box.h / 2);
-      world.add(group);
-      markers.set(key, group);
-    }
-    for (const item of data.labels) {
-      if (item.tone !== "busy") continue;
-      const place = placeOf(item.key);
-      if (!place) continue;
-      const { box } = place;
-      const group = markerGroup(T, { box }, pal.busy, { beacon: false });
-      group.position.set(box.x + box.w / 2, place.y, box.y + box.h / 2);
-      world.add(group);
-      markers.set(item.key, group);
+      markers.set(key, framed(place, pal[tone]));
     }
 
     const open = new Set(data.vans.map((v) => v.run.run_id));
@@ -434,7 +435,9 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
   function drive() {
     const still = STILL();
     const now = Date.now();
-    const list = poses(data.vans, now, still);
+    // Long enough to be seen at full site; hardly wider, to keep to the lane.
+    vanScale = Math.max(1, Math.min(2.2, (VAN_PX * pixel()) / 1.35));
+    const list = poses(data.vans, now, still, vanScale);
     const here = new Set();
     let moving = false;
     for (const pose of list) {
@@ -445,6 +448,7 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
       entry.group.visible = true;
       entry.group.position.set(pose.x, levelAt(pose.x, pose.y) + 0.02, pose.y);
       entry.group.rotation.y = -Math.atan2(pose.dy, pose.dx);
+      entry.group.scale.set(vanScale, Math.min(1.25, vanScale), Math.min(1.12, vanScale));
       entry.x = pose.x;
       entry.z = pose.y;
     }
@@ -471,34 +475,42 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
   }
 
   /// Room names, who is where and what waits, for floors that are big enough
-  /// on screen to be read and can be seen into.
+  /// on screen to be read and can be seen into. In the selected building every
+  /// room is named; who is there steps aside for the names.
   function layNotes() {
-    // Who is where goes first; a name that would cover another stays away.
     const taken = [];
-    for (const [key, floor] of floors) {
+    const free = (box) => !taken.some((t) => box.left < t.right && t.left < box.right && box.top < t.bottom && t.top < box.bottom);
+    const order = [...floors].sort(([a], [b]) => (b === selected ? 1 : 0) - (a === selected ? 1 : 0));
+    for (const [key, floor] of order) {
       const place = placeOf(key);
       if (!place) continue;
       const { box, y, type, id } = place;
+      const open = key === selected;
       const seen = type !== "b" || side < 0.3 || buildings.get(id).open > 0.6;
       const big = seen ? screen(box.x + box.w, y, box.y + box.h / 2).x - screen(box.x, y, box.y + box.h / 2).x : 0;
       const cx = box.x + box.w / 2, cz = box.y + box.h / 2;
-      const rank = { who: 0, goods: 1, room: 2 };
+      const rank = { room: 0, who: 1, goods: 2 };
       for (const note of floor.notes.slice().sort((a, b) => rank[a.type] - rank[b.type])) {
-        // A room too narrow for a few letters says nothing rather than "a…".
         const room = note.type === "room" ? (note.w / box.w) * big : 0;
-        const show = big >= (note.type === "room" ? 230 : 150) && (note.type !== "room" || room >= 40);
+        // Elsewhere, a room too narrow for a few letters says nothing.
+        const show = seen && (open || (big >= (note.type === "room" ? 230 : 150) && (note.type !== "room" || room >= 40)));
         note.el.hidden = !show;
         if (!show) continue;
-        const at = screen(cx + note.x, y + 0.2, cz + note.z + (note.type === "who" ? 0.25 : 0));
-        if (note.type === "room") note.el.style.maxWidth = `${Math.round(room - 6)}px`;
-        const w = note.type === "room" ? Math.min(note.el.scrollWidth || room, room - 6) : note.el.offsetWidth;
+        const at = screen(cx + note.x, y + 0.2, cz + note.z + (note.type === "who" ? 0.35 : 0));
+        const max = Math.max(34, Math.round(room - 4));
+        if (note.type === "room") note.el.style.maxWidth = `${max}px`;
+        const w = note.type === "room" ? Math.min(note.el.scrollWidth || max, max) : note.el.offsetWidth;
         const h = note.el.offsetHeight;
-        const left = note.type === "room" ? at.x + 2 : at.x - w / 2, top = at.y + 1;
-        if (taken.some((t) => left < t.right && t.left < left + w && top < t.bottom && t.top < top + h)) {
+        const left = note.type === "room" ? at.x + 2 : at.x - w / 2;
+        // Who and what waits may move down or up to stay clear.
+        const tries = note.type === "room" ? [1] : [1, h + 3, -h - 8, 2 * h + 5, -2 * h - 10];
+        const spot = tries.map((dy) => ({ left, right: left + w, top: at.y + dy, bottom: at.y + dy + h })).find(free);
+        if (!spot && !(open && note.type === "room")) {
           note.el.hidden = true;
           continue;
         }
-        taken.push({ left, top, right: left + w, bottom: top + h });
+        const top = spot ? spot.top : at.y + 1;
+        taken.push({ left, right: left + w, top, bottom: top + h });
         note.el.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
       }
     }
@@ -518,22 +530,32 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
     return { type, id, box, y: levelOf(area), top: type === "y" ? 1 : 2, height: 0.5 };
   }
 
+  /// A frame on the ground around a place.
+  function framed(place, color) {
+    const { box, type } = place;
+    const m = type === "a" ? -0.12 : 0.26;
+    const group = frameGroup(T, { w: box.w + m * 2, d: box.h + m * 2 }, color);
+    group.position.set(box.x + box.w / 2, place.y + (type === "a" ? 0.12 : 0), box.y + box.h / 2);
+    world.add(group);
+    return group;
+  }
+
   function drawRing() {
     if (!ring) return;
-    ring.children.forEach((c) => c.geometry.dispose());
-    ring.clear();
+    drop(ring);
     const place = placeOf(selected);
-    if (!place) return;
-    const { box } = place;
-    const y = place.type === "a" ? place.y + 0.16 : place.y + 0.04;
-    const m = place.type === "a" ? 0 : 0.28, t = 0.13;
-    const material = new T.MeshBasicMaterial({ color: pal.mark.clone() });
-    const x = box.x - m, z = box.y - m, w = box.w + m * 2, d = box.h + m * 2;
-    for (const [cx, cz, sw, sd] of [[x + w / 2, z, w + t, t], [x + w / 2, z + d, w + t, t], [x, z + d / 2, t, d], [x + w, z + d / 2, t, d]]) {
-      const bar = new T.Mesh(new T.BoxGeometry(sw, 0.05, sd), material);
-      bar.position.set(cx, y, cz);
-      ring.add(bar);
-    }
+    // A place in trouble already has its frame, in the colour that matters.
+    ring = place && !markers.has(selected) ? framed(place, pal.mark) : new T.Group();
+    if (!ring.parent) world.add(ring);
+  }
+
+  /// The world units one screen pixel spans where the camera looks.
+  const pixel = () => cam.span / height;
+
+  function sizeFrames() {
+    const x = FRAME_PX * pixel(), z = x / Math.max(0.3, Math.cos(cam.pol));
+    for (const marker of markers.values()) sizeFrame(marker, x, z);
+    if (ring?.userData.bars) sizeFrame(ring, x, z);
   }
 
   // -------------------------------------------------------------------- labels
@@ -590,19 +612,21 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
     const { type, id, box, y, height: tall } = tag.place;
     const mix = (a, b) => ({ x: a.x * (1 - side) + b.x * side, y: a.y * (1 - side) + b.y * side });
     if (type === "a") {
-      const gate = data.site.nodes.get(`gate:${id}`);
-      const north = screen(box.x + 0.35, y, box.y + 0.35), front = screen(gate.x + ROAD / 2 + 0.35, y, box.y + box.h);
-      return mix({ x: north.x + w / 2, y: north.y + h }, { x: front.x + w / 2, y: front.y + h / 2 });
+      // In the area's own band at its north edge, where nothing stands.
+      const at = screen(box.x + 0.25, y, box.y + HEAD / 2);
+      return { x: at.x + w / 2, y: at.y + h / 2 };
     }
     const cx = box.x + box.w / 2;
     const north = screen(cx, y, box.y);
     // An open building has no roof to stand on: the label moves to the back.
     // A yard is open already, and its label stands behind what is in it.
     const eased = type === "b" ? buildings.get(id).open : type === "y" ? 1 : 0;
-    const body = screen(cx, y + tall * (1 - 0.6 * eased) + 0.25, box.y + box.h / 2 - (box.h / 2) * eased);
+    const low = type === "b" ? buildings.get(id).low : 0;
+    const body = screen(cx, y + tall * (1 - 0.6 * eased) * (1 - 0.85 * low) + 0.25, box.y + box.h / 2 - (box.h / 2) * eased);
     return mix({ x: north.x, y: north.y + h * 0.4 }, body);
   }
 
+  const MARK = 16;            // the height of the diamond over a problem's label
   function layLabels() {
     const narrow = width < 500;
     const items = [];
@@ -612,15 +636,23 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
       const [trouble, work, size] = tag.rank;
       // A phone has room for what matters and the areas' names, no more.
       if (narrow && tag.place.type !== "a" && !trouble && !work && key !== selected && key !== hovered) continue;
+      const area = tag.place.type === "a";
+      // A place outside the picture has no label pinned to the edge.
+      const { box, y } = tag.place;
+      const centre = screen(box.x + box.w / 2, y, box.y + box.h / 2);
+      if (!area && (centre.x < 0 || centre.x > width || centre.y < 0 || centre.y > height)) continue;
       const at = anchor(tag, w, h);
-      const rank = key === hovered ? [9] : [trouble, key === selected ? 1 : 0, work, tag.place.type === "a" ? 1 : 0, size];
-      items.push({ key, x: at.x, y: at.y, w, h, rank, insist: trouble > 0 });
+      // Area names go first: their band is theirs. Then trouble, and the rest.
+      const rank = key === hovered ? [9] : [area ? 1 : 0, trouble, key === selected ? 1 : 0, work, size];
+      // Room above a problem's label for the diamond that stands on it.
+      items.push({ key, x: at.x, y: at.y, w, h: trouble && !area ? h + MARK : h, rank, insist: !area && trouble > 0, fixed: area });
     }
     const placed = placeLabels(items, { width, height });
     for (const [key, tag] of tags) {
       const box = placed.get(key);
       tag.el.classList.toggle("lost", !box);
-      if (box) tag.el.style.transform = `translate(${Math.round(box.left)}px, ${Math.round(box.top)}px)`;
+      const mark = tag.rank[0] && tag.place.type !== "a" ? MARK : 0;
+      if (box) tag.el.style.transform = `translate(${Math.round(box.left)}px, ${Math.round(box.top + mark)}px)`;
     }
   }
 
@@ -648,7 +680,7 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
   }
 
   /// The camera that shows the box `x0..x1, z0..z1` (up to `top`) in `kind`.
-  function frame(kind, x0, z0, x1, z1, top, margin = { x: 0.97, y: 0.93 }) {
+  function frame(kind, x0, z0, x1, z1, top, margin = { x: 0.98, y: 0.95 }) {
     const c = { ...VIEWS[kind], tx: (x0 + x1) / 2, tz: (z0 + z1) / 2, span: Math.max(z1 - z0, ((x1 - x0) * height) / width, 6) };
     for (let i = 0; i < 14; i++) {
       aim(c);
@@ -671,7 +703,8 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
   function frameSite(kind) {
     const { site } = data;
     const main = site.nodes.get("main");
-    return frame(kind, 0, 0, site.width, main ? main.y + 0.6 : site.height, kind === "side" ? 2.5 : 0.2);
+    // From the side the road out may run off the picture: it goes on anyway.
+    return frame(kind, 0, 0, site.width, kind === "above" && main ? main.y + 0.6 : site.height, kind === "side" ? 2.5 : 0.2);
   }
 
   /// A selected building takes under half the canvas, so that its street and
@@ -683,7 +716,7 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
     // Framed by its walls: a chimney or a tower would push it far away.
     const top = kind === "side" ? place.height : 0.2;
     const margin = place.type === "a" ? undefined : { x: 0.56, y: 0.56 };
-    return frame(kind, x, y, x + w, y + h, top, margin);
+    return frame(kind === "side" && place.type !== "a" ? "open" : kind, x, y, x + w, y + h, top, margin);
   }
 
   function travel(to, sideTo = view === "side" ? 1 : 0) {
@@ -729,6 +762,12 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
         renderer.shadowMap.needsUpdate = true;
         again = again || b.open !== goal;
       }
+      const low = inTheWay(b) ? 1 : 0;
+      if (b.low !== low) {
+        b.low = STILL() ? low : Math.max(0, Math.min(1, b.low + Math.sign(low - b.low) * dt * 2.6));
+        renderer.shadowMap.needsUpdate = true;
+        again = again || b.low !== low;
+      }
       pose(b);
     }
     for (const [key, floor] of floors) {
@@ -736,7 +775,7 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
       // Under a roof there is nothing to draw.
       floor.group.visible = !b || side < 0.35 || b.open > 0.02;
     }
-    for (const marker of markers.values()) marker.userData.beacon?.scale.setScalar(Math.max(0.75, Math.min(2.4, cam.span / 30)));
+    sizeFrames();
     const driving = data && drive();
     // While only vans move, the labels stay where they are.
     const eye = `${cam.tx},${cam.tz},${cam.span},${cam.pol},${cam.az},${width},${height},${side}`;
@@ -748,11 +787,22 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
   }
   let lastEye = "", stale = true;
 
+  /// Whether a building stands between the camera and the place that is
+  /// opened from the side, and so has to step down to its floor plate.
+  function inTheWay(b) {
+    const place = view === "side" && selected && selected[0] !== "a" ? placeOf(selected) : null;
+    if (!place || selected === `b:${b.box.id}`) return false;
+    const at = place.box;
+    const front = b.box.y - (at.y + at.h);
+    return front > -0.2 && front < b.parts.height * 1.2 + 1.5 && b.box.x < at.x + at.w + 2.5 && at.x - 2.5 < b.box.x + b.box.w;
+  }
+
   /// The roof lifts away as the camera goes overhead, and off the open
   /// building; the open one's walls come down so the floor shows.
   function pose(b) {
     const eased = b.open * b.open * (3 - 2 * b.open);
-    b.parts.roof.visible = side > 0.35 && eased < 0.97;
+    b.group.scale.y = 1 - 0.88 * b.low;
+    b.parts.roof.visible = side > 0.35 && eased < 0.97 && b.low < 0.5;
     b.parts.roof.position.y = (1 - side) * 2.5 + eased * 2.5;
     b.parts.walls.scale.y = 1 - 0.68 * eased;
   }

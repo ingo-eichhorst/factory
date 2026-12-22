@@ -5,21 +5,21 @@
 //! Everything here is also said by the drawing; this is where it can be read,
 //! and reached from the keyboard.
 
-import { esc, since, statusBadge } from "./core.js";
-import { agentTags } from "./agents.js";
+import { esc, statusBadge } from "./core.js";
 import { fold, num, relPath, timeText } from "./ui.js";
-import { fmtAge } from "./operations-model.js";
-import { sentence, toneOf, wordsOf, quietWaiting } from "./site-work.js";
+import { sentence, toneOf, wordsOf, quietWaiting, ageText, agentState } from "./site-work.js";
 
 const go = (key, task) => (key ? ` data-go="${esc(key)}"` : task ? ` data-task="${esc(task)}"` : " disabled");
 
-/// Worst first, as the Inbox orders them.
+/// Worst first, as the Inbox orders them. A phone shows the two worst and how
+/// many more there are, until asked.
 export function stripHtml(rows, known, keyFor) {
   if (!known) return `<span class="calm">The attention list could not be read, so what is stuck is not known.</span>`;
   if (!rows.length) return `<span class="calm">Nothing is stuck</span>`;
-  return rows.map((r) => `<button type="button" class="chip ${toneOf(r)}"${go(keyFor(r.scope), r.task_id)}>
-    <span class="where">${esc(r.scope || r.agent || "the site")}</span> ${esc(wordsOf(r))} · ${fmtAge(r.age)}
+  const chips = rows.map((r) => `<button type="button" class="chip ${toneOf(r)}"${go(keyFor(r.scope), r.task_id)}>
+    <span class="where">${esc(r.scope || r.agent || "the site")}</span> ${esc(wordsOf(r))} · ${ageText(r.age)}
     ${r.title ? `<span class="what">${esc(r.title)}</span>` : ""}</button>`).join("");
+  return rows.length > 2 ? `${chips}<button type="button" class="chip more" data-more>${num(rows.length - 2)} more</button>` : chips;
 }
 
 const section = (title, body) => (body ? `<div class="agent"><div class="line"><span class="nm">${title}</span></div>${body}</div>` : "");
@@ -27,19 +27,21 @@ const section = (title, body) => (body ? `<div class="agent"><div class="line"><
 const row = (attrs, top, sub, tone = "") => `<button type="button" class="job ${tone}"${attrs}>
   <span class="jt">${top}</span>${sub ? `<span class="sub">${sub}</span>` : ""}</button>`;
 
-const attention = (rows, keyFor) => section("Needs attention", rows.map((r) => row(
+/// One place's problems, each with the reason the agent or the daemon gave.
+/// The reason folds on its own, outside the row's button.
+const attention = (rows, keyFor) => section("Needs attention", rows.map((r) => `${row(
   go(keyFor(r.scope), r.task_id),
   `${esc(r.title || r.agent || wordsOf(r))}`,
-  `${esc(r.scope || "no scope")} · ${esc(wordsOf(r))} · ${fmtAge(r.age)}`,
+  `${esc(wordsOf(r))} · ${ageText(r.age)}`,
   toneOf(r),
-)).join(""));
+)}${r.reason ? `<div class="why ${toneOf(r)}">${fold(r.reason, 3, `why:${r.key}`)}</div>` : ""}`).join(""));
 
 /// `open` is what a click does: fly there from the summary, open the task once
 /// there.
 const working = (list, open) => section("Working now", list.map(({ run, note }) => row(
   open(run),
   `${esc(run.task_title)}`,
-  `${statusBadge(run.status)} ${esc(run.agent)} · ${esc(run.scope)}, ${esc(note)} · ${since(run.started_at)}`,
+  `${statusBadge(run.status)} ${esc(run.agent)} · ${esc(run.scope)}, ${esc(note)} · ${ageText((Date.now() - Date.parse(run.started_at)) / 1000)}`,
 )).join(""));
 
 const more = (n, shown) => (n > shown ? `<div class="sub">and ${num(n - shown)} more</div>` : "");
@@ -49,12 +51,12 @@ const finished = (tasks, open) => section("Finished today", tasks.slice(0, 5).ma
   open(t), esc(t.title), `${esc(t.scope)} · ${timeText(t.updated_at)}`,
 )).join("") + more(tasks.length, 5));
 
-/// Nothing selected: the whole site.
+/// Nothing selected: the whole site. Its problems are the strip's, above the
+/// drawing, so here only the sentence counts them.
 export function summaryHtml({ runs, rows, known, at, waiting, done, keyFor }) {
   const due = waiting.crates.slice(0, 6).map((t) => row(go(keyFor(t.scope), t.id), esc(t.title), `${esc(t.scope)} · to start`)).join("");
   return `<div class="scope">
     <p class="say">${esc(sentence(runs, rows, known))}</p>
-    ${attention(rows, keyFor)}
     ${working(at, (run) => go(keyFor(run.scope), run.task_id))}
     ${section("Waiting", due + more(waiting.crates.length, 6) + grey(quietWaiting(waiting)))}
     ${finished(done, (t) => go(keyFor(t.scope), t.id))}
@@ -64,10 +66,10 @@ export function summaryHtml({ runs, rows, known, at, waiting, done, keyFor }) {
 const task = (t) => go(null, t.id ?? t.task_id);
 
 /// One building, yard or area. `what` says which; the rest is that place's.
-export function placeHtml({ scope, what, runs, rows, known, at, waiting, done, about, keyFor }) {
+export function placeHtml({ scope, what, runs, rows, known, at, waiting, done, about, keyFor, open }) {
   const path = relPath(scope.path);
   // The bare default harness is shown only while it is actually working.
-  const agents = scope.agents.filter((a) => a.declared || a.active.length);
+  const agents = scope.agents.filter((a) => a.declared || open.some((r) => r.scope === scope.name && r.agent === a.name && !r.ended_at));
   const due = waiting.crates.slice(0, 8).map((t) => row(task(t), esc(t.title), `${statusBadge(t.status)} to start`)).join("");
   return `<div class="scope"><div class="head"><h3>${esc(scope.name)}</h3>
       <span class="sub">${esc(what)}${path && path !== "." ? ` · ${path}` : ""}</span></div>
@@ -76,8 +78,10 @@ export function placeHtml({ scope, what, runs, rows, known, at, waiting, done, a
     ${working(at, (run) => go(null, run.task_id))}
     ${section("Waiting", due + more(waiting.crates.length, 8) + grey(quietWaiting(waiting)))}
     ${finished(done, task)}
-    ${section("Agents", agents.map((a) => `<div class="line"><span>${esc(a.name)}</span>${a.lifetime !== "task" ? statusBadge(a.state) : ""}${agentTags(a)}</div>
-      ${a.error ? `<div class="err">${fold(a.error)}</div>` : ""}`).join(""))}
+    ${section("Agents", agents.length ? `<ul class="hands">${agents.map((a) => {
+      const does = agentState(a, scope.name, open);
+      return `<li><span>${esc(a.name)}</span><span class="sub${does === "does not start" ? " down" : ""}">${does}</span>${a.error ? `<div class="err">${fold(a.error)}</div>` : ""}</li>`;
+    }).join("")}</ul>` : "")}
     <div class="agent">${about}</div></div>`;
 }
 

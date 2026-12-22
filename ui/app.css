@@ -1127,7 +1127,7 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
   --site-kerb: #93a3ae; --site-road: #47545f; --site-line: #dbe3e8; --site-drive: #3b4650; --site-yard: #313c44;
   --site-wall: #a9b4bb; --site-stone: #8b959c; --site-door: #1c252b; --site-pane: #384b59; --site-glass: #52748a;
   --site-zinc: #66757f; --site-slate: #4d5761; --site-timber: #82776a; --site-copper: #5d7a73;
-  --site-warn: #f0ad2e; --site-fault: #f0624a; --site-busy: #4aa8e0;
+  --site-warn: #f0ad2e; --site-fault: #f0624a; --site-leaf: #3f4f47; --site-pine: #35463f;
   --site-lit: #f1ead6; --site-deck: #5f5a50; --site-deckfloor: #3d474e; --site-paper: #c6ccce; --site-edge: #070a0c; --site-mark: #8cc4e9;
   --site-sky: #b4c2e0; --site-bounce: #3b3d42; --site-sun: #cfd9ff;
   --site-sun-strength: .55; --site-sky-strength: .74; --site-edge-strength: .55;
@@ -1139,15 +1139,16 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
   --site-kerb: #f9f9f5; --site-road: #646d74; --site-line: #f4f5f1; --site-drive: #9aa1a4; --site-yard: #e9e7df;
   --site-wall: #f1f0ea; --site-stone: #cbcac3; --site-door: #46525a; --site-pane: #7593a8; --site-glass: #9cc0d4;
   --site-zinc: #a9b4ba; --site-slate: #7e8a93; --site-timber: #c4b59c; --site-copper: #94b0a6;
-  --site-warn: #d98a00; --site-fault: #d13a26; --site-busy: #2a78b8;
+  --site-warn: #d98a00; --site-fault: #d13a26; --site-leaf: #a3b196; --site-pine: #8a9c86;
   --site-lit: #fdf9ea; --site-deck: #b5ab9a; --site-deckfloor: #e4e1d8; --site-paper: #fbfaf6; --site-edge: #273238; --site-mark: #12557e;
   --site-sky: #fbfcff; --site-bounce: #c0c0bc; --site-sun: #fffaf0;
   --site-sun-strength: .42; --site-sky-strength: .68; --site-edge-strength: .36;
   --site-saturation: .42; --site-accent: .46; --site-floor: .6;
 }
 .site-wrap { display: flex; gap: 12px; align-items: flex-start; }
+/* Its height is what the window has left, set by `site.js`. */
 .stage {
-  position: relative; flex: 1; min-width: 0; aspect-ratio: 17 / 10; max-height: max(460px, calc(100vh - var(--chrome-h, 120px) - 140px));
+  position: relative; flex: 1; min-width: 0; height: 460px;
   background: var(--site-table); border: 1px solid var(--line); border-radius: var(--r-1); overflow: hidden;
 }
 .stage canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
@@ -1178,6 +1179,15 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .site-label.warn { border-color: var(--st-blocked); color: var(--st-blocked); }
 .site-label.fault { border-color: var(--st-failed); color: var(--st-failed); }
 .site-label.busy { border-color: var(--st-running); border-width: 2px; color: var(--st-running); font-weight: 700; }
+/* The diamond on its mast, directly over the label of a place in trouble. */
+.site-label.warn::before, .site-label.fault::before {
+  content: ""; position: absolute; left: 50%; bottom: calc(100% + 4px); width: 9px; height: 9px;
+  margin-left: -4.5px; background: currentColor; transform: rotate(45deg); box-shadow: 0 0 0 1.5px var(--panel);
+}
+.site-label.warn::after, .site-label.fault::after {
+  content: ""; position: absolute; left: 50%; bottom: 100%; width: 2px; height: 6px; margin-left: -1px; background: currentColor;
+}
+.site-label.area::before, .site-label.area::after { content: none; }
 /* Names on the floor of an open building: room, who, what waits. */
 .site-note {
   position: absolute; left: 0; top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -1206,7 +1216,15 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .site-strip .chip.fault { color: var(--st-failed); background: var(--st-failed-wash); border-color: var(--st-failed); }
 .site-strip .chip .where { font-weight: 700; }
 .site-strip .chip .what { font-weight: 400; color: var(--ink-2); }
-.site-wrap .say { margin: 0; padding: var(--sp-3) var(--sp-3) var(--sp-2); font-size: var(--fs-3); font-weight: 600; }
+.site-strip .chip.more { display: none; color: var(--ink-2); background: var(--panel); border-color: var(--line); }
+/* The sentence starts where the headings under it do. */
+.site-wrap .say { margin: 0; padding: var(--sp-3) 16px var(--sp-2); font-size: var(--fs-3); font-weight: 600; }
+.site-wrap button.job + button.job, .site-wrap .why + button.job { margin-top: var(--sp-3); }
+.site-wrap .why { margin: 2px 0 0; padding: 0 16px; font-size: var(--fs-1); color: var(--ink-2); overflow-wrap: anywhere; }
+.site-wrap .hands { list-style: none; margin: 0; padding: 0 16px; font-size: var(--fs-2); }
+.site-wrap .hands li { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: var(--sp-3); padding: 2px 0; }
+.site-wrap .hands .down { color: var(--st-failed); }
+.site-wrap .hands .err { flex: 1 1 100%; }
 .site-wrap button.job.warn { border-left: 3px solid var(--st-blocked); border-radius: 0; padding-left: 8px; }
 .site-wrap button.job.fault { border-left: 3px solid var(--st-failed); border-radius: 0; padding-left: 8px; }
 .site-wrap button.job:not([disabled]) { cursor: pointer; }
@@ -1243,10 +1261,10 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
   .rail { flex: 1 1 auto; max-width: none; }
   .site-wrap > .rail, .site-text { max-height: none; align-self: stretch; }
 }
-/* A phone is taller than the site is: the stage takes the site's shape, and
-   the labels get small enough to leave the buildings visible. */
+/* A phone: the labels get small enough to leave the buildings visible. */
 @media (max-width: 600px) {
-  .stage { aspect-ratio: 1; }
+  .site-strip:not(.all) .chip:nth-child(n+3):not(.more) { display: none; }
+  .site-strip:not(.all) .chip.more { display: inline-flex; }
   .site-label { font-size: var(--fs-1); padding: 1px 4px; }
   .site-label.area { font-size: var(--fs-1); }
 }

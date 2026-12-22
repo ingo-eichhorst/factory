@@ -8,38 +8,46 @@ import { furnitureFor } from "./site-work.js";
 
 const FLOOR_Y = 0.08;
 const LOW = 0.2;          // a room's wall: high enough to read, low enough to see over
+const BIG = 1.3;          // people and furniture, against the floor they are on
 
 /// A person, standing on `(x, z)`: what is worked at, not who.
 function figure(batch, x, z, color, pal) {
-  batch.cylinder(x, FLOOR_Y, z, 0.2, 0.42, color, { segments: 14 });
-  batch.cylinder(x, FLOOR_Y + 0.42, z, 0.1, 0.08, pal.paper, { segments: 10, edges: false });
-  batch.dome(x, FLOOR_Y + 0.5, z, 0.15, color);
+  batch.cylinder(x, FLOOR_Y, z, 0.2 * BIG, 0.42 * BIG, color, { segments: 14 });
+  batch.cylinder(x, FLOOR_Y + 0.42 * BIG, z, 0.1 * BIG, 0.08 * BIG, pal.paper, { segments: 10, edges: false });
+  batch.dome(x, FLOOR_Y + 0.5 * BIG, z, 0.15 * BIG, color);
 }
 
 function desk(batch, x, z, pal, lit) {
-  batch.box(x, FLOOR_Y, z, 0.62, 0.2, 0.3, pal.stone);
-  batch.box(x, FLOOR_Y + 0.2, z, 0.66, 0.04, 0.34, lit ? pal.lit : pal.paper, { glass: lit, edges: false });
-  batch.box(x, FLOOR_Y + 0.24, z - 0.09, 0.26, 0.17, 0.03, pal.door, { edges: false });
+  batch.box(x, FLOOR_Y, z, 0.62 * BIG, 0.2 * BIG, 0.3 * BIG, pal.stone);
+  batch.box(x, FLOOR_Y + 0.2 * BIG, z, 0.66 * BIG, 0.05, 0.34 * BIG, lit ? pal.lit : pal.paper, { glass: lit, edges: false });
+  batch.box(x, FLOOR_Y + 0.2 * BIG + 0.05, z - 0.11, 0.3 * BIG, 0.2 * BIG, 0.04, pal.door, { edges: false });
+  batch.box(x, FLOOR_Y, z + 0.36, 0.24, 0.16, 0.22, pal.zinc, { edges: false });
 }
 
-/// Scenery along a room's back wall, as much as fits.
+/// One piece of a room's furnishing, by what its folder likely holds.
+function piece(batch, kind, x, z, pal) {
+  if (kind === "desk") desk(batch, x, z, pal, false);
+  else if (kind === "shelf") {
+    batch.box(x, FLOOR_Y, z - 0.08, 0.72, 0.48, 0.2, pal.timber);
+    for (const up of [0.12, 0.3]) batch.box(x, FLOOR_Y + up, z + 0.03, 0.62, 0.06, 0.04, pal.paper, { edges: false });
+  } else {
+    batch.box(x, FLOOR_Y, z, 0.66, 0.42, 0.5, pal.zinc);
+    batch.box(x, FLOOR_Y + 0.42, z, 0.52, 0.07, 0.38, pal.stone, { edges: false });
+  }
+}
+
+/// Two or three pieces a room, by its size: along the back wall, and in a
+/// second row where the room is deep and narrow.
 function furniture(batch, room, pal) {
   const kind = furnitureFor(room.name);
-  const usable = room.w - 0.3;
-  const n = Math.floor(usable / (kind === "desk" ? 1.0 : 0.62));
-  if (room.d < 0.75) return;
-  for (let i = 0; i < Math.min(4, n); i++) {
-    const x = room.x + 0.15 + ((i + 0.5) * usable) / Math.min(4, n);
-    const z = room.z + 0.34;
-    if (kind === "desk") desk(batch, x, z, pal, false);
-    else if (kind === "shelf") {
-      batch.box(x, FLOOR_Y, z - 0.08, 0.5, 0.34, 0.16, pal.timber);
-      batch.box(x, FLOOR_Y + 0.12, z, 0.44, 0.04, 0.03, pal.paper, { edges: false });
-      batch.box(x, FLOOR_Y + 0.24, z, 0.44, 0.04, 0.03, pal.paper, { edges: false });
-    } else {
-      batch.box(x, FLOOR_Y, z, 0.44, 0.3, 0.34, pal.zinc);
-      batch.box(x, FLOOR_Y + 0.3, z, 0.36, 0.05, 0.26, pal.stone, { edges: false });
-    }
+  const across = Math.floor((room.w - 0.25) / 0.95);
+  const deep = Math.floor((room.d - 0.3) / 0.85);
+  if (across < 1 || deep < 1) return;
+  const want = room.w * room.d > 7 ? 3 : 2;
+  const cols = Math.min(want, across);
+  for (let i = 0; i < Math.min(want, across * deep); i++) {
+    const row = Math.floor(i / cols);
+    piece(batch, kind, room.x + 0.12 + (((i % cols) + 0.5) * (room.w - 0.24)) / cols, room.z + 0.5 + row * 0.85, pal);
   }
 }
 
@@ -65,9 +73,9 @@ export function floorGroup(T, plan, pal, materials, look) {
       figure(batch, f.x, f.z, pal.zinc, pal);
       continue;
     }
-    if (!plan.yard || f.place === "gate") desk(batch, f.x, f.z - 0.34, pal, true);
+    if (!plan.yard || f.place === "gate") desk(batch, f.x, f.z - 0.46, pal, true);
     // A lit disc under whoever is at work, so it is found at a glance.
-    batch.cylinder(f.x, FLOOR_Y - 0.01, f.z, 0.44, 0.02, f.tone ? look.warn : pal.lit, { glass: true, edges: false });
+    batch.cylinder(f.x, FLOOR_Y - 0.01, f.z, 0.56, 0.02, f.tone ? look.warn : pal.lit, { glass: true, edges: false });
     figure(batch, f.x, f.z, f.tone ? look.warn : look.accent, pal);
   }
   for (const { from, to } of plan.links) {
@@ -124,33 +132,62 @@ export function vanGroup(T, pal, materials, look, { color, waiting, parcel, self
   return batch.build(materials, { cast: false, receive: false });
 }
 
-/// The marker over a place with a problem: a mast, a diamond and a frame on
-/// the ground, all unlit so that they are the same colour day and evening.
-/// A place where work is going on has the frame alone, thinner and unmarked.
-export function markerGroup(T, { box, top }, color, { beacon: marked = true } = {}) {
+/// A frame on the ground around a place, `x0..x1` by `z0..z1` from its centre:
+/// the mark of trouble, or of the selection. Its bars are one unit thick and
+/// are scaled by `sizeFrame`, so that they are as wide on the screen at every
+/// zoom.
+export function frameGroup(T, { w, d }, color) {
   const group = new T.Group();
   const material = new T.MeshBasicMaterial({ color: color.clone() });
-  const add = (geometry, x, y, z, to = group) => {
-    const mesh = new T.Mesh(geometry, material);
-    mesh.position.set(x, y, z);
-    to.add(mesh);
-    return mesh;
-  };
   group.userData.material = material;
-  const m = 0.34, t = marked ? 0.3 : 0.16;
-  const w = box.w + m * 2, d = box.h + m * 2;
-  add(new T.BoxGeometry(w + t, 0.06, t), 0, 0.06, -d / 2);
-  add(new T.BoxGeometry(w + t, 0.06, t), 0, 0.06, d / 2);
-  add(new T.BoxGeometry(t, 0.06, d), -w / 2, 0.06, 0);
-  add(new T.BoxGeometry(t, 0.06, d), w / 2, 0.06, 0);
-  if (!marked) return group;
-  // The beacon is scaled with the zoom, so it has its own group.
-  const beacon = new T.Group();
-  add(new T.CylinderGeometry(0.06, 0.06, 1.1, 8), 0, 0.55, 0, beacon);
-  add(new T.OctahedronGeometry(0.72), 0, 1.75, 0, beacon).scale.y = 1.2;
-  // Off centre: from above it stands on a corner, not over the floor.
-  beacon.position.set(box.w / 2 - 0.2, top, -box.h / 2 + 0.2);
-  group.add(beacon);
-  group.userData.beacon = beacon;
+  group.userData.bars = [];
+  for (const [x, z, along] of [[0, -d / 2, w], [0, d / 2, w], [-w / 2, 0, 0], [w / 2, 0, 0]]) {
+    const bar = new T.Mesh(new T.BoxGeometry(1, 0.05, 1), material);
+    bar.position.set(x, 0.06, z);
+    group.add(bar);
+    group.userData.bars.push({ bar, along, across: along ? 0 : d });
+  }
+  return group;
+}
+
+/// Make a frame's bars `x` wide where they run north-south and `z` where they
+/// run east-west: from the side the two are foreshortened differently.
+export function sizeFrame(group, x, z) {
+  for (const { bar, along, across } of group.userData.bars) {
+    bar.scale.set(along ? along + x : x, 1, along ? z : across);
+  }
+}
+
+/// The trees and hedges `site-model.js` placed, each shape drawn once however
+/// many stand. Muted, and never a colour that says something.
+export function plants(T, list, pal, materials, levelAt) {
+  const group = new T.Group();
+  const shape = (geometry, up, color) => {
+    geometry.translate(0, up, 0);
+    return { geometry, material: new T.MeshStandardMaterial({ color: color.clone(), roughness: 1, flatShading: true }) };
+  };
+  const trunk = () => shape(new T.CylinderGeometry(0.07, 0.09, 0.3, 5), 0.15, pal.timber);
+  const kinds = {
+    tree: [trunk(), shape(new T.IcosahedronGeometry(0.46, 0), 0.62, pal.leaf)],
+    pine: [trunk(), shape(new T.ConeGeometry(0.4, 1.0, 7), 0.74, pal.pine)],
+    bush: [shape(new T.IcosahedronGeometry(0.3, 0), 0.17, pal.leaf)],
+    hedge: [shape(new T.BoxGeometry(0.72, 0.28, 0.26), 0.14, pal.pine)],
+  };
+  const at = new T.Matrix4(), turn = new T.Quaternion(), size = new T.Vector3(), point = new T.Vector3();
+  for (const [kind, parts] of Object.entries(kinds)) {
+    const here = list.filter((p) => p.kind === kind);
+    if (!here.length) continue;
+    for (const { geometry, material } of parts) {
+      const mesh = new T.InstancedMesh(geometry, material, here.length);
+      here.forEach((p, i) => {
+        point.set(p.x, levelAt(p.x, p.y), p.y);
+        size.setScalar(p.size);
+        mesh.setMatrixAt(i, at.compose(point, turn, size));
+      });
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    }
+  }
   return group;
 }

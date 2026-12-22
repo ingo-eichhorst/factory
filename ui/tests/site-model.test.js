@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  buildTree, layoutSite, modelScopes, huesOf, route, lanePath, joinAttention, placeLabels, sizeOf, nodeOf, ROAD, DRIVE,
+  buildTree, layoutSite, modelScopes, huesOf, route, lanePath, joinAttention, placeLabels, sizeOf, nodeOf, ROAD, DRIVE, HEAD, greenery, stageAspect, STAGES,
 } from "../js/site-model.js";
 import { demoSite } from "./fixtures/site-demo.js";
 
@@ -237,4 +237,25 @@ test("a problem's label is moved rather than dropped, and never for a place out 
   assert.ok(crowd.every((c) => placed.has(c.key)));
   assert.ok(!placed.has("away"));
   assert.ok(placed.get("edge").left + 90 <= view.width);
+});
+
+test("plants keep off streets, buildings, yards and the bands the names lie in", () => {
+  for (const scopes of TREES.slice(0, 40)) {
+    const site = layoutSite(scopes);
+    const plants = greenery(site);
+    assert.deepEqual(plants, greenery(site), "seeded");
+    const roads = site.edges.map((e) => surface(site, e));
+    const keepOff = [...site.buildings, ...site.yards, ...roads, ...site.areas.map((a) => ({ x: a.x, y: a.y, w: a.w, h: HEAD }))];
+    for (const p of plants) {
+      assert.ok(!keepOff.some((r) => p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h), `${p.kind} at ${p.x},${p.y}`);
+    }
+  }
+});
+
+test("a stage takes the nearest of a few shapes, and the site is laid out to it", () => {
+  assert.equal(stageAspect(1.35), STAGES[1]);
+  assert.equal(stageAspect(1.3), stageAspect(1.6));
+  const scopes = demoScopes(demoSite("quiet"));
+  const wide = layoutSite(scopes, { aspect: STAGES[2] }), tall = layoutSite(scopes, { aspect: STAGES[0] });
+  assert.ok(wide.width / wide.height > tall.width / tall.height);
 });

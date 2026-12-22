@@ -7,9 +7,9 @@
 //! no worktree, no folder sizes, no attention list -- it says so and nothing
 //! stands in for it.
 
-import { nodeOf, route, lanePath } from "./site-model.js";
+import { nodeOf, route, lanePath, ROAD, SETBACK } from "./site-model.js";
 import { notStarted } from "./pending-model.js";
-import { fmtAge, kindLabel } from "./operations-model.js";
+import { kindLabel } from "./operations-model.js";
 
 // -------------------------------------------------------------------- trouble
 
@@ -22,6 +22,16 @@ const WORDS = {
   harness_unhealthy: "does not start",
 };
 
+/// An age in whole units, spelled for reading at a glance: "17 min", "5 h".
+export function ageText(secs) {
+  if (!Number.isFinite(secs)) return "—";
+  const s = Math.max(0, secs);
+  if (s < 90) return `${Math.round(s)} s`;
+  if (s < 5400) return `${Math.round(s / 60)} min`;
+  if (s < 36 * 3600) return `${Math.round(s / 3600)} h`;
+  return `${Math.round(s / 86400)} d`;
+}
+
 export const toneOf = (row) => (WAITING.has(row.kind) ? "warn" : "fault");
 export const wordsOf = (row) => WORDS[row.kind] || kindLabel(row.kind);
 
@@ -29,7 +39,7 @@ export const wordsOf = (row) => WORDS[row.kind] || kindLabel(row.kind);
 export function troubleLine(rows) {
   const [first] = rows;
   const more = rows.length > 1 ? ` +${rows.length - 1}` : "";
-  return `${wordsOf(first)}, ${fmtAge(first.age)}${more}`;
+  return `${wordsOf(first)}, ${ageText(first.age)}${more}`;
 }
 
 export const worstTone = (rows) => (rows.some((r) => toneOf(r) === "fault") ? "fault" : "warn");
@@ -122,6 +132,23 @@ export function furnitureFor(name) {
 // ------------------------------------------------------------------ occupants
 
 const AT_WORK = new Set(["running", "blocked", "verifying"]);
+const BUSY = new Set(["running", "verifying"]);
+
+/// The one answer to "who is working" on this page, from `/api/site`'s runs:
+/// the labels, the sentence, the figures and the list of agents all ask here,
+/// so that they cannot contradict each other while another source catches up.
+export function workingAt(runs, scope) {
+  return new Set(runs.filter((r) => r.scope === scope && !r.ended_at && BUSY.has(r.status)).map((r) => r.agent));
+}
+
+/// What one declared (or running) agent is doing: working, waiting for a
+/// person, not starting, up and free, or started when there is work.
+export function agentState(agent, scope, runs) {
+  if (workingAt(runs, scope).has(agent.name)) return "working";
+  if (runs.some((r) => r.scope === scope && r.agent === agent.name && !r.ended_at && r.status === "blocked")) return "waits for you";
+  if (agent.error || agent.state === "failed") return "does not start";
+  return agent.lifetime !== "task" && agent.state === "ready" ? "free" : "starts when needed";
+}
 
 /// Where each open run of a scope is: in the room of the folder it changed
 /// last, at the inspection gate while it is verified, at the front desk when
@@ -148,8 +175,8 @@ export function occupants(runs, rooms) {
 }
 
 /// Standing agents that are up and have nothing to do.
-export function readyAgents(scope) {
-  return (scope?.agents || []).filter((a) => a.declared && a.lifetime !== "task" && a.state === "ready" && !a.active.length);
+export function readyAgents(scope, runs) {
+  return (scope?.agents || []).filter((a) => a.declared && agentState(a, scope.name, runs) === "free");
 }
 
 // ------------------------------------------------------------------ the floor
@@ -163,7 +190,8 @@ const CRATES = 6;
 export function floorPlan({ inner, yard = false, areas, areasKnown = true, runs, scope, waiting, done, failed }) {
   const { x0, x1, z0, z1 } = inner;
   const w = x1 - x0, d = z1 - z0;
-  const side = Math.min(1.0, w * 0.17), front = Math.min(1.05, d * 0.27);
+  // Narrow lanes: goods in, goods out, and the front desk along the door.
+  const side = Math.min(0.95, w * 0.12), front = Math.min(1.0, d * 0.17);
   const rect = { x: x0 + side, z: z0, w: w - side * 2, d: d - front };
   const changed = runs.flatMap((r) => (r.changes?.folders || []).map((f) => f.name));
   const rooms = yard || !areasKnown ? [] : cutRooms(roomList(areas, changed), rect);
@@ -223,7 +251,7 @@ export function floorPlan({ inner, yard = false, areas, areasKnown = true, runs,
   }
 
   // Up and free: at its desk in a yard, else in the ready area by the door.
-  readyAgents(scope).forEach((agent, i) => {
+  readyAgents(scope, runs).forEach((agent, i) => {
     const desk = plan.desks.find((s) => s.agent === agent.name);
     const at = desk ? { x: desk.x, z: desk.z + 0.3 } : { x: x0 + side + 0.3 + i * 0.4, z: frontZ };
     plan.figures.push({ ready: true, agent: agent.name, ...at });
@@ -252,6 +280,9 @@ export function floorPlan({ inner, yard = false, areas, areasKnown = true, runs,
 export const SPEED = 3.2;       // grid units a second
 const DWELL = 2;                // seconds a shuttle stands at either end
 export const VAN = 1.55;        // a van and the space behind it
+/// How far short of the door a van halts: on the street, beside the drive, so
+/// that it covers no door.
+const HALT = SETBACK + ROAD / 2 + VAN * 0.45;
 
 export function lengthOf(path) {
   let total = 0;
@@ -274,11 +305,13 @@ export function pointAt(path, s) {
   return { ...path[0], dx: 0, dy: -1 };
 }
 
-/// A small round on the building's own forecourt, for work it gave itself.
+/// A small round on the street before the building's own door, for work it
+/// gave itself. It ends beside the drive, where the van parks.
 function forecourt(site, scope) {
   const door = site.nodes.get(nodeOf(site, scope));
-  const x = door.x, y = door.y;
-  return [{ x, y: y + 0.25 }, { x: x + 1.2, y: y + 0.25 }, { x: x + 1.2, y: y + 0.75 }, { x: x - 1.2, y: y + 0.75 }, { x: x - 1.2, y: y + 0.25 }, { x, y: y + 0.25 }];
+  const x = door.x, street = door.y + SETBACK + ROAD / 2, off = ROAD / 4;
+  const at = (dx, dy) => ({ x: x + dx, y: street + dy });
+  return [at(-1.3, -off), at(-2.4, -off), at(-2.4, off), at(1.1, off), at(1.1, -off), at(-1.3, -off)];
 }
 
 /// One van per open run, and one for a run that only just ended, on its way
@@ -311,24 +344,28 @@ export function vansOf(site, runs, now, seen) {
   return vans.sort((a, b) => Date.parse(a.run.started_at) - Date.parse(b.run.started_at) || (a.run.run_id < b.run.run_id ? -1 : 1));
 }
 
+/// Where the trip out ends.
+export const endOf = (van) => (van.self ? van.length : Math.max(0, van.length - HALT));
+
 /// Where one van is at `now`. `moving` is whether it will be somewhere else a
 /// frame later. `still` (reduced motion) parks every van at its door and
 /// leaves out the trip back.
-function place(van, now, still, queued) {
-  const atDoor = () => ({ path: van.out, s: van.length - queued * VAN, moving: false });
+function place(van, now, still, queued, space) {
+  const end = endOf(van);
+  const atDoor = () => ({ path: van.out, s: end - queued * space, moving: false });
   if (van.state === "leaving") {
     const s = ((now - van.ended) / 1000) * SPEED;
     return still || s >= van.backLength ? null : { path: van.back, s, moving: true };
   }
   if (still || van.state === "waiting") return atDoor();
   const age = Math.max(0, (now - Date.parse(van.run.started_at)) / 1000);
-  const trip = van.length / SPEED;
+  const trip = end / SPEED;
   if (van.state === "arriving") return age < trip ? { path: van.out, s: age * SPEED, moving: true } : atDoor();
   if (van.self) return { path: van.out, s: (age * SPEED * 0.5) % van.length, moving: true };
   const back = van.backLength / SPEED;
   const t = age % (trip + back + DWELL * 2);
   if (t < trip) return { path: van.out, s: t * SPEED, moving: true };
-  if (t < trip + DWELL) return { path: van.out, s: van.length, moving: true };
+  if (t < trip + DWELL) return { path: van.out, s: end, moving: true };
   if (t < trip + DWELL + back) return { path: van.back, s: (t - trip - DWELL) * SPEED, moving: true };
   return { path: van.back, s: van.backLength, moving: true };
 }
@@ -336,24 +373,25 @@ function place(van, now, still, queued) {
 /// Every van's pose, no two on top of each other: those parked at one door
 /// queue up behind each other, and a van that would sit in another going the
 /// same way holds back.
-export function poses(vans, now, still = false) {
+export function poses(vans, now, still = false, scale = 1) {
+  const space = VAN * scale;
   const queues = new Map();
   const out = [];
   const placed = [];
   const order = vans.slice().sort((a, b) => (a.state === "waiting" ? 0 : 1) - (b.state === "waiting" ? 0 : 1));
   for (const van of order) {
-    const parks = still || van.state === "waiting" || (van.state === "arriving" && (now - Date.parse(van.run.started_at)) / 1000 >= van.length / SPEED);
+    const parks = still || van.state === "waiting" || (van.state === "arriving" && (now - Date.parse(van.run.started_at)) / 1000 >= endOf(van) / SPEED);
     let queued = 0;
     if (parks && van.state !== "leaving") {
       queued = queues.get(van.to) || 0;
       queues.set(van.to, queued + 1);
     }
-    const spot = place(van, now, still, queued);
+    const spot = place(van, now, still, queued, space);
     if (!spot) continue;
     let s = spot.s, p = pointAt(spot.path, s);
     // Parked vans keep their distance whatever way they face, round a corner
     // too; driving ones only from those going their way.
-    const inTheWay = (q) => Math.hypot(q.x - p.x, q.y - p.y) < VAN * 0.9 && (!spot.moving || q.dx * p.dx + q.dy * p.dy > 0.5);
+    const inTheWay = (q) => Math.hypot(q.x - p.x, q.y - p.y) < space * 0.9 && (!spot.moving || q.dx * p.dx + q.dy * p.dy > 0.5);
     for (let i = 0; i < 60 && s > 0 && placed.some(inTheWay); i++) {
       s -= 0.2;
       p = pointAt(spot.path, s);
@@ -379,7 +417,7 @@ const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 /// The whole site, or one place, in a sentence or two.
 export function sentence(runs, rows, known = true) {
-  const working = new Set(runs.filter((r) => !r.ended_at && (r.status === "running" || r.status === "verifying")).map((r) => `${r.scope}\n${r.agent}`)).size;
+  const working = [...new Set(runs.map((r) => r.scope))].reduce((n, scope) => n + workingAt(runs, scope).size, 0);
   const first = working ? `${count(working, "agent is", "agents are")} working.` : "Nobody is working.";
   if (!known) return `${first} What is stuck could not be read.`;
   const waits = rows.filter((r) => r.kind === "blocked").length;
