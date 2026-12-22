@@ -17,7 +17,7 @@
 import { $, api, esc, state } from "./core.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { openTask } from "./tasks.js";
-import { menu, onMenu, shortId } from "./ui.js";
+import { menu, onMenu, shortId, scopeLink } from "./ui.js";
 import {
   ACTION_LABELS,
   COLUMNS,
@@ -72,8 +72,8 @@ let boardError = null;
 let asked = 0;
 let visible = false;
 
-/// A column longer than this shows the first ones and "Show all (n)" (#403).
-const PAGE = 20;
+/// A column shows this many and offers the rest (#415).
+const PAGE = 10;
 const shownAll = new Set();
 
 /// The reporting clock (`#157`/`#170` phase 2), read alongside the board
@@ -195,7 +195,7 @@ export function intakeCard(card, axes = board ? board.axes : []) {
   return `
     <div class="kbc ik-card${badge ? " ik-fast-lane" : ""}" data-id="${esc(card.id)}" tabindex="0" role="button">
       <div class="title" title="${esc(card.title)}">${esc(card.title)}</div>
-      <div class="kbc-meta">${esc(card.scope)} · from ${esc(card.requester)} · ${esc(sourceText(card.source))} · <span title="waiting since ${esc(card.received_at)}">${esc(fmtAge(card.age_seconds))}</span></div>
+      <div class="kbc-meta">${scopeLink(card.scope)} · from ${esc(card.requester)} · ${esc(sourceText(card.source))} · <span title="waiting since ${esc(card.received_at)}">${esc(fmtAge(card.age_seconds))}</span></div>
       ${badge ? `<div class="ik-chips">${badge}${deadlines}</div>` : ""}
       ${chips(card)}${marks}
       ${extra.map(line => `<div class="kbc-now clamp2" title="${esc(line)}">${esc(line)}</div>`).join("")}
@@ -219,13 +219,14 @@ export function renderIntake() {
       <div class="kbcol${items.length ? "" : " empty-col"}" data-col="ik-${c.key}">
         <div class="kbcol-head" title="${esc(c.hint)}"><span class="kb-dot"></span><span>${esc(c.label)}</span><span class="kbcol-count">${items.length}</span></div>
         <div class="kbcol-body">${items.length ? shown.map(c => intakeCard(c, board.axes)).join("") : `<div class="kbcol-empty">Nothing here</div>`}${
-          shown.length < items.length ? `<button type="button" class="kb-more" data-more="${c.key}">Show all (${items.length})</button>` : ""}</div>
+          shown.length < items.length ? `<button type="button" class="kb-more" data-more="${c.key}">Show ${items.length - shown.length} more</button>` : ""}</div>
       </div>`;
   }).join("")}</div>`;
   for (const el of host.querySelectorAll(".ik-card")) {
     const open = () => openItem(el.dataset.id);
-    el.onclick = open;
-    el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } };
+    // A link on the card goes where it says, not to the item.
+    el.onclick = (e) => { if (!e.target.closest("a")) open(); };
+    el.onkeydown = (e) => { if (!e.target.closest("a") && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(); } };
   }
   for (const b of host.querySelectorAll("[data-more]")) b.onclick = () => { shownAll.add(b.dataset.more); renderIntake(); };
 }

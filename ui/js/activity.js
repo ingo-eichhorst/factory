@@ -11,7 +11,7 @@
 import { $, esc, state } from "./core.js";
 import { inScope, writeHash } from "./scopes.js";
 import { progress } from "./bench-model.js";
-import { shortId, timeText } from "./ui.js";
+import { shortId, timeText, taskLink, scopeLink, agentLink } from "./ui.js";
 
 const LIMIT = 500;
 const PAGE = 20;
@@ -169,8 +169,14 @@ function underRoot(text) {
 /// Markup.
 function taskName(id) {
   const t = state.tasks.get(id);
-  return t?.title ? esc(t.title) : `task ${shortId(id)}`;
+  return taskLink(id, null, { label: t?.title || `task ${String(id).slice(0, 8)}` });
 }
+
+/// A name in an event, as the link to what it names (#415). `text` is what the
+/// filter reads.
+const scopeName = (name) => name && { text: name, html: scopeLink(name) };
+const agentName = (scope, name) => name && { text: name, html: agentLink(scope, name) };
+const taskTitle = (task) => task.title && { text: task.title, html: taskLink(task.id, null, { label: task.title }) };
 
 /// One event in plain words: `label` and `text` are what is read and
 /// filtered, `detail` is markup, `tone` the state it is about.
@@ -180,14 +186,14 @@ function describe(ev) {
     at, kind, label, detail, tone: TONES[status] || "", text: text ?? detail,
   });
   const say = (kind, label, parts, status) => {
-    const text = underRoot(parts.filter(Boolean).join(" · "));
-    return row(kind, label, esc(text), status, text);
+    const named = parts.filter(Boolean).map((p) => (typeof p === "object" ? p : { text: String(p), html: esc(underRoot(String(p))) }));
+    return row(kind, label, named.map((p) => p.html).join(" · "), status, underRoot(named.map((p) => p.text).join(" · ")));
   };
   switch (ev.type) {
     case "task_created":
-      return say("task_", "Task created", [ev.task.scope, ev.task.title]);
+      return say("task_", "Task created", [scopeName(ev.task.scope), taskTitle(ev.task)]);
     case "task_updated":
-      return say("task_", `Task ${plain(ev.task.status)}`, [ev.task.scope, ev.task.title], ev.task.status);
+      return say("task_", `Task ${plain(ev.task.status)}`, [scopeName(ev.task.scope), taskTitle(ev.task)], ev.task.status);
     case "task_deleted":
       return row("task_", "Task deleted", taskName(ev.id), "", ev.id);
     case "task_entry":
@@ -209,19 +215,19 @@ function describe(ev) {
         [`${ev.run.dataset}@${ev.run.dataset_revision}`, `${settled}/${total} settled`], ev.run.status);
     }
     case "agent_updated":
-      return say("agent_", `Agent ${plain(ev.agent.state)}`, [`${ev.agent.scope}/${ev.agent.name}`], ev.agent.state);
+      return say("agent_", `Agent ${plain(ev.agent.state)}`, [scopeName(ev.agent.scope), agentName(ev.agent.scope, ev.agent.name)], ev.agent.state);
     case "agent_removed":
       return say("agent_", "Agent removed", [ev.id]);
     case "agent_configured":
-      return say("agent_", "Agent configured", [`${ev.scope}/${ev.name}`]);
+      return say("agent_", "Agent configured", [scopeName(ev.scope), agentName(ev.scope, ev.name)]);
     case "agent_deleted":
       return say("agent_", "Agent deleted", [`${ev.scope}/${ev.name}`]);
     case "agent_renamed":
-      return say("agent_", "Agent renamed", [`${ev.scope}/${ev.from} → ${ev.to}`]);
+      return say("agent_", "Agent renamed", [scopeName(ev.scope), `${ev.from} →`, agentName(ev.scope, ev.to)]);
     case "roles_changed":
       return say("agent_", "Role changed", [`${ev.name} in ${ev.scope}`]);
     case "agent_activity":
-      return say("runtime_", `${ev.agent} ${plain(ev.status)}`, [ev.scope, ev.subject], ev.status);
+      return say("runtime_", `${ev.agent} ${plain(ev.status)}`, [scopeName(ev.scope), agentName(ev.scope, ev.agent), ev.subject], ev.status);
     case "daemon_started":
       return say("all", "Daemon started", [ev.instance]);
     default:

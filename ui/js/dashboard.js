@@ -923,7 +923,7 @@ function byScopeTable(tasks, scopes) {
     const failed = ts.filter(hasFailed).length;
     const cell = (n, cls) => `<td class="n${n ? cls || "" : " zero"}">${n}</td>`;
     return `<tr>
-      <td class="name" title="${relPath(s.path)}">${esc(s.name)}</td>
+      <td class="name" title="${relPath(s.path)}">${scopeLink(s.name)}</td>
       ${cell(s.agents.length)}${cell(active)}${cell(ts.length)}${cell(failed, " bad")}
     </tr>`;
   }).join("");
