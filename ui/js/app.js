@@ -28,7 +28,7 @@ import { benchTail, loadBenchmarks, readBenchTail, renderBenchmarks, wireBenchma
 import { loadDatasets, openDataset, renderDatasetsSegment, wireDatasets } from "./datasets.js";
 import { acceptBenchRunEvent, loadBenchRuns, openBenchRun, renderBenchRunsSegment } from "./bench-runs.js";
 import { knowledgeTabs, loadKnowledge, renderKnowledge, knowledgeTail, readKnowledgeTail } from "./knowledge.js";
-import { loadInfrastructure, renderInfrastructure } from "./infrastructure.js";
+import { infrastructureTabs, loadInfrastructure, renderInfrastructure } from "./infrastructure.js";
 import { refreshDoctor, renderDoctor, wireDoctor } from "./doctor.js";
 import { refreshBackup, renderBackup, wireBackup } from "./backup.js";
 import { isBackupEvent } from "./backup-model.js";
@@ -162,7 +162,7 @@ const VIEWS = {
     onHide: stopAgentPoll,
     tail: knowledgeTabs.tail({ write: knowledgeTail, read: readKnowledgeTail }),
   },
-  infrastructure: { onShow: startInfrastructure, onHide: stopAgentPoll },
+  infrastructure: { onShow: startInfrastructure, onHide: stopAgentPoll, tail: infrastructureTabs.tail() },
   // L1 Operations (`#185`): the environments the systems Factory builds run
   // in. Polled -- a health check's answer arrives as a sample, not an event
   // -- and refetched on `deployment_updated` and

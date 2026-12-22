@@ -11,7 +11,6 @@
 //! `null` and answers "—" rather than "NaN" or "0".
 
 import { esc } from "./core.js";
-import { routeHref } from "./scopes.js";
 
 /// What a missing fact is drawn as, everywhere on the page.
 export const MISSING = "—";
@@ -191,14 +190,6 @@ export function providerWindowView(window, now = Date.now()) {
     tone: used === null ? "unknown" : (window.stale ? "stale" : "known"),
     detail: labels.join(" · "),
   };
-}
-
-/// Where an agent's name links to: the roster, with the agent's scope
-/// selected on the rail -- the roster has no per-agent anchor, so its scope
-/// is the narrowest place a link can land, the same way `roles.js` links a
-/// scope to its Roles view.
-export function agentHref(scope) {
-  return routeHref(scope, "roster");
 }
 
 /// The interfaces the daemon listens on, in one line: `cli · http 1.2.3.4:8791`.
