@@ -1476,16 +1476,24 @@ button.badge:hover { filter: brightness(1.15); }
 /* ----------------------------------------------------------------- knowledge */
 .know-shell { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 12px; margin-bottom: 14px; }
 .know-graph-wrap {
-  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); overflow: hidden; min-width: 0;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); min-width: 0; padding: 0;
 }
 .know-toolbar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px;
   border-bottom: 1px solid var(--line);
 }
-.know-toolbar input[type="search"] { width: auto; flex: 1 1 130px; min-width: 90px; }
-.know-toolbar select { width: auto; }
+.know-toolbar .sp { flex: 1; }
+.know-options { position: relative; }
+.know-options > summary { list-style: none; cursor: pointer; }
+.know-options > summary::-webkit-details-marker { display: none; }
+.know-options-list {
+  position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; display: flex; flex-direction: column; gap: 8px;
+  min-width: 170px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-2);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .25);
+}
+.know-options-list select { width: auto; }
 .know-toggle {
-  display: inline-flex; align-items: center; gap: 4px; margin: 0; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer;
   font: 400 var(--fs-2)/1 var(--sans); color: var(--ink-2);
 }
 .know-toggle input { width: auto; }
@@ -1544,18 +1552,23 @@ button.badge:hover { filter: brightness(1.15); }
    both themes) covers the remaining case: an edge that runs behind, rather
    than under a sibling drawn later, a label it crosses. */
 .know-label {
-  fill: var(--muted); font: 400 9px/1 var(--sans); pointer-events: none;
+  fill: var(--ink-2); font-weight: 400; font-family: var(--sans); font-size: var(--know-label, 11px); pointer-events: none;
   paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round;
 }
 .know-label.selected { fill: var(--ink); font-weight: 500; }
 .know-label.dim { opacity: .35; }
-.know-edge { stroke: var(--line); stroke-width: 1.2; }
+.know-edge { stroke: var(--line); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
 .know-edge.gap { stroke-dasharray: 3 3; stroke: var(--faint); }
 .know-edge.selected { stroke: var(--signal); stroke-width: 2; }
 .know-edge.dim { opacity: .25; }
-.know-add { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); padding: 12px 14px 14px; margin-bottom: 14px; }
-.know-add h3 { margin: 0 0 4px; font: 600 var(--fs-3)/1.3 var(--sans); color: var(--ink); }
-.know-add input[type="file"] { width: auto; margin-top: 6px; }
+.know-add { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: var(--sp-4) 0; }
+.know-add .err { flex-basis: 100%; white-space: pre-line; }
+.know-add label.btn { margin: 0; }
+.know-add input:focus-visible + label { outline: 2px solid var(--signal); outline-offset: 2px; }
+.know-scroll { overflow-x: auto; }
+.know-more { margin: 0 0 var(--sp-2); }
+.know-more > summary { cursor: pointer; padding: 6px 0; font-weight: 600; color: var(--ink-2); }
+.know-pages { margin-bottom: var(--sp-4); }
 .know-ask { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; }
 .know-ask input[type="search"] { flex: 1 1 220px; width: auto; min-width: 0; }
 .know-results {
@@ -1593,7 +1606,6 @@ button.linklike:hover { color: var(--signal); }
 
 @media (max-width: 860px) {
   .know-shell { grid-template-columns: 1fr; }
-  .know-inspector { order: -1; }
 }
 
 /* ============================================================ L1 infrastructure:

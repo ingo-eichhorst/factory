@@ -929,17 +929,21 @@
     <div class="know-shell" id="knowledge-shell">
       <section class="know-graph-wrap">
         <div class="know-toolbar" id="knowledge-toolbar">
-          <input type="search" id="knowledge-search" placeholder="Search…" aria-label="Search the knowledge graph">
-          <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-tags">Tags</label>
-          <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-documents">Documents</label>
-          <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-orphans">Orphans</label>
-          <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-gaps">Gaps</label>
-          <label class="know-toggle"><input type="checkbox" id="knowledge-local">Local graph</label>
-          <select id="knowledge-depth" aria-label="Local graph depth">
-            <option value="1">depth 1</option>
-            <option value="2" selected>depth 2</option>
-            <option value="3">depth 3</option>
-          </select>
+          <details class="know-options">
+            <summary class="btn">Graph options</summary>
+            <div class="know-options-list">
+              <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-tags">Tags</label>
+              <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-documents">Documents</label>
+              <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-orphans">Orphans</label>
+              <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-gaps">Gaps</label>
+              <label class="know-toggle"><input type="checkbox" id="knowledge-local">Local graph</label>
+              <select id="knowledge-depth" aria-label="Local graph depth">
+                <option value="1">depth 1</option>
+                <option value="2" selected>depth 2</option>
+                <option value="3">depth 3</option>
+              </select>
+            </div>
+          </details>
           <span class="sp"></span>
           <button class="btn icon" type="button" id="knowledge-zoom-out" aria-label="Zoom out">−</button>
           <button class="btn icon" type="button" id="knowledge-zoom-in" aria-label="Zoom in">+</button>
@@ -956,52 +960,52 @@
       </section>
       <aside class="know-inspector" id="knowledge-inspector" aria-label="Selected item"></aside>
     </div>
-    <section class="know-add">
-      <h3>Add documents</h3>
-      <p class="sub">Files you choose here are copied into the vault; nothing on this page edits or deletes one.</p>
-      <input type="file" id="knowledge-upload" multiple aria-label="Add documents to the knowledge vault">
-      <div class="err" id="knowledge-upload-errors" hidden></div>
-    </section>
-    <section>
+    <section class="know-pages">
       <h3>Pages</h3>
-      <table>
+      <div class="know-scroll"><table>
         <thead><tr>
-          <th>Title</th><th>Id</th><th>Area</th><th>Status</th>
-          <th>Backlinks</th><th>Links</th><th>Tags</th><th>Documents</th><th>Sources</th>
+          <th>Title</th><th>Status</th><th>Backlinks</th><th>Links</th><th>Tags</th>
         </tr></thead>
         <tbody id="knowledge-pages"></tbody>
-      </table>
+      </table></div>
+      <button type="button" class="btn quiet" id="knowledge-pages-all" hidden></button>
       <div class="empty" id="knowledge-no-pages" hidden>No pages indexed.</div>
     </section>
-    <section>
-      <h3>Tags</h3>
+    <details class="know-more">
+      <summary>Tags <span class="sub" id="knowledge-tags-count"></span></summary>
       <table>
         <thead><tr><th>Tag</th><th>Pages</th></tr></thead>
         <tbody id="knowledge-tags"></tbody>
       </table>
       <div class="empty" id="knowledge-no-tags" hidden>No tags.</div>
-    </section>
-    <section>
-      <h3>Documents</h3>
-      <table>
+    </details>
+    <details class="know-more">
+      <summary>Documents <span class="sub" id="knowledge-documents-count"></span></summary>
+      <div class="know-scroll"><table>
         <thead><tr><th>Path</th><th>Type</th><th>Size</th><th>Referenced by</th></tr></thead>
         <tbody id="knowledge-documents"></tbody>
-      </table>
+      </table></div>
       <div class="empty" id="knowledge-no-documents" hidden>No documents.</div>
-    </section>
-    <section>
-      <h3>Gaps</h3>
+    </details>
+    <details class="know-more">
+      <summary>Gaps <span class="sub" id="knowledge-gaps-count"></span></summary>
       <table>
         <thead><tr><th>Target</th><th>Pointed at by</th></tr></thead>
         <tbody id="knowledge-gaps"></tbody>
       </table>
       <div class="empty" id="knowledge-no-gaps" hidden>No gaps — every link resolves.</div>
-    </section>
-    <section>
-      <h3>Findings</h3>
+    </details>
+    <details class="know-more">
+      <summary>Findings <span class="sub" id="knowledge-findings-count"></span></summary>
       <div id="knowledge-findings"></div>
       <div class="empty" id="knowledge-no-findings" hidden>No findings.</div>
-    </section>
+    </details>
+    <div class="know-add">
+      <input type="file" id="knowledge-upload" class="visually-hidden" multiple aria-label="Add documents to the knowledge vault">
+      <label class="btn" for="knowledge-upload">Add documents…</label>
+      <span class="sub">Files you choose are copied into the vault; nothing on this page edits or deletes one.</span>
+      <div class="err" id="knowledge-upload-errors" hidden></div>
+    </div>
   </div>
 
   <div id="view-suggestions" hidden>
