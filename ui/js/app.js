@@ -11,7 +11,7 @@ import { openTask, renderTasks, renderModal, loadJournal, retimeTerminal, applyT
 import { loadAgents, renderAgents, renderAgent, wireRoster, rosterTail, readRosterTail } from "./agents.js";
 import { loadOccupancy, renderOccupancy, wireOccupancy } from "./occupancy.js";
 import { legacyAgentRoute, loadRuntimeConnections, renderRuntimeConnections } from "./agent-runtime.js";
-import { loadRoles, wireRoles } from "./roles.js";
+import { loadRoles, rolesTabs, wireRoles } from "./roles.js";
 import { openCreate } from "./task-form.js";
 import { acceptWorkflowEvent, loadWorkflows, readWorkflowTail, renderWorkflows, wireWorkflows, workflowTail } from "./workflows.js";
 import { dashboardTabs, inboxTabs, loadDashboard, renderDashboard, loadInbox, renderInbox, wireDashboard, isDashboardEditorOpen } from "./dashboard.js";
@@ -38,7 +38,7 @@ import { refreshEnvironments, wireEnvironments } from "./environments.js";
 import { isEnvironmentsEvent } from "./environments-model.js";
 import { loadPolicy, policyRoute, reloadPolicy, wirePolicy } from "./policy.js";
 import { goalsTabs, loadGoals, reloadGoals, wireGoals } from "./goals.js";
-import { loadQuality, reloadQuality, wireQuality } from "./quality.js";
+import { loadQuality, qualityTabs, reloadQuality, wireQuality } from "./quality.js";
 import { loadSuggestions, reloadSuggestions, wireSuggestions, suggestionsTail, readSuggestionsTail } from "./suggestions.js";
 import { loadMetrics, wireMetrics } from "./metrics.js";
 import { loadScenarios, reloadScenarios, scenarioTabs, wireScenarios } from "./scenarios.js";
@@ -85,7 +85,7 @@ const VIEWS = {
   // Same again: the profiles are small YAML files re-read on every request,
   // and every value a scenario is judged on is already computed elsewhere.
   // What can change it arrives on the socket (`onEvent` below).
-  quality: { onShow: loadQuality },
+  quality: { onShow: loadQuality, tail: qualityTabs.tail() },
   // `#275`: same reasoning as Quality -- a small read, recomputed fresh on
   // every call, that changes only through an explicit action (file, task,
   // dismiss, done, ask), each of which reloads it itself.
@@ -129,7 +129,7 @@ const VIEWS = {
   },
   roster: { onShow: startRoster, onHide: stopAgentPoll, tail: { write: rosterTail, read: readRosterTail } },
   "agent-runtime": { onShow: startAgentRuntime, onHide: stopAgentPoll },
-  roles: { onShow: startRoles, onHide: stopAgentPoll },
+  roles: { onShow: startRoles, onHide: stopAgentPoll, tail: rolesTabs.tail() },
   sandboxes: { onShow: startEnvironment, onHide: stopAgentPoll },
   secrets: { onShow: startEnvironment, onHide: stopAgentPoll },
   dependencies: { onShow: startDependencies, onHide: stopAgentPoll },

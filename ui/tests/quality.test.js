@@ -25,7 +25,7 @@ test("L5 Improvement's Quality tab follows Knowledge, and the level's sub-label 
   assert.match(page, /title="L6 · Goals, budget, policy, scenarios">Direction<\/button>/);
   assert.match(wiring, /imp:\s*\["benchmarks",\s*"knowledge",\s*"quality",\s*"suggestions",\s*"metrics"\]/);
   assert.doesNotMatch(wiring, /dir:\s*\[[^\]]*"quality"/, "Quality left Direction");
-  assert.match(wiring, /quality:\s*\{\s*onShow:\s*loadQuality\s*\}/);
+  assert.match(wiring, /quality:\s*\{\s*onShow:\s*loadQuality,\s*tail:\s*qualityTabs\.tail\(\)\s*\}/);
 });
 
 test("the tab reloads on quality_changed, on a run settling and on a quality= task -- and never polls", () => {

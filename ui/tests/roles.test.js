@@ -16,6 +16,7 @@ const {
   loadRoles,
   originBadge,
   reachText,
+  roleBody,
   roleCard,
   roleDefinePayload,
   rolesHref,
@@ -110,11 +111,13 @@ test("a card shows what a role may not do as well as what it may", () => {
   assert.equal(groups[3].items[0].allowed, false);
 
   const card = roleCard(reviewer, grants, { scope: "projects/demo", writes: here, actions: true });
-  assert.match(card, /✓<\/span> create tasks/);
-  assert.match(card, /✗<\/span> start agents/);
-  assert.match(card, /✗<\/span> start a triage run on an intake item/);
-  assert.match(card, /critic/);
-  assert.match(card, /helper <span class="tag"[^>]*>given<\/span>/);
+  // What it may and may not do is behind the row (#415).
+  const body = roleBody(reviewer, grants, { scope: "projects/demo" });
+  assert.match(body, /✓<\/span> create tasks/);
+  assert.match(body, /✗<\/span> start agents/);
+  assert.match(body, /✗<\/span> start a triage run on an intake item/);
+  assert.match(body, /critic/);
+  assert.match(body, /helper.*?<span class="tag"[^>]*>given<\/span>/);
   assert.match(card, /data-role-act="edit"/);
   assert.match(card, /data-role-act="delete"/);
   assert.doesNotMatch(card, /data-role-act="override"/);
@@ -123,7 +126,7 @@ test("a card shows what a role may not do as well as what it may", () => {
   assert.match(inherited, /data-role-act="override"/);
   assert.doesNotMatch(inherited, /data-role-act="delete"/);
   assert.match(inherited, /href="#projects\/(harn\/)?roles"/);
-  assert.match(inherited, /nobody/);
+  assert.match(roleBody(runner, grants, { scope: "projects/demo" }), /nobody/);
 
   const shipped = roleCard(worker, grants, { scope: "projects/demo", writes: here, actions: true });
   assert.doesNotMatch(shipped, /data-role-act/, "what ships is not edited here");
@@ -139,7 +142,6 @@ test("All scopes shows the inheritance: what ships and the instance once, then s
       { origin: here, parent: "projects", roles: [reviewer] },
     ],
   });
-  assert.match(html, /Built in/);
   assert.match(html, /defines no roles of its own/);
   assert.match(html, /style="--d:0"[\s\S]*projects[\s\S]*style="--d:1"[\s\S]*projects\/demo/);
   assert.match(html, /replaces projects's<\/span> <strong>reviewer/);

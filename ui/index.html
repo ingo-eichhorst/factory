@@ -256,6 +256,8 @@
     <template data-help="quality"><p>Measured, never claimed: a scenario is met only when its response measure holds on fresh
       evidence. A blank cell is not declared — not a stated concern, never failing. There is no overall quality score.</p></template>
     <p class="env-note bad" id="qa-error" hidden></p>
+    <div id="qa-tabs"></div>
+    <div id="qa-attributes">
     <div class="empty" id="qa-empty" hidden>No quality profile is bound yet. Write one to
       <code class="id">.factory/quality/&lt;profile&gt;.yaml</code> and bind it with <code class="id">quality: [&lt;profile&gt;]</code>
       (<code class="id">examples/quality/</code> has two).
@@ -306,8 +308,9 @@
       </section>
     </div>
 
-    <section style="margin-top:14px" id="qa-findings-section">
-      <h3>Findings</h3>
+    </div>
+
+    <section id="qa-findings-section" class="tab-off">
       <div id="qa-findings"></div>
       <div class="empty" id="qa-no-findings" hidden>No findings.</div>
     </section>
@@ -700,6 +703,7 @@
       this instance and can reach the same socket, so an agent that leaves its token out cannot be told
       apart from you. A role keeps an agent that follows its instructions inside its job; it does not
       stop one that does not.</p></template>
+    <div id="roles-tabs"></div>
     <div class="roles" id="roles"></div>
   </div>
 
