@@ -142,7 +142,7 @@ test("L1 gains a Backup tab after Infrastructure, with a view and a sub-label th
   assert.match(page, /id="view-backup"/);
   assert.match(page, /title="L1 · Host, daemon, Doctor, operations, backup and Mac">Infrastructure<\/button>/);
   assert.match(app, /infra: \["infrastructure", "doctor", "environments", "backup", "mac", "dates"\]/);
-  assert.match(app, /backup: \{ onShow: startBackup, onHide: stopAgentPoll \}/);
+  assert.match(app, /backup: \{ onShow: startBackup, onHide: stopAgentPoll, tail: backupTabs\.tail\(\) \}/);
   assert.match(app, /state\.tab === "backup"/, "the rail's re-render names every tab");
   assert.match(app, /isBackupEvent\(ev\) && state\.tab === "backup"/, "backup_* events refetch the page");
 });
@@ -389,7 +389,7 @@ test("time machine reads observed, unknown or unsupported -- never asserted from
 
 test("the Code section renders for every report, not gated on report.config the way history and contents are", () => {
   assert.match(view, /function codeSection\(report\)/);
-  assert.match(view, /codeSection\(report\),\s*\n\s*scopeDataSection\(report\),\s*\n\s*history\(report\)/);
+  assert.match(view, /snapshots: history\(report\),\s*\n\s*code: codeSection\(report\) \+ scopeDataSection\(report\)/);
 });
 
 // -------------------------------------------------------------------- #279
@@ -448,6 +448,6 @@ test("no declared includes is an empty list, never a guess at a path nobody wrot
 
 test("the Scope data section escapes every server string and is absent when nothing is declared", () => {
   assert.match(view, /function scopeDataSection\(report\)/);
-  assert.match(view, /scopeDataSection[\s\S]{0,400}esc\(r\.scope\)[\s\S]{0,200}esc\(r\.path\)[\s\S]{0,200}esc\(r\.text\)/);
+  assert.match(view, /scopeDataSection[\s\S]{0,400}scopeLink\(r\.scope\)[\s\S]{0,200}esc\(r\.path\)[\s\S]{0,200}esc\(r\.text\)/);
   assert.match(view, /if \(!rows\.length\) return "";/);
 });

@@ -30,7 +30,7 @@ import { acceptBenchRunEvent, loadBenchRuns, openBenchRun, renderBenchRunsSegmen
 import { knowledgeTabs, loadKnowledge, renderKnowledge, knowledgeTail, readKnowledgeTail } from "./knowledge.js";
 import { infrastructureTabs, loadInfrastructure, renderInfrastructure } from "./infrastructure.js";
 import { refreshDoctor, renderDoctor, wireDoctor, doctorTabs } from "./doctor.js";
-import { refreshBackup, renderBackup, wireBackup } from "./backup.js";
+import { refreshBackup, renderBackup, wireBackup, backupTabs } from "./backup.js";
 import { isBackupEvent } from "./backup-model.js";
 import { refreshMac, renderMac, wireMac } from "./mac.js";
 import { refreshDates, wireDates, loadDateBadges, dateTabs } from "./dates.js";
@@ -172,7 +172,7 @@ const VIEWS = {
   // Polled like Infrastructure -- the destination is a disk that can be
   // unplugged, which fires no event -- and refetched on every `backup_*`
   // event (`onEvent` below), which the daemon's own job publishes too.
-  backup: { onShow: startBackup, onHide: stopAgentPoll },
+  backup: { onShow: startBackup, onHide: stopAgentPoll, tail: backupTabs.tail() },
   // Not polled (`#260`): every read asks `sudo -n -l`, which the host may
   // log. Fetched when shown and on Refresh; a change answers with the
   // report itself.
