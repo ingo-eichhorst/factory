@@ -295,6 +295,30 @@ impl L5Service<'_> {
             }
         }
 
+        // `#387`: a run that cannot finish is refused here, before anything is
+        // stored or dispatched. Every attempt that dispatches takes a new
+        // worktree of its own and keeps it until `bench clean`, so all of them
+        // need a slot at once, whatever `concurrency` says. One that will be
+        // skipped instead takes none. The cap counts per scope directory, and
+        // two cases can spell one scope differently, so group by the path.
+        //
+        // This is a look, not a reservation: other work can take a slot later,
+        // and an attempt that then finds the scope full is judged `skipped`.
+        let mut wanted: std::collections::BTreeMap<std::path::PathBuf, (&str, usize)> = Default::default();
+        for attempt in attempts.iter().filter(|a| a.is_pending()) {
+            let Some(case) = cases.iter().find(|c| c.id == attempt.case_id) else { continue };
+            if self.wiring.resolve_agent(&case.scope, &attempt.agent).is_err() {
+                continue;
+            }
+            let Ok(scope_path) = factory.scope_path(&case.scope) else { continue };
+            let key = scope_path.canonicalize().unwrap_or(scope_path);
+            wanted.entry(key).or_insert((&case.scope, 0)).1 += 1;
+        }
+        for (scope_path, (scope, count)) in &wanted {
+            self.wiring.l4().port().require_workspace_room(scope, scope_path, *count).await?;
+        }
+        drop(wanted);
+
         let run = BenchRun {
             id: uuid::Uuid::new_v4().to_string(),
             dataset: dataset.name.clone(),
@@ -1076,6 +1100,7 @@ mod tests {
     use factory_core::config::{Config, DaemonConfig, Factory, Instance, Scope};
     use factory_core::run::{FailKind, NewRun, RunPatch, Trigger};
     use factory_core::task::{NewTask, SessionRef, TaskReport};
+    use crate::worktree::SCOPE_WORKSPACE_CAP;
     use factory_plugins::{Registry, SqliteStore};
 
     fn build_engine(scope_path: std::path::PathBuf) -> Arc<Engine> {
@@ -2905,6 +2930,216 @@ mod tests {
             .unwrap();
         assert_eq!(run.case_bases.get("good-base"), Some(&head), "{run:?}");
     }
+    // ------------------------------------------------------------------
+    // #387: `bench run` refuses a run its scopes have no room for
+    // ------------------------------------------------------------------
+
+    /// Refuses every session, so an accepted run's dispatch ends at once and
+    /// never reaches a real herdr.
+    struct NoSessions;
+
+    #[async_trait::async_trait]
+    impl AgentRuntime for NoSessions {
+        fn name(&self) -> &str {
+            "no-sessions"
+        }
+        async fn start(&self, _req: &StartRequest) -> Result<SessionRef> {
+            Err(FactoryError::BadRequest("no sessions in this test".into()))
+        }
+        async fn submit(&self, _session: &SessionRef, _text: &str) -> Result<()> {
+            Ok(())
+        }
+        async fn status(&self, _session: &SessionRef) -> Result<RuntimeStatus> {
+            Ok(RuntimeStatus::Gone)
+        }
+        async fn send_text(&self, _session: &SessionRef, _text: &str) -> Result<()> {
+            Ok(())
+        }
+        async fn send_keys(&self, _session: &SessionRef, _keys: &[String]) -> Result<()> {
+            Ok(())
+        }
+        async fn read(&self, _session: &SessionRef, _lines: u32) -> Result<String> {
+            Ok(String::new())
+        }
+        async fn stop(&self, _session: &SessionRef) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// An engine over the scopes `demo` and `other`, each a repository of its
+    /// own, with one dataset case per entry of `case_scopes`.
+    async fn room_fixture(case_scopes: &[&str]) -> (Arc<Engine>, std::path::PathBuf, std::path::PathBuf) {
+        let demo = temp_dir("room-demo");
+        let other = temp_dir("room-other");
+        init_repo_with_a_commit(&demo).await;
+        init_repo_with_a_commit(&other).await;
+        let mut registry = Registry::with_builtins();
+        registry.add_runtime(Arc::new(NoSessions), "test");
+        let scope = |name: &str, path: &std::path::Path| Scope {
+            id: format!("{name}-id"),
+            name: name.into(),
+            path: path.to_path_buf(),
+            ..Default::default()
+        };
+        let factory = Factory {
+            root: temp_dir("room-root"),
+            config: Config {
+                instance: Instance { id: "test".into(), name: "test".into() },
+                daemon: DaemonConfig {
+                    power_assertion: false,
+                    default_runtime: "no-sessions".into(),
+                    ..DaemonConfig::default()
+                },
+                scopes: vec![scope("demo", &demo), scope("other", &other)],
+                ..Default::default()
+            },
+        };
+        let store: Arc<dyn TaskStore> = Arc::new(SqliteStore::in_memory().unwrap());
+        let engine = Arc::new(Engine::new(factory, registry, store, "factory".into(), Vec::new()));
+        engine.l5_service().dataset_create("demo-set", None).await.unwrap();
+        let cases = case_scopes
+            .iter()
+            .enumerate()
+            .map(|(n, scope)| Case {
+                id: format!("case-{n}"),
+                title: format!("case {n}"),
+                // A scope's directory name resolves to it, as its name does.
+                scope: match *scope {
+                    "demo-by-directory" => demo.file_name().unwrap().to_string_lossy().into_owned(),
+                    name => name.into(),
+                },
+                instructions: "true".into(),
+                gate: None,
+                reset: None,
+                base: None,
+                timeout_seconds: None,
+                origin: None,
+            })
+            .collect();
+        engine.l5_service().dataset_add_cases("demo-set", cases).await.unwrap();
+        (engine, demo, other)
+    }
+
+    /// Writes the workspace ledger directly: `count` receipts per scope path,
+    /// without making that many worktrees.
+    fn hold_workspaces(engine: &Arc<Engine>, held: &[(&std::path::Path, usize)]) {
+        let dir = engine.factory_snapshot().worktrees_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let records: Vec<_> = held
+            .iter()
+            .flat_map(|(scope, count)| std::iter::repeat_n(scope.canonicalize().unwrap(), *count))
+            .enumerate()
+            .map(|(n, scope_path)| crate::worktree::OwnedWorkspace {
+                spec: factory_kernel::WorkspaceSpec {
+                    task_id: format!("held-{n}"),
+                    workflow_run_id: None,
+                    lifetime: factory_kernel::WorkspaceLifetime::Run,
+                },
+                scope_path,
+                path: dir.join(format!("held-{n}")),
+                branch: format!("factory/held-{n}"),
+                created: true,
+                last_refusal: None,
+            })
+            .collect();
+        std::fs::write(dir.join(".workspace-owner.json"), serde_json::to_vec(&records).unwrap()).unwrap();
+    }
+
+    async fn start_shell(engine: &Arc<Engine>, attempts: u32) -> Result<BenchRun> {
+        // Concurrency 1: the slots a run needs do not depend on it.
+        engine.start_bench_run("demo-set", vec!["shell".into()], attempts, 1, None).await
+    }
+
+    async fn assert_nothing_started(engine: &Arc<Engine>, held: usize) {
+        assert!(engine.l5.bench.runs(None, 10).await.unwrap().is_empty());
+        assert!(engine.l4.store.list(&Default::default()).await.unwrap().is_empty());
+        assert!(engine.l4.store.active_runs().await.unwrap().is_empty());
+        assert_eq!(engine.l4.workspaces.records().await.unwrap().len(), held);
+    }
+
+    #[tokio::test]
+    async fn a_bench_run_with_too_few_free_workspaces_is_refused_before_anything_happens() {
+        let (engine, demo, _) = room_fixture(&["demo"]).await;
+        hold_workspaces(&engine, &[(&demo, SCOPE_WORKSPACE_CAP - 2)]);
+        let mut bus = engine.shared.bus.subscribe();
+
+        let error = start_shell(&engine, 3).await.unwrap_err();
+
+        assert_eq!(error.code(), "bad_request");
+        let message = error.to_string();
+        for part in ["scope \"demo\"", "3 needed", "2 free", "cap of 128", "factory bench clean <run-id>..."] {
+            assert!(message.contains(part), "missing {part:?}: {message}");
+        }
+        assert_nothing_started(&engine, SCOPE_WORKSPACE_CAP - 2).await;
+        assert!(bus.try_recv().is_err(), "a refusal announces nothing");
+    }
+
+    #[tokio::test]
+    async fn a_bench_run_that_exactly_fills_the_cap_is_accepted_and_one_more_is_not() {
+        let (engine, demo, _) = room_fixture(&["demo"]).await;
+        hold_workspaces(&engine, &[(&demo, SCOPE_WORKSPACE_CAP - 2)]);
+
+        let error = start_shell(&engine, 3).await.unwrap_err().to_string();
+        assert!(error.contains("2 free"), "{error}");
+        let run = start_shell(&engine, 2).await.unwrap();
+        assert_eq!(run.attempts.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn workspaces_of_another_scope_path_do_not_count_against_a_bench_run() {
+        let (engine, demo, other) = room_fixture(&["demo"]).await;
+        // A directory below the scope has a count of its own, like a nested scope.
+        let nested = demo.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        hold_workspaces(
+            &engine,
+            &[(&demo, SCOPE_WORKSPACE_CAP - 1), (&nested, SCOPE_WORKSPACE_CAP), (&other, SCOPE_WORKSPACE_CAP)],
+        );
+
+        let error = start_shell(&engine, 2).await.unwrap_err().to_string();
+        assert!(error.contains("2 needed, 1 free"), "{error}");
+        start_shell(&engine, 1).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_mixed_scope_bench_run_is_checked_scope_by_scope() {
+        let (engine, demo, other) = room_fixture(&["demo", "other"]).await;
+        hold_workspaces(&engine, &[(&demo, SCOPE_WORKSPACE_CAP - 2), (&other, SCOPE_WORKSPACE_CAP - 1)]);
+        let error = start_shell(&engine, 2).await.unwrap_err().to_string();
+        assert!(error.contains("scope \"other\"") && error.contains("2 needed, 1 free"), "{error}");
+        assert_nothing_started(&engine, 2 * SCOPE_WORKSPACE_CAP - 3).await;
+
+        // Four attempts, more than either scope has free, but two in each.
+        hold_workspaces(&engine, &[(&demo, SCOPE_WORKSPACE_CAP - 2), (&other, SCOPE_WORKSPACE_CAP - 2)]);
+        assert_eq!(start_shell(&engine, 2).await.unwrap().attempts.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn two_spellings_of_one_scope_share_its_free_workspaces() {
+        let (engine, demo, _) = room_fixture(&["demo", "demo-by-directory"]).await;
+        hold_workspaces(&engine, &[(&demo, SCOPE_WORKSPACE_CAP - 1)]);
+
+        let error = start_shell(&engine, 1).await.unwrap_err().to_string();
+
+        assert!(error.contains("2 needed, 1 free"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn attempts_that_would_only_be_skipped_need_no_workspace() {
+        let (engine, demo, _) = room_fixture(&["demo"]).await;
+        hold_workspaces(&engine, &[(&demo, SCOPE_WORKSPACE_CAP)]);
+
+        // The agent that resolves is counted; the one that does not is not.
+        let both = vec!["shell".into(), "nonexistent-agent".into()];
+        let error = engine.start_bench_run("demo-set", both, 1, 1, None).await.unwrap_err().to_string();
+        assert!(error.contains("1 needed, 0 free"), "{error}");
+        let run = engine
+            .start_bench_run("demo-set", vec!["nonexistent-agent".into()], 1, 1, None)
+            .await
+            .unwrap();
+        assert_eq!(run.attempts[0].verdict, Some(Verdict::Skipped), "{run:?}");
+    }
+
     /// Settle-latency probe (D4): the time from an agent report settling an attempt's L4 run (`report` returning)
     /// to L5 having recorded the verdict. Prints one line per sample; run with `--ignored --nocapture`.
     #[tokio::test]
