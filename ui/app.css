@@ -567,10 +567,30 @@ section > .dep-heading { margin-inline: 14px; }
 /* A service row a link asked for (#333's Metrics tab, "service · fava"). */
 #dependencies-services tr.focus { background: var(--signal-wash); }
 /* L5 Metrics (#333): one consumer per line under "Used by". */
-.metric-consumer { margin: 2px 0; white-space: nowrap; }
+/* The value is what the eye should land on; who reads it is folded (#403). */
+.metrics-table { table-layout: fixed; }
+.metrics-table th:nth-child(1) { width: 24%; }
+.metrics-table th:nth-child(2) { width: 17%; }
+.metrics-table th:nth-child(3) { width: 12%; }
+.metrics-table th:nth-child(4) { width: 14%; }
+.metrics-table td { overflow-wrap: anywhere; vertical-align: top; }
+.metrics-table .metric-figure { font: 600 var(--fs-5)/1.2 var(--sans); color: var(--ink); font-variant-numeric: tabular-nums; }
+.metrics-table .metric-figure.none { font-size: var(--fs-3); color: var(--muted); }
+.metric-better { color: var(--muted); font-size: var(--fs-2); }
+.metric-fresh { color: var(--muted); }
+.metric-used summary { cursor: pointer; }
+.metric-used summary .badge { margin-right: 2px; }
+.metric-used ul { list-style: none; margin: var(--sp-2) 0 0; padding: 0; }
+.metric-used li { display: flex; gap: var(--sp-2); align-items: baseline; margin: var(--sp-1) 0; overflow-wrap: anywhere; }
 #metrics-rows .bad { color: var(--fault); }
 #metrics-rows a { color: var(--signal-ink); font-weight: 500; text-decoration: none; }
 #metrics-rows a:hover { color: var(--signal); text-decoration: underline; }
+/* A phone stacks each metric: name, figure, then the rest. */
+@media (max-width: 640px) {
+  .metrics-table thead { position: absolute; left: -9999px; }
+  .metrics-table tr { display: block; padding: var(--sp-2) 0; border-bottom: 1px solid var(--line-soft); }
+  .metrics-table td { display: block; border: 0; padding: 2px var(--sp-3); }
+}
 .dep-documents { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
 section > .dep-documents { padding: 0 14px var(--sp-3); }
 .dep-doc { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--signal); border-radius: var(--r-1); padding: 11px 12px; display: grid; gap: 5px; font-size: var(--fs-2); }
@@ -1542,9 +1562,20 @@ section > h3 {
 section > .empty { margin: 0; }
 
 /* ---------------------------------------------------------------- benchmarks */
-.bench-need { margin-bottom: 14px; }
-.bench-need ul { margin: 0; padding: 10px 14px 12px 30px; }
-.bench-need li { margin: 5px 0; font-size: var(--fs-2); color: var(--ink-2); }
+.bench-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin: 0 0 12px; }
+.bench-tools .sp, .bench-head .sp { flex: 1; }
+.bench-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); padding: 10px 14px; }
+.bench-head h3 { margin: 0; }
+.bench-name { font-weight: 600; color: var(--ink); }
+.bench-table tr[aria-current="true"] td { background: var(--signal-wash); }
+.bench-table td { vertical-align: middle; }
+.bench-desc { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
+.bench-actions { width: 1%; text-align: right; }
+#bench-pane-datasets section, #bench-pane-runs section { overflow-x: auto; }
+.bench-need { margin-top: 14px; font-size: var(--fs-2); color: var(--muted); }
+.bench-need summary { cursor: pointer; }
+.bench-need ul { margin: 8px 0 0; padding-left: 20px; }
+.bench-need li { margin: 5px 0; color: var(--ink-2); }
 .bench-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; margin-top: 14px; }
 .bench-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); padding: 12px 14px 14px; }
 .bench-card-head { display: flex; align-items: baseline; gap: 8px; }
@@ -1627,21 +1658,30 @@ button.badge:hover { filter: brightness(1.15); }
 .bench-scatter-axis { stroke: var(--line); stroke-width: 1; }
 .bench-scatter-label { fill: var(--faint); font: 400 9px/1 var(--sans); }
 .bench-scatter-point { fill: var(--signal); fill-opacity: .8; stroke: var(--signal-ink); stroke-width: 1; }
+#bench-scatter[hidden] { display: none; }
 #bench-scatter { display: block; width: 100%; height: auto; max-width: 480px; }
 
 /* ----------------------------------------------------------------- knowledge */
 .know-shell { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 12px; margin-bottom: 14px; }
 .know-graph-wrap {
-  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); overflow: hidden; min-width: 0;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); min-width: 0; padding: 0;
 }
 .know-toolbar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px;
   border-bottom: 1px solid var(--line);
 }
-.know-toolbar input[type="search"] { width: auto; flex: 1 1 130px; min-width: 90px; }
-.know-toolbar select { width: auto; }
+.know-toolbar .sp { flex: 1; }
+.know-options { position: relative; }
+.know-options > summary { list-style: none; cursor: pointer; }
+.know-options > summary::-webkit-details-marker { display: none; }
+.know-options-list {
+  position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; display: flex; flex-direction: column; gap: 8px;
+  min-width: 170px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-2);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .25);
+}
+.know-options-list select { width: auto; }
 .know-toggle {
-  display: inline-flex; align-items: center; gap: 4px; margin: 0; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 6px; margin: 0; cursor: pointer;
   font: 400 var(--fs-2)/1 var(--sans); color: var(--ink-2);
 }
 .know-toggle input { width: auto; }
@@ -1700,18 +1740,23 @@ button.badge:hover { filter: brightness(1.15); }
    both themes) covers the remaining case: an edge that runs behind, rather
    than under a sibling drawn later, a label it crosses. */
 .know-label {
-  fill: var(--muted); font: 400 9px/1 var(--sans); pointer-events: none;
+  fill: var(--ink-2); font-weight: 400; font-family: var(--sans); font-size: var(--know-label, 11px); pointer-events: none;
   paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round;
 }
 .know-label.selected { fill: var(--ink); font-weight: 500; }
 .know-label.dim { opacity: .35; }
-.know-edge { stroke: var(--line); stroke-width: 1.2; }
+.know-edge { stroke: var(--line); stroke-width: 1.2; vector-effect: non-scaling-stroke; }
 .know-edge.gap { stroke-dasharray: 3 3; stroke: var(--faint); }
 .know-edge.selected { stroke: var(--signal); stroke-width: 2; }
 .know-edge.dim { opacity: .25; }
-.know-add { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); padding: 12px 14px 14px; margin-bottom: 14px; }
-.know-add h3 { margin: 0 0 4px; font: 600 var(--fs-3)/1.3 var(--sans); color: var(--ink); }
-.know-add input[type="file"] { width: auto; margin-top: 6px; }
+.know-add { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: var(--sp-4) 0; }
+.know-add .err { flex-basis: 100%; white-space: pre-line; }
+.know-add label.btn { margin: 0; }
+.know-add input:focus-visible + label { outline: 2px solid var(--signal); outline-offset: 2px; }
+.know-scroll { overflow-x: auto; }
+.know-more { margin: 0 0 var(--sp-2); }
+.know-more > summary { cursor: pointer; padding: 6px 0; font-weight: 600; color: var(--ink-2); }
+.know-pages { margin-bottom: var(--sp-4); }
 .know-ask { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; }
 .know-ask input[type="search"] { flex: 1 1 220px; width: auto; min-width: 0; }
 .know-results {
@@ -1749,7 +1794,6 @@ button.linklike:hover { color: var(--signal); }
 
 @media (max-width: 860px) {
   .know-shell { grid-template-columns: 1fr; }
-  .know-inspector { order: -1; }
 }
 
 /* ============================================================ L1 infrastructure:
@@ -1969,6 +2013,7 @@ tr.sys-failed td:first-child { box-shadow: inset 3px 0 0 var(--fault); }
 .s-stale { color: var(--wait); border-color: transparent; background: var(--wait-wash); }
 .s-open { color: var(--fault); border-color: transparent; background: var(--fault-wash); }
 .s-not_applicable { color: var(--muted); }
+.badge.s-not_applicable::first-letter { text-transform: none; }
 .pol-compliant { color: var(--run); border-color: transparent; background: var(--run-wash); }
 .pol-not-compliant { color: var(--fault); border-color: transparent; background: var(--fault-wash); }
 
@@ -1976,7 +2021,15 @@ tr.sys-failed td:first-child { box-shadow: inset 3px 0 0 var(--fault); }
    policy's own page; its counts inline, only the non-zero ones. */
 .pol-scope-note { margin: 0 0 10px; }
 .pol-list td { vertical-align: middle; }
-.pol-list .pol-name { color: var(--ink); font-weight: 500; font-size: var(--fs-3); text-decoration: none; margin-right: 6px; }
+.pol-list { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); }
+.pol-list .pol-name { color: var(--ink); font-size: var(--fs-3); text-decoration: none; margin-right: var(--sp-2); }
+/* The framework is the heading; its scopes are compact rows under it (#403). */
+.pol-group-row th { padding: var(--sp-4) 14px var(--sp-2); border-bottom: 1px solid var(--line); font-weight: 400; }
+.pol-framework { font: 600 var(--fs-4)/1.3 var(--sans); color: var(--ink); }
+.pol-group-row .sub { margin-left: var(--sp-2); }
+.pol-fold { float: right; font-size: var(--fs-2); }
+.pol-scope-row td { padding-top: 5px; padding-bottom: 5px; }
+.pol-scope-row td:first-child { padding-left: 28px; }
 .pol-list tr.row:hover .pol-name { color: var(--signal); text-decoration: underline; }
 .pol-counts.pol-counts-inline { margin-top: 0; }
 .pol-more { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 10px; }
@@ -1995,6 +2048,9 @@ tr.sys-failed td:first-child { box-shadow: inset 3px 0 0 var(--fault); }
 .pol-detail-head h3 { margin: 0; font: 600 var(--fs-4)/1.3 var(--sans); color: var(--ink); }
 .pol-controls button.linklike { display: block; color: var(--ink); text-decoration: none; }
 .pol-controls code.id { display: block; }
+/* Four columns of prose do not fit a narrow window: the table scrolls. */
+#policy-detail { overflow-x: auto; }
+.pol-controls td:nth-child(3) { min-width: 220px; }
 .pol-controls button.linklike:hover .title { color: var(--signal); text-decoration: underline; }
 .pol-controls .title { margin-bottom: 2px; }
 .pol-not-selected .title { color: var(--muted); font-weight: 400; }
@@ -2063,8 +2119,9 @@ tr.sys-failed td:first-child { box-shadow: inset 3px 0 0 var(--fault); }
    past its own content. */
 .goal-header { display: flex; flex-direction: column; gap: 6px; padding: 4px 0 14px; border-bottom: 1px solid var(--line-soft); margin-bottom: 14px; }
 .goal-vision { font: 600 var(--fs-5)/1.35 var(--sans); color: var(--ink); max-width: 900px; }
-.goal-mission { font: 400 var(--fs-3)/1.5 var(--sans); color: var(--ink-2); max-width: 900px; }
-.goal-values { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.goal-mission { font: 400 var(--fs-3)/1.5 var(--sans); color: var(--muted); max-width: 900px; }
+.goal-values .fold-text { color: var(--muted); font-size: var(--fs-2); }
+.goal-values { max-width: 900px; }
 .goal-chip {
   font: 500 var(--fs-1)/1 var(--sans); color: var(--ink-2); background: var(--panel-2);
   border: 1px solid var(--line); border-radius: var(--r-2); padding: 4px 10px;
@@ -2089,115 +2146,46 @@ tr.sys-failed td:first-child { box-shadow: inset 3px 0 0 var(--fault); }
 }
 
 /* -------------------------------------------------------------- map view
-   A "spine" column on the left (a line with a dot per section) threads
-   North Star, Inputs and each cascade layer of objectives together, so the
-   map reads as one descent rather than a stack of unrelated cards. */
-.goal-map { display: flex; flex-direction: column; gap: 18px; }
-.goal-map-flow { display: flex; gap: 12px; align-items: stretch; }
-.goal-spine { position: relative; flex: 0 0 16px; width: 16px; display: flex; flex-direction: column; align-items: center; justify-content: space-between; padding: 10px 0; }
-.goal-spine-line { position: absolute; top: 10px; bottom: 10px; left: 50%; width: 2px; background: var(--line); transform: translateX(-1px); }
-.goal-spine-dot {
-  position: relative; z-index: 1; width: 9px; height: 9px; border-radius: 50%;
-  background: var(--signal); border: 2px solid var(--canvas);
-}
-.goal-map-content { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
+   North star, its inputs, then the objectives with their key results as
+   plain rows: space and one hairline instead of boxes (#403). */
+#goal-view-orbit, #goal-view-table { margin-top: var(--sp-4); }
+.goal-map { display: flex; flex-direction: column; gap: var(--sp-6); padding-top: var(--sp-5); }
+.goal-northstar { display: flex; flex-wrap: wrap; gap: var(--sp-5) var(--sp-6); align-items: flex-start; }
+.goal-ns-hero { flex: 1 1 280px; max-width: 420px; }
+.goal-ns-value { font: 700 var(--fs-6)/1.15 var(--sans); color: var(--ink); margin: var(--sp-1) 0; font-variant-numeric: tabular-nums; }
+.goal-ns-spark { width: 160px; height: 30px; }
+.goal-ns-why .fold-text { color: var(--muted); font-size: var(--fs-2); }
+.goal-inputs { display: flex; flex-wrap: wrap; gap: var(--sp-4) var(--sp-6); flex: 2 1 320px; }
+.goal-input { min-width: 120px; }
+.goal-input-title { font: 500 var(--fs-1)/1.3 var(--sans); color: var(--muted); }
+.goal-input-value { font: 600 var(--fs-5)/1.4 var(--sans); color: var(--ink); font-variant-numeric: tabular-nums; }
+.goal-input .goal-spark { width: 100px; height: 20px; }
 
-.goal-northstar-row { display: flex; align-items: stretch; gap: 12px; flex-wrap: wrap; }
-/* The hero: a subtle radial glow (theme tokens only -- `--signal-wash` over
-   `--panel`, so it stays honest in both themes) rather than a flat card,
-   marking the North Star as the one node everything else feeds. */
-.goal-ns-hero {
-  background: radial-gradient(circle at 28% 20%, var(--signal-wash), transparent 65%), var(--panel);
-  border: 1px solid var(--line); border-left: 3px solid var(--lvl6);
-  border-radius: var(--r-2); padding: 14px 18px; min-width: 240px; flex: 1 1 280px;
-}
-.goal-ns-value { font: 700 var(--fs-6)/1.15 var(--sans); color: var(--ink); margin-top: 4px; }
-.goal-ns-id { font: 400 var(--fs-1)/1.4 var(--mono); color: var(--faint); }
-.goal-ns-spark { width: 140px; height: 30px; margin-top: 8px; }
-.goal-ns-why { margin-top: 8px; max-width: 420px; }
-.goal-ns-arrow { align-self: center; font-size: var(--fs-5); color: var(--faint); }
-.goal-inputs { display: flex; flex-wrap: wrap; gap: 8px; align-content: flex-start; flex: 2 1 380px; }
-.goal-input-box {
-  background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-1);
-  padding: 8px 10px; min-width: 130px; flex: 1 1 130px;
-}
-.goal-input-title { font: 500 var(--fs-1)/1.3 var(--sans); color: var(--ink-2); }
-.goal-input-id { font: 400 var(--fs-1)/1.3 var(--mono); color: var(--faint); margin-top: 1px; }
-.goal-input-value { font: 600 var(--fs-4)/1.3 var(--sans); color: var(--ink); margin-top: 3px; }
-.goal-input-box .goal-spark { width: 100%; height: 20px; margin-top: 4px; }
-
-.goal-layers-wrap { position: relative; }
-.goal-connectors { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; overflow: visible; }
-.goal-connector { fill: none; stroke: var(--line); stroke-width: 1.5; }
-.goal-layer { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 20px; }
-.goal-layer:last-child { margin-bottom: 0; }
-.goal-obj {
-  flex: 1 1 380px; min-width: 280px; background: var(--panel); border: 1px solid var(--line);
-  border-left: 3px solid var(--obj-color, var(--line)); border-radius: var(--r-1); padding: 12px 14px 14px;
-}
-.goal-obj-head { display: flex; align-items: center; gap: 10px; }
-.goal-obj-ring { flex: 0 0 auto; }
-.goal-obj-head-text { min-width: 0; flex: 1 1 auto; }
-.goal-obj-head-text h4 { margin: 0; font: 600 var(--fs-3)/1.3 var(--sans); color: var(--ink); }
-.goal-obj-head-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
-.goal-obj-scope { margin: 0; }
+.goal-obj-head { display: flex; align-items: baseline; gap: var(--sp-2) var(--sp-3); flex-wrap: wrap; padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line); }
+.goal-obj-head h4 { margin: 0; font: 600 var(--fs-4)/1.35 var(--sans); color: var(--ink); }
+.goal-obj-score { margin-left: auto; font: 600 var(--fs-4)/1 var(--sans); color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .goal-dangling { font-style: italic; }
-
-/* A responsive grid, not a wrapping flex row: every card is the same width
-   within a row, which a ~64px ring plus its text needs to stay compact
-   rather than each card sizing to its own longest line. */
-.goal-krs { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 12px; }
 .goal-kr {
-  display: flex; align-items: flex-start; gap: 10px;
-  background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-1);
-  padding: 10px; cursor: pointer; text-align: left; font: inherit; color: inherit;
+  display: grid; grid-template-columns: minmax(180px, 3fr) minmax(110px, 1fr) minmax(130px, 1.4fr) 84px minmax(80px, auto) auto;
+  align-items: center; gap: var(--sp-1) var(--sp-4); padding: var(--sp-3) var(--sp-2);
+  border-bottom: 1px solid var(--line-soft); cursor: pointer;
 }
-.goal-kr:hover { border-color: var(--signal); }
-.goal-kr:focus-visible { outline: 2px solid var(--signal); outline-offset: 1px; }
-.goal-kr-ring { flex: 0 0 auto; }
-/* `--ring-stroke` lets one rule serve both ring sizes (a key result's own,
-   and `.goal-obj-ring-svg`'s smaller aggregate) without repeating the
-   fill/stroke-linecap declarations for each. */
-.goal-ring-track, .goal-ring-fill, .goal-ring-unscored { fill: none; stroke-width: var(--ring-stroke, 6); }
-.goal-ring-track { stroke: var(--line-soft); }
-.goal-ring-fill { stroke-linecap: round; transition: stroke-dashoffset 900ms ease; }
-/* Unscored is its own picture, not "a ring at 0%": a faint dashed outline
-   with no filled arc at all, so it can never be mistaken for a real score
-   of zero (which still draws as a small but real, solidly-coloured red
-   sliver). */
-.goal-ring-unscored { stroke: var(--faint); stroke-dasharray: 3 4; opacity: .8; }
-/* Aspirational is told apart by a dashed *track*: the fill arc's own dasharray
-   is what animates the score, so it cannot also carry a dash pattern. */
-.goal-ring-track.goal-ring-track-aspirational { stroke: var(--muted); }
-.goal-ring-text { font: 700 13px/1 var(--cond); fill: var(--ink); }
-.goal-ring-text-unscored { fill: var(--faint); font-weight: 600; }
-.goal-obj-ring-svg { --ring-stroke: 4; }
-.goal-obj-ring-text { font-size: 10.5px; }
-@media (prefers-reduced-motion: reduce) {
-  .goal-ring-fill { transition: none; }
-}
-.goal-kr-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 auto; }
-.goal-kr-title { font: 500 var(--fs-2)/1.35 var(--sans); color: var(--ink); }
-/* Its own row, not a bare flex child of `.goal-kr-body`'s column -- a flex
-   column's own children default to stretching across the cross axis, which
-   is what was making the band badge span the card's full width before. */
-.goal-kr-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.goal-kr-badges .badge { flex: 0 0 auto; }
-.goal-kr-kind { font-size: var(--fs-1); color: var(--muted); }
-.goal-kr-source {
-  font-family: var(--mono); font-size: var(--fs-1); overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; color: var(--muted);
-}
+.goal-kr:hover { background: var(--panel-2); }
+.goal-kr:focus-visible { outline: 2px solid var(--signal); outline-offset: -2px; }
+.goal-kr-main { min-width: 0; }
+.goal-kr-title { font: 500 var(--fs-3)/1.35 var(--sans); color: var(--ink); overflow-wrap: anywhere; }
+.goal-kr-values { font-size: var(--fs-2); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.goal-kr-progress { display: flex; align-items: center; gap: var(--sp-2); }
+.goal-kr-bar { flex: 1 1 auto; height: 6px; border-radius: var(--r-1); background: var(--sunk); overflow: hidden; }
+.goal-kr-bar span { display: block; height: 100%; }
+/* Unscored is its own picture, never a bar at 0%. */
+.goal-kr-bar.unscored { background: none; border: 1px dashed var(--faint); }
+.goal-kr-progress .sub { min-width: 34px; text-align: right; }
+.goal-kr .badge { justify-self: start; }
+.goal-kr-source { font-size: var(--fs-2); color: var(--muted); }
 a.goal-kr-source { color: var(--signal-ink); text-decoration: none; }
-a.goal-kr-source:hover { color: var(--signal); text-decoration: underline; }
-.goal-spark { display: block; width: 74px; height: 20px; margin-top: 2px; }
-.goal-no-history { display: block; margin-top: 2px; font-style: italic; }
-
-.goal-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 16px; font-size: var(--fs-1); color: var(--muted); }
-.goal-legend-item { display: inline-flex; align-items: center; gap: 6px; }
-.goal-legend-ring { display: inline-block; width: 13px; height: 13px; border-radius: 50%; border: 2px solid var(--ink-2); }
-.goal-legend-dashed { border-style: dashed; }
-.goal-legend-unscored { border-style: dashed; border-color: var(--faint); opacity: .8; }
+a.goal-kr-source:hover { text-decoration: underline; }
+.goal-spark { display: block; width: 74px; height: 20px; }
 
 /* Bands: the four scores a key result's ring and badge can carry -- an
    extension of the shared `.badge.s-*` convention (`.s-satisfied` etc.,
@@ -2212,25 +2200,17 @@ a.goal-kr-source:hover { color: var(--signal); text-decoration: underline; }
    `.kbcols`/`.kbcol` above -- a roadmap item is not a task and never becomes
    one just by looking like its card, so this keeps its own class names
    rather than reusing `.kbc` and risking the two drifting apart by accident. */
-.goal-lanes { display: flex; gap: 12px; padding: 4px 0; overflow-x: auto; align-items: flex-start; }
-.goal-lane {
-  flex: 0 0 260px; display: flex; flex-direction: column; gap: 8px;
-  background: var(--panel-2); border: 1px solid var(--line); border-top: 2px solid var(--line);
-  border-radius: var(--r-1); padding: 10px;
-}
+.goal-lanes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: var(--sp-5); padding-top: var(--sp-5); align-items: start; }
 .goal-lane-head {
   display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
-  font: 600 var(--fs-1)/1 var(--sans); color: var(--faint);
-  padding-bottom: 7px; border-bottom: 1px solid var(--line);
+  font: 600 var(--fs-3)/1 var(--sans); color: var(--ink); text-transform: capitalize;
+  padding-bottom: var(--sp-2); border-bottom: 1px solid var(--line);
 }
 .goal-lane-count { font: 500 var(--fs-1)/1 var(--mono); color: var(--muted); }
-.goal-lane-body { display: flex; flex-direction: column; gap: 8px; min-height: 6px; }
-.goal-roadmap-card {
-  background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--obj-color, var(--line));
-  border-radius: var(--r-1); padding: 8px 10px;
-}
+.goal-roadmap-card { padding: var(--sp-3) 0; border-bottom: 1px solid var(--line-soft); }
 .goal-roadmap-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
-.goal-roadmap-card-head h4 { margin: 0; font: 600 var(--fs-2)/1.3 var(--sans); color: var(--ink); }
+.goal-roadmap-card-head h4 { margin: 0; font: 600 var(--fs-3)/1.35 var(--sans); color: var(--ink); }
+.goal-roadmap-card p { margin: var(--sp-1) 0 0; }
 .goal-orphan { color: var(--fault); }
 
 /* ------------------------------------------------------------- orbit view
@@ -2255,23 +2235,12 @@ a.goal-kr-source:hover { color: var(--signal); text-decoration: underline; }
 .goal-orbit-kr:hover { opacity: .8; }
 .goal-orbit-kr:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
 
-/* Phone width: the map's north-star row and each cascade layer stack
-   vertically instead of wrapping into narrow columns, the key result grid
-   collapses to one column, and the spine (a nicety at a wide viewport) gets
-   out of the way rather than squeezing the content beside it. */
+/* Phone width: a key result's row wraps, its title first. */
 @media (max-width: 720px) {
-  .goal-northstar-row { flex-direction: column; }
-  .goal-ns-arrow { display: none; }
-  /* nowrap: a wrapping column sizes its items before their width is known. */
-  .goal-layer { flex-direction: column; flex-wrap: nowrap; }
-  /* A flex-basis written for a row is a height once the row stacks. */
-  .goal-obj, .goal-progress, .goal-ns-hero, .goal-inputs { flex-basis: auto; }
+  .goal-kr { grid-template-columns: minmax(0, 1fr) auto; }
+  .goal-kr-main { grid-column: 1 / -1; }
+  .goal-progress { flex-basis: auto; }
   .goal-cycle-row { flex-direction: column; align-items: stretch; }
-  .goal-spine { display: none; }
-  .goal-map-flow { gap: 0; }
-}
-@media (max-width: 520px) {
-  .goal-krs { grid-template-columns: 1fr; }
 }
 
 /* ====================================================== L6 Scenarios (#100)
@@ -2284,13 +2253,22 @@ a.goal-kr-source:hover { color: var(--signal); text-decoration: underline; }
    glow itself is guarded by `prefers-reduced-motion`, the same rule
    `.goal-ring-fill`'s own transition follows just above. */
 
-.scn-signposts { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; margin: 14px 0; }
+.scn-signposts { margin: 0 0 var(--sp-4); }
 .scn-signpost {
-  display: flex; align-items: flex-start; gap: 8px; background: var(--panel); border: 1px solid var(--line);
-  border-radius: var(--r-1); padding: 7px 10px; min-width: 0;
+  display: grid; grid-template-columns: 10px minmax(160px, 1.3fr) minmax(120px, 1fr) minmax(0, 1.6fr) 100px;
+  align-items: baseline; gap: var(--sp-1) var(--sp-3); padding: var(--sp-2) var(--sp-1); border-bottom: 1px solid var(--line-soft);
 }
-.scn-signpost-title { font: 600 var(--fs-2)/1.3 var(--sans); color: var(--ink); }
-.scn-signpost-text { min-width: 0; }
+.scn-signpost .scn-light { margin-top: 0; align-self: center; }
+.scn-signpost-title { font: 600 var(--fs-3)/1.4 var(--sans); color: var(--ink); min-width: 0; }
+.scn-signpost-reading { font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: var(--fs-2); }
+.scn-signpost-state { text-align: right; }
+.scn-part { margin-top: var(--sp-6); }
+.scn-part:empty { display: none; }
+@media (max-width: 720px) {
+  .scn-signpost { grid-template-columns: 10px minmax(0, 1fr) auto; }
+  .scn-signpost-reading, .scn-signpost-scenario { grid-column: 2 / -1; text-align: left; }
+  .scn-signpost-state { grid-column: 3; grid-row: 1; }
+}
 
 /* One light, reused for the strip and for a card's own row of them
    (`.scn-lights`) -- a flex-shrink:0 circle, never a badge, so it never
@@ -2480,10 +2458,12 @@ a.goal-kr-source:hover { color: var(--signal); text-decoration: underline; }
    descending server-side and again in `tornadoLayout` -- a driver whose
    span is zero still draws (`scn-tornado-hairline`), a thin marker rather
    than a vanished row. */
-.scn-tornado { width: 100%; height: auto; display: block; margin-top: 6px; }
+/* Drawn at its own size: scaled to a wide page the labels grow to headlines. */
+.scn-tornado { width: 100%; max-width: 560px; height: auto; display: block; margin-top: 6px; }
+#scn-tornado-outcome, #scn-driver-select, #scn-matrix select { width: auto; max-width: 100%; }
 .scn-tornado-bar { fill: var(--signal); }
 .scn-tornado-hairline { fill: var(--faint); }
-.scn-tornado-label { font: 500 10.5px/1 var(--mono); fill: var(--ink-2); dominant-baseline: middle; }
+.scn-tornado-label { font: 500 11px/1 var(--mono); fill: var(--ink-2); dominant-baseline: middle; }
 
 .scn-matrix-table td button.linklike { font: 500 var(--fs-2)/1 var(--mono); }
 
@@ -2529,7 +2509,8 @@ a.goal-kr-source:hover { color: var(--signal); text-decoration: underline; }
 .qa-scope-pick { display: flex; align-items: center; gap: 8px; }
 .qa-scope-pick label { margin: 0; }
 .qa-scope-pick select { width: auto; min-width: 140px; }
-.qa-section { padding: 12px 14px; }
+.qa-section { padding: 0; }
+section.qa-section { padding: 12px 14px; }
 /* A wide grid scrolls inside its own box, never the page -- the phone-width
    rule, the same `.scn-table` precedent. */
 .qa-scroll { overflow-x: auto; max-width: 100%; }
@@ -2541,8 +2522,7 @@ a.goal-kr-source:hover { color: var(--signal); text-decoration: underline; }
 /* `fixed` so the nine columns are equal whatever their titles' lengths --
    a wider cell would read as a weightier characteristic. The floor keeps a
    cell legible on a phone, where the box scrolls sideways instead. */
-.qa-heatmap { border-collapse: separate; border-spacing: 4px; width: 100%; min-width: 700px; table-layout: fixed; }
-.qa-hm-caption { margin: 0 0 6px; }
+.qa-heatmap { border-collapse: separate; border-spacing: 4px; width: 100%; min-width: 840px; table-layout: fixed; }
 .qa-heatmap th, .qa-heatmap td { padding: 0; border: 0; }
 .qa-hm-corner { vertical-align: bottom; width: 170px; padding: 0 8px 4px 4px !important; }
 .qa-hm-col { vertical-align: bottom; text-align: center; padding: 0 2px 4px !important; }
@@ -2555,7 +2535,7 @@ a.goal-kr-source:hover { color: var(--signal); text-decoration: underline; }
 .qa-hm-scope .sub { font: 400 var(--fs-1)/1.3 var(--mono); }
 /* The scope names stay put while a phone scrolls the nine columns under
    them. */
-.qa-hm-scope, .qa-hm-corner { position: sticky; left: 0; z-index: 1; background: var(--panel); }
+.qa-hm-scope, .qa-hm-corner { position: sticky; left: 0; z-index: 1; background: var(--canvas); }
 .qa-hm-cell { height: 44px; }
 .qa-hm-btn {
   width: 100%; height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
@@ -2883,22 +2863,41 @@ td.mono, .ops-sched td.mono { font: 400 var(--fs-1)/1.5 var(--mono); white-space
 .estimate-meter span { display: block; height: 100%; background: var(--accent); }
 .estimate-actual[data-tone="outside"] .estimate-meter span { background: var(--bad); }
 /* L6 authored monthly caps, with explicit measured/unknown spend. */
-#view-budget .bar { flex-wrap: wrap; }
-.budget-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; margin: 16px 0 24px; }
-.budget-card { border: 1px solid var(--line); border-radius: var(--r-2); padding: 16px; }
-.budget-title { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
-.budget-title h3 { margin: 0; overflow-wrap: anywhere; min-width: 0; }
-.budget-card .sub { overflow-wrap: anywhere; }
-.budget-card progress { width: 100%; }
-.budget-over .budget-title span { color: var(--fault); }
-.budget-unknown .budget-title span { color: var(--wait); }
-.budget-burn { display: block; width: 100%; height: 80px; margin-top: 12px; overflow: visible; }
-.budget-burn polyline { fill: none; stroke-width: 2; }
+/* One table for the limits (#403): only a limit draws a bar, only a state
+   worth acting on has colour. */
+.budget-cards { margin-bottom: var(--sp-6); }
+.budget-table td { vertical-align: middle; padding-top: 10px; padding-bottom: 10px; }
+.budget-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.budget-table .muted { color: var(--muted); }
+.budget-scope { overflow-wrap: anywhere; }
+.budget-used { width: 22%; }
+.budget-used progress { display: block; width: 100%; height: 6px; border: 0; border-radius: var(--r-1); background: var(--sunk); -webkit-appearance: none; appearance: none; }
+.budget-used progress::-webkit-progress-bar { background: var(--sunk); border-radius: var(--r-1); }
+.budget-used progress::-webkit-progress-value { background: var(--signal); border-radius: var(--r-1); }
+.budget-used progress::-moz-progress-bar { background: var(--signal); }
+.budget-over .budget-used progress::-webkit-progress-value { background: var(--fault); }
+.budget-over .budget-used progress::-moz-progress-bar { background: var(--fault); }
+.budget-trend { font-size: var(--fs-1); margin-top: 4px; }
+.budget-chart td { padding-top: 0; }
+.budget-burn { display: block; width: min(100%, 480px); height: 80px; margin-top: var(--sp-2); overflow: visible; }
+.budget-burn polyline { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
 .budget-plan { stroke: var(--muted); stroke-dasharray: 4 4; }
 .budget-observed { stroke: var(--signal); }
+.budget-spend-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-3); }
+.budget-spend-head h3 { margin: 0 auto 0 0; }
+.budget-spend-head label { margin: 0; }
+.budget-spend-head select { width: auto; }
 .budget-spend { overflow-x: auto; }
-.budget-spend table { width: 100%; border-collapse: collapse; }
-.budget-spend td, .budget-spend th { text-align: left; padding: 10px; border-bottom: 1px solid var(--line); }
+/* A phone gets each scope as a small block: a six-column table would scroll
+   the numbers that matter out of sight. */
+@media (max-width: 640px) {
+  .budget-table thead { position: absolute; left: -9999px; }
+  .budget-table tr.budget-row { display: grid; grid-template-columns: 1fr 1fr; padding: var(--sp-2) 0; border-bottom: 1px solid var(--line-soft); }
+  .budget-table tr.budget-row td { display: block; border: 0; padding: 2px var(--sp-3); }
+  .budget-table td.num { text-align: left; }
+  .budget-table td.num::before { content: attr(data-label) " "; color: var(--muted); font-size: var(--fs-1); }
+  .budget-table .budget-scope, .budget-table .budget-used { grid-column: 1 / -1; width: auto; }
+}
 
 /* ------------------------------------------------- L2 secrets catalogue (#244) */
 #view-secrets section + section { margin-top: 14px; }
@@ -2908,21 +2907,38 @@ td.mono, .ops-sched td.mono { font: 400 var(--fs-1)/1.5 var(--mono); white-space
 #secrets-catalogue .tag, #secrets-undeclared .tag { white-space: nowrap; display: inline-block; }
 
 /* ------------------------------------------- L5 Improvement Suggestions (#275) */
-.sug-group { border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 10px; }
-.sug-group-head { align-items: flex-start; }
-/* One fixed column grid for every group's table, so groups line up. */
-.sug-rows { width: 100%; table-layout: fixed; border-collapse: collapse; }
-.sug-rows td { vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line-soft); }
-.sug-rows td:nth-child(1) { width: 110px; }
-.sug-rows td:nth-child(3) { width: 150px; }
-.sug-rows td:nth-child(4) { width: 320px; }
-.sug-rows a { color: var(--signal-ink); text-decoration: none; }
-.sug-rows a:hover { color: var(--signal); text-decoration: underline; }
-.sug-row-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.sug-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
-.sug-form input[type="text"] { flex: 1 1 220px; }
-.sug-err { color: var(--fault); flex-basis: 100%; }
-.sug-ask-answer { margin-top: 6px; }
+/* One list, a row per suggestion (#403): state, what it says in at most three
+   lines, one button and a menu. */
+#view-suggestions .bar select { width: auto; }
+#view-suggestions #suggestions-query { width: 240px; max-width: 100%; }
+.sug-list { overflow: visible; }
+.sug-group { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); padding: var(--sp-3) var(--sp-4) var(--sp-1); }
+.sug-group .sp { margin-left: auto; }
+.sug-group .sug-target { font-weight: 600; font-size: var(--fs-3); color: var(--ink); overflow-wrap: anywhere; }
+.sug-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; gap: var(--sp-3); align-items: start; padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--line-soft); }
+.sug-row:last-child { border-bottom: 0; }
+.sug-state { justify-self: start; }
+.sug-open { color: var(--ink-2); }
+.sug-tasked { color: var(--st-running); border-color: transparent; background: var(--st-running-wash); }
+.sug-done { color: var(--st-done); border-color: transparent; background: var(--st-done-wash); }
+.sug-dismissed { color: var(--st-queued); border-color: transparent; background: var(--st-queued-wash); }
+.sug-title { font-weight: 500; font-size: var(--fs-3); color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sug-main { min-width: 0; }
+.sug-main .fold-text { color: var(--ink-2); font-size: var(--fs-2); }
+.sug-meta { margin-top: var(--sp-1); overflow-wrap: anywhere; }
+.sug-meta a { color: var(--signal-ink); text-decoration: none; }
+.sug-meta a:hover { color: var(--signal); text-decoration: underline; }
+.sug-actions { display: flex; gap: var(--sp-2); }
+.sug-actions .menu-btn { height: 100%; }
+.sug-err { color: var(--fault); }
+.sug-foot { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--sp-4); padding: var(--sp-4); }
+@media (max-width: 640px) {
+  .sug-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .sug-state { grid-column: 1; grid-row: 1; }
+  .sug-actions { grid-column: 2; grid-row: 1; }
+  .sug-main { grid-column: 1 / -1; grid-row: 2; }
+  .sug-title { white-space: normal; }
+}
 
 /* Scope pages (#343). A page is shown only ever in a sandboxed frame from
    /pages/...; these rules size the frame and lay out the list around it. */

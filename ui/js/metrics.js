@@ -11,10 +11,12 @@
 
 import { $, api, esc, state } from "./core.js";
 import { routeHref } from "./scopes.js";
+import { timeText } from "./ui.js";
 import {
   betterLabel,
   consumerBounds,
   consumerName,
+  consumerSummary,
   countLine,
   dependencyTarget,
   filterRows,
@@ -33,6 +35,8 @@ let answer = null;
 let failure = null;
 let listed = null;
 let query = "";
+/// Metrics whose consumers a person has unfolded, so a redraw keeps them so.
+const openRows = new Set();
 
 export async function loadMetrics() {
   const mine = ++asked;
@@ -74,31 +78,46 @@ function sourceHtml(source) {
   const label = target
     ? `<a href="${esc(routeHref(target.scope, "dependencies"))}" data-dep-scope="${esc(target.scope)}" data-dep-service="${esc(target.service)}">${esc(cell.label)}</a>`
     : esc(cell.label);
-  return `<div class="${cell.bad ? "bad" : ""}">${label}</div>${cell.detail ? `<div class="sub">${esc(cell.detail)}</div>` : ""}`;
+  // Only a refusal is worth a line of its own; an address or a path is not.
+  const why = cell.bad && cell.detail ? `<div class="sub">${esc(cell.detail)}</div>` : "";
+  return `<div class="${cell.bad ? "bad" : ""}" title="${esc(cell.detail || "")}">${label}</div>${why}`;
 }
 
-function consumersHtml(consumers) {
+/// Who reads the metric, folded to their verdicts.
+function consumersHtml(row) {
+  const { consumers } = row;
   if (!consumers.length) return `<span class="sub">declared by the scope; nothing reads it yet</span>`;
-  return consumers
+  const items = consumers
     .map((c) => {
       const bounds = consumerBounds(c);
       const why = (c.reasons || []).join("; ");
-      return `<div class="metric-consumer" title="${esc(why)}">${chip(c.status, statusLabel(c.status))} ${esc(consumerName(c))}${bounds ? ` <span class="sub">${esc(bounds)}</span>` : ""}</div>`;
+      return `<li title="${esc(why)}">${chip(c.status, statusLabel(c.status))} <span>${esc(consumerName(c))}${bounds ? ` <span class="sub">${esc(bounds)}</span>` : ""}</span></li>`;
     })
     .join("");
+  const summary = consumerSummary(consumers).map((s) => chip(s.status, s.text)).join(" ");
+  return `<details class="metric-used" data-metric="${esc(row.id)}"${openRows.has(row.id) ? " open" : ""}><summary>${summary}</summary><ul>${items}</ul></details>`;
+}
+
+/// One short line: a badge only when the value is not simply current, then how
+/// old it is. The limit and the exact time are the tooltip.
+function freshnessHtml(row) {
+  const loud = row.freshness === "stale" || row.freshness === "no_data"
+    ? `${chip(freshnessClass(row.freshness), freshnessLabel(row.freshness))} ` : "";
+  const tip = [freshnessLabel(row.freshness), row.maxAge ? `max_age ${row.maxAge}` : "", row.asOf ? `as of ${row.asOf}` : ""].filter(Boolean).join(" · ");
+  return `<div class="metric-fresh" title="${esc(tip)}">${loud}${row.asOf ? timeText(row.asOf, { relative: true }) : ""}</div>`;
 }
 
 function rowHtml(row) {
   const value = formatValue(row.value, row.unit);
-  const asOf = row.asOf ? new Date(row.asOf).toLocaleString() : "";
-  // A refused source already explains itself in the Source column.
+  // A refused source already explains itself under Source.
   const why = row.value === null && row.reason && row.reason !== row.source?.reason ? row.reason : "";
+  const better = row.better ? `<span class="metric-better" title="${esc(betterLabel(row.better))}">${row.better === "higher" ? "↑" : "↓"}</span>` : "";
   return `<tr>
-    <td><strong>${esc(row.title)}</strong><div class="sub"><code>${esc(row.id)}</code></div><div class="sub">${esc([row.unit, betterLabel(row.better)].filter(Boolean).join(" · "))}</div></td>
-    <td><strong>${esc(value)}</strong>${why ? `<div class="sub">${esc(why)}</div>` : ""}</td>
-    <td>${chip(freshnessClass(row.freshness), freshnessLabel(row.freshness))}${row.maxAge ? ` <span class="sub">max_age ${esc(row.maxAge)}</span>` : ""}${asOf ? `<div class="sub">as of ${esc(asOf)}</div>` : ""}</td>
-    <td>${sourceHtml(row.source)}</td>
-    <td>${consumersHtml(row.consumers)}</td>
+    <td class="metric-name"><span class="title" title="${esc(row.id)}">${esc(row.title)}</span></td>
+    <td class="metric-value"><span class="metric-figure${row.value === null ? " none" : ""}">${esc(value)}</span> ${better}${why ? `<div class="sub">${esc(why)}</div>` : ""}</td>
+    <td>${freshnessHtml(row)}</td>
+    <td class="metric-source">${sourceHtml(row.source)}</td>
+    <td class="metric-consumers">${consumersHtml(row)}</td>
   </tr>`;
 }
 
@@ -138,6 +157,9 @@ export function renderMetrics() {
           .map((f) => `<div class="env-note bad"><code>${esc(f.subject)}</code> ${esc(f.detail)}</div>`)
           .join("")}`
       : "";
+  }
+  for (const d of body.querySelectorAll("details[data-metric]")) {
+    d.ontoggle = () => { if (d.open) openRows.add(d.dataset.metric); else openRows.delete(d.dataset.metric); };
   }
   for (const link of body.querySelectorAll("a[data-dep-service]")) {
     link.onclick = () => {

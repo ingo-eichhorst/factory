@@ -161,6 +161,51 @@ export function validQuestion(question) {
   return !!question?.trim();
 }
 
+/// Open first, then tasked, then what is closed.
+const RANK = { open: 0, tasked: 1, done: 2, dismissed: 3 };
+
+/// How many rows the list draws before "Show all" (`#403`).
+export const PAGE = 20;
+
+/// Whether `filter` shows a suggestion in this state. `""` is what is still
+/// to be dealt with: open and tasked, never dismissed or done.
+export function inFilter(state, filter) {
+  if (filter === "all") return true;
+  return filter ? state === filter : !isTerminal(state);
+}
+
+export function stateCounts(suggestions) {
+  const counts = Object.fromEntries(STATES.map((s) => [s, 0]));
+  for (const s of suggestions || []) counts[s.state] = (counts[s.state] || 0) + 1;
+  return counts;
+}
+
+/// What the list draws: the server's groups narrowed by the text query and
+/// the state filter, open ones first, cut after `PAGE` rows unless `all`.
+/// `taskable` stays the whole group's answer to the query, not only the rows
+/// drawn, so a cut list never files a task for part of a group by accident.
+export function listPlan(report, { query = "", filter = "", all = false } = {}) {
+  const best = (rows) => Math.min(...rows.map((s) => RANK[s.state] ?? 9));
+  const groups = visibleGroups(report, query)
+    .map((group) => {
+      const rows = groupSuggestions(report, group)
+        .filter((s) => inFilter(s.state, filter))
+        .sort((a, b) => (RANK[a.state] ?? 9) - (RANK[b.state] ?? 9));
+      return { group, rows, taskable: rows.filter(canTask).map((s) => s.id) };
+    })
+    .filter((g) => g.rows.length)
+    .sort((a, b) => best(a.rows) - best(b.rows));
+  const total = groups.reduce((n, g) => n + g.rows.length, 0);
+  let room = all ? total : PAGE;
+  const shown = [];
+  for (const g of groups) {
+    if (room <= 0) break;
+    shown.push({ ...g, size: g.rows.length, rows: g.rows.slice(0, room) });
+    room -= g.rows.length;
+  }
+  return { groups: shown, total, hidden: total - shown.reduce((n, g) => n + g.rows.length, 0) };
+}
+
 /// A task-modal link for the task a suggestion was filed against, and
 /// (when a run id is given) that exact run within it -- the same
 /// `refLinks` door `quality.js`'s `taskHref` opens, so a suggestion's link

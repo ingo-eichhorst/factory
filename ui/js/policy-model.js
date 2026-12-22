@@ -202,6 +202,39 @@ export function policySummary(rows) {
   return scopes > 1 ? `${policies} in ${scopes} scopes` : policies;
 }
 
+/// The list by framework (#403): one group per framework with the scopes
+/// under it, in the order `policyRows` gave them. A group has no verdict of
+/// its own -- it only counts how many of its scopes' policies are compliant,
+/// each judged exactly as above.
+export function policyGroups(rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    let group = groups.get(row.framework);
+    if (!group) {
+      group = { framework: row.framework, title: row.title, kind: row.kind, rows: [] };
+      groups.set(row.framework, group);
+    }
+    group.rows.push(row);
+  }
+  return [...groups.values()]
+    .map((g) => ({
+      ...g,
+      compliant: g.rows.filter((r) => r.verdict === "compliant").length,
+      counted: g.rows.filter((r) => r.verdict !== "not_counted").length,
+    }))
+    .sort((a, b) => a.title.localeCompare(b.title));
+}
+
+/// "3 scopes · 1 compliant". A scope with nothing counted is neither, so it
+/// is named apart instead of reading as a failure.
+export function groupSummary(group) {
+  const n = group.rows.length;
+  const parts = [`${n} scope${n === 1 ? "" : "s"}`, `${group.compliant} compliant`];
+  const uncounted = n - group.counted;
+  if (uncounted) parts.push(`${uncounted} not counted`);
+  return parts.join(" · ");
+}
+
 /// The URL tail naming one policy, `[scope, framework]`, and back. Anything
 /// else -- a hand-typed tail of the wrong length -- names no policy.
 export function policyTail(selection) {

@@ -61,7 +61,7 @@ test("a link with a level segment and an old bare link both land on the Policy p
 
 test("the tab is a list and a detail, with the subtree's own sections folded away beneath the list", () => {
   assert.match(page, /<tbody id="policy-list"><\/tbody>/);
-  assert.match(page, /<th>Policy<\/th><th>Scope<\/th><th>Controls<\/th><th>Status<\/th>/);
+  assert.match(page, /<th>Scope<\/th><th>Controls<\/th><th>Status<\/th>/);
   assert.match(page, /<div id="policy-detail" hidden><\/div>/);
   assert.match(page, /<details class="pol-more" id="policy-more" hidden>/);
   const more = page.slice(page.indexOf('<details class="pol-more"'), page.indexOf("</details>", page.indexOf('<details class="pol-more"')));

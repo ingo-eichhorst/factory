@@ -25,6 +25,8 @@ import {
   sliderToOverride,
   tornadoLayout,
   whatifBody,
+  signpostSummary,
+  orderSignposts,
 } from "../js/scenarios-model.js";
 
 // Trimmed (per_week cut to three points) versions of a real
@@ -663,4 +665,13 @@ test("goalProbabilityLabel: a real None probability reads 'not modelled — <rea
 test("goalProbabilityLabel: a real probability rounds to a whole percent", () => {
   assert.equal(goalProbabilityLabel({ probability: 0.4, reason: null }), "40%");
   assert.equal(goalProbabilityLabel({ probability: 1, reason: "target already reached" }), "100%");
+});
+
+test("a signpost reads rounded, in its unit, and triggered ones come first (#403)", () => {
+  assert.equal(signpostSummary("0.0971230215827339 is above 0.05", "ratio"), "9.7%, above 5%");
+  assert.equal(signpostSummary("58 within bounds", "per_week"), "58, within bounds");
+  assert.equal(signpostSummary("3 is below 8; 3 is above 1", ""), "3, below 8; 3, above 1");
+  assert.equal(signpostSummary("active from 2027-01-01", "ratio"), "active from 2027-01-01");
+  const rows = orderSignposts([{ state: "quiet" }, { state: "triggered" }, { state: "no_data" }]);
+  assert.deepEqual(rows.map((r) => r.state), ["triggered", "no_data", "quiet"]);
 });

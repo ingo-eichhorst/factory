@@ -12,7 +12,7 @@ export function budgetUrl(scope, group = "scope") {
 
 export function usd(value) {
   return typeof value === "number" && Number.isFinite(value)
-    ? `$${value.toFixed(2)}` : "unknown";
+    ? `${value < 0 ? "-" : ""}$${Math.abs(value).toFixed(2)}` : "unknown";
 }
 
 export function uncertainty(row, unattributed = 0) {
@@ -43,7 +43,15 @@ export function spendRows(report) {
 
 export function budgetCard(card) {
   const a = card.assessment;
+  const spent = card.spent || {};
+  const runs = spent.runs || 0;
+  // Nothing measured is "unknown", never a known $0.00; part measured says so.
+  const unmeasured = (spent.runs_unknown || 0) + (spent.runs_cost_unknown || 0);
+  const spentText = runs > 0 && unmeasured >= runs ? "unknown"
+    : unmeasured || spent.runs_partial ? `${usd(spent.cost_usd)} known` : usd(spent.cost_usd);
   return { ...card,
+    spentText,
+    spentNote: uncertainty(spent, card.unattributed_runs),
     status: { within: "Within limit", over: "Over limit", unknown: "Unknown", unconfigured: "No limit" }[a.state] || "Unknown",
     limit: card.monthly_usd == null ? "not authored" : usd(card.monthly_usd),
     remaining: usd(a.remaining_usd),

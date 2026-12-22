@@ -34,6 +34,7 @@ import {
   utilityTree,
   valueDomain,
   worstStatus,
+  roundReason,
 } from "../js/quality-model.js";
 
 // A real `GET /api/quality?scope=demo` answer's `.report` (after `api()`
@@ -447,4 +448,9 @@ test("normalizeViewMode, focusScope, hasProfiles", () => {
   assert.equal(focusScope({ scopes: [] }, "demo", null), null);
   assert.equal(hasProfiles(report), true);
   assert.equal(hasProfiles({ scopes: [], findings: [], catalogue: [] }), false);
+});
+
+test("roundReason shortens long decimals and leaves the words alone (#403)", () => {
+  assert.equal(roundReason("scrap_rate = 0.09836065573770492, meets scrap_rate <= 0.1"), "scrap_rate = 0.098, meets scrap_rate <= 0.1");
+  assert.equal(roundReason("no data"), "no data");
 });

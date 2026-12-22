@@ -125,6 +125,15 @@ export function statusCounts(consumers) {
   return counts;
 }
 
+/// The consumers' verdicts as one line, worst first: what "Used by" shows
+/// while folded.
+export function consumerSummary(consumers) {
+  const counts = statusCounts(consumers);
+  return ["not_met", "stale", "no_data", "draft", "met"]
+    .filter((status) => counts[status])
+    .map((status) => ({ status, text: `${counts[status]} ${statusLabel(status)}` }));
+}
+
 /// The source cell: a label, a detail line, and -- for anything a declared
 /// service answers -- the service and the scope that declares it, for the
 /// link to its row on L2 Dependencies.

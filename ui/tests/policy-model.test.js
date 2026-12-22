@@ -34,6 +34,8 @@ import {
   statusLabel,
   statusOf,
   taskHref,
+  policyGroups,
+  groupSummary,
 } from "../js/policy-model.js";
 
 // A trimmed version of a real `GET /api/policy?scope=demo` answer, captured
@@ -652,4 +654,16 @@ test("policyClockRows flattens a report to a task link and a finding to Dependen
 
 test("policyClockRows degrades to [] with no clock, same as clockRows itself", () => {
   assert.deepEqual(policyClockRows(null, "2026-09-24T12:00:00Z"), []);
+});
+
+test("policyGroups counts compliant scopes per framework without inventing a verdict (#403)", () => {
+  const rows = [
+    { framework: "b", title: "B", kind: null, scope: "one", verdict: "compliant" },
+    { framework: "a", title: "A", kind: null, scope: "one", verdict: "not_counted" },
+    { framework: "b", title: "B", kind: null, scope: "two", verdict: "not_compliant" },
+  ];
+  const groups = policyGroups(rows);
+  assert.deepEqual(groups.map((g) => g.framework), ["a", "b"]);
+  assert.equal(groupSummary(groups[0]), "1 scope · 0 compliant · 1 not counted");
+  assert.equal(groupSummary(groups[1]), "2 scopes · 1 compliant");
 });

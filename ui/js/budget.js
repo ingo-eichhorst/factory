@@ -1,28 +1,50 @@
 //! Read-only L6 authored limits plus the typed L4 spend port, via HTTP.
 import { $, api, esc, state } from "./core.js";
 import { GROUPS, budgetUrl, budgetCard, spendRows, usd, uncertainty, burnDown } from "./budget-model.js";
-import { pageHelp } from "./ui.js";
+import { pageHelp, timeText } from "./ui.js";
 
 let asked = 0;
 let group = "scope";
 let refreshTimer = null;
 
-function cardHtml(raw, month) {
-  const c = budgetCard(raw);
+/// The scopes whose burn-down is open, so a refresh leaves them open.
+const openCharts = new Set();
+
+function chartHtml(raw, month) {
   const chart = burnDown(raw, month);
-  const progress = c.usedPercent == null ? "" : `<progress max="100" value="${c.usedPercent}" aria-label="Monthly budget used"></progress>`;
-  const burn = chart ? `<svg class="budget-burn" viewBox="0 0 ${chart.width} ${chart.height}" role="img" aria-label="Observed remaining budget by UTC run-start day versus a linear monthly plan"><polyline class="budget-plan" points="${chart.planned}"/><polyline class="budget-observed" points="${chart.points}"/></svg><p class="sub">Solid: observed remaining (floored at $0); dashed: linear plan. Above-limit spend is shown in the verdict.</p>` : "";
-  const ancestor = c.ancestorNote ? `<p class="env-note">${esc(c.ancestorNote)}</p>` : "";
-  return `<article class="budget-card budget-${esc(c.assessment.state)}">
-    <div class="budget-title"><h3>${esc(c.scope)}</h3><span>${esc(c.status)}</span></div>
-    <p class="sub">${esc(c.id)} · ${esc(c.path)}</p>
-    <p>Monthly limit: ${esc(c.limit)} · ${esc(usd(c.spent.cost_usd))} known</p>
-    <p>${esc(c.assessment.reason)}</p>
-    ${progress}
-    <p>Remaining: ${esc(c.remaining)} · Month-end at current pace: ${esc(c.projected)}</p>
-    ${burn}
-    ${ancestor}
-  </article>`;
+  return chart ? `<svg class="budget-burn" viewBox="0 0 ${chart.width} ${chart.height}" role="img" aria-label="Observed remaining budget by UTC run-start day versus a linear monthly plan"><polyline class="budget-plan" points="${chart.planned}"/><polyline class="budget-observed" points="${chart.points}"/></svg><p class="sub">Solid: observed remaining (floored at $0); dashed: linear plan.</p>` : "";
+}
+
+/// One scope, one row. A scope with no limit says so once: it has no
+/// remainder or pace to be unknown about, so those are dashes (#403).
+function rowHtml(raw, month) {
+  const c = budgetCard(raw);
+  const state = c.assessment.state;
+  const limited = c.monthly_usd != null;
+  const chart = limited ? chartHtml(raw, month) : "";
+  const open = openCharts.has(c.id);
+  const mark = state === "over" ? '<span class="badge s-failed">Over limit</span>'
+    : limited && state === "unknown" ? '<span class="badge s-blocked">Unknown</span>' : "";
+  const bar = c.usedPercent == null ? "" : `<progress max="100" value="${c.usedPercent}" aria-label="Monthly budget used"></progress>`;
+  const why = limited && state !== "within" && c.assessment.reason ? `<div class="sub">${esc(c.assessment.reason)}</div>` : "";
+  const ancestor = c.ancestorNote ? `<div class="sub">${esc(c.ancestorNote)}</div>` : "";
+  const toggle = chart ? `<button type="button" class="linklike budget-trend" data-budget-trend="${esc(c.id)}" aria-expanded="${open}">Burn-down</button>` : "";
+  const num = (label, text) => `<td class="num" data-label="${label}">${text}</td>`;
+  const row = `<tr class="budget-row budget-${esc(state)}">
+    <td class="budget-scope"><span class="title" title="${esc(c.id)}">${esc(c.scope)}</span> ${mark}
+      ${c.path === "." ? "" : `<div class="sub">${esc(c.path)}</div>`}${why}${ancestor}</td>
+    <td class="num" data-label="Spent"${c.spentNote ? ` title="${esc(c.spentNote)}"` : ""}>${esc(c.spentText)}</td>
+    ${num("Limit", limited ? esc(c.limit) : '<span class="muted">no limit</span>')}
+    ${num("Remaining", limited ? esc(c.remaining) : "—")}
+    ${num("Month-end pace", limited ? esc(c.projected) : "—")}
+    <td class="budget-used">${bar}${toggle}</td>
+  </tr>`;
+  return chart ? `${row}<tr class="budget-chart" data-budget-chart="${esc(c.id)}"${open ? "" : " hidden"}><td colspan="6">${chart}</td></tr>` : row;
+}
+
+function budgetTableHtml(budgets, month) {
+  if (!budgets.length) return '<p class="empty">No configured scopes.</p>';
+  return `<table class="budget-table"><thead><tr><th>Scope</th><th class="num">Spent</th><th class="num">Limit</th><th class="num">Remaining</th><th class="num">Month-end pace</th><th><span class="vh">Used</span></th></tr></thead><tbody>${budgets.map(c => rowHtml(c, month)).join("")}</tbody></table>`;
 }
 
 function spendTableHtml(rows) {
@@ -33,12 +55,12 @@ function spendTableHtml(rows) {
 
 function render(report) {
   const month = report.month;
-  $("budget-month").textContent = `${month.from.slice(0, 7)} UTC · as of ${month.as_of}`;
-  pageHelp("budget", `<p>${esc("USD · UTC calendar months · runs assigned to their start day. Each limit covers its subtree. Parent and child cards overlap; never sum them. Month-end pace is a linear estimate, not a guarantee. Limits are hand-authored; this view is read-only.")}</p>`
+  $("budget-month").innerHTML = `${esc(month.from.slice(0, 7))} UTC · as of ${timeText(month.as_of)}`;
+  pageHelp("budget", `<p>${esc("USD · UTC calendar months · runs assigned to their start day. Each limit covers its subtree. Parent and child rows overlap; never sum them. Month-end pace is a linear estimate, not a guarantee. Limits are hand-authored; this view is read-only.")}</p>`
     + `<p>Authored limits: <code>${esc(report.catalogue)}</code>. Missing means no limit; provider plan allowances are not budgets.</p>`);
   $("budget-findings").textContent = report.findings.join(" · ");
   $("budget-findings").hidden = report.findings.length === 0;
-  $("budget-cards").innerHTML = report.budgets.map(c => cardHtml(c, month)).join("") || '<p class="empty">No configured scopes.</p>';
+  $("budget-cards").innerHTML = budgetTableHtml(report.budgets, month);
   const total = report.spend.total;
   $("budget-spend-note").textContent = `${state.scope || "Whole instance"} · ${total.runs} runs · ${usd(total.cost_usd)} known. ${uncertainty(total, report.spend.unattributed_runs)}`;
   const rows = spendRows(report.spend);
@@ -77,4 +99,13 @@ export function wireBudget() {
   $("budget-group").innerHTML = GROUPS.map(([id, name]) => `<option value="${id}">${name}</option>`).join("");
   $("budget-group").onchange = () => { group = $("budget-group").value; void loadBudget(); };
   $("budget-refresh").onclick = () => loadBudget();
+  $("budget-cards").onclick = (e) => {
+    const button = e.target.closest?.("[data-budget-trend]");
+    if (!button) return;
+    const id = button.dataset.budgetTrend;
+    const open = !openCharts.has(id);
+    if (open) openCharts.add(id); else openCharts.delete(id);
+    button.setAttribute("aria-expanded", String(open));
+    button.closest("tr").nextElementSibling.hidden = !open;
+  };
 }

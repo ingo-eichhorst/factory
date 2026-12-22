@@ -369,6 +369,28 @@ export function shouldShowAllLabels(nodeCount, scale) {
   return nodeCount <= LABEL_ALWAYS_SHOW_NODE_COUNT || scale >= LABEL_ZOOM_THRESHOLD;
 }
 
+/// Which labels to draw so that none lies over another. `items` are
+/// `{ id, x, y, w, h, priority, forced }` with `x` the label's centre and `y`
+/// its baseline; all in one unit, so zooming in (positions spread, text stays
+/// the same size) lets more of them through. A forced label -- the selected or
+/// hovered node's -- is always drawn and takes its room first; then the higher
+/// priority wins, then the id, so the same graph always shows the same labels.
+export function visibleLabels(items) {
+  const order = [...(items || [])].sort(
+    (a, b) => Number(!!b.forced) - Number(!!a.forced) || (b.priority || 0) - (a.priority || 0) || String(a.id).localeCompare(String(b.id)),
+  );
+  const placed = [];
+  const shown = new Set();
+  for (const i of order) {
+    const box = { left: i.x - i.w / 2, right: i.x + i.w / 2, top: i.y - i.h, bottom: i.y };
+    const clash = placed.some((p) => box.left < p.right && p.left < box.right && box.top < p.bottom && p.top < box.bottom);
+    if (clash && !i.forced) continue;
+    placed.push(box);
+    shown.add(i.id);
+  }
+  return shown;
+}
+
 // -------------------------------------------------------------- pan & zoom
 //
 // `knowledge.js` draws into a fixed 640x420 viewBox and applies its own

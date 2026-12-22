@@ -149,20 +149,22 @@
   <div id="view-budget" hidden>
     <div class="bar">
       <h2>Budget</h2><span class="sub" id="budget-month"></span><span class="sp"></span>
-      <label for="budget-group">Spend by</label><select id="budget-group"></select>
       <button class="btn" id="budget-refresh">Refresh</button>
     </div>
     <template data-help="budget"><p>USD · UTC calendar months · runs assigned to their start day.
-      Each limit covers its subtree. Parent and child cards overlap; never sum them.
+      Each limit covers its subtree. Parent and child rows overlap; never sum them.
       Month-end pace is a linear estimate, not a guarantee. Limits are hand-authored; this view is read-only.</p></template>
     <p class="env-note bad" id="budget-error" hidden></p>
     <p class="empty" id="budget-loading">loading…</p>
     <div id="budget-body" hidden>
-            <p class="env-note bad" id="budget-findings" hidden></p>
-      <div class="budget-cards" id="budget-cards"></div>
-      <h3>Selected spend (not a sum of caps)</h3>
+      <p class="env-note bad" id="budget-findings" hidden></p>
+      <section class="budget-cards" id="budget-cards"></section>
+      <div class="budget-spend-head">
+        <h3>Selected spend (not a sum of caps)</h3>
+        <label for="budget-group">Spend by</label><select id="budget-group"></select>
+      </div>
       <p class="scope-line" id="budget-spend-note"></p>
-      <div class="budget-spend" id="budget-spend"></div>
+      <section class="budget-spend" id="budget-spend"></section>
     </div>
   </div>
 
@@ -201,14 +203,13 @@
         <button type="button" data-view="table">Table</button>
       </div>
 
-      <section id="goal-view-map">
+      <div id="goal-view-map">
         <div class="goal-map" id="goal-map"></div>
-        <div class="goal-legend" id="goal-legend"></div>
-      </section>
+      </div>
 
-      <section id="goal-view-roadmap" hidden>
+      <div id="goal-view-roadmap" hidden>
         <div class="goal-lanes" id="goal-roadmap"></div>
-      </section>
+      </div>
 
       <section id="goal-view-orbit" hidden>
         <div id="goal-orbit"></div>
@@ -224,7 +225,7 @@
         </table>
       </section>
 
-      <section style="margin-top:14px">
+      <section style="margin-top:14px" id="goal-findings-section">
         <h3>Findings</h3>
         <div id="goal-findings"></div>
         <div class="empty" id="goal-no-findings" hidden>No findings.</div>
@@ -245,11 +246,10 @@
     <template data-help="quality"><p>Measured, never claimed: a scenario is met only when its response measure holds on fresh
       evidence. A blank cell is not declared — not a stated concern, never failing. There is no overall quality score.</p></template>
     <p class="env-note bad" id="qa-error" hidden></p>
-    <div class="empty" id="qa-empty" hidden>No quality profile is bound anywhere yet. Write a utility tree to
-      <code class="id">.factory/quality/&lt;profile&gt;.yaml</code>, then bind it with
-      <code class="id">quality: [&lt;profile&gt;]</code> in the root config (or <code class="id">scope.quality</code> in a scope's own).<br>
-      See <a href="https://github.com/ingo-eichhorst/factory/blob/main/README.md#quality-attributes" target="_blank" rel="noopener">README.md, "Quality attributes"</a>
-      for the shape, and <code class="id">examples/quality/</code> for two to start from.</div>
+    <div class="empty" id="qa-empty" hidden>No quality profile is bound yet. Write one to
+      <code class="id">.factory/quality/&lt;profile&gt;.yaml</code> and bind it with <code class="id">quality: [&lt;profile&gt;]</code>
+      (<code class="id">examples/quality/</code> has two).
+      <a href="https://github.com/ingo-eichhorst/factory/blob/main/README.md#quality-attributes" target="_blank" rel="noopener">How quality attributes work</a></div>
 
     <div id="qa-body" hidden>
       <div class="qa-toolbar">
@@ -266,10 +266,10 @@
         </div>
       </div>
 
-      <section id="qa-view-heatmap" class="qa-section">
+      <div id="qa-view-heatmap" class="qa-section">
         <div id="qa-heatmap"></div>
         <div class="qa-legend" id="qa-legend"></div>
-      </section>
+      </div>
 
       <section id="qa-view-tree" class="qa-section" hidden>
         <div id="qa-tree"></div>
@@ -296,7 +296,7 @@
       </section>
     </div>
 
-    <section style="margin-top:14px">
+    <section style="margin-top:14px" id="qa-findings-section">
       <h3>Findings</h3>
       <div id="qa-findings"></div>
       <div class="empty" id="qa-no-findings" hidden>No findings.</div>
@@ -319,7 +319,7 @@
         write it at <code class="id">&lt;scope&gt;/.factory/policies/&lt;framework&gt;.yaml</code>, picking controls from a
         template (<code>factory policy templates</code>) and giving each one that scope's own evidence.</div>
       <table class="pol-list" id="policy-list-table" hidden>
-        <thead><tr><th>Policy</th><th>Scope</th><th>Controls</th><th>Status</th></tr></thead>
+        <thead><tr><th>Scope</th><th>Controls</th><th>Status</th></tr></thead>
         <tbody id="policy-list"></tbody>
       </table>
 
@@ -407,24 +407,24 @@
     <div id="scn-board-wrap">
       <div class="scn-board" id="scn-board"></div>
 
-      <section style="margin-top:14px">
+      <div class="scn-part">
         <h3>Delta table</h3>
         <div id="scn-delta"></div>
-      </section>
+      </div>
 
-      <section style="margin-top:14px" id="scn-drivers"></section>
+      <div class="scn-part" id="scn-drivers"></div>
 
-      <section style="margin-top:14px" id="scn-matrix"></section>
+      <div class="scn-part" id="scn-matrix"></div>
     </div>
 
     <div id="scn-workshop-wrap" hidden>
       <div id="scn-workshop"></div>
     </div>
 
-    <section style="margin-top:14px">
+    <div class="scn-part">
       <h3>Findings</h3>
       <div id="scn-findings"></div>
-    </section>
+    </div>
   </div>
 
   <div id="view-activity" hidden>
@@ -815,45 +815,44 @@
       <h2>Benchmarks</h2>
       <span class="sub" id="benchmarks-count"></span>
       <span class="sp"></span>
+      <button class="btn" id="benchmarks-refresh">Refresh</button>
+    </div>
+    <div class="bench-tools">
       <div class="seg" id="bench-seg" role="group" aria-label="Datasets, runs or configurations">
         <button type="button" data-seg="datasets" class="on">Datasets</button>
         <button type="button" data-seg="runs">Runs</button>
         <button type="button" data-seg="configurations">Configurations</button>
       </div>
-      <button class="btn" id="benchmarks-refresh">Refresh</button>
+      <span class="sp"></span>
+      <button class="btn primary" id="dataset-new">New dataset</button>
+      <button class="btn primary" id="bench-new-run" hidden>New run…</button>
     </div>
 
     <!-- ------------------------------------------------------- datasets -->
     <div id="bench-pane-datasets">
       <p class="env-note bad" id="datasets-error" hidden></p>
-      <div class="bar" style="margin:0 14px 10px">
-        <span class="sp"></span>
-        <button class="btn primary" id="dataset-new">New dataset</button>
-      </div>
       <section>
-        <table>
-          <thead><tr><th>Name</th><th>Cases</th><th>Gated</th><th>Ungated</th><th>Revision</th></tr></thead>
+        <table class="bench-table">
+          <thead><tr><th>Name</th><th>Cases</th><th>Gated</th><th>Revision</th></tr></thead>
           <tbody id="dataset-rows"></tbody>
         </table>
         <div class="empty" id="no-datasets" hidden>No datasets yet.</div>
       </section>
 
       <section id="dataset-detail" hidden style="margin-top:12px">
-        <div class="bar" style="margin:0 14px 11px">
-          <h3 id="dataset-detail-name" style="margin:0"></h3>
+        <div class="bench-head">
+          <h3 id="dataset-detail-name"></h3>
           <span class="sub" id="dataset-detail-revision"></span>
           <span class="sp"></span>
           <button class="btn" id="dataset-add-case">Add case</button>
-          <button class="btn" id="dataset-from-tasks">From tasks…</button>
-          <button class="btn" id="dataset-import">Import…</button>
           <button class="btn primary" id="dataset-run">Run…</button>
-          <button class="btn danger" id="dataset-delete">Delete dataset</button>
+          <span id="dataset-menu"></span>
         </div>
         <p class="sub" id="dataset-description" style="margin:10px 14px 0"></p>
         <div id="dataset-findings"></div>
-        <table>
+        <table class="bench-table">
           <thead><tr>
-            <th>Id</th><th>Title</th><th>Scope</th><th>Base</th><th>Gate</th><th>Reset</th><th>Origin</th><th></th>
+            <th>Case</th><th>Scope</th><th>Base</th><th>Gate</th><th>Reset</th><th>Origin</th><th><span class="vh">Actions</span></th>
           </tr></thead>
           <tbody id="dataset-cases"></tbody>
         </table>
@@ -866,24 +865,23 @@
       <p class="env-note bad" id="bench-runs-error" hidden></p>
       <section>
         <table>
-          <thead><tr><th>Dataset@revision</th><th>Agents</th><th>Started</th><th>Status</th><th>Progress</th></tr></thead>
+          <thead><tr><th>Dataset</th><th>Agents</th><th>Started</th><th>Status</th><th>Progress</th></tr></thead>
           <tbody id="bench-run-rows"></tbody>
         </table>
-        <div class="empty" id="no-bench-runs" hidden>No bench runs yet.</div>
+        <div class="empty" id="no-bench-runs" hidden>No bench runs yet. Start one from a dataset.</div>
       </section>
 
       <section id="bench-run-detail" hidden style="margin-top:12px">
-        <div class="bar" style="margin:0 14px 11px">
-          <h3 id="bench-run-title" style="margin:0"></h3>
+        <div class="bench-head">
+          <h3 id="bench-run-title"></h3>
           <span class="sub" id="bench-run-status"></span>
           <span class="sp"></span>
-          <button class="btn" id="bench-run-cancel">Cancel</button>
-          <button class="btn danger" id="bench-run-clean">Remove worktrees</button>
+          <button class="btn" id="bench-run-cancel" hidden>Cancel run</button>
+          <span id="bench-run-menu"></span>
         </div>
 
-
         <h4 style="margin:14px 14px 4px">Results</h4>
-        <table>
+        <table class="bench-table">
           <thead><tr>
             <th>Configuration</th><th>Resolve rate</th><th>Pass</th><th>Fail</th>
             <th>Unverified</th><th>Skipped</th><th>Mean wall-clock</th><th>Cost</th>
@@ -910,10 +908,10 @@
       <p class="env-note bad" id="benchmarks-error" hidden></p>
       <div class="bench-cards" id="benchmarks-cards"></div>
       <div class="empty" id="noBenchmarks" hidden>No agents declared yet.</div>
-      <section class="bench-need">
-        <h3>What a score would need</h3>
+      <details class="bench-need">
+        <summary>What a score would need</summary>
         <ul id="benchmarks-needs"></ul>
-      </section>
+      </details>
     </div>
   </div>
 
@@ -936,17 +934,21 @@
     <div class="know-shell" id="knowledge-shell">
       <section class="know-graph-wrap">
         <div class="know-toolbar" id="knowledge-toolbar">
-          <input type="search" id="knowledge-search" placeholder="Search…" aria-label="Search the knowledge graph">
-          <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-tags">Tags</label>
-          <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-documents">Documents</label>
-          <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-orphans">Orphans</label>
-          <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-gaps">Gaps</label>
-          <label class="know-toggle"><input type="checkbox" id="knowledge-local">Local graph</label>
-          <select id="knowledge-depth" aria-label="Local graph depth">
-            <option value="1">depth 1</option>
-            <option value="2" selected>depth 2</option>
-            <option value="3">depth 3</option>
-          </select>
+          <details class="know-options">
+            <summary class="btn">Graph options</summary>
+            <div class="know-options-list">
+              <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-tags">Tags</label>
+              <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-documents">Documents</label>
+              <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-orphans">Orphans</label>
+              <label class="know-toggle"><input type="checkbox" id="knowledge-toggle-gaps">Gaps</label>
+              <label class="know-toggle"><input type="checkbox" id="knowledge-local">Local graph</label>
+              <select id="knowledge-depth" aria-label="Local graph depth">
+                <option value="1">depth 1</option>
+                <option value="2" selected>depth 2</option>
+                <option value="3">depth 3</option>
+              </select>
+            </div>
+          </details>
           <span class="sp"></span>
           <button class="btn icon" type="button" id="knowledge-zoom-out" aria-label="Zoom out">−</button>
           <button class="btn icon" type="button" id="knowledge-zoom-in" aria-label="Zoom in">+</button>
@@ -963,52 +965,52 @@
       </section>
       <aside class="know-inspector" id="knowledge-inspector" aria-label="Selected item"></aside>
     </div>
-    <section class="know-add">
-      <h3>Add documents</h3>
-      <p class="sub">Files you choose here are copied into the vault; nothing on this page edits or deletes one.</p>
-      <input type="file" id="knowledge-upload" multiple aria-label="Add documents to the knowledge vault">
-      <div class="err" id="knowledge-upload-errors" hidden></div>
-    </section>
-    <section>
+    <section class="know-pages">
       <h3>Pages</h3>
-      <table>
+      <div class="know-scroll"><table>
         <thead><tr>
-          <th>Title</th><th>Id</th><th>Area</th><th>Status</th>
-          <th>Backlinks</th><th>Links</th><th>Tags</th><th>Documents</th><th>Sources</th>
+          <th>Title</th><th>Status</th><th>Backlinks</th><th>Links</th><th>Tags</th>
         </tr></thead>
         <tbody id="knowledge-pages"></tbody>
-      </table>
+      </table></div>
+      <button type="button" class="btn quiet" id="knowledge-pages-all" hidden></button>
       <div class="empty" id="knowledge-no-pages" hidden>No pages indexed.</div>
     </section>
-    <section>
-      <h3>Tags</h3>
+    <details class="know-more">
+      <summary>Tags <span class="sub" id="knowledge-tags-count"></span></summary>
       <table>
         <thead><tr><th>Tag</th><th>Pages</th></tr></thead>
         <tbody id="knowledge-tags"></tbody>
       </table>
       <div class="empty" id="knowledge-no-tags" hidden>No tags.</div>
-    </section>
-    <section>
-      <h3>Documents</h3>
-      <table>
+    </details>
+    <details class="know-more">
+      <summary>Documents <span class="sub" id="knowledge-documents-count"></span></summary>
+      <div class="know-scroll"><table>
         <thead><tr><th>Path</th><th>Type</th><th>Size</th><th>Referenced by</th></tr></thead>
         <tbody id="knowledge-documents"></tbody>
-      </table>
+      </table></div>
       <div class="empty" id="knowledge-no-documents" hidden>No documents.</div>
-    </section>
-    <section>
-      <h3>Gaps</h3>
+    </details>
+    <details class="know-more">
+      <summary>Gaps <span class="sub" id="knowledge-gaps-count"></span></summary>
       <table>
         <thead><tr><th>Target</th><th>Pointed at by</th></tr></thead>
         <tbody id="knowledge-gaps"></tbody>
       </table>
       <div class="empty" id="knowledge-no-gaps" hidden>No gaps — every link resolves.</div>
-    </section>
-    <section>
-      <h3>Findings</h3>
+    </details>
+    <details class="know-more">
+      <summary>Findings <span class="sub" id="knowledge-findings-count"></span></summary>
       <div id="knowledge-findings"></div>
       <div class="empty" id="knowledge-no-findings" hidden>No findings.</div>
-    </section>
+    </details>
+    <div class="know-add">
+      <input type="file" id="knowledge-upload" class="vh" multiple aria-label="Add documents to the knowledge vault">
+      <label class="btn" for="knowledge-upload">Add documents…</label>
+      <span class="sub">Files you choose are copied into the vault; nothing on this page edits or deletes one.</span>
+      <div class="err" id="knowledge-upload-errors" hidden></div>
+    </div>
   </div>
 
   <div id="view-suggestions" hidden>
@@ -1016,26 +1018,23 @@
       <h2>Suggestions</h2>
       <span class="sub" id="suggestions-count"></span>
       <span class="sp"></span>
-      <label class="sub">Kind
-        <select id="suggestions-kind" aria-label="Filter by kind">
-          <option value="">any</option>
-          <option value="capability">capability</option>
-          <option value="docs">docs</option>
-          <option value="spec">spec</option>
-          <option value="process">process</option>
-          <option value="entity">entity</option>
-          <option value="other">other</option>
-        </select>
-      </label>
-      <label class="sub">State
-        <select id="suggestions-state" aria-label="Filter by state">
-          <option value="">any</option>
-          <option value="open">open</option>
-          <option value="tasked">tasked</option>
-          <option value="dismissed">dismissed</option>
-          <option value="done">done</option>
-        </select>
-      </label>
+      <select id="suggestions-kind" aria-label="Filter by kind">
+        <option value="">Any kind</option>
+        <option value="capability">Capability</option>
+        <option value="docs">Docs</option>
+        <option value="spec">Spec</option>
+        <option value="process">Process</option>
+        <option value="entity">Entity</option>
+        <option value="other">Other</option>
+      </select>
+      <select id="suggestions-state" aria-label="Filter by state">
+        <option value="">Open and tasked</option>
+        <option value="open">Open</option>
+        <option value="tasked">Tasked</option>
+        <option value="dismissed">Dismissed</option>
+        <option value="done">Done</option>
+        <option value="all">All</option>
+      </select>
       <input type="search" id="suggestions-query" placeholder="Search target, summary, scope…" aria-label="Filter suggestions by text">
       <button class="btn" id="suggestions-refresh">Refresh</button>
     </div>
@@ -1055,7 +1054,7 @@
     <p class="scope-line" id="metrics-note"></p>
     <p class="env-note bad" id="metrics-error" hidden></p>
     <section>
-      <table>
+      <table class="metrics-table">
         <thead><tr><th>Metric</th><th>Value</th><th>Freshness</th><th>Source</th><th>Used by</th></tr></thead>
         <tbody id="metrics-rows"></tbody>
       </table>

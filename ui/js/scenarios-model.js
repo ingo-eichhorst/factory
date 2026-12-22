@@ -134,6 +134,34 @@ export function signpostThreshold(sp) {
   return "no threshold";
 }
 
+/// A measured number in its unit's own terms: a ratio as a percentage, any
+/// other with at most two decimals (`#403`: never 0.0971230215827339).
+export function signpostNumber(value, unit) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return String(value);
+  if (unit === "ratio") return `${Math.round(n * 1000) / 10}%`;
+  return String(Math.round(n * 100) / 100);
+}
+
+/// The daemon's reason ("0.0971… is above 0.05") as a short line ("9.7%,
+/// above 5%"). Anything it does not recognise is shown as sent.
+export function signpostSummary(reason, unit) {
+  const number = "-?\\d+(?:\\.\\d+)?(?:e-?\\d+)?";
+  const within = new RegExp(`^(${number}) within bounds$`).exec(reason || "");
+  if (within) return `${signpostNumber(within[1], unit)}, within bounds`;
+  const hit = new RegExp(`^(${number}) is (below|above) (${number})$`);
+  const parts = String(reason || "").split("; ").map((part) => hit.exec(part));
+  if (!reason || parts.some((m) => !m)) return reason || "";
+  return parts.map((m) => `${signpostNumber(m[1], unit)}, ${m[2]} ${signpostNumber(m[3], unit)}`).join("; ");
+}
+
+/// The order a signpost list reads in: what triggered, then what cannot be
+/// read, then what is waiting or quiet.
+const SIGNPOST_ORDER = { triggered: 0, no_data: 1, not_yet_active: 2, quiet: 3 };
+export function orderSignposts(rows) {
+  return [...rows].sort((a, b) => (SIGNPOST_ORDER[a.state] ?? 9) - (SIGNPOST_ORDER[b.state] ?? 9));
+}
+
 /// One scenario's signposts, its own `Signpost` definitions (thresholds)
 /// zipped by index against its `SignpostStatus` results -- the same
 /// index-pairing `scenario_detail_text` uses in `factory-cli/src/main.rs`
@@ -154,6 +182,8 @@ export function signpostRows(result) {
       state: status.state,
       reason: status.reason,
       threshold: signpostThreshold(def),
+      below: def.below ?? null,
+      above: def.above ?? null,
       from: def.from || null,
       ...signpostStateInfo(status.state),
     });

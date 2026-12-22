@@ -231,6 +231,12 @@ export function formatNumber(v) {
   return String(Number(v.toFixed(digits)));
 }
 
+/// A daemon reason with its long decimals rounded the way `formatNumber`
+/// rounds a value (#403); the words are left as sent.
+export function roundReason(text) {
+  return String(text ?? "").replace(/-?\d+\.\d{5,}(e-?\d+)?/g, (n) => formatNumber(Number(n)));
+}
+
 /// The response measure in words. A metric measure's bounds are inclusive
 /// (`quality::evaluate`), hence `≥`/`≤`; a band is both. A check measure is
 /// described by `policy-model.js`'s `describeCheck`, since it is one.

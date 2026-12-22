@@ -53,7 +53,6 @@ function fieldRow(config, label) {
   let shown;
   if (recorded && value !== null && value !== undefined && value !== "") {
     shown = esc(value);
-    if (label === "sandbox") shown += ` <span class="tag warn">declared, not enforced</span>`;
     if (label === "model") shown += ` <span class="tag">from args</span>`;
   } else {
     shown = `<span class="not-recorded">not recorded</span>`;
@@ -76,6 +75,10 @@ const NEEDS = [
   "A context hash — the guide is regenerated on every call and never hashed (v3, after the above).",
 ];
 
+/// The configurations a person has folded away, so a re-render leaves them
+/// folded. Open is the default: the "not recorded" rows are the point.
+const closedCards = new Set();
+
 /// Narrows configurations to the rail's inclusive scope selection, and each
 /// kept configuration's own agent list the same way -- without mutating the
 /// cached answer (`state.benchmarks`), so widening the selection again still
@@ -93,7 +96,8 @@ function agentRow(a) {
 export function configCard(config) {
   const badge = config.pinned
     ? `<span class="tag">pinned</span>`
-    : `<span class="tag warn">unpinned — recorded, excluded</span>`;
+    : `<span class="tag">unpinned — recorded, excluded</span>`;
+  const key = JSON.stringify([config.harness, config.model, config.flags, config.sandbox]);
   const modelLine =
     config.model_source === "args" && config.model
       ? `model <strong>${esc(config.model)}</strong> <span class="sub">(from args)</span>`
@@ -109,9 +113,9 @@ export function configCard(config) {
     <div class="bench-card-summary">
       <div>${modelLine}</div>
       <div class="bench-flags">${flagsLine}</div>
-      <div>sandbox <strong>${esc(config.sandbox)}</strong> <span class="tag warn">declared, not enforced</span></div>
+      <div>sandbox <strong>${esc(config.sandbox)}</strong> <span class="sub">declared, not enforced</span></div>
     </div>
-    <details class="bench-details" open>
+    <details class="bench-details"${closedCards.has(key) ? "" : " open"} data-bench-config="${esc(key)}">
       <summary>Every field, recorded or not</summary>
       <dl class="bench-fields">${TUPLE_LABELS.map((l) => fieldRow(config, l)).join("")}</dl>
     </details>
@@ -159,6 +163,23 @@ export function readBenchTail(tail) {
   state.benchRunId = run;
 }
 
+/// The count beside the title is of whatever the segment lists, so it is
+/// repainted by whichever of the three just drew (#403).
+export function renderBenchCount() {
+  const el = $("benchmarks-count");
+  if (!el) return;
+  const n = (list, one) => `${list.length} ${one}${list.length === 1 ? "" : "s"}`;
+  const seg = state.benchSegment || "datasets";
+  let text = "";
+  if (seg === "datasets" && state.datasets) text = n(state.datasets.datasets || [], "dataset");
+  if (seg === "runs" && state.benchRuns) text = n(state.benchRuns.runs || [], "run");
+  if (seg === "configurations" && state.benchmarks && !state.benchmarksError) {
+    const configs = visibleConfigurations(state.benchmarks.configurations || []);
+    text = `${n(configs, "configuration")} · ${configs.filter((c) => c.pinned).length} pinned`;
+  }
+  el.textContent = text;
+}
+
 /// Show only the one segment's pane, and light its button. Cheap and
 /// idempotent -- called on every render, including ones that changed no
 /// segment at all, since it never touches anything outside this module.
@@ -173,6 +194,11 @@ function renderSegmentChrome() {
     const el = $(id);
     if (el) el.hidden = key !== seg;
   }
+  const add = $("dataset-new");
+  if (add) add.hidden = seg !== "datasets";
+  const run = $("bench-new-run");
+  if (run) run.hidden = seg !== "runs";
+  renderBenchCount();
 }
 
 /// Switches the visible segment: updates state, repaints the chrome, and
@@ -217,18 +243,15 @@ export function renderBenchmarks() {
   const all = state.benchmarksError ? [] : (state.benchmarks && state.benchmarks.configurations) || [];
   const configs = state.benchmarksError ? [] : visibleConfigurations(all);
 
-  const count = $("benchmarks-count");
-  if (count) {
-    if (state.benchmarksError) {
-      count.textContent = "";
-    } else {
-      const pinned = configs.filter((c) => c.pinned).length;
-      count.textContent = `${configs.length} configuration${configs.length === 1 ? "" : "s"} · ${pinned} pinned`;
-    }
-  }
+  renderBenchCount();
 
   const cards = $("benchmarks-cards");
-  if (cards) cards.innerHTML = configs.map(configCard).join("");
+  if (cards) {
+    cards.innerHTML = configs.map(configCard).join("");
+    for (const d of cards.querySelectorAll?.("details[data-bench-config]") || []) {
+      d.ontoggle = () => (d.open ? closedCards.delete(d.dataset.benchConfig) : closedCards.add(d.dataset.benchConfig));
+    }
+  }
 
   const empty = $("noBenchmarks");
   if (empty) empty.hidden = configs.length !== 0 || !!state.benchmarksError;

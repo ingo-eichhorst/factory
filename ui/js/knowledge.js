@@ -32,6 +32,7 @@ import {
   encodeToolbarFlags,
   decodeToolbarFlags,
   knowledgeSearchUrl,
+  visibleLabels,
 } from "./knowledge-graph.js";
 import { pageHelp } from "./ui.js";
 
@@ -77,6 +78,8 @@ let search = "";
 let asked = null;
 const view = { scale: 1, tx: 0, ty: 0 };
 let dragging = null;
+const PAGE_SIZE = 20;
+let showAllPages = false;
 let wired = false;
 
 // ----------------------------------------------------------------- hash tail
@@ -286,7 +289,7 @@ function buildGraphSvg(data) {
       const n = currentNodes.get(id);
       const p = pos[id];
       return `<text class="know-label" data-id="${esc(id)}"
-          x="${p.x.toFixed(1)}" y="${(p.y + n.r + 12).toFixed(1)}" text-anchor="middle">${esc(truncateLabel(n.label))}</text>`;
+          x="${p.x.toFixed(1)}" y="${(p.y + n.r + 12).toFixed(1)}" data-y="${p.y.toFixed(1)}" text-anchor="middle">${esc(truncateLabel(n.label))}</text>`;
     })
     .join("");
 
@@ -340,12 +343,34 @@ function updateGraphHighlight() {
     g.classList.toggle("selected", id === selected);
     g.classList.toggle("dim", !!node && isNodeDimmed(node, query, focus, neighbours, hits));
   }
-  for (const t of svg.querySelectorAll(".know-label")) {
+  // The text keeps one size on screen however the graph is scaled or zoomed:
+  // `u` is that screen pixel in the graph's own units.
+  const rect = svg.getBoundingClientRect?.();
+  const u = rect?.width && rect?.height ? unitsPerPixel(VIEW_BOX, rect) / view.scale : 1;
+  const size = LABEL_PX * u;
+  svg.style.setProperty?.("--know-label", `${size.toFixed(2)}px`);
+  const labels = [...svg.querySelectorAll(".know-label")];
+  // A large vault still names its hubs when zoomed out.
+  const hubs = new Set([...currentNodes.values()].sort((a, b) => b.r - a.r).slice(0, HUB_LABELS).map((n) => n.id));
+  const candidates = [];
+  for (const t of labels) {
     const id = t.dataset.id;
     const related = id === focus || neighbours.has(id);
-    const show = id === selected || id === hovered || related || showAllLabels;
-    t.classList.toggle("selected", id === selected);
-    t.style.display = show ? "" : "none";
+    if (!(id === selected || id === hovered || related || showAllLabels || hubs.has(id))) continue;
+    const node = currentNodes.get(id);
+    const y = Number(t.dataset.y) + (node ? node.r : 0) + size;
+    t.setAttribute("y", y.toFixed(1));
+    candidates.push({
+      id, x: Number(t.getAttribute("x")), y, h: size,
+      w: t.textContent.length * size * 0.55,
+      priority: (related ? 100 : 0) + (node ? node.r : 0) + (node?.kind === "page" ? 20 : 0),
+      forced: id === selected || id === hovered,
+    });
+  }
+  const shown = visibleLabels(candidates);
+  for (const t of labels) {
+    t.classList.toggle("selected", t.dataset.id === selected);
+    t.style.display = shown.has(t.dataset.id) ? "" : "none";
   }
   for (const line of svg.querySelectorAll(".know-edge")) {
     const touches = line.dataset.from === focus || line.dataset.to === focus;
@@ -353,6 +378,10 @@ function updateGraphHighlight() {
     line.classList.toggle("dim", !!focus && !touches);
   }
 }
+
+/// Labels are this many screen pixels tall at every width and zoom.
+const LABEL_PX = 11;
+const HUB_LABELS = 12;
 
 /// The fixed viewBox `buildGraphSvg` draws into -- fixed regardless of the
 /// SVG element's actual rendered size, which is what makes "the viewport
@@ -572,6 +601,8 @@ function renderResults() {
 }
 
 async function ask(text) {
+  // The answer dims the graph from here on, not the text as typed.
+  search = "";
   if (!text.trim()) {
     asked = null;
   } else {
@@ -589,6 +620,15 @@ async function ask(text) {
 function wireAsk() {
   const form = $("knowledge-ask");
   if (!form) return;
+  const field = $("knowledge-ask-text");
+  // Typing narrows the picture at once; Enter asks the provider, as an agent would.
+  if (field) {
+    field.oninput = () => {
+      search = field.value.trim().toLowerCase();
+      if (!search && asked) ask("");
+      else updateGraphHighlight();
+    };
+  }
   form.onsubmit = (e) => {
     e.preventDefault();
     ask($("knowledge-ask-text").value);
@@ -606,15 +646,11 @@ function wireAsk() {
 
 function pageRow(p) {
   return `<tr>
-    <td><div class="title">${goto(p.id)}${esc(p.title)}</button></div></td>
-    <td><code>${esc(p.id)}</code></td>
-    <td>${esc(p.area || "—")}</td>
+    <td><div class="title" title="${esc(p.id)}">${goto(p.id)}${esc(p.title)}</button></div>${p.area ? `<div class="sub">${esc(p.area)}</div>` : ""}</td>
     <td>${esc(p.status || "—")}</td>
     <td>${(p.backlinks || []).length}</td>
     <td>${(p.links || []).length}</td>
     <td>${(p.tags || []).length}</td>
-    <td>${(p.documents || []).length}</td>
-    <td>${esc(p.sources)}</td>
   </tr>`;
 }
 
@@ -732,14 +768,6 @@ function wireToolbarOnce() {
   if (wired) return;
   wired = true;
 
-  const searchEl = $("knowledge-search");
-  if (searchEl) {
-    searchEl.oninput = () => {
-      search = searchEl.value.trim().toLowerCase();
-      updateGraphHighlight();
-    };
-  }
-
   const bindToggle = (id, key) => {
     const el = $(id);
     if (!el) return;
@@ -843,8 +871,17 @@ export function renderKnowledge() {
 
   const pages = present ? data.pages || [] : [];
   const pagesBody = $("knowledge-pages");
+  const all = $("knowledge-pages-all");
+  if (all) {
+    all.hidden = showAllPages || pages.length <= PAGE_SIZE;
+    all.textContent = `Show all (${pages.length})`;
+    all.onclick = () => {
+      showAllPages = true;
+      renderKnowledge();
+    };
+  }
   if (pagesBody) {
-    pagesBody.innerHTML = pages.map(pageRow).join("");
+    pagesBody.innerHTML = pages.slice(0, showAllPages ? pages.length : PAGE_SIZE).map(pageRow).join("");
     for (const b of pagesBody.querySelectorAll("[data-goto]")) b.onclick = () => selectNode(b.dataset.goto);
   }
   const noPages = $("knowledge-no-pages");
@@ -877,6 +914,10 @@ export function renderKnowledge() {
   const noGaps = $("knowledge-no-gaps");
   if (noGaps) noGaps.hidden = !present || gaps.length !== 0;
 
+  for (const [id, list] of [["tags", tags], ["documents", documents], ["gaps", gaps], ["findings", present ? data.findings || [] : []]]) {
+    const el = $(`knowledge-${id}-count`);
+    if (el) el.textContent = String(list.length);
+  }
   renderFindings(present ? data.findings : []);
   const noFindings = $("knowledge-no-findings");
   if (noFindings) noFindings.hidden = !present || (data.findings || []).length !== 0;

@@ -13,6 +13,7 @@
 //! measured baselines, outcomes and the slider panel share one subtree.
 
 import { $, api, esc, state } from "./core.js";
+import { fold } from "./ui.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { refLinks } from "./policy-model.js";
 import {
@@ -34,8 +35,11 @@ import {
   narrativeBoard,
   policyTabHref,
   promoteBody,
+  orderSignposts,
   signpostRows,
   signpostStrip,
+  signpostSummary,
+  signpostThreshold,
   tornadoLayout,
   whatifBody,
 } from "./scenarios-model.js";
@@ -156,20 +160,37 @@ function fanChartSvg(geo, label) {
 
 // ---------------------------------------------------------------- signposts
 
+function unitOf(metric) {
+  return metricDefs?.[metric]?.unit;
+}
+
+/// The threshold and the reading in the metric's own terms.
+function signpostWords(r) {
+  const unit = unitOf(r.metric);
+  const scaled = (v) => (v === null ? null : unit === "ratio" ? `${Math.round(v * 1000) / 10}%` : v);
+  return {
+    threshold: signpostThreshold({ below: scaled(r.below), above: scaled(r.above) }),
+    reason: signpostSummary(r.reason, unit),
+  };
+}
+
+/// A compact list, triggered first: light, metric and threshold, what it
+/// reads now, and which scenario watches it.
 function signpostStripHtml() {
   if (!report) return "";
-  const rows = signpostStrip(report);
+  const rows = orderSignposts(signpostStrip(report));
   if (!rows.length) return `<div class="sub">No signposts declared.</div>`;
   return rows
-    .map(
-      (r) => `<div class="scn-signpost">
+    .map((r) => {
+      const words = signpostWords(r);
+      return `<div class="scn-signpost">
     <span class="scn-light ${r.cls}" aria-hidden="true"></span>
-    <div class="scn-signpost-text">
-      <div class="scn-signpost-title">${esc(metricTitle(r.metric, metricDefs))} <span class="sub">${esc(r.threshold)}</span></div>
-      <div class="sub">${esc(r.scenarioTitle)} · ${esc(r.label)} — ${esc(r.reason)}</div>
-    </div>
-  </div>`,
-    )
+    <span class="scn-signpost-title">${esc(metricTitle(r.metric, metricDefs))} <span class="sub">${esc(words.threshold)}</span></span>
+    <span class="scn-signpost-reading">${esc(words.reason)}</span>
+    <span class="sub scn-signpost-scenario">${esc(r.scenarioTitle)}</span>
+    <span class="sub scn-signpost-state">${esc(r.label)}</span>
+  </div>`;
+    })
     .join("");
 }
 
@@ -224,7 +245,8 @@ function scenarioCardHtml(s) {
   const lights = signposts
     .map((sp) => {
       const title = metricTitle(sp.metric, metricDefs);
-      const full = `${title} ${sp.threshold} — ${sp.label}: ${sp.reason}`;
+      const words = signpostWords(sp);
+      const full = `${title} ${words.threshold} — ${sp.label}: ${words.reason}`;
       // The state class rides the dot (`.scn-light`), the same element it
       // decorates in the signpost strip -- so the strip's own colour rules
       // (`.scn-sp-triggered` etc.) apply unchanged; the chip around it is a
@@ -237,8 +259,7 @@ function scenarioCardHtml(s) {
     .map((g) => `<span class="scn-chip">${esc(krLabel(g.kr))}: ${esc(goalProbabilityLabel(g.probability))}</span>`)
     .join("");
   return `<article class="scn-card" data-scenario="${esc(s.scenario.name)}">
-    <div class="scn-card-head"><h3>${esc(s.scenario.title)}</h3></div>
-    <code class="id">${esc(s.scenario.name)}</code>
+    <div class="scn-card-head"><h3 title="${esc(s.scenario.name)}">${esc(s.scenario.title)}</h3></div>
     <div class="scn-chips">${kindChips}</div>
     ${s.scenario.assumptions ? `<details class="scn-assumptions"><summary>Assumptions</summary><p>${esc(s.scenario.assumptions.trim())}</p></details>` : ""}
     ${driverOverrideChipsHtml(s)}
@@ -249,7 +270,7 @@ function scenarioCardHtml(s) {
     ${lights ? `<div class="scn-card-signposts">${lights}</div>` : ""}
     <div class="row-btns" style="margin-top:8px">
       <button type="button" class="btn" data-select-driver="${esc(s.scenario.name)}">Drivers</button>
-      <button type="button" class="btn primary" data-promote="${esc(s.scenario.name)}">Promote…</button>
+      <button type="button" class="btn" data-promote="${esc(s.scenario.name)}">Promote…</button>
     </div>
   </article>`;
 }
@@ -299,6 +320,7 @@ function formatDeltaCell(c, unit) {
     // the daemon actually answered.
     if (unit === "week") return formatWeek(v);
     if (v === null || v === undefined) return "—";
+    if (unit === "ratio") return `${Math.round(v * 1000) / 10}%`;
     return Number.isInteger(v) ? String(v) : v.toFixed(2);
   };
   return `${fmt(c.before)} → ${fmt(c.after)}`;
@@ -334,11 +356,16 @@ function currentDriverValues() {
   return report.baseline.drivers;
 }
 
+/// A slider's reading: a ratio as a percentage, like everywhere else (#403).
+function driverText(unit, value) {
+  return unit === "ratio" ? `${Math.round(Number(value) * 1000) / 10}%` : Number(value).toFixed(2);
+}
+
 function driverRowHtml(def, values) {
   if (def.unavailable || (def.measuredCost && !Number.isFinite(report.baseline.drivers[def.id]))) {
     return `<div class="scn-driver-row scn-driver-disabled">
       <div class="scn-driver-label">${esc(def.title)} <span class="scn-chip scn-assumption">unavailable</span></div>
-      <div class="sub">${esc(driverUnavailableReason(def, report.baseline.metrics, metricDefs))}</div>
+      <div class="sub">${fold(driverUnavailableReason(def, report.baseline.metrics, metricDefs), 2, `scn-driver:${def.id}`)}</div>
     </div>`;
   }
   const raw = moved[def.id] !== undefined ? moved[def.id] : values[def.id] !== undefined ? values[def.id] : neutralDefault(def.id);
@@ -346,8 +373,8 @@ function driverRowHtml(def, values) {
   range.max = Math.max(range.max, raw);
   return `<div class="scn-driver-row">
     <div class="scn-driver-label">${esc(def.title)} ${def.assumption ? `<span class="scn-chip scn-assumption">assumption</span>` : ""}</div>
-    <input type="range" id="scn-slider-${esc(def.id)}" min="${range.min}" max="${range.max}" step="${range.step}" value="${raw}" data-driver="${esc(def.id)}" aria-label="${esc(def.title)}">
-    <output id="scn-slider-out-${esc(def.id)}" for="scn-slider-${esc(def.id)}">${Number(raw).toFixed(2)}</output>
+    <input type="range" id="scn-slider-${esc(def.id)}" min="${range.min}" max="${range.max}" step="${range.step}" value="${raw}" data-driver="${esc(def.id)}" data-unit="${esc(def.unit || "")}" aria-label="${esc(def.title)}">
+    <output id="scn-slider-out-${esc(def.id)}" for="scn-slider-${esc(def.id)}">${driverText(def.unit, raw)}</output>
   </div>`;
 }
 
@@ -480,7 +507,7 @@ function wireDriverPanel(root) {
       const id = input.dataset.driver;
       moved[id] = Number(input.value);
       const out = $(`scn-slider-out-${id}`);
-      if (out) out.textContent = Number(input.value).toFixed(2);
+      if (out) out.textContent = driverText(input.dataset.unit, input.value);
       scheduleWhatif();
     };
   }

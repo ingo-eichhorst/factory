@@ -23,6 +23,7 @@ import {
   encodeToolbarFlags,
   decodeToolbarFlags,
   knowledgeSearchUrl,
+  visibleLabels,
 } from "../js/knowledge-graph.js";
 
 const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
@@ -535,7 +536,7 @@ test("renderKnowledge's empty state names the import command, and legacy when it
     "knowledge-count", "knowledge-graph", "knowledge-inspector", "knowledge-pages", "knowledge-no-pages",
     "knowledge-tags", "knowledge-no-tags", "knowledge-documents", "knowledge-no-documents",
     "knowledge-gaps", "knowledge-no-gaps", "knowledge-findings", "knowledge-no-findings",
-    "knowledge-search", "knowledge-toggle-tags", "knowledge-toggle-documents", "knowledge-toggle-orphans",
+    "knowledge-ask", "knowledge-toggle-tags", "knowledge-toggle-documents", "knowledge-toggle-orphans",
     "knowledge-toggle-gaps", "knowledge-local", "knowledge-depth", "knowledge-zoom-in", "knowledge-zoom-out",
     "knowledge-zoom-fit", "knowledge-upload", "knowledge-upload-errors", "knowledge-refresh",
   ];
@@ -571,7 +572,7 @@ test("the Benchmarks view renders configuration cards before the 'what a score w
 
 test("a configuration card's field disclosure is open by default", () => {
   const html = configCard(CONFIGS[0]);
-  assert.match(html, /<details class="bench-details" open>/);
+  assert.match(html, /<details class="bench-details" open /);
 });
 
 // -------------------------------------------------------- readable finding headings (finding 11)
@@ -605,4 +606,11 @@ test("a node id containing 'task' survives app.js's own task-modal split unharme
     assert.deepEqual(modal, [], "no task-modal boundary should ever be found inside a node tail");
     assert.equal(readNodeTail(view), id);
   }
+});
+
+test("visibleLabels keeps labels off one another, forced first, then by priority (#403)", () => {
+  const at = (id, x, extra = {}) => ({ id, x, y: 10, w: 40, h: 10, priority: 0, ...extra });
+  assert.deepEqual([...visibleLabels([at("a", 0), at("b", 10, { priority: 5 }), at("c", 100)])].sort(), ["b", "c"]);
+  assert.deepEqual([...visibleLabels([at("a", 0, { forced: true }), at("b", 10, { priority: 5 })])], ["a"]);
+  assert.equal(visibleLabels([at("a", 0, { forced: true }), at("b", 1, { forced: true })]).size, 2);
 });

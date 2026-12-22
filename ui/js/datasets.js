@@ -19,7 +19,7 @@ import { $, api, esc, state } from "./core.js";
 import { writeHash } from "./scopes.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { openTask } from "./tasks.js";
-import { setBenchSegment } from "./benchmarks.js";
+import { renderBenchCount, setBenchSegment } from "./benchmarks.js";
 import { loadBenchRuns, loadBenchRunDetail } from "./bench-runs.js";
 import {
   agentChoices,
@@ -31,7 +31,7 @@ import {
   ungated,
   visibleCases,
 } from "./bench-model.js";
-import { confirmDialog, pageHelp, toast } from "./ui.js";
+import { confirmDialog, menu, onMenu, pageHelp, toast } from "./ui.js";
 
 const NOTE_TEXT =
   "The dataset list is company-wide — the rail beside this page narrows only a selected dataset's own cases, " +
@@ -89,10 +89,9 @@ function selectDataset(name) {
 function datasetRow(d) {
   const on = d.name === state.benchDatasetName ? ` aria-current="true"` : "";
   return `<tr class="row" data-name="${esc(d.name)}"${on}>
-    <td><div class="title">${esc(d.name)}</div>${d.description ? `<div class="sub">${esc(d.description)}</div>` : ""}</td>
+    <td><button type="button" class="linklike bench-name">${esc(d.name)}</button>${d.description ? `<div class="sub bench-desc">${esc(d.description)}</div>` : ""}</td>
     <td>${esc(d.cases)}</td>
-    <td>${esc(d.gated)}</td>
-    <td>${esc(ungated(d))}</td>
+    <td>${esc(d.gated)} of ${esc(d.cases)}${ungated(d) ? ` <span class="sub">· ${esc(ungated(d))} unverified</span>` : ""}</td>
     <td>${esc(d.revision)}</td>
   </tr>`;
 }
@@ -111,14 +110,13 @@ function caseRow(c) {
        <span class="sub">${esc(c.origin.outcome)}</span>`
     : `<span class="sub">—</span>`;
   return `<tr>
-    <td><code>${esc(c.id)}</code></td>
-    <td>${esc(c.title)}</td>
+    <td><div class="title">${esc(c.title)}</div><code class="sub">${esc(c.id)}</code></td>
     <td>${esc(c.scope)}</td>
     <td>${esc(c.base || "scope HEAD")}</td>
     <td>${c.gate ? `<span title="${esc(c.gate)}">✓</span>` : `<span class="sub">unverified</span>`}</td>
     <td>${c.reset ? `<span title="${esc(c.reset)}">✓</span>` : `<span class="sub">—</span>`}</td>
     <td>${origin}</td>
-    <td><button type="button" class="btn danger" data-del-case="${esc(c.id)}">Delete</button></td>
+    <td class="bench-actions">${menu([{ label: "Delete case…", action: "delete-case", data: { id: c.id }, danger: true }], { label: `Actions for ${c.id}` })}</td>
   </tr>`;
 }
 
@@ -163,9 +161,6 @@ function renderDatasetDetail() {
   for (const b of $("dataset-cases").querySelectorAll("[data-open-task]")) {
     b.onclick = () => openTask(b.dataset.openTask);
   }
-  for (const b of $("dataset-cases").querySelectorAll("[data-del-case]")) {
-    b.onclick = () => deleteCase(dataset.name, b.dataset.delCase);
-  }
 }
 
 export function renderDatasetsSegment() {
@@ -184,6 +179,9 @@ export function renderDatasetsSegment() {
       tr.onclick = () => selectDataset(tr.dataset.name);
     }
   }
+  // One primary button on screen: once a dataset is open, that is "Run…".
+  $("dataset-new")?.classList.toggle("primary", !state.benchDatasetName);
+  renderBenchCount();
   const empty = $("no-datasets");
   if (empty) empty.hidden = list.length !== 0 || !!state.datasetsError;
 
@@ -295,7 +293,7 @@ function openAddCaseForm(datasetName) {
         body: JSON.stringify({ cases: [c] }),
       });
       closeModal();
-      await loadDataset(datasetName);
+      await loadDatasets();
     } catch (e) {
       $("ac-err").textContent = e.message;
     }
@@ -362,7 +360,7 @@ function openFromTasksPicker(datasetName) {
         body: JSON.stringify({ task_ids: ids }),
       });
       closeModal();
-      await loadDataset(datasetName);
+      await loadDatasets();
     } catch (e) {
       $("ft-err").textContent = e.message;
     }
@@ -403,7 +401,7 @@ function openImportForm(datasetName) {
         body: JSON.stringify({ format, content, replace: $("im-replace").checked }),
       });
       closeModal();
-      await loadDataset(datasetName);
+      await loadDatasets();
     } catch (e) {
       // All-or-nothing: the daemon joins every problem into one message,
       // one line/row and field apiece -- split it back into rows rather
@@ -480,7 +478,7 @@ async function deleteCase(name, id) {
   if (!sure) return;
   try {
     await api(`/api/datasets/${encodeURIComponent(name)}/cases/${encodeURIComponent(id)}`, { method: "DELETE" });
-    await loadDataset(name);
+    await loadDatasets();
   } catch (e) {
     toast(e.message, "bad");
   }
@@ -504,6 +502,21 @@ async function deleteDataset(name) {
   }
 }
 
+/// "New run…" on the Runs segment. A run is always of a dataset, so it opens
+/// the run dialog for the chosen (or only) one, and otherwise goes to pick one.
+async function newRun() {
+  const list = state.datasets?.datasets || [];
+  const name = state.benchDatasetName || (list.length === 1 ? list[0].name : null);
+  if (name) {
+    state.benchDatasetName = name;
+    await loadDataset(name);
+    if (state.dataset) return openRunModal(name, visibleCases(state.dataset.dataset.cases));
+  }
+  setBenchSegment("datasets");
+  await loadDatasets();
+  toast("Choose a dataset, then Run…");
+}
+
 // -------------------------------------------------------------------- wire
 
 export function wireDatasets() {
@@ -511,15 +524,22 @@ export function wireDatasets() {
   $("dataset-add-case").onclick = () => {
     if (state.benchDatasetName) openAddCaseForm(state.benchDatasetName);
   };
-  $("dataset-from-tasks").onclick = () => {
-    if (state.benchDatasetName) openFromTasksPicker(state.benchDatasetName);
-  };
-  $("dataset-import").onclick = () => {
-    if (state.benchDatasetName) openImportForm(state.benchDatasetName);
-  };
+  $("dataset-menu").innerHTML = menu([
+    { label: "Add from tasks…", action: "from-tasks" },
+    { label: "Import…", action: "import" },
+    { label: "Delete dataset…", action: "delete-dataset", danger: true },
+  ], { label: "Dataset actions" });
+  onMenu($("dataset-detail"), (action, data) => {
+    const name = state.benchDatasetName;
+    if (!name) return;
+    if (action === "delete-case") deleteCase(name, data.id);
+    else if (action === "delete-dataset") deleteDataset(name);
+    else if (action === "from-tasks") openFromTasksPicker(name);
+    else if (action === "import") openImportForm(name);
+  });
+  $("bench-new-run").onclick = () => newRun();
   $("dataset-run").onclick = () => {
     if (!state.benchDatasetName || !state.dataset) return;
     openRunModal(state.benchDatasetName, visibleCases(state.dataset.dataset.cases));
   };
-  $("dataset-delete").onclick = () => deleteDataset(state.benchDatasetName);
 }
