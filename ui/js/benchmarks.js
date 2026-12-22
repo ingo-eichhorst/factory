@@ -16,7 +16,7 @@ import { tabsHtml } from "./ui-model.js";
 import { $, api, esc, state } from "./core.js";
 import { inScope, writeHash } from "./scopes.js";
 import { benchmarksTail, readBenchmarksTail } from "./bench-model.js";
-import { pageHelp, setHtml } from "./ui.js";
+import { pageHelp, setHtml, agentLink, scopeLink } from "./ui.js";
 
 const NOTE =
   "A score without its configuration is not a measurement — the same model scores differently under a " +
@@ -91,7 +91,7 @@ export function visibleConfigurations(configs, contains = inScope) {
 }
 
 function agentRow(a) {
-  return `<li>${esc(a.scope)} / ${esc(a.agent)} <span class="sub">${esc(a.lifetime)}${a.declared === false ? " · synthesized" : ""}</span></li>`;
+  return `<li>${scopeLink(a.scope)} / ${agentLink(a.scope, a.agent)} <span class="sub">${esc(a.lifetime)}${a.declared === false ? " · synthesized" : ""}</span></li>`;
 }
 
 export function configCard(config) {
