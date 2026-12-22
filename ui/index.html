@@ -503,20 +503,21 @@
     <div class="bar">
       <h2>Tasks</h2>
       <span class="sp"></span>
+      <input type="search" id="tasks-filter" placeholder="Filter by title, scope, agent" aria-label="Filter tasks by title, scope or agent" autocomplete="off">
       <div class="seg" id="tasks-view">
         <button data-view="board" class="on">Kanban</button>
         <button data-view="table">Table</button>
       </div>
       <button class="btn primary" id="newTask">New task</button>
     </div>
-    <section>
-      <div class="kbcols" id="kanban"></div>
+    <div class="board-wrap"><div class="kbcols" id="kanban"></div></div>
+    <section class="tasks-list">
       <table id="tasks-table" hidden>
-        <thead><tr><th style="width:42%">Task</th><th>Status</th><th>Runs</th><th>Scope</th><th>Agent</th></tr></thead>
+        <thead><tr><th style="width:44%">Task</th><th style="width:30%">Status</th><th>Runs</th><th>Scope</th><th>Agent</th></tr></thead>
         <tbody id="tasks"></tbody>
       </table>
-      <div class="empty" id="noTasks" hidden>Nothing here yet.</div>
     </section>
+    <div class="empty" id="noTasks" hidden>Nothing here yet.</div>
   </div>
 
   <div id="view-workflows" hidden>

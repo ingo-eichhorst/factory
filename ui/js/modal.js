@@ -6,10 +6,11 @@ import { $, state } from "./core.js";
 import { writeHash } from "./scopes.js";
 import { stopTerminal } from "./terminal.js";
 
-export function scrim(inner) {
+/// `kind` adds a class to the box: `narrow` for a form (#403).
+export function scrim(inner, kind) {
   const el = document.createElement("div");
   el.className = "scrim";
-  el.innerHTML = `<div class="modal">${inner}</div>`;
+  el.innerHTML = `<div class="modal${kind ? ` ${kind}` : ""}" role="dialog" aria-modal="true">${inner}</div>`;
   el.onclick = (e) => { if (e.target === el) closeModal(); };
   document.body.appendChild(el);
   return el;

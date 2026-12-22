@@ -53,7 +53,7 @@ test("the assess dialog renders the routed scope's own extra checks and holds th
 });
 
 test("an item still in intake never lands on the Tasks board's closed column", () => {
-  assert.match(tasks, /if \(t\.status !== "intake"\) byCol\.get\(columnFor\(t\)\)\.push\(t\);/);
+  assert.match(tasks, /if \(t\.status !== "intake"\) byCol\.get\(boardColumn\(t, now\)\)\.push\(t\);/);
   assert.match(css, /\.s-intake \{/);
 });
 

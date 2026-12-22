@@ -1,6 +1,8 @@
 //! A task's standing on the board (#122), pure: which column it sits in,
 //! the one line that says why when its status alone does not, and which of
 //! the modal's actions it allows. `tasks.js` draws; this decides.
+
+import { isDue } from "./pending-model.js";
 //!
 //! A *run* that failed stays `failed`. Its *task* goes to `blocked`, with
 //! `failure` saying why -- a failure is something a person has to look at,
@@ -80,6 +82,29 @@ export function columnFor(t) {
   // running the steps its control plan requires (`#118`).
   if (t.status === "dispatching" || t.status === "running" || t.status === "verifying") return "active";
   return "closed";
+}
+
+/// The column the Tasks board draws (#403): `columnFor`, with the pending
+/// work the daemon itself is about to start set apart -- a slot it has come
+/// due for, a wait for a `max_sessions` slot, or a queued retry. Without the
+/// split a task that should be moving reads the same as one due next week.
+export function boardColumn(t, now) {
+  if (t.status === "pending" && t.after == null && (t.slot_wait || t.pending_retry || isDue(t, now))) return "waiting";
+  return columnFor(t);
+}
+
+/// Whether a task passes the Tasks page's filter field: every word typed is
+/// found in its title, scope or agent, in any order and any case.
+export function matchesFilter(t, query) {
+  const words = (query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const hay = `${t.title || ""} ${t.scope || ""} ${t.agent || ""}`.toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
+
+/// When a task was closed, for ordering the Closed column newest first.
+export function closedAt(t) {
+  return t.closure?.at || t.updated_at || t.created_at || "";
 }
 
 /// The line under a task's status when the status alone does not say
