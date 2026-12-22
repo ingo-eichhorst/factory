@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
-  expiryClass, expiryText, formValues, metadataBody, presenceText, resolutionText, stateText, useText,
+  expiryClass, expiryShort, expiryText, formValues, metadataBody, presenceText, resolutionText, stateText, useText,
   validDate, visibleUndeclared,
 } from "../js/secrets-model.js";
 
@@ -32,6 +32,16 @@ test("an entry's expiry reads as the acceptance says", () => {
   assert.deepEqual(["ok", "due_soon", "expired", "never", "unknown"].map(expiryClass), ["ok", "warn", "bad", "", ""]);
   assert.equal(stateText("due_soon"), "due soon");
   assert.equal(stateText(undefined), "unknown");
+});
+
+test("a table cell says how far off an expiry is, and never guesses (#403)", () => {
+  assert.equal(expiryShort(CLAUDE), "in 365 days");
+  assert.equal(expiryShort({ expires: "2026-10-05", days_left: 1 }), "in 1 day");
+  assert.equal(expiryShort({ expires: "2026-10-04", days_left: 0 }), "today");
+  assert.equal(expiryShort({ expires: "2026-10-01", days_left: -3 }), "3 days ago");
+  assert.equal(expiryShort(GITHUB), "never");
+  assert.equal(expiryShort({ state: "unknown" }), "unknown");
+  assert.equal(expiryShort({ expires: "2027-01-01" }), "expires 2027-01-01", "no day count, so the date stands");
 });
 
 test("presence is a file's alone, and resolution never says what came back", () => {

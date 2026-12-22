@@ -23,6 +23,16 @@ export function expiryText(row) {
   return `expires ${row.expires} (${left} ${left === 1 ? "day" : "days"})`;
 }
 
+/// The same in a table cell: how far off, or that nobody knows. The exact
+/// date is `expiryText`, in the cell's tooltip (#403).
+export function expiryShort(row) {
+  const left = row?.days_left;
+  if (!row?.expires || row.expires === "never" || typeof left !== "number") return expiryText(row);
+  const days = `${Math.abs(left)} ${Math.abs(left) === 1 ? "day" : "days"}`;
+  if (left < 0) return `${days} ago`;
+  return left === 0 ? "today" : `in ${days}`;
+}
+
 /// The words for an expiry state, as the tag shows them.
 export function stateText(state) {
   return state === "due_soon" ? "due soon" : (state || "unknown");

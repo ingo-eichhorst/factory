@@ -239,6 +239,8 @@ test("listPlan hides dismissed and done by default, puts open first and cuts aft
   assert.equal(listPlan(report, { filter: "done" }).total, 1);
   assert.equal(listPlan(report, { filter: "all" }).total, 3);
   assert.deepEqual(stateCounts(suggestions), { open: 1, tasked: 1, dismissed: 0, done: 1 });
+  // One task for a group covers only what has none yet (#403).
+  assert.deepEqual(plan.groups.map((g) => g.taskable), [["o"], []]);
 
   const many = Array.from({ length: PAGE + 5 }, (_, i) => ({ id: String(i), state: "open", target: "t", summary: "x" }));
   const big = { suggestions: many, groups: [{ target: "t", ids: many.map((s) => s.id) }] };

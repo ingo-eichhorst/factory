@@ -76,6 +76,18 @@ test("a menu carries its items' action and data, escaped, and can be told from a
   assert.notEqual(menuKey(items.filter(Boolean)), menuKey([{ action: "edit", data: { taskId: "other" } }]));
 });
 
+test("blank lines take no room in a closed fold, and none of the text is lost (#403)", () => {
+  const text = "\n\nfirst\n\n\n  \nsecond\r\n\r\nthird <b>\n\n";
+  const html = foldHtml(text, 2, "k", false);
+  const drawn = html.match(/<div class="fold-text"[^>]*>([\s\S]*?)<\/div>/)[1];
+  const unescaped = (s) => s.replaceAll("&lt;", "<").replaceAll("&gt;", ">");
+  // What the opened fold shows: every character, hidden spans included.
+  assert.equal(unescaped(drawn.replace(/<\/?span[^>]*>/g, "")), text);
+  // What the closed one shows: the hidden spans gone.
+  assert.equal(unescaped(drawn.replace(/<span class="fold-gap">[\s\S]*?<\/span>/g, "")), "first\nsecond\r\nthird <b>");
+  assert.ok(!foldHtml("one\ntwo", 2, "k", false).includes("fold-gap"), "single line breaks stay");
+});
+
 test("a fold starts closed with its button hidden until the page finds an overflow", () => {
   const html = fold("<script>", 3);
   assert.match(html, /style="--fold:3">&lt;script&gt;<\/div>/);

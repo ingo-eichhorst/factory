@@ -44,9 +44,11 @@ export async function refreshDates() {
 function when(entry) {
   const item = entry.observation;
   if (!item.expires_at || item.no_expiry) return esc(expiryText(entry));
-  // A certificate good until the year 4096 is not "in 755697d" to anybody.
-  const far = Date.parse(item.expires_at) - Date.now() > 10 * 365 * 86400000;
-  return `${far ? "" : `${esc(formatRelative(item.expires_at))} `}<span class="sub">${timeText(item.expires_at)}</span>`;
+  // A certificate good until the year 4096 is not "in 755697d" to anybody,
+  // and its day is noise: the years, with the exact date in the tooltip.
+  const years = (Date.parse(item.expires_at) - Date.now()) / (365.25 * 86400000);
+  if (years > 10) return `<time class="sub" datetime="${esc(item.expires_at)}" title="${esc(item.expires_at)}">in ${Math.round(years)} years</time>`;
+  return `${esc(formatRelative(item.expires_at))} <span class="sub">${timeText(item.expires_at)}</span>`;
 }
 
 export function dateRow(entry) {
@@ -78,7 +80,7 @@ export function renderDates() {
   if (!report) { host.innerHTML = `<p class="err">Important dates are not available right now. No expiry state is inferred.</p>`; return; }
   const summary = datesSummary(report);
   const next = report.next_expiry ? timeText(report.next_expiry) : esc(summary.next);
-  const issues = (report.observation_issues || []).map(issue => `<li>${esc(issue)}</li>`).join("");
+  const issues = (report.observation_issues || []).map(issue => `<li>${stat("warn", "warning")}<span>${esc(issue)}</span></li>`).join("");
   const rows = sortEntries(report.entries).map(dateRow).join("");
   host.innerHTML = `<p class="dates-summary">${esc(summary.counts)} · next expiry: ${next}</p>
     ${issues ? `<ul class="bk-warnings infra-card">${issues}</ul>` : ""}

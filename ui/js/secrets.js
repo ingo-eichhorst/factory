@@ -10,7 +10,7 @@ import { $, api, esc, state } from "./core.js";
 import { inScope } from "./scopes.js";
 import { relativeTo } from "./ui-model.js";
 import {
-  expiryClass, expiryText, formValues, metadataBody, presenceText, resolutionText, stateText, useText,
+  expiryClass, expiryShort, expiryText, formValues, metadataBody, presenceText, resolutionText, stateText, useText,
   validDate, visibleUndeclared,
 } from "./secrets-model.js";
 import { pageHelp, timeText, toast } from "./ui.js";
@@ -22,9 +22,9 @@ const TRUST_LINE = "Every agent runs as the daemon's owner and can reach every c
 
 const CORRECTION = "Factory injects no credentials into a session — the only environment it adds is six " +
   "FACTORY_* variables (scope, socket, binary, token, and a run's task id and attempt). That is not the same " +
-  "as the agent having none: it runs as the owner, in the owner's home, and can already reach anything below.";
+  "as the agent having none: it runs as the owner, in the owner's home, and can already reach anything listed on this page.";
 
-const BOUNDARY = "Values are never shown here. The well-known locations below are paths checked for existence, " +
+const BOUNDARY = "Values are never shown here. The well-known locations listed on this page are paths checked for existence, " +
   "nothing more. A declared secret's source is read only by the provisioner — to hand the value to the one " +
   "OpenShell provider that needs it, and to learn whether it resolves — and what this page shows of it is yes or " +
   "no. The only thing it can change is a declared secret's expiry, renew line and note, in the root config.";
@@ -33,7 +33,7 @@ const BOUNDARY = "Values are never shown here. The well-known locations below ar
 // one request -- so it lives here rather than in the payload, and is still on
 // screen when the fetch fails. That is the moment it matters most: a page that
 // cannot list what is reachable must not also stop saying that everything is.
-const REACHABILITY = "Every agent runs as the daemon's owner, in the owner's home, so every credential below " +
+const REACHABILITY = "Every agent runs as the daemon's owner, in the owner's home, so every credential listed on this page " +
   "that is present is already reachable by every agent on this machine — Factory injects none of them, and " +
   "nothing here narrows what an agent can reach.";
 
@@ -80,7 +80,7 @@ function catalogueRow(row) {
     <td data-label="Secret"><b>${esc(row.name)}</b><div class="sub">${esc(row.kind)} · <code>${esc(row.source)}</code></div>${row.note ? `<div class="sub">${esc(row.note)}</div>` : ""}</td>
     <td data-label="Present">${stat(TONE[presence.cls], presence.text)}</td>
     <td data-label="Resolves">${stat(TONE[resolution.cls], resolution.text)}</td>
-    <td data-label="Expiry">${stat(TONE[expiryClass(row.state)], stateText(row.state))}<div class="sub">${esc(expiryText(row))}</div></td>
+    <td data-label="Expiry">${stat(TONE[expiryClass(row.state)], stateText(row.state))}<div class="sub" title="${esc(expiryText(row))}">${esc(expiryShort(row))}</div></td>
     <td data-label="Renew">${renew}</td>
     <td data-label="Used by">${users}</td>
     <td><button class="btn" data-secret-edit="${esc(row.name)}">Edit</button></td>
@@ -88,13 +88,13 @@ function catalogueRow(row) {
 }
 
 function undeclaredRow(row) {
-  const expiry = row.expires ? expiryText(row) : "no expires: on the provider";
+  const expiry = row.expires ? expiryShort(row) : "no expires: on the provider";
   return `<tr>
     <td data-label="Scope">${esc(row.scope)}</td>
     <td data-label="Agent">${esc(row.agent)}</td>
     <td data-label="Provider">${esc(row.provider)}</td>
     <td data-label="Source"><code>${esc(row.source)}</code></td>
-    <td data-label="State">${stat("warn", "undeclared")}<div class="sub">${esc(expiry)}</div></td>
+    <td data-label="State">${stat("warn", "undeclared")}<div class="sub"${row.expires ? ` title="${esc(expiryText(row))}"` : ""}>${esc(expiry)}</div></td>
   </tr>`;
 }
 

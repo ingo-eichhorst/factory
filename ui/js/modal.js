@@ -6,13 +6,42 @@ import { $, state } from "./core.js";
 import { writeHash } from "./scopes.js";
 import { stopTerminal } from "./terminal.js";
 
+/// What had the focus before the first of a chain of modals, so closing can
+/// hand it back, as the app's own dialogs do (#403).
+let opener = null;
+
+/// The element again, or its stand-in when the page redrew the row or button
+/// in the meantime.
+function remember(el) {
+  if (!el?.focus || el === document.body || el.closest?.(".scrim")) return;
+  const id = el.id ? `#${CSS.escape(el.id)}` : el.dataset?.id ? `${el.tagName}[data-id="${CSS.escape(el.dataset.id)}"]` : null;
+  opener = { el, id };
+}
+
+function handBack() {
+  const back = opener;
+  opener = null;
+  if (!back) return;
+  const el = back.el.isConnected ? back.el : back.id && document.querySelector?.(back.id);
+  el?.focus?.();
+}
+
 /// `kind` adds a class to the box: `narrow` for a form (#403).
 export function scrim(inner, kind) {
+  remember(document.activeElement);
   const el = document.createElement("div");
   el.className = "scrim";
   el.innerHTML = `<div class="modal${kind ? ` ${kind}` : ""}" role="dialog" aria-modal="true">${inner}</div>`;
   el.onclick = (e) => { if (e.target === el) closeModal(); };
   document.body.appendChild(el);
+  // A modal whose caller focuses no field still takes the keyboard, or it
+  // stays on the page underneath.
+  queueMicrotask(() => {
+    const box = el.querySelector?.(".modal");
+    if (!box || !el.isConnected || el.contains(document.activeElement) || document.querySelector(".dlg-scrim")) return;
+    box.tabIndex = -1;
+    box.focus();
+  });
   return el;
 }
 
@@ -31,8 +60,10 @@ export function dropModal() {
 /// come back out of the URL. Harmless over a modal that was never routed -- the
 /// hash comes out the same and nothing is written.
 export function closeModal() {
+  const open = document.querySelector?.(".scrim");
   dropModal();
   writeHash();
+  if (open) handBack();
 }
 
 document.addEventListener("keydown", (e) => {

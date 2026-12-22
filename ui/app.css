@@ -420,15 +420,20 @@ code.id { font: 400 var(--fs-1)/1.4 var(--mono); color: var(--faint); }
 .stat[data-tone="bad"] i { background: var(--fault); }
 .stat[data-tone="run"] i { background: var(--st-running); }
 .stat[data-tone="none"] i { background: var(--idle); }
+/* Every fold wears the same small arrow (#403), whatever it folds. A summary
+   drawn as a button (the graph options, the map's legend) has none. */
+summary { list-style: none; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: "▸"; display: inline-block; width: 10px; margin-right: 6px; color: var(--faint); }
+details[open] > summary::before { content: "▾"; }
+.disc > summary::before, .dep-finding > summary::before, .qa-node > summary::before { flex: 0 0 10px; margin-right: 0; }
+details.know-options > summary::before, details.slegend-box > summary::before { content: none; }
 /* A folded block: one quiet line, what it holds under it. */
 .disc { min-width: 0; }
 .disc > summary {
   cursor: pointer; list-style: none; display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap;
   color: var(--muted); font: 500 var(--fs-2)/1.5 var(--sans); padding: 2px 0;
 }
-.disc > summary::-webkit-details-marker { display: none; }
-.disc > summary::before { content: "▸"; color: var(--faint); flex: 0 0 10px; }
-.disc[open] > summary::before { content: "▾"; }
 .disc > summary:hover { color: var(--ink); }
 .disc-body { padding: var(--sp-2) 0 var(--sp-1) 18px; min-width: 0; }
 .link-btn { border: 0; background: none; padding: 0; color: var(--signal-ink); font: 500 var(--fs-2)/1.5 var(--sans); cursor: pointer; }
@@ -611,7 +616,6 @@ section > .dep-documents { padding: 0 14px var(--sp-3); }
 .dep-finding { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); }
 .dep-finding > summary { cursor: pointer; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 11px; }
 .dep-finding > summary:hover { background: var(--panel-2); }
-.dep-finding > summary::marker { color: var(--faint); }
 .dep-finding dl { display: grid; grid-template-columns: minmax(110px, 150px) minmax(0, 1fr); gap: 7px 12px; margin: 0; padding: 10px 14px 13px; border-top: 1px solid var(--line-soft); font-size: var(--fs-2); }
 .dep-finding dt { color: var(--faint); font: 600 var(--fs-1)/1.4 var(--sans); }
 .dep-finding dd { margin: 0; color: var(--ink-2); min-width: 0; }
@@ -681,7 +685,11 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
 .sb-agent { font-weight: 500; font-size: var(--fs-3); }
 .sb-how { text-align: right; }
 .sb-set > .sub:not(.sb-how) { grid-column: 2 / -1; }
+/* Refresh and the main button wrap together, so they stay side by side on a
+   phone too (#403). */
+.bar-acts { display: inline-flex; gap: var(--sp-2); }
 .sec-renew { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+#secrets-catalogue td[data-label="Expiry"] .sub, #secrets-undeclared .sub { white-space: nowrap; }
 .sec-renew code { max-width: 26ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #secrets-absent .disc { padding: var(--sp-2) 14px; border-top: 1px solid var(--line-soft); }
 #secrets-absent .disc-body { padding-left: 0; }
@@ -797,6 +805,7 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
   overflow: hidden; white-space: pre-line; overflow-wrap: anywhere;
 }
 .fold.open .fold-text { display: block; }
+.fold:not(.open) .fold-gap { display: none; }
 .fold-btn { border: 0; background: none; padding: 2px 0; color: var(--signal-ink); font: 500 var(--fs-1)/1.4 var(--sans); }
 
 /* -------------------------------------------------------------- modal */
@@ -820,6 +829,7 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
 .x:hover { color: var(--ink); }
 .modal .body { padding: 14px 18px 20px; }
 .modal.narrow { width: min(640px, 100%); }
+.modal:focus { outline: none; }
 .m-head { flex: 1; min-width: 0; }
 .m-head h2 { overflow-wrap: anywhere; }
 .m-head h2 .badge { vertical-align: 3px; }
@@ -1147,7 +1157,6 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
   cursor: pointer; display: inline-block; padding: 5px 9px; background: var(--panel); border: 1px solid var(--line);
   border-radius: var(--r-1); font: 500 var(--fs-1)/1 var(--sans); color: var(--muted); list-style: none;
 }
-.slegend-box > summary::-webkit-details-marker { display: none; }
 .slegend-box .slegend { position: absolute; bottom: calc(100% + 6px); left: 0; width: max-content; max-width: min(320px, 70vw); }
 .hud.br { bottom: 10px; right: 10px; display: flex; gap: 6px; align-items: flex-end; pointer-events: auto; }
 .render-only { display: none !important; }
@@ -1200,6 +1209,9 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
    hall is a second door into the same facts, not a different data model. */
 .rail { flex: 0 0 300px; max-width: 340px; display: flex; flex-direction: column; gap: 10px; }
 .rail .scope, .rail .agent { font-size: var(--fs-2); }
+/* The roster's columns do not fit a side panel: here a line wraps, so a note
+   goes under its title instead of one word per line (#403). */
+.rail .agent > .line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--sp-3); row-gap: 2px; }
 /* The panel scrolls with the drawing rather than growing past it, and a long
    title wraps to two lines, never cut off mid-word (#403). */
 .site-wrap > .rail { max-height: max(460px, min(64vh, 720px)); overflow-y: auto; }
@@ -1304,6 +1316,7 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .dcard table { font-size: var(--fs-2); }
 .dcard.wide { grid-column: 1 / -1; }
 .inbox-list { padding: 0 14px; }
+#inbox-signposts, #dash-signposts { margin-top: var(--sp-3); }
 .inbox-list > p.sub, .inbox-list > .empty { padding: var(--sp-3) 0; margin: 0; }
 .dcard .inbox-list { padding: 0; }
 /* A proposed skill change's diff (#339), opened in place. */
@@ -1362,16 +1375,19 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
    "no record", not as a zero -- see `dashboard.js`'s `calTile`. */
 .calwrap { overflow-x: auto; padding-bottom: 2px; }
 .calmon { display: flex; gap: 3px; margin: 0 0 4px 34px; min-width: max-content; }
-.calmon span { flex: 0 0 var(--cal, 11px); min-width: 0; font: 500 var(--fs-1)/1 var(--mono); color: var(--faint); white-space: nowrap; overflow: visible; }
+.calmon span { font: 500 var(--fs-1)/1 var(--mono); color: var(--faint); white-space: nowrap; overflow: visible; }
 .calbody { display: flex; gap: 5px; min-width: max-content; }
 .caldow { display: flex; flex-direction: column; gap: 3px; flex: 0 0 29px; }
 .caldow span { height: var(--cal, 11px); font: 400 var(--fs-1)/var(--cal, 11px) var(--mono); color: var(--faint); text-align: right; }
 .calgrid { display: flex; gap: 3px; }
 .cw { display: flex; flex-direction: column; gap: 3px; }
 .cw i { width: var(--cal, 11px); height: var(--cal, 11px); border-radius: 2px; display: block; background: var(--sunk); }
-/* A young instance's chart is a few weeks wide; bigger squares keep it from
-   being a speck. */
-.calwrap.few { --cal: 16px; }
+/* The weeks share the card's width, so a young instance's few are wide cells
+   rather than a speck in a corner; a whole year stays square and scrolls. */
+.calgrid { flex: 1; }
+.cw, .calmon span { flex: 1 1 0; min-width: var(--cal, 11px); max-width: 120px; }
+.cw i { width: auto; }
+.calwrap.few { --cal: 18px; }
 .calwrap i.future { background: transparent; }
 .calwrap i.no-record { background: transparent; box-shadow: inset 0 0 0 1px var(--line-soft); }
 .calwrap i.l0, .calwrap i.s0 { background: var(--sunk); }
@@ -1733,7 +1749,6 @@ button.badge:hover { filter: brightness(1.15); }
 .know-toolbar .sp { flex: 1; }
 .know-options { position: relative; }
 .know-options > summary { list-style: none; cursor: pointer; }
-.know-options > summary::-webkit-details-marker { display: none; }
 .know-options-list {
   position: absolute; z-index: 5; top: calc(100% + 4px); left: 0; display: flex; flex-direction: column; gap: 8px;
   min-width: 170px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-2);
@@ -2622,9 +2637,6 @@ section.qa-section { padding: 12px 14px; }
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap; cursor: pointer; list-style: none;
   padding: 6px 4px; border-radius: var(--r-1);
 }
-.qa-node > summary::-webkit-details-marker { display: none; }
-.qa-node > summary::before { content: "▸"; color: var(--faint); width: 10px; flex: 0 0 10px; transition: transform .12s; }
-.qa-node[open] > summary::before { transform: rotate(90deg); }
 .qa-node > summary:hover { background: var(--panel-2); }
 /* Clear of the sticky title bar and level rows when a heatmap click
    scrolls one into view. */
@@ -2747,9 +2759,6 @@ section.qa-section { padding: 12px 14px; }
   .qa-grid-attr { font-size: var(--fs-1); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .qa-node > summary::before { transition: none; }
-}
 
 /* ------------------------------------------------ L4 process: operations
    How the line is running (`operations.js`, #106). Exception first, and

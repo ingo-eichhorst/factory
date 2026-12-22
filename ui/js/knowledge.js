@@ -42,8 +42,8 @@ const INDEX_NOTE = (root) =>
   "one. The browser sees titles, tags, links and file metadata, never a page's text or a document's contents.";
 
 const SCOPE_NOTE =
-  "The knowledge base is company-wide — nothing on disk ties a page to a scope today, so the rail beside this " +
-  "page does not filter it. Every page below is shown regardless of the current selection.";
+  "The knowledge base is company-wide — nothing on disk ties a page to a scope today, so the scope list " +
+  "does not filter it. Every page is shown regardless of the current selection.";
 
 // ------------------------------------------------------------------- state
 //

@@ -53,7 +53,7 @@ import {
   workflowNodeKindLabel,
   workflowRouteTail,
 } from "./workflow-model.js";
-import { confirmDialog, menu, onMenu, shortId, timeText } from "./ui.js";
+import { confirmDialog, menu, onMenu, shortId, timeText, whyDisabled } from "./ui.js";
 
 const uid = prefix =>
   `${prefix}-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
@@ -184,8 +184,7 @@ export function renderWorkflows() {
   $("workflow-empty-text").textContent = state.scope === null
     ? "Choose one scope on the left to create a workflow in it."
     : visible.length ? "Open one from the list, or create a new one." : "A workflow links tasks so each starts when the one before it is done.";
-  $("workflow-new").disabled = state.scope === null;
-  $("workflow-new").title = state.scope === null ? "Select one owning scope first" : "";
+  whyDisabled($("workflow-new"), state.scope === null ? "Select one scope first" : "");
   renderEditor();
 }
 

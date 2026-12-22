@@ -93,7 +93,7 @@ export function budgetLevel(budget) {
 
 export function budgetText(budget) {
   if (typeof budget !== "number" || !Number.isFinite(budget)) return MISSING;
-  if (budget < 0) return `overspent by ${fmtPct(-budget)}`;
+  if (budget < 0) return `overspent by ${-budget < 0.005 ? "<1" : Math.round(-budget * 100)}%`;
   return `${fmtPct(budget)} left`;
 }
 
@@ -115,11 +115,31 @@ export function shortCommit(commit) {
   return commit ? String(commit).slice(0, 10) : MISSING;
 }
 
+const RECIPE_REASONS = [
+  ["the target has no deploy recipe", "No deploy recipe declared"],
+  ["no recovery recipe is declared", "No recovery recipe declared"],
+];
+
+/// The daemon's reason for a missing recipe in plain words; any other reason
+/// as it sent it (#403).
+export function recipeReason(reason) {
+  const text = String(reason || "");
+  return RECIPE_REASONS.find(([raw]) => text === raw || text === `invalid request: ${raw}`)?.[1] ?? text;
+}
+
+/// Whether a release's name says more than its commit: `git describe` of an
+/// untagged commit is only the commit, abbreviated.
+export function releaseName(release) {
+  const name = release?.version || release?.describe || "";
+  const bare = name.replace(/-dirty$/, "");
+  return /^[0-9a-f]{7,}$/i.test(bare) && release.commit?.startsWith(bare) ? "" : name;
+}
+
 /// One release as a line: `v1.2 · 3a4b5c6d7e (dirty)`, the describe when
 /// there is no version.
 export function releaseText(release) {
   if (!release || !release.commit) return MISSING;
-  const name = release.version || release.describe;
+  const name = releaseName(release);
   const bits = [];
   if (name && name !== release.commit) bits.push(name);
   bits.push(shortCommit(release.commit));
@@ -215,7 +235,7 @@ export function releaseRows(report) {
   return ((report && report.releases) || []).map(r => ({
     scope: r.scope,
     commit: shortCommit(r.commit),
-    name: r.version || r.describe || "",
+    name: releaseName(r),
     dirty: !!r.dirty,
     firstSeen: fmtWhen(r.first_seen),
     runningOn: r.running_on || [],
