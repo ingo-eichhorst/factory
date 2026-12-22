@@ -3,8 +3,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  agentLayer, githubRepo, pickTab, readAgentLayer, readTaskLayer, splitRefs, taskLayer,
+  LAYERS, agentLayer, githubRepo, pickTab, readAgentLayer, readTaskLayer, splitRefs, taskLayer,
 } from "../js/ui-model.js";
+import { state } from "../js/core.js";
+import { layerHref, readHash, setRouter } from "../js/scopes.js";
+import { readdirSync, readFileSync } from "node:fs";
+
+const js = new URL("../js/", import.meta.url);
+const sources = Object.fromEntries(readdirSync(js).filter((f) => f.endsWith(".js"))
+  .map((f) => [f, readFileSync(new URL(f, js), "utf8")]));
 
 test("an agent's address keeps its name, whatever it holds", () => {
   for (const name of ["Night Builder", "x/y#2", "v1.2", "100%"]) {
@@ -44,4 +51,26 @@ test("an unknown tab falls back to the first", () => {
   const tabs = [{ id: "up" }, { id: "all" }];
   assert.equal(pickTab(tabs, "all"), "all");
   assert.equal(pickTab(tabs, "gone"), "up");
+});
+
+test("every kind of address has an overlay, and every overlay an address", () => {
+  const registered = new Set(Object.values(sources)
+    .flatMap((s) => [...s.matchAll(/\b(?:registerDetail|pageDetail)\("([\w-]+)"/g)].map((m) => m[1])));
+  assert.deepEqual([...registered].sort(), [...LAYERS].sort());
+  assert.equal(new Set(LAYERS).size, LAYERS.length);
+});
+
+test("a layer's address comes back off any page, odd names and all", () => {
+  globalThis.location = { hash: "" };
+  state.tab = "policy";
+  setRouter({ pages: ["policy", "activity"], layers: LAYERS, tailOf: () => ["policy"] });
+  for (const kind of LAYERS) {
+    const hash = layerHref([kind, "a/b#c d", "task"]);
+    globalThis.location.hash = hash;
+    const route = readHash();
+    // The view's own segment is a layer's first word and is still the view's.
+    assert.deepEqual(route.tail.slice(0, route.cut), ["policy"], hash);
+    assert.deepEqual(route.tail.slice(route.cut), [kind, "a/b#c d", "task"], hash);
+  }
+  delete globalThis.location;
 });
