@@ -47,15 +47,13 @@ test("openshell is tagged enforced, docker and srt declared only, none untagged"
   assert.equal(sandboxTag({ sandbox: "none", enforced: false }), "");
 });
 
-test("both notes sit above the table they speak about", () => {
+test("the sentence about what agents can reach stays in view, above the tables", () => {
   const view = page.slice(page.indexOf('id="view-secrets"'));
-  const body = view.indexOf('id="secrets"');
-  for (const id of ["secrets-correction", "secrets-reach", "secrets-boundary"]) {
-    assert.ok(
-      view.indexOf(id) < body,
-      `${id} must render above the table -- its text says "below"`,
-    );
-  }
+  const line = view.indexOf('id="secrets-reach"');
+  assert.ok(line > 0 && line < view.indexOf('id="secrets"'), "secrets-reach must render above the table");
+  const secrets = readFileSync(new URL("../js/secrets.js", import.meta.url), "utf8");
+  assert.match(secrets, /reach\.textContent = TRUST_LINE/);
+  assert.match(secrets, /runs as the daemon's owner and can reach every credential listed here/);
 });
 
 test("a failed fetch gets its own element and never takes the reachability note's place", () => {

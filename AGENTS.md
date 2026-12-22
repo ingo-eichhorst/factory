@@ -21,6 +21,8 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/index.html              the page skeleton and the two view containers
     ui/app.css                 every style
     ui/js/core.js              DOM helpers, client state, the HTTP call, the socket
+    ui/js/{ui,ui-model}.js     what every view shares (#403): pageHelp, confirm/prompt dialogs, toast, the … menu,
+                               time/number/id/path text and folded long text; the model is the pure half
     ui/js/app.js               the wiring: which page shows, what an event means
     ui/js/{tasks,task-form,agents,occupancy,terminal,modal}.js   one per view
     ui/js/agents-model.js      the roster's standing-instance count, − / + and Start/Stop rules (#329) and Rename (#351), pure

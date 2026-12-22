@@ -462,18 +462,18 @@ export function renderOccupancy() {
       ${nowLine}
     </div>
     <div class="occ-legend">
-      <span><i style="background:var(--run)"></i>finished run</span>
-      <span><i style="background:var(--wait)"></i>running</span>
-      <span><i style="background:var(--fault)"></i>failed</span>
-      <span><i style="background:var(--signal)"></i>blocked</span>
-      <span><i style="background:var(--run);box-shadow:inset 0 -3px 0 var(--signal)"></i>waited on a human</span>
-      <span><i style="border:1px dashed var(--signal);height:6px"></i>scheduled</span>
-      <span><i style="border:1px dotted var(--wait);height:6px"></i>estimated duration</span>
+      <span><i style="background:var(--st-done)"></i>finished run</span>
+      <span><i style="background:var(--st-running)"></i>running</span>
+      <span><i style="background:var(--st-failed)"></i>failed</span>
+      <span><i style="background:var(--st-blocked)"></i>blocked</span>
+      <span><i style="background:var(--st-done);box-shadow:inset 0 -3px 0 var(--st-blocked)"></i>waited on a human</span>
+      <span><i style="border:1px dashed var(--st-queued);height:6px"></i>scheduled</span>
+      <span><i style="border:1px dotted var(--st-running);height:6px"></i>estimated duration</span>
       <span><i style="background:var(--run-wash);box-shadow:inset 0 0 0 1px var(--run)"></i>standing session up</span>
       <span><i style="width:3px;background:var(--wait)"></i>went away, came back</span>
       <span><i style="width:3px;background:var(--fault)"></i>gone</span>
       <span><i style="width:3px;background:var(--ink-2)"></i>stopped by a person</span>
-      <span><i style="background:var(--run);opacity:.6;height:4px"></i>runtime saw it busy</span>
+      <span><i style="background:var(--st-running);opacity:.6;height:4px"></i>runtime saw it busy</span>
     </div>
     <div class="occ-note"><b>Two kinds of fact.</b> A block is a run: Factory started it and the agent
       reported back. A standing agent's band says its session was there at all, and the thin strip on it

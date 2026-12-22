@@ -7,6 +7,7 @@
 import { $, api, esc, state } from "./core.js";
 import { inScope } from "./scopes.js";
 import { dateBadges } from "./dates.js";
+import { pageHelp } from "./ui.js";
 
 /// Narrow the sandbox rows to the rail's inclusive scope selection, the same
 /// way `agent-runtime.js` narrows its own scope list.
@@ -71,15 +72,12 @@ function sandboxRow(row) {
 }
 
 export function renderSandboxes() {
-  const note = $("sandboxes-note");
-  if (note) {
-    // True whether or not the fetch worked, so an error goes in an element of
-    // its own beside it rather than over the top of it.
-    note.textContent =
+  // True whether or not the fetch worked, so an error goes in an element of
+  // its own rather than over the top of it.
+  pageHelp("sandboxes", `<p>${esc(
       "A row with no sandbox runs on this Mac, in this folder, with no limits. “openshell” is enforced: each task run " +
       "starts inside its own NVIDIA OpenShell sandbox under the policy the scope's config declares, and fails rather than " +
-      "start on the host. “docker” and “srt” are still declared only -- they change nothing about how the agent starts.";
-  }
+      "start on the host. “docker” and “srt” are still declared only — they change nothing about how the agent starts.")}</p>`);
   const failed = $("sandboxes-error");
   if (failed) {
     failed.textContent = state.environmentError || "";

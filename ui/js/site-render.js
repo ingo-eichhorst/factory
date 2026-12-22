@@ -40,7 +40,7 @@ const TODS = {
 };
 
 function col(hex) { return new T.Color(hex); }
-function stateCol(st, PAL) { return st === "fault" ? PAL.fault : st === "wait" ? PAL.wait : st === "run" ? PAL.run : PAL.idle; }
+function stateCol(st, PAL) { return st === "fault" ? PAL.fault : st === "wait" ? PAL["st-blocked"] : st === "run" ? PAL["st-running"] : PAL.idle; }
 
 function radialTex(inner, outer) {
   const c = document.createElement("canvas"); c.width = c.height = 128;
@@ -265,7 +265,7 @@ function hall(b, PAL) {
 /// What the roof light is saying, in the palette's own words. The daemon
 /// decided which of the five it is (`building.rs`); this only colours it.
 function beaconCol(b, PAL) {
-  const key = { blocked: "wait", fault: "fault", working: "run", waiting: "idle", off: "idle" }[b.cues.beacon];
+  const key = { blocked: "st-blocked", fault: "fault", working: "st-running", waiting: "idle", off: "idle" }[b.cues.beacon];
   return PAL[key] || PAL.idle;
 }
 

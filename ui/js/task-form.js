@@ -138,7 +138,7 @@ function worktreeCapability(scopeName) {
 /// editing cannot move a task that is already running somewhere.
 function worktreeHint(capable, reason, editing) {
   if (editing) return "Set when the task was created; its runs keep using it.";
-  if (!capable) return `Disabled -- ${esc(reason || "this scope cannot have one")}.`;
+  if (!capable) return `Disabled — ${esc(reason || "this scope cannot have one")}.`;
   return "A fresh git worktree and branch, made before each run. Nothing merges it for you.";
 }
 

@@ -1,6 +1,7 @@
 //! Read-only L6 authored limits plus the typed L4 spend port, via HTTP.
 import { $, api, esc, state } from "./core.js";
 import { GROUPS, budgetUrl, budgetCard, spendRows, usd, uncertainty, burnDown } from "./budget-model.js";
+import { pageHelp } from "./ui.js";
 
 let asked = 0;
 let group = "scope";
@@ -33,7 +34,8 @@ function spendTableHtml(rows) {
 function render(report) {
   const month = report.month;
   $("budget-month").textContent = `${month.from.slice(0, 7)} UTC · as of ${month.as_of}`;
-  $("budget-catalogue").textContent = `Authored limits: ${report.catalogue}. Missing means no limit; provider plan allowances are not budgets.`;
+  pageHelp("budget", `<p>${esc("USD · UTC calendar months · runs assigned to their start day. Each limit covers its subtree. Parent and child cards overlap; never sum them. Month-end pace is a linear estimate, not a guarantee. Limits are hand-authored; this view is read-only.")}</p>`
+    + `<p>Authored limits: <code>${esc(report.catalogue)}</code>. Missing means no limit; provider plan allowances are not budgets.</p>`);
   $("budget-findings").textContent = report.findings.join(" · ");
   $("budget-findings").hidden = report.findings.length === 0;
   $("budget-cards").innerHTML = report.budgets.map(c => cardHtml(c, month)).join("") || '<p class="empty">No configured scopes.</p>';

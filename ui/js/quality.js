@@ -300,7 +300,7 @@ function renderHeatmap() {
   // The explanation sits outside the scrolling box: as a `<caption>` it
   // scrolled away with the columns on a phone and was cut off mid-word.
   el.innerHTML = `<p class="sub qa-hm-caption" id="qa-hm-caption">Worst scenario status per characteristic; border weight is importance.
-    A blank cell is not declared -- not a stated concern, never failing.</p>
+    A blank cell is not declared — not a stated concern, never failing.</p>
     <div class="qa-scroll"><table class="qa-heatmap" aria-describedby="qa-hm-caption">
     <thead>${head}</thead><tbody>${body}</tbody></table></div>`;
   for (const b of el.querySelectorAll("[data-qa-tree]")) {
@@ -388,7 +388,7 @@ function attributeHtml(scopeQuality, a) {
     </summary>
     <div class="qa-scenarios">${(a.scenarios || []).length
       ? a.scenarios.map((s) => scenarioCardHtml(scopeQuality, a, s)).join("")
-      : `<div class="empty">No scenarios yet -- a stated concern with no specification.</div>`}</div>
+      : `<div class="empty">No scenarios yet — a stated concern with no specification.</div>`}</div>
   </details>`;
 }
 

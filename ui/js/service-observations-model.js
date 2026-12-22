@@ -66,7 +66,7 @@ export function evidenceCards(evidence) {
   </details>`).join("");
   const accesses = rows.map((row) => `<article class="dep-doc">
     <strong>${esc(row.transport)} <code>${esc(row.target)}</code></strong> · ${esc(row.disposition)}${isTransientPolicySwitch(row)
-      ? ' <span class="sub">(policy switch, transient -- not a refusal)</span>' : ""}
+      ? ' <span class="sub">(policy switch, transient — not a refusal)</span>' : ""}
     <div class="sub">${esc(row.at)} · ${esc(row.capture.agent)} · run <code>${esc(row.capture.run_id)}</code></div>
     <div class="sub">${esc(row.process || "process unknown")} · policy ${esc(row.policy || "unknown")}${row.reason ? ` · reason ${esc(row.reason)}` : ""}</div>
   </article>`).join("");

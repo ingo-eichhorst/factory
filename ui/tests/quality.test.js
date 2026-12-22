@@ -21,8 +21,8 @@ test("L5 Improvement's Quality tab follows Knowledge, and the level's sub-label 
   const knowledge = page.indexOf('id="tab-knowledge"');
   const quality = page.indexOf('id="tab-quality"');
   assert.ok(knowledge < quality, "Knowledge, then Quality");
-  assert.match(page, /<span class="lv-sub">Benchmarks, knowledge and quality<\/span>/);
-  assert.match(page, /<span class="lv-sub">Goals, budget, policy, scenarios<\/span>/);
+  assert.match(page, /title="L5 · Benchmarks, knowledge and quality">Improvement<\/button>/);
+  assert.match(page, /title="L6 · Goals, budget, policy, scenarios">Direction<\/button>/);
   assert.match(wiring, /imp:\s*\["benchmarks",\s*"knowledge",\s*"quality",\s*"suggestions",\s*"metrics"\]/);
   assert.doesNotMatch(wiring, /dir:\s*\[[^\]]*"quality"/, "Quality left Direction");
   assert.match(wiring, /quality:\s*\{\s*onShow:\s*loadQuality\s*\}/);

@@ -30,6 +30,9 @@ const ASSETS: &[(&str, &str, &str)] = &[
         "text/css; charset=utf-8",
         include_str!("../../../ui/app.css"),
     ),
+    // `#403`: the helpers every view shares, and their pure half.
+    ("js/ui.js", "text/javascript; charset=utf-8", include_str!("../../../ui/js/ui.js")),
+    ("js/ui-model.js", "text/javascript; charset=utf-8", include_str!("../../../ui/js/ui-model.js")),
     (
         "js/core.js",
         "text/javascript; charset=utf-8",

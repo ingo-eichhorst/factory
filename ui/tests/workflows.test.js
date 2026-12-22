@@ -303,18 +303,19 @@ test("running and verifying are blue while done and completed edges stay green",
   const doneBadge = rule(".wf-badge.wf-s-done");
   const doneEdge = rule(".workflow-edge.wf-edge-done");
 
-  assert.match(runningNode, /border-left:\s*4px solid var\(--signal\)/);
-  assert.match(runningNode, /background:\s*var\(--signal-wash\)/);
-  assert.match(runningNode, /box-shadow:\s*0 0 0 1px var\(--signal\)/);
-  assert.match(verifyingNode, /border-left:\s*3px dotted var\(--signal\)/);
-  assert.match(verifyingNode, /background:\s*var\(--signal-wash\)/);
+  // The one state colour for running is `--st-running`, for done `--st-done` (#403).
+  assert.match(runningNode, /border-left:\s*4px solid var\(--st-running\)/);
+  assert.match(runningNode, /background:\s*var\(--st-running-wash\)/);
+  assert.match(runningNode, /box-shadow:\s*0 0 0 1px var\(--st-running\)/);
+  assert.match(verifyingNode, /border-left:\s*3px dotted var\(--st-running\)/);
+  assert.match(verifyingNode, /background:\s*var\(--st-running-wash\)/);
   for (const badge of [runningBadge, verifyingBadge]) {
-    assert.match(badge, /color:\s*var\(--signal-ink\)/);
-    assert.match(badge, /background:\s*var\(--signal-wash\)/);
+    assert.match(badge, /color:\s*var\(--st-running\)/);
+    assert.match(badge, /background:\s*var\(--st-running-wash\)/);
   }
-  assert.match(doneNode, /var\(--run\)/);
-  assert.match(doneBadge, /var\(--run\)/);
-  assert.match(doneEdge, /var\(--run\)/);
+  assert.match(doneNode, /var\(--st-done\)/);
+  assert.match(doneBadge, /var\(--st-done\)/);
+  assert.match(doneEdge, /var\(--st-done\)/);
 });
 
 test("every Workflows run-status surface uses the workflow badge classes", () => {

@@ -97,7 +97,7 @@ export function fmtWhen(iso) {
 /// somewhere else, and how much room is left.
 export function destinationText(dest) {
   if (!dest) return MISSING;
-  if (!dest.exists) return "missing -- not created yet, or the disk is not mounted";
+  if (!dest.exists) return "missing — not created yet, or the disk is not mounted";
   const device = dest.same_device === true
     ? "same device as the instance"
     : dest.same_device === false ? "another device" : "device unknown";
@@ -117,7 +117,7 @@ export function destinationLevel(dest) {
 export function scheduleText(config) {
   if (!config) return MISSING;
   const s = config.schedule;
-  if (!s || !s.cron) return "none -- only when somebody runs one";
+  if (!s || !s.cron) return "none — only when somebody runs one";
   return `${s.cron} (${s.timezone || "UTC"})`;
 }
 
@@ -320,7 +320,7 @@ function codeCell(fact) {
     case "no_directory":
       return { level: "none", text: "no such directory" };
     case "inspection_failed":
-      return { level: "none", text: `unknown -- ${state.reason || "the probe failed"}` };
+      return { level: "none", text: `unknown — ${state.reason || "the probe failed"}` };
     default:
       return { level: "none", text: "unknown" };
   }
@@ -334,11 +334,11 @@ export function timeMachineText(report) {
   if (!tm) return { level: "none", text: "unknown" };
   switch (tm.state) {
     case "configured":
-      return { level: "ok", text: `configured -- ${(tm.destinations || []).join(", ") || MISSING}` };
+      return { level: "ok", text: `configured — ${(tm.destinations || []).join(", ") || MISSING}` };
     case "not_configured":
       return { level: "warn", text: "not configured" };
     case "unavailable":
-      return { level: "none", text: `unknown -- ${tm.reason || "could not be read"}` };
+      return { level: "none", text: `unknown — ${tm.reason || "could not be read"}` };
     case "unsupported":
       return { level: "none", text: "not supported on this platform" };
     default:

@@ -66,7 +66,7 @@ export function renderDependencies() {
   const error = $("dependencies-error");
   const selected = state.scope;
   if (!selected) {
-    note.textContent = "Dependencies are deliberately scoped to one product. Select one scope in the rail.";
+    note.textContent = "Dependencies are deliberately scoped to one product. Select one scope in the list of scopes.";
     error.hidden = true;
     $("dependencies-documents").innerHTML = "";
     $("dependencies-findings").innerHTML = "";
@@ -77,7 +77,7 @@ export function renderDependencies() {
     $("no-dependency-services").hidden = true;
     return;
   }
-  note.textContent = `Scope ${selected}. Status is derived from immutable scan attachments and authored VEX; it cannot be set here.`;
+  note.textContent = `Scope ${selected}.`;
   error.textContent = state.dependenciesError || "";
   error.hidden = !state.dependenciesError;
   const report = state.dependenciesError ? null : state.dependencies;

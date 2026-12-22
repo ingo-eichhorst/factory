@@ -203,7 +203,7 @@ function driverOverrideChipsHtml(s) {
       const isText = typeof raw === "string";
       const text = isText ? raw : `${raw} — unquoted, a finding`;
       const dropped = isText && !(id in applied);
-      const hint = dropped ? `No baseline value for ${id} here -- this override is silently ignored; use =N to set it outright.` : "";
+      const hint = dropped ? `No baseline value for ${id} here — this override is silently ignored; use =N to set it outright.` : "";
       // The full reason lives in `title`, for a hover; a short version is
       // inline too (build item 7) -- a struck-through chip alone does not
       // say *why* it has no effect, and not everyone reading this hovers.
@@ -371,7 +371,7 @@ function outcomeHtml() {
   const tone = deltaTone(before, after, "higher");
   const fc = whatifResult.forecast.completion_week;
   return `<div class="scn-outcome scn-tone-${tone.tone}">Effective throughput: ${before.toFixed(2)} → ${after.toFixed(2)} / week</div>
-    ${before === 0 && after === 0 ? '<div class="empty">Effective throughput is 0 -- move "Throughput per week" above to explore a hypothetical rate.</div>' : ""}
+    ${before === 0 && after === 0 ? '<div class="empty">Effective throughput is 0 — move "Throughput per week" above to explore a hypothetical rate.</div>' : ""}
     ${costs}
     <div class="sub">completion: p50 ${esc(formatWeek(fc.p50))} · p90 ${esc(formatWeek(fc.p90))}</div>`;
 }
@@ -387,7 +387,7 @@ function tornadoSvg() {
   // on both sides (`outcomeHtml`'s own note covers why) -- three empty
   // hairlines say nothing a person can act on; one line does.
   if (layout.bars.every((b) => b.span === 0)) {
-    return `<div class="empty">No driver moves ${esc(tornadoOutcome)} right now -- see the note above.</div>`;
+    return `<div class="empty">No driver moves ${esc(tornadoOutcome)} right now — see the note above.</div>`;
   }
   const rowH = 24;
   const gap = 8;
@@ -414,7 +414,7 @@ function driverPanelHtml() {
   const values = currentDriverValues();
   const scopeCaption =
     state.scope !== null
-      ? `<p class="env-note">Selected scope and descendants: <code class="id">${esc(state.scope)}</code>. Cost and token baselines use fully measured finished runs.</p>`
+      ? `<p class="scope-line">Selected scope and descendants: <code class="id">${esc(state.scope)}</code>. Cost and token baselines use fully measured finished runs.</p>`
       : "";
   const options =
     `<option value="" ${!driverScenario ? "selected" : ""}>Baseline</option>` +
@@ -649,7 +649,7 @@ function promoteResultHtml(result) {
     .join("");
   return `
     <h3 class="pol-sub-head">Created (${result.created.length})</h3>
-    ${result.created.length ? `<ul>${created}</ul>` : `<div class="empty">Nothing to create -- every newly-open control here already has an open task.</div>`}
+    ${result.created.length ? `<ul>${created}</ul>` : `<div class="empty">Nothing to create — every newly-open control here already has an open task.</div>`}
     <h3 class="pol-sub-head">Skipped (${result.skipped.length})</h3>
     ${result.skipped.length ? `<ul>${skipped}</ul>` : `<div class="empty">Nothing skipped.</div>`}`;
 }
@@ -718,7 +718,7 @@ function workshopHtml() {
     return `<div class="empty">No narrative-kind scenarios yet. Add <code class="id">kind: [narrative]</code> to a
       scenario file with a <code class="id">narrative:</code> block naming its <code class="id">axes</code>,
       <code class="id">quadrant</code>, PESTLE <code class="id">drivers</code> and a <code class="id">premortem</code>
-      list -- see README.md, "Scenarios".</div>`;
+      list — see README.md, "Scenarios".</div>`;
   }
   const axesLabel = board.axes ? board.axes.map(esc).join(" × ") : "axes not named";
   const quadrants = board.quadrants

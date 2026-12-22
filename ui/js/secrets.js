@@ -12,14 +12,19 @@ import {
   expiryClass, expiryText, formValues, metadataBody, presenceText, resolutionText, stateText, useText,
   validDate, visibleUndeclared,
 } from "./secrets-model.js";
+import { pageHelp } from "./ui.js";
 
-const CORRECTION = "Factory injects no credentials into a session -- the only environment it adds is six " +
+// The one line always in view; the rest is behind the page's "?" (#403).
+const TRUST_LINE = "Every agent runs as the daemon's owner and can reach every credential listed here " +
+  "that is present. Factory injects none, and nothing here narrows that.";
+
+const CORRECTION = "Factory injects no credentials into a session — the only environment it adds is six " +
   "FACTORY_* variables (scope, socket, binary, token, and a run's task id and attempt). That is not the same " +
   "as the agent having none: it runs as the owner, in the owner's home, and can already reach anything below.";
 
 const BOUNDARY = "Values are never shown here. The well-known locations below are paths checked for existence, " +
-  "nothing more. A declared secret's source is read only by the provisioner -- to hand the value to the one " +
-  "OpenShell provider that needs it, and to learn whether it resolves -- and what this page shows of it is yes or " +
+  "nothing more. A declared secret's source is read only by the provisioner — to hand the value to the one " +
+  "OpenShell provider that needs it, and to learn whether it resolves — and what this page shows of it is yes or " +
   "no. The only thing it can change is a declared secret's expiry, renew line and note, in the root config.";
 
 // A fact about how the daemon runs its agents, not about the answer to any
@@ -27,7 +32,7 @@ const BOUNDARY = "Values are never shown here. The well-known locations below ar
 // screen when the fetch fails. That is the moment it matters most: a page that
 // cannot list what is reachable must not also stop saying that everything is.
 const REACHABILITY = "Every agent runs as the daemon's owner, in the owner's home, so every credential below " +
-  "that is present is already reachable by every agent on this machine -- Factory injects none of them, and " +
+  "that is present is already reachable by every agent on this machine — Factory injects none of them, and " +
   "nothing here narrows what an agent can reach.";
 
 /// Narrow the inventory to the rail's inclusive scope selection, the same way
@@ -184,13 +189,9 @@ export function onSecretSaved(fn) {
 }
 
 export function renderSecrets() {
-  const correction = $("secrets-correction");
-  if (correction) correction.textContent = CORRECTION;
-  const boundary = $("secrets-boundary");
-  if (boundary) boundary.textContent = BOUNDARY;
-
   const reach = $("secrets-reach");
-  if (reach) reach.textContent = REACHABILITY;
+  if (reach) reach.textContent = TRUST_LINE;
+  pageHelp("secrets", [REACHABILITY, CORRECTION, BOUNDARY].map(t => `<p>${esc(t)}</p>`).join(""));
   const failed = $("secrets-error");
   if (failed) {
     failed.textContent = state.environmentError || "";

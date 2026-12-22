@@ -6557,13 +6557,33 @@ messages in".
 
 ## The web UI
 
-The views are grouped by level in the header: **Dashboard** is the landing view,
-then **Pages** (`#343`, see "Scope pages"), **Activity**, **Site plan**, **Inbox**, **Tasks**, **Workflows**,
-**Occupancy**, **Roster**, **Agent-runtime**, **Roles**, **Sandboxes**,
-**Secrets**, **Benchmarks** and **Knowledge**. Switching between them is a small
-registry — one container shown, one button lit,
-and whatever that view needs to start or stop doing while it is not the one on
-screen.
+The header is one slim row (`#403`): the wordmark, the instance's name (its
+root path is in the tooltip), the seven areas as plain text tabs, the
+connection dot and the theme switch. **Dashboard** and the six levels each
+have their views in the row below. On a narrow window the areas, the views
+and the scope list each become a row that scrolls sideways rather than
+wrapping. The scope list stays beside the view under the header and scrolls
+by itself when it is long.
+
+The views are **Dashboard**, **Pages** (`#343`, see "Scope pages"), **Site
+plan**, **Activity** and **Inbox**, then those of each level. Switching between
+them is a small registry: one container shown, one tab lit, and whatever that
+view needs to start or stop doing while it is not the one on screen. A view is
+shown as soon as the daemon has said what the instance and its scopes are; the
+task list, by far the biggest thing the page reads, arrives over the socket
+behind it, and a view that counts tasks says it is loading until then.
+
+A page shows its content first. What explains a page sits behind the **?**
+beside its title; errors and findings stay on the page, and so does one line
+wherever it limits what the page may be read to mean (Roles are guard-rails,
+not a security boundary; every agent can reach the credentials Secrets lists).
+Questions and notices are the page's own dialogs and toasts, never the
+browser's.
+
+A task or run state has one colour everywhere: queued grey, running blue,
+blocked amber, done green, failed red. Green, amber and red also mean ok, warn
+and bad where the page speaks of health rather than of a state. There are six
+text sizes, none below 11 px outside a drawing.
 
 **Tasks** is the list; clicking one opens it in a modal with its
 runs, the selected run's journal, and its terminal. The terminal is shown from
@@ -6581,8 +6601,8 @@ screen and type — there is nothing else under it, because there is nothing a
 button could do that a key does not. A run that has ended has no session left
 to mirror, and then what is shown is the transcript the daemon kept.
 
-The page has two themes, **foundry dark** and **foundry light**, switched from
-the header and remembered per browser. Dark is what a page with nothing stored
+The page has two themes, **foundry dark** and **foundry light**, switched by the
+icon in the header and remembered per browser. Dark is what a page with nothing stored
 gets. There is no `prefers-color-scheme` rule anywhere: a stored choice and an
 OS query fighting over the same tokens is a bug that only turns up on somebody
 else's laptop. The terminal keeps its dark ground in both, because an agent
@@ -6604,7 +6624,7 @@ deliberately apart because they are different kinds of evidence:
 - a **dashed block** past the now line is a schedule's next firing, drawn as
   wide as that task's explicit estimate when it has one, otherwise as the
   median of its own finished runs, or as a marker when it has none to measure;
-- a **dotted yellow outline** around an active run is the task's user-authored
+- a **dotted blue outline** around an active run is the task's user-authored
   estimated duration; the solid run grows past it when the estimate is exceeded;
 - a **pale band** is a standing agent's session being up at all (#331), one
   lane per session, with a mark where a stretch ended: it went away and came
@@ -6614,7 +6634,7 @@ deliberately apart because they are different kinds of evidence:
 
 Standing agents come first in each scope, under their own heading, with a
 `permanent` or `temporary` badge and their current state as a coloured dot;
-**standing only** hides everything else. The right-hand column is utilisation
+**Standing only** hides everything else. The right-hand column is utilisation
 over the window: a task agent's busy share, or for a standing agent its uptime
 share and state (`up 100% · ready` — never `idle` for an agent that is up),
 with the slots it holds against its `max_sessions` under it, the same count

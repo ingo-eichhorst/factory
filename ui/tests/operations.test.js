@@ -28,7 +28,7 @@ test("Line is L4's last tab, after Tasks, Intake and Workflows, and is served", 
   assert.match(page, /id="view-line"/);
   assert.match(page, /<div id="view-line" hidden>\s*<div class="bar">\s*<h2>Line<\/h2>/);
   assert.doesNotMatch(page, /id="tab-operations"/);
-  assert.match(page, /<span class="lv-sub">Tasks, intake, workflows, line<\/span>/);
+  assert.match(page, /title="L4 · Tasks, intake, workflows, line">Process<\/button>/);
   assert.match(wiring, /proc: \["tasks", "intake", "workflows", "line"\]/);
   assert.match(wiring, /line: \{ onShow: showOperations, onHide: hideOperations \}/);
   // An old link to the tab lands on it under its new name.
@@ -189,7 +189,8 @@ test("the Inbox exposes approval decisions and evidence-backed rework", async ()
   assert.match(el.inbox.innerHTML, /data-action="approve"[^>]*>Approve/);
   assert.match(el.inbox.innerHTML, /data-action="reject"[^>]*>Reject/);
   assert.match(el.inbox.innerHTML, /data-action="accept_rework"[^>]*>Accept rework/);
-  assert.match(dashboard, /window\.prompt\(`\$\{ACTION_LABELS\[action\]\} reason:`\)/, "approval and rejection capture evidence");
+  // In the app's own dialog, and required (#403).
+  assert.match(dashboard, /await promptDialog\(\{[\s\S]{0,120}?ACTION_LABELS\[action\][\s\S]{0,160}?required: true/, "approval and rejection capture evidence");
 });
 
 test("the Inbox offers an answer where the question is seen, blocked or failed while it waited", async () => {

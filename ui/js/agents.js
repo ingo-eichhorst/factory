@@ -21,6 +21,7 @@ import {
 // only thing the rail's tree is made of. A cycle ES modules handle, because
 // nothing here runs until a page is shown.
 import { rebuildRail } from "./app.js";
+import { confirmDialog, toast } from "./ui.js";
 
 /// Which instances have their Connect panel open, by id; kept across the
 /// re-renders an event causes, so a panel does not close under the reader.
@@ -280,7 +281,7 @@ export async function agentAction(el) {
       // Never forced: what a scale-down could not stop is said, not hidden.
       const scale = answer && answer.scale;
       if (scale && scale.kept && scale.kept.length) {
-        alert(scale.kept.map(k => `${k.id} is still up: ${keptWords(k.why)}. It stops once it is idle.`).join("\n"));
+        toast(scale.kept.map(k => `${k.id} is still up: ${keptWords(k.why)}. It stops once it is idle.`).join("\n"), "warn");
       }
     } else if (act === "role") {
       el.disabled = true;
@@ -299,7 +300,12 @@ export async function agentAction(el) {
       return;
     } else if (act === "delete") {
       const payload = agentDeletePayload(el.dataset.scope, el.dataset.name);
-      if (!confirm(`Delete ${payload.name} from ${payload.scope}? Any standing session will be stopped.`)) return;
+      const sure = await confirmDialog({
+        title: `Delete ${payload.name} from ${payload.scope}?`,
+        body: "Any standing session will be stopped.",
+        action: "Delete agent", danger: true,
+      });
+      if (!sure) return;
       el.disabled = true;
       await api("/api/agents/configure", {
         method: "DELETE",
@@ -311,7 +317,7 @@ export async function agentAction(el) {
       return;
     }
   } catch (e) {
-    alert(e.message);
+    toast(e.message, "bad");
   }
   loadAgents();
 }

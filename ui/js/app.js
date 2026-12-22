@@ -2,7 +2,7 @@
 //! for it. Every module below is a view or a piece of one; this is the only
 //! file that knows about all of them.
 
-import { $, api, state, connect, setTheme, currentTheme, toggleTheme, TERMINAL } from "./core.js";
+import { $, api, state, connect, setTheme, currentTheme, toggleTheme, revealActive, TERMINAL } from "./core.js";
 import { initRail, writeHash, setRouter, readHash, applyRoute } from "./scopes.js";
 import { closeModal, dropModal } from "./modal.js";
 import { openTask, renderTasks, renderModal, loadJournal, retimeTerminal, applyTasksView, currentTasksView, setTasksView, loadTaskUsage } from "./tasks.js";
@@ -106,7 +106,7 @@ const VIEWS = {
     onHide: stopSite,
     tail: { write: siteMode, read: ([m]) => setSiteMode(m) },
   },
-  tasks: { onShow: () => {} }, // state.tasks is already current; nothing to fetch
+  tasks: { onShow: renderTasks }, // state.tasks is kept current; only drawn while shown
   workflows: {
     onShow: loadWorkflows,
     tail: { write: workflowTail, read: readWorkflowTail },
@@ -285,6 +285,7 @@ function renderLevels() {
   for (const b of row.querySelectorAll(".lvl")) {
     b.classList.toggle("on", b.dataset.level === state.level);
   }
+  revealActive(row);
 }
 
 /// Show only the second-row tabs that belong to the selected level. A
@@ -440,6 +441,7 @@ function showTab(name, tail) {
     $(`tab-${k}`).classList.toggle("on", k === name);
   }
   VIEWS[name].onShow();
+  revealActive($(`tab-${name}`).parentElement);
   // Last, not first: the hash is written from what is on screen, and until
   // `onShow` has run the view has not finished saying what that is.
   writeHash();
@@ -619,36 +621,17 @@ async function boot() {
   // flash up first.
   applyTasksView(currentTasksView());
 
-  try {
-    const info = (await api("/api/status")).status;
-    $("instance").textContent = `${info.instance} · ${info.root}`;
-    state.scopeNames = info.scopes || [];
-    // A scope's served path is absolute, and the rail wants it the way the
-    // config wrote it. This is the only endpoint that says where the instance
-    // is, and it answers before the rail is built. Unanswered leaves the paths
-    // whole, which draws a deeper tree but never a wrong one.
-    state.root = info.root || "";
-  } catch (e) { $("instance").textContent = e.message; }
+  // The task list is by far the biggest thing this page reads, and most views
+  // do not need it: nothing below waits for it (#403).
+  state.tasksLoading = true;
+  keepChromeHeight();
 
-  try {
-    // `available` is served once, alongside the scopes rather than copied
-    // onto each of them -- see `Payload::Scopes` -- so it is read from the
-    // board itself, not from `scopes[0]` any more.
-    const board = await api("/api/agents");
-    state.scopes = board.scopes;
-    state.adapters = board.available;
-  } catch { state.scopes = []; }
+  await Promise.all([loadInstance(), loadScopes()]);
 
   // /api/agents is the only endpoint that carries a scope's path, so the tree
   // cannot be built before it has answered. The rail reads the hash on the way
   // up, which is why the selection is in place before anything below draws.
   rebuildRail();
-
-  try {
-    const tasks = (await api("/api/tasks")).tasks;
-    state.tasks = new Map(tasks.map(t => [t.id, t]));
-    renderTasks();
-  } catch { /* the websocket snapshot will fill it in */ }
 
   // The head already applied the theme; this puts its name on the switch.
   setTheme(currentTheme());
@@ -722,16 +705,73 @@ async function boot() {
     applyModal(modal);
   });
 
-  connect({
-    snapshot: (tasks) => {
-      state.tasks = new Map(tasks.map(t => [t.id, t]));
-      renderTasks();
-      if (state.tab === "dashboard") renderDashboard();
-      scheduleOpsRefresh();
-    },
-    event: onEvent,
-    open: markWatching,
-  });
+  // The socket sends the whole task list as it connects, then every event
+  // after it, so that is where the list comes from. Asking over HTTP as well
+  // would read it twice; it is only the way through when no socket opens.
+  connect({ snapshot: tasksArrived, event: onEvent, open: markWatching });
+  setTimeout(async () => {
+    if (!state.tasksLoading) return;
+    try {
+      const tasks = (await api("/api/tasks")).tasks;
+      // A snapshot that got here first is the newer of the two.
+      if (state.tasksLoading) tasksArrived(tasks);
+    } catch { /* the websocket snapshot will fill it in */ }
+  }, SNAPSHOT_WAIT_MS);
+}
+
+const SNAPSHOT_WAIT_MS = 3000;
+
+/// The whole task list, on connect and again after a lag: replace what was
+/// there and redraw whatever on screen reads it.
+function tasksArrived(tasks) {
+  state.tasks = new Map(tasks.map(t => [t.id, t]));
+  state.tasksLoading = false;
+  renderTasks();
+  if (state.tab === "dashboard") renderDashboard();
+  if (state.tab === "site") refreshSite();
+  // A task opened from a link before the list was here is filled in now.
+  if (state.open) { renderModal(); retimeTerminal(); }
+  scheduleOpsRefresh();
+}
+
+async function loadInstance() {
+  try {
+    const info = (await api("/api/status")).status;
+    $("instance").textContent = info.instance;
+    // Where it lives is a tooltip's worth, not a header's (#403).
+    $("instance").title = info.root || "";
+    state.scopeNames = info.scopes || [];
+    // A scope's served path is absolute, and the rail wants it the way the
+    // config wrote it. This is the only endpoint that says where the instance
+    // is, and it answers before the rail is built. Unanswered leaves the paths
+    // whole, which draws a deeper tree but never a wrong one.
+    state.root = info.root || "";
+  } catch (e) {
+    $("instance").textContent = e.message;
+    $("instance").title = e.message;
+  }
+}
+
+async function loadScopes() {
+  try {
+    // `available` is served once, alongside the scopes rather than copied
+    // onto each of them -- see `Payload::Scopes` -- so it is read from the
+    // board itself, not from `scopes[0]` any more.
+    const board = await api("/api/agents");
+    state.scopes = board.scopes;
+    state.adapters = board.available;
+  } catch { state.scopes = []; }
+}
+
+/// The scope list sticks under the header, whose height depends on the
+/// window: publish it as `--chrome-h`, and keep the lit tabs in view.
+function keepChromeHeight() {
+  const chrome = document.querySelector?.(".chrome");
+  if (!chrome || typeof ResizeObserver === "undefined") return;
+  new ResizeObserver(() => {
+    document.documentElement.style.setProperty("--chrome-h", `${chrome.offsetHeight}px`);
+    for (const row of [$("levels"), chrome.querySelector(".tabs"), $("rail")]) revealActive(row);
+  }).observe(chrome);
 }
 
 boot();

@@ -1,0 +1,389 @@
+//! The helpers every page shares (#403): page help, the app's own dialogs,
+//! toasts, the `…` menu, and how times, numbers, ids, paths and long text are
+//! shown. The pure half is `ui-model.js`.
+//!
+//! What returns a string returns **markup**, already escaped: put it in
+//! `innerHTML`, never in `textContent`. Nothing here needs wiring -- the
+//! clicks and keys are handled by listeners this module adds to the document
+//! as it loads, so markup from these helpers works wherever it is drawn and
+//! keeps working across re-renders.
+
+import { $, esc, state } from "./core.js";
+import { foldHtml, formatNum, menuHtml, relativeTo, shortIdHtml, timeHtml } from "./ui-model.js";
+
+const doc = typeof document === "undefined" ? null : document;
+const win = typeof window === "undefined" ? null : window;
+
+// ------------------------------------------------------------------ values
+
+/// `<time datetime title>` showing "22 Dec, 11:55" (with the year when it is
+/// not this one), or "5m ago" with `{ relative: true }`. The exact ISO stamp
+/// is the tooltip. "—" for no time.
+export function timeText(iso, options) { return timeHtml(iso, options); }
+
+/// At most `maxDigits` decimals; "—" for no number.
+export function num(value, maxDigits = 2) { return esc(formatNum(value, maxDigits)); }
+
+/// The first eight characters of `id`, as a click-to-copy button with the
+/// whole id in its tooltip. The click goes no further, so it is safe inside a
+/// clickable row or card.
+export function shortId(id) { return shortIdHtml(id); }
+
+/// `path` relative to the instance root (`state.root`); unchanged outside it.
+export function relPath(path) { return esc(relativeTo(path, state.root)); }
+
+/// The folded texts a person has opened, so a re-render leaves them open.
+const openFolds = new Set();
+
+/// `text` clamped to `lines` lines with "Show more"/"Show less", the button
+/// shown only when the text really overflows. Which ones are open is
+/// remembered by `key` (the text itself unless given -- pass one, such as a
+/// run id, when the same text can appear twice or keeps growing).
+export function fold(text, lines = 2, key) {
+  const k = String(key ?? `${lines}:${text ?? ""}`);
+  return foldHtml(text, lines, k, openFolds.has(k));
+}
+
+// ------------------------------------------------------------------- toast
+
+/// Say something without taking the page away. `tone`: "info" (default),
+/// "ok", "warn" or "bad". A warning or a failure stays until dismissed; the
+/// rest leave by themselves.
+export function toast(message, tone = "info") {
+  const host = doc && $("toasts");
+  if (!host) return;
+  const el = doc.createElement("div");
+  el.className = `toast ${["ok", "warn", "bad"].includes(tone) ? tone : "info"}`;
+  el.innerHTML = `<span>${esc(message)}</span><button type="button" class="toast-x" aria-label="Dismiss">×</button>`;
+  el.querySelector("button").onclick = () => el.remove();
+  host.appendChild(el);
+  if (tone !== "warn" && tone !== "bad") setTimeout(() => el.remove(), 5000);
+}
+
+// ----------------------------------------------------------------- dialogs
+
+/// Open dialogs, the newest last. Only the newest one is listening.
+const dialogs = [];
+let dialogSeq = 0;
+
+function openDialog({ title, body, label, action, danger, required }, prompting) {
+  return new Promise((resolve) => {
+    const id = `dlg-${++dialogSeq}`;
+    const back = doc.activeElement;
+    // Not `.scrim`: `modal.js` removes those, and a dialog sits above a modal
+    // without closing it.
+    const el = doc.createElement("div");
+    el.className = "dlg-scrim";
+    el.innerHTML = `<form class="dlg" role="${prompting ? "dialog" : "alertdialog"}" aria-modal="true" aria-labelledby="${id}-t" novalidate>
+      <h2 id="${id}-t">${esc(title)}</h2>
+      ${body ? `<p id="${id}-b">${esc(body)}</p>` : ""}
+      ${prompting ? `<label for="${id}-i">${esc(label || title)}</label><input id="${id}-i" type="text" autocomplete="off"${required ? ' aria-required="true"' : ""}>` : ""}
+      <div class="dlg-btns">
+        <button type="button" class="btn" data-dlg="cancel">Cancel</button>
+        <button type="submit" class="btn primary${danger ? " danger" : ""}">${esc(action || "OK")}</button>
+      </div>
+    </form>`;
+    const form = el.querySelector("form");
+    if (body) form.setAttribute("aria-describedby", `${id}-b`);
+    const input = prompting ? el.querySelector("input") : null;
+    const go = el.querySelector('[type="submit"]');
+    const cancel = el.querySelector('[data-dlg="cancel"]');
+    const entry = {
+      el,
+      close(ok) {
+        const at = dialogs.indexOf(entry);
+        if (at < 0) return;
+        dialogs.splice(at, 1);
+        el.remove();
+        back?.focus?.();
+        resolve(prompting ? (ok ? input.value.trim() : null) : ok);
+      },
+    };
+    const check = () => { if (input && required) go.disabled = !input.value.trim(); };
+    if (input) input.oninput = check;
+    check();
+    form.onsubmit = (e) => { e.preventDefault(); if (!go.disabled) entry.close(true); };
+    cancel.onclick = () => entry.close(false);
+    el.onmousedown = (e) => { if (e.target === el) e.preventDefault(); };
+    el.onclick = (e) => { if (e.target === el) entry.close(false); };
+    closeMenu();
+    closeHelp();
+    dialogs.push(entry);
+    doc.body.appendChild(el);
+    // A destructive question opens on the way out of it.
+    (input || (danger ? cancel : go)).focus();
+  });
+}
+
+/// The app's own `confirm()`: resolves `true` for `action`, `false` for
+/// Cancel, Escape or a click outside. `danger` makes the button red and puts
+/// the focus on Cancel.
+export function confirmDialog({ title, body, action = "OK", danger = false }) {
+  return openDialog({ title, body, action, danger }, false);
+}
+
+/// The app's own `prompt()`: resolves the trimmed text, or `null` when
+/// cancelled. With `required`, the action stays disabled until there is text.
+export function promptDialog({ title, label, action = "OK", required = false, danger = false }) {
+  return openDialog({ title, label, action, required, danger }, true);
+}
+
+/// Keep Tab inside the dialog on top.
+function trapTab(e) {
+  const top = dialogs[dialogs.length - 1].el;
+  const stops = [...top.querySelectorAll("button, input, textarea, select, a[href]")].filter((n) => !n.disabled);
+  if (!stops.length) return;
+  const first = stops[0], last = stops[stops.length - 1];
+  const inside = top.contains(doc.activeElement);
+  if (e.shiftKey && (!inside || doc.activeElement === first)) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && (!inside || doc.activeElement === last)) { e.preventDefault(); first.focus(); }
+}
+
+// --------------------------------------------------------------- page help
+
+let helpView = null; // the view whose help is open
+
+function helpParts(viewId) {
+  const view = doc && $(String(viewId).startsWith("view-") ? viewId : `view-${viewId}`);
+  const bar = view?.querySelector?.(".bar");
+  return { view, bar, button: bar?.querySelector(".help-btn"), pop: bar?.querySelector(".help-pop") };
+}
+
+/// Put a `?` beside a view's title that opens `html` in a popover. `viewId` is
+/// the view's name ("budget") or its element id ("view-budget"). `html` is
+/// trusted markup: escape whatever in it came from data. Call it again to
+/// change the text; an empty `html` takes the button away.
+export function pageHelp(viewId, html) {
+  const { bar, button, pop } = helpParts(viewId);
+  const title = bar?.querySelector("h2");
+  if (!title) return;
+  if (!html) { button?.remove(); pop?.remove(); return; }
+  if (pop) {
+    // Unchanged text is left alone: views re-render while it is being read.
+    if (pop.dataset.html !== html) { pop.dataset.html = html; pop.innerHTML = html; }
+    return;
+  }
+  const name = String(viewId).replace(/^view-/, "");
+  const b = doc.createElement("button");
+  b.type = "button";
+  b.className = "help-btn";
+  b.textContent = "?";
+  b.title = "About this page";
+  b.setAttribute("aria-label", "About this page");
+  b.setAttribute("aria-expanded", "false");
+  b.setAttribute("aria-controls", `help-${name}`);
+  const p = doc.createElement("div");
+  p.className = "help-pop";
+  p.id = `help-${name}`;
+  p.hidden = true;
+  p.tabIndex = -1;
+  p.setAttribute("role", "dialog");
+  p.setAttribute("aria-label", "About this page");
+  p.dataset.html = html;
+  p.innerHTML = html;
+  title.after(b, p);
+  b.onclick = () => {
+    const opening = p.hidden;
+    closeHelp();
+    if (!opening) return;
+    p.hidden = false;
+    b.setAttribute("aria-expanded", "true");
+    helpView = name;
+    p.focus();
+  };
+}
+
+function closeHelp(refocus) {
+  if (!helpView) return;
+  const { button, pop } = helpParts(helpView);
+  helpView = null;
+  if (pop) pop.hidden = true;
+  button?.setAttribute("aria-expanded", "false");
+  if (refocus) button?.focus();
+}
+
+// -------------------------------------------------------------------- menu
+
+/// The open menu, by what it offers, so a re-render under it re-opens it.
+let openMenu = null; // { key, el }
+
+/// Markup for a `…` button holding `items`: `{ label, action, data, danger,
+/// disabled, title }`. `data` becomes `data-*` attributes (`{ id }` →
+/// `data-id`). Listen for a choice with `onMenu`. The click itself goes no
+/// further, so a menu is safe inside a clickable row or card.
+export function menu(items, options) { return menuHtml(items, options); }
+
+/// `handler(action, data, menuElement)` for a choice made in any menu inside
+/// `root`. `data` is the item's `data-*` as an object. Add it once, to an
+/// element that survives the view's re-renders.
+export function onMenu(root, handler) {
+  root.addEventListener("ui-menu", (e) => handler(e.detail.action, e.detail.data, e.target));
+}
+
+function placeMenu(el) {
+  const button = el.querySelector(".menu-btn");
+  const list = el.querySelector(".menu-list");
+  button.setAttribute("aria-expanded", "true");
+  list.hidden = false;
+  // Fixed, so no scrolling box around it can clip it.
+  const at = button.getBoundingClientRect();
+  const size = list.getBoundingClientRect();
+  const below = at.bottom + 4 + size.height <= win.innerHeight;
+  list.style.top = `${Math.max(8, below ? at.bottom + 4 : at.top - 4 - size.height)}px`;
+  // Ending under the button, or starting there when that would leave the page.
+  const left = at.right - size.width >= 8 ? at.right - size.width : at.left;
+  list.style.left = `${Math.max(8, Math.min(left, win.innerWidth - size.width - 8))}px`;
+}
+
+function closeMenu(refocus) {
+  if (!openMenu) return;
+  const { el } = openMenu;
+  openMenu = null;
+  const button = el.querySelector(".menu-btn");
+  const list = el.querySelector(".menu-list");
+  if (list) list.hidden = true;
+  button?.setAttribute("aria-expanded", "false");
+  if (refocus) button?.focus();
+}
+
+function toggleMenu(el) {
+  const was = openMenu?.el === el;
+  closeMenu();
+  closeHelp();
+  if (was) return;
+  openMenu = { key: el.dataset.menuKey, el };
+  placeMenu(el);
+  el.querySelector(".menu-item:not([disabled])")?.focus();
+}
+
+function menuKeys(e) {
+  const items = [...openMenu.el.querySelectorAll(".menu-item:not([disabled])")];
+  const at = items.indexOf(doc.activeElement);
+  const to = e.key === "ArrowDown" ? at + 1 : e.key === "ArrowUp" ? at - 1
+    : e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : null;
+  if (to === null || !items.length) return;
+  e.preventDefault();
+  items[(to + items.length) % items.length].focus();
+}
+
+// ------------------------------------------------------------------ copying
+
+async function copy(text) {
+  try {
+    await win.navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Served over plain http on a LAN address there is no clipboard API.
+    const area = doc.createElement("textarea");
+    area.value = text;
+    doc.body.appendChild(area);
+    area.select();
+    let done = false;
+    try { done = doc.execCommand("copy"); } catch { /* refused */ }
+    area.remove();
+    return done;
+  }
+}
+
+// -------------------------------------------------------------- the wiring
+
+/// Measure every folded text: the button shows only where something is cut.
+function fitFold(text) {
+  const box = text.parentElement;
+  const button = box?.querySelector(".fold-btn");
+  if (!button || box.classList.contains("open") || !text.clientHeight) return;
+  button.hidden = text.scrollHeight <= text.clientHeight + 1;
+}
+
+/// One listener set for everything above. Capture phase, so a click on an id,
+/// a menu or "Show more" never also opens the row it sits in, and Escape
+/// closes what is on top before `modal.js` hears of it.
+function wire() {
+  doc.addEventListener("click", (e) => {
+    const t = e.target.closest ? e.target : null;
+    if (!t) return;
+    const id = t.closest(".short-id");
+    const foldButton = t.closest(".fold-btn");
+    const menuButton = t.closest(".menu-btn");
+    const item = t.closest(".menu-item");
+    if (id) {
+      e.preventDefault(); e.stopPropagation();
+      copy(id.dataset.copyId).then((ok) => toast(ok ? "Id copied" : `Could not copy. The id is ${id.dataset.copyId}`, ok ? "ok" : "warn"));
+    } else if (foldButton) {
+      e.preventDefault(); e.stopPropagation();
+      const box = foldButton.parentElement;
+      const open = box.classList.toggle("open");
+      if (open) openFolds.add(box.dataset.foldKey); else openFolds.delete(box.dataset.foldKey);
+      foldButton.textContent = open ? "Show less" : "Show more";
+      foldButton.setAttribute("aria-expanded", String(open));
+    } else if (menuButton) {
+      e.preventDefault(); e.stopPropagation();
+      toggleMenu(menuButton.parentElement);
+    } else if (item) {
+      e.preventDefault(); e.stopPropagation();
+      const root = item.closest(".menu");
+      const { action, ...data } = item.dataset;
+      closeMenu(true);
+      root.dispatchEvent(new CustomEvent("ui-menu", { bubbles: true, detail: { action, data } }));
+    } else if (openMenu && !t.closest(".menu-list")) {
+      closeMenu();
+    }
+    if (helpView && !t.closest(".help-pop, .help-btn")) closeHelp();
+  }, true);
+
+  win.addEventListener("keydown", (e) => {
+    if (dialogs.length) {
+      if (e.key === "Tab") trapTab(e);
+      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); dialogs[dialogs.length - 1].close(false); }
+      return;
+    }
+    // A card or row that opens on Enter must not also open when the key was
+    // meant for a helper's own button inside it.
+    if ((e.key === "Enter" || e.key === " ") && e.target.closest?.(".short-id, .menu-btn, .menu-item, .fold-btn")) e.stopPropagation();
+    if (openMenu) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); closeMenu(true); }
+      else if (e.key === "Tab") closeMenu(true);
+      else menuKeys(e);
+      return;
+    }
+    if (helpView && e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); closeHelp(true); }
+  }, true);
+
+  doc.addEventListener("focusin", (e) => {
+    const top = dialogs[dialogs.length - 1];
+    if (top && !top.el.contains(e.target)) top.el.querySelector("input, button")?.focus();
+  });
+  // Leaving the page takes its questions with it, unanswered.
+  win.addEventListener("hashchange", () => {
+    for (const d of [...dialogs].reverse()) d.close(false);
+    closeMenu();
+    closeHelp();
+  });
+  // A fixed list would hang in the air once the page moves under it.
+  win.addEventListener("scroll", (e) => { if (openMenu && !openMenu.el.contains(e.target)) closeMenu(); }, true);
+  win.addEventListener("resize", () => closeMenu());
+
+  // The explanations written in index.html go behind their view's "?".
+  for (const t of doc.querySelectorAll?.("template[data-help]") || []) pageHelp(t.dataset.help, t.innerHTML.trim());
+
+  if (!doc.body || !win.MutationObserver || !win.ResizeObserver) return;
+  // Fires for a text that has just become visible as well as one that was
+  // resized, so a fold drawn in a hidden view is measured when shown.
+  const sizes = new win.ResizeObserver((entries) => entries.forEach((entry) => fitFold(entry.target)));
+  const watched = new WeakSet();
+  new win.MutationObserver(() => {
+    for (const text of doc.querySelectorAll(".fold-text")) {
+      if (watched.has(text)) { fitFold(text); continue; }
+      watched.add(text);
+      sizes.observe(text);
+    }
+    if (openMenu && !openMenu.el.isConnected) {
+      const again = [...doc.querySelectorAll(".menu")].find((m) => m.dataset.menuKey === openMenu.key);
+      openMenu = again ? { key: openMenu.key, el: again } : null;
+      if (again) { placeMenu(again); again.querySelector(".menu-item:not([disabled])")?.focus(); }
+    }
+  }).observe(doc.body, { childList: true, subtree: true });
+}
+
+// A test importing a view has a stub for a document, or none at all.
+if (doc?.addEventListener && win?.addEventListener) wire();

@@ -15,9 +15,10 @@
 import { $, api, esc, state } from "./core.js";
 import { inScope, writeHash } from "./scopes.js";
 import { benchmarksTail, readBenchmarksTail } from "./bench-model.js";
+import { pageHelp } from "./ui.js";
 
 const NOTE =
-  "A score without its configuration is not a measurement -- the same model scores differently under a " +
+  "A score without its configuration is not a measurement — the same model scores differently under a " +
   "different harness, tool surface or retry budget. A configuration is the disclosure a score needs. Every " +
   "configuration below is still unpinned: harness version, tool surface, context policy and retry budget are " +
   "not recorded, so a bench run's results group by configuration hash and are never averaged across configurations.";
@@ -66,13 +67,13 @@ function fieldRow(config, label) {
 /// here rather than in the payload -- it is a fact about the code, not about
 /// any one configuration, so it stays on screen even when the fetch fails.
 const NEEDS = [
-  "A run per attempt -- only one run may be open per task today, so a case × configuration × attempt needs a task of its own.",
-  "A retry loop -- a retry budget of N means N runs in a row, and nothing starts them yet.",
-  "A pinned fixture base commit -- a worktree branches from whatever the scope's HEAD happens to be.",
-  "Worktree cleanup -- worktrees are never removed, and attempts would pile up under .factory/worktrees/.",
-  "A typed gate verdict -- exit status is free text today, not a schema.",
-  "A configuration snapshot at dispatch -- a result has to record the whole tuple it ran with.",
-  "A context hash -- the guide is regenerated on every call and never hashed (v3, after the above).",
+  "A run per attempt — only one run may be open per task today, so a case × configuration × attempt needs a task of its own.",
+  "A retry loop — a retry budget of N means N runs in a row, and nothing starts them yet.",
+  "A pinned fixture base commit — a worktree branches from whatever the scope's HEAD happens to be.",
+  "Worktree cleanup — worktrees are never removed, and attempts would pile up under .factory/worktrees/.",
+  "A typed gate verdict — exit status is free text today, not a schema.",
+  "A configuration snapshot at dispatch — a result has to record the whole tuple it ran with.",
+  "A context hash — the guide is regenerated on every call and never hashed (v3, after the above).",
 ];
 
 /// Narrows configurations to the rail's inclusive scope selection, and each
@@ -202,8 +203,7 @@ export function wireBenchmarkSegments(onSwitch) {
 export function renderBenchmarks() {
   renderSegmentChrome();
 
-  const note = $("benchmarks-note");
-  if (note) note.textContent = NOTE;
+  if (state.benchSegment === "configurations") pageHelp("benchmarks", `<p>${esc(NOTE)}</p>`);
 
   const failed = $("benchmarks-error");
   if (failed) {

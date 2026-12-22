@@ -70,7 +70,7 @@ export function notStartedNote(t, tasks) {
     return `Waiting for a slot: ${t.slot_wait.agent} already has \`max_sessions\` in use, since ${t.slot_wait.since}. It starts as soon as one opens.`;
   }
   if (!t.schedule) {
-    return `Created, not dispatched. Nothing starts this task on its own -- press Run, or \`factory task run ${t.id}\`.`;
+    return `Created, not dispatched. Nothing starts this task on its own — press Run, or \`factory task run ${t.id}\`.`;
   }
   if (t.schedule_paused) {
     return "Not dispatched: its schedule is paused, so nothing fires until it is resumed. Run starts it now.";

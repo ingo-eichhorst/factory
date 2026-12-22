@@ -82,7 +82,7 @@ const NULL_HOST = {
 test("L1 Infrastructure is live, with its sub-label, tab and view", () => {
   assert.doesNotMatch(page, /id="lv-infra"[^>]*disabled/);
   assert.doesNotMatch(page, /id="lv-infra"[^>]*Not built yet/);
-  assert.match(page, /id="lv-infra"[\s\S]*?<span class="lv-sub">Host, daemon, Doctor, operations, backup and Mac<\/span>/);
+  assert.match(page, /id="lv-infra"[\s\S]*?title="L1 · Host, daemon, Doctor, operations, backup and Mac">Infrastructure<\/button>/);
   assert.match(page, /id="tab-infrastructure"[^>]*>Infrastructure<\/button>/);
   assert.match(page, /id="view-infrastructure"/);
 });

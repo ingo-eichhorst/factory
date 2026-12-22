@@ -135,7 +135,7 @@ function rule(report) {
       <span class="sub">once, by a person, in a terminal</span>
     </header>
     <p class="infra-hint">The daemon runs <code>sudo -n</code>, which never prompts. Install this rule at
-      <code>${esc(s.path)}</code> -- it lets <code>${esc(s.user)}</code> run exactly these three commands as root,
+      <code>${esc(s.path)}</code> — it lets <code>${esc(s.user)}</code> run exactly these three commands as root,
       and nothing else:</p>
     <pre class="infra-snippet mac-cmd"><code>${esc(s.rule)}</code></pre>
     ${body}

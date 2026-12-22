@@ -323,7 +323,7 @@ export function editorButtons({ hasWorkflow, hasId, dirty, saving, run, mode }) 
     run: {
       disabled: !hasWorkflow || !hasId || dirty || saving || running || mode === "run",
       loading: false,
-      hint: dirty ? "Save first -- Run always uses the saved revision" : "",
+      hint: dirty ? "Save first — Run always uses the saved revision" : "",
     },
     cancel: { disabled: !running, loading: false },
   };

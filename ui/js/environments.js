@@ -527,7 +527,7 @@ function releases(report) {
 function empty() {
   return `<article class="infra-card infra-empty">
     <header class="infra-card-head"><h3>No environments declared</h3></header>
-    <p class="infra-hint">An environment is where a scope's own system runs -- staging, production, a review
+    <p class="infra-hint">An environment is where a scope's own system runs — staging, production, a review
       environment. Declare them in the scope's <code>.factory/config.yaml</code> and restart the daemon; Factory then
       runs their health checks, and every deployment recorded against them shows up here:</p>
     <pre class="infra-snippet"><code>${esc(CONFIG_SNIPPET)}</code></pre>

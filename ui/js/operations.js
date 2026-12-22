@@ -182,7 +182,7 @@ function sinceStripHtml() {
   const finishedRuns = (report.health && report.health.current.finished_runs) || [];
   const d = sinceLastLooked(seenBaseline, attentionRows(report, elapsed()), finishedRuns, report.health && report.health.current.window.from);
   if (d.first) {
-    return `<p class="ops-since">First look from this browser -- from the next visit this line says what changed since.</p>`;
+    return `<p class="ops-since">First look from this browser — from the next visit this line says what changed since.</p>`;
   }
   const part = (n, one, many) => `<b>${n}</b> ${n === 1 ? one : many}`;
   return `<p class="ops-since" title="Kept per scope selection, in this browser only; another browser or a private window starts fresh.">
@@ -214,7 +214,7 @@ function attentionRowHtml(r) {
   // rule is it may be shown, never asserted -- so it is words beside the
   // kind, never a status badge, and never the status colour of `blocked`.
   const flag = r.suspicion
-    ? `<span class="ops-suspect" title="A screen read or a long silence -- not a status the agent reported.">suspicion, not a status</span>`
+    ? `<span class="ops-suspect" title="A screen read or a long silence — not a status the agent reported.">suspicion, not a status</span>`
     : r.observation ? `<span class="ops-suspect">observation</span>` : "";
   const open = target === "task"
     ? `data-task="${esc(r.task_id)}"${r.run_id ? ` data-run="${esc(r.run_id)}"` : ""}`
@@ -304,7 +304,7 @@ function flowHtml() {
     <div class="chleg">${legend}</div>
     ${rows}
     <p class="dnote">${capacityNote} A retrying task
-      is failing with retries left -- it is counted here and only reaches Needs attention once they run out.
+      is failing with retries left — it is counted here and only reaches Needs attention once they run out.
       * a wait marked so leaves out runs from before queue waits were recorded.</p>
     ${table}
   </section>`;
@@ -328,7 +328,7 @@ function agingChartHtml(group, elapsed) {
   const xLabels = g.columns.map((c) => `<span style="left:${c.cx}%">${esc(c.stage)}</span>`).join("");
   return `<div class="ops-aging">
     <div class="ops-aging-head"><b>${esc(group.scope)}</b>
-      <span class="sub">${group.lines ? `lines from ${group.lines.samples} finished runs` : "not enough history -- fewer than 5 finished runs, so no lines and no pace colour"}</span></div>
+      <span class="sub">${group.lines ? `lines from ${group.lines.samples} finished runs` : "not enough history — fewer than 5 finished runs, so no lines and no pace colour"}</span></div>
     <div class="ops-plot-row">
       <div class="ops-yaxis">${yLabels}</div>
       <div class="ops-plot" style="height:240px">
@@ -352,7 +352,7 @@ function agingHtml() {
     <h3>Aging WIP<span class="r">age of work still in progress against past cycle times · log scale</span></h3>
     ${groups.length ? `<div class="chleg">${legend}</div>${groups.map((g) => agingChartHtml(g, since)).join("")}` : `<div class="empty">Nothing is in progress.</div>`}
     ${groups.length ? `<p class="dnote">Dashed lines are the scope's p50, p70, p85 and p95 cycle times. A dot's colour is judged against
-      its own task's history when it has five finished runs, else its scope's -- hover a dot to see which. Click one to open its run.</p>` : ""}
+      its own task's history when it has five finished runs, else its scope's — hover a dot to see which. Click one to open its run.</p>` : ""}
     ${table}
   </section>`;
 }
@@ -426,7 +426,7 @@ function cfdHtml(cur) {
         aria-label="Cumulative flow: finished, in progress and waiting at the end of each day of the window">${bands}</svg></div></div>
     <div class="ops-xaxis"><span style="left:0;transform:none">${esc(dayLabel(cur.window.from))}</span><span style="left:100%;transform:translateX(-100%)">now</span></div>
     <p class="dnote">Finished counts from the window's start. Waiting is the runs that were queued and not yet started at each day's
-      end, and at the last point, now, the queue itself -- tasks due and not yet dispatched.</p>
+      end, and at the last point, now, the queue itself — tasks due and not yet dispatched.</p>
     ${table}`;
 }
 
@@ -581,8 +581,8 @@ export function openActionDialog(action, row, onDone = loadOperations) {
   dropModal();
   const needsText = action === "answer";
   const reasonNote = needsText
-    ? "optional -- journaled as an intervention, with who answered"
-    : "optional -- journaled with who asked";
+    ? "optional — journaled as an intervention, with who answered"
+    : "optional — journaled with who asked";
   scrim(`
     <header><div><h2>${esc(actionLabel(action))}</h2><code class="id">${esc(row.title || row.task_id || "")}</code></div>
       <button class="x" id="oa-close" aria-label="Close">&times;</button></header>
@@ -646,7 +646,7 @@ function openBulkDialog(preview) {
       <div class="ops-tscroll"><table><thead><tr><th>Task</th><th>Scope</th><th>Why it is here</th><th>Outcome</th></tr></thead>
         <tbody>${preview.rows.map((r, i) => `<tr><td>${esc(r.title || r.task_id)}</td><td class="sub">${esc(r.scope || "")}</td>
           <td class="sub">${esc(kindLabel(r.kind))} · ${esc(fmtAge(r.age))}</td><td class="sub" id="ob-out-${i}">—</td></tr>`).join("")}</tbody></table></div>
-      <label for="ob-reason">Reason <span class="sub" style="text-transform:none">optional -- journaled on each task</span></label>
+      <label for="ob-reason">Reason <span class="sub" style="text-transform:none">optional — journaled on each task</span></label>
       <textarea id="ob-reason" rows="2"></textarea>
       <div class="err" id="ob-err" role="alert"></div>
       <div class="row-btns" style="margin-top:16px">
@@ -675,7 +675,7 @@ function openBulkDialog(preview) {
         if (out) { out.textContent = e.message; out.classList.add("bad"); }
       }
     }
-    $("ob-err").textContent = failed ? `${failed} of ${preview.count} refused -- the reason is on each row.` : "";
+    $("ob-err").textContent = failed ? `${failed} of ${preview.count} refused — the reason is on each row.` : "";
     button.hidden = true;
     $("ob-cancel").textContent = "Close";
     loadOperations();
