@@ -187,7 +187,7 @@ function controlsHtml(policy) {
          <div class="pol-counts">${countsLine(policy.bestPractice)}</div>`
       : ""}
     ${policy.controls.length
-      ? `<table class="pol-controls">
+      ? `<table class="pol-controls stack">
           <thead><tr><th>Control</th><th>Status</th><th>Reasons</th><th>Close it</th></tr></thead>
           <tbody>${policy.controls.map((row) => controlRow(policy, row)).join("")}</tbody>
         </table>`
