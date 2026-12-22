@@ -62,3 +62,11 @@ test("Only spend-changing events refresh; no default dashboard Budget fetch", ()
   assert.match(html, /id="view-budget" hidden/);
   assert.match(html, /never sum them/);
 });
+
+test("Spent says unknown when nothing was measured, and how much is known otherwise (#403)", () => {
+  assert.equal(budgetCard({...card, spent: {...row, runs_unknown: 1, cost_usd: 0}}).spentText, "unknown");
+  assert.equal(budgetCard({...card, spent: {...row, runs: 3, runs_unknown: 1}}).spentText, "$25.00 known");
+  assert.equal(budgetCard({...card, spent: {...row, runs: 0, cost_usd: 0}}).spentText, "$0.00");
+  assert.equal(budgetCard(card).spentText, "$25.00");
+  assert.match(budgetCard({...card, spent: {...row, runs_partial: 1}}).spentNote, /partial/);
+});

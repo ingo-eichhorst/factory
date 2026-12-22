@@ -28,6 +28,9 @@ import {
   validQuestion,
   suggestionTaskHref,
   suggestionRunHref,
+  listPlan,
+  stateCounts,
+  PAGE,
 } from "../js/suggestions-model.js";
 
 // -------------------------------------------------------------- labels
@@ -219,4 +222,31 @@ test("suggestionTaskHref and suggestionRunHref draw the same task-modal link qua
   assert.match(taskHref, /\/task\/t1(\/|$)/);
   const runHref = suggestionRunHref("demo", "t1", "r1");
   assert.match(runHref, /\/task\/t1\/r1$/);
+});
+
+// ------------------------------------------------------------- list (#403)
+
+test("listPlan hides dismissed and done by default, puts open first and cuts after PAGE rows", () => {
+  const suggestions = [
+    { id: "d", state: "done", target: "a", summary: "x" },
+    { id: "t", state: "tasked", target: "b", summary: "x" },
+    { id: "o", state: "open", target: "c", summary: "x" },
+  ];
+  const groups = suggestions.map((s) => ({ target: s.target, ids: [s.id] }));
+  const report = { suggestions, groups };
+  const plan = listPlan(report);
+  assert.deepEqual(plan.groups.flatMap((g) => g.rows.map((s) => s.id)), ["o", "t"]);
+  assert.equal(listPlan(report, { filter: "done" }).total, 1);
+  assert.equal(listPlan(report, { filter: "all" }).total, 3);
+  assert.deepEqual(stateCounts(suggestions), { open: 1, tasked: 1, dismissed: 0, done: 1 });
+
+  const many = Array.from({ length: PAGE + 5 }, (_, i) => ({ id: String(i), state: "open", target: "t", summary: "x" }));
+  const big = { suggestions: many, groups: [{ target: "t", ids: many.map((s) => s.id) }] };
+  const cut = listPlan(big);
+  assert.equal(cut.total, PAGE + 5);
+  assert.equal(cut.hidden, 5);
+  assert.equal(cut.groups[0].rows.length, PAGE);
+  // A cut list still files the whole group, never just what is on screen.
+  assert.equal(cut.groups[0].taskable.length, PAGE + 5);
+  assert.equal(listPlan(big, { all: true }).hidden, 0);
 });

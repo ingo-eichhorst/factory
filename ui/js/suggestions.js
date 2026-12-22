@@ -6,9 +6,9 @@
 //! fetches, draws and wires clicks, the same split `quality.js` keeps.
 //!
 //! Nothing here acts on its own. A suggestion becomes work only when a
-//! person presses "Create improvement task" (or `factory suggestion
-//! task`) -- the one write besides dismiss/done/ask, and every one of
-//! those asks inline before it acts, never a `confirm()` dialog.
+//! person presses "Create task" (or `factory suggestion task`) -- the one
+//! write besides dismiss/done/ask. Dismiss and Ask ask for their text in
+//! the app's own dialog first (#403).
 //!
 //! No poll: the report is read fresh on every load, like Quality/Goals/
 //! Policy, and `app.js` refetches on a `suggestion_filed`-shaped event
@@ -19,45 +19,45 @@ import {
   canAsk,
   canDismiss,
   canDone,
+  canTask,
   dismissBody,
   formatCost,
   formatTokens,
   groupSummaryLine,
-  groupSuggestions,
   kindLabel,
   askBody,
-  shortId,
+  listPlan,
+  stateCounts,
   stateLabel,
+  suggestionById,
   suggestionRunHref,
   suggestionTaskHref,
-  taskableIds,
   taskBody,
   validDismissReason,
   validQuestion,
-  visibleGroups,
 } from "./suggestions-model.js";
+import { fold, menu, onMenu, promptDialog, shortId, timeText } from "./ui.js";
 
 let asked = 0;
 let report = null;
 let failure = null;
 
-/// Ephemeral UI-only state, the same reasoning `quality.js`'s own
-/// `remediation` map gives: a person's place in a multi-step action
-/// (confirm, then act) survives a redraw, but never a fetch error.
+/// Ephemeral UI-only state: a person's place (filter, "Show all", a request
+/// still out) survives a redraw, but never a fetch error.
 let kindFilter = "";
 let stateFilter = "";
 let query = "";
-/// `"dismiss:<id>"` or `"ask:<id>"` while that row's inline form is open;
-/// `{phase:"pending"|"error", message?}` while a request for it is out.
+let showAll = false;
+/// `"<action>:<id>"` -> `{phase:"pending"|"error", message?}`.
 const pending = new Map();
-let openForm = null;
 
 export async function loadSuggestions() {
   const mine = ++asked;
   const params = new URLSearchParams();
   if (state.scope !== null) params.set("scope", state.scope);
   if (kindFilter) params.set("kind", kindFilter);
-  if (stateFilter) params.set("state", stateFilter);
+  // The state is filtered here, not by the daemon: the filter has to say how
+  // many it is holding back.
   const search = params.toString();
   try {
     const answer = await api(search ? `/api/suggestions?${search}` : "/api/suggestions");
@@ -80,21 +80,47 @@ export function wireSuggestions() {
   const refresh = $("suggestions-refresh");
   if (refresh) refresh.onclick = () => void loadSuggestions();
   const kind = $("suggestions-kind");
-  if (kind) kind.onchange = () => { kindFilter = kind.value; void loadSuggestions(); };
+  if (kind) kind.onchange = () => { kindFilter = kind.value; showAll = false; void loadSuggestions(); };
   const st = $("suggestions-state");
-  if (st) st.onchange = () => { stateFilter = st.value; void loadSuggestions(); };
+  if (st) st.onchange = () => { stateFilter = st.value; showAll = false; renderSuggestions(); };
   const q = $("suggestions-query");
   if (q) q.oninput = () => { query = q.value; renderSuggestions(); };
+  const list = $("suggestions-groups");
+  if (!list) return;
+  list.onclick = (e) => {
+    const t = e.target.closest?.("button");
+    if (!t) return;
+    if (t.dataset.sugGroupTask) void createImprovementTask(t.dataset.sugGroupTask.split(","));
+    else if (t.dataset.sugTask) void createImprovementTask([t.dataset.sugTask]);
+    else if (t.dataset.sugMore !== undefined) { showAll = true; renderSuggestions(); }
+    else if (t.dataset.sugClosed !== undefined) {
+      stateFilter = "all";
+      if (st) st.value = "all";
+      renderSuggestions();
+    }
+  };
+  onMenu(list, (action, data) => void act(action, data.id));
 }
 
-function statusChip(s) {
-  return `<span class="badge s-${esc(s)}">${esc(stateLabel(s))}</span>`;
+async function act(action, id) {
+  if (action === "done") return markDone(id);
+  const title = suggestionById(report, id)?.summary || id;
+  if (action === "dismiss") {
+    const reason = await promptDialog({ title: `Dismiss "${title}"?`, label: "Why?", action: "Dismiss", required: true, danger: true });
+    if (reason !== null) await confirmDismiss(id, reason);
+  } else if (action === "ask") {
+    const question = await promptDialog({ title: `Ask the agent about "${title}"`, label: "Follow-up question", action: "Ask", required: true });
+    if (question !== null) await confirmAsk(id, question);
+  }
 }
 
-function countLine(report) {
-  if (!report) return "";
-  const n = report.suggestions.length;
-  return n === 1 ? "1 suggestion" : `${n} suggestions`;
+/// The state filter's own options, each saying how many it holds.
+function filterOptions(counts) {
+  const active = counts.open + counts.tasked;
+  const all = active + counts.done + counts.dismissed;
+  return [["", `Open and tasked (${active})`], ...["open", "tasked", "dismissed", "done"].map((s) => [s, `${stateLabel(s)} (${counts[s]})`]), ["all", `All (${all})`]]
+    .map(([value, label]) => `<option value="${value}"${value === stateFilter ? " selected" : ""}>${label}</option>`)
+    .join("");
 }
 
 export function renderSuggestions() {
@@ -104,140 +130,76 @@ export function renderSuggestions() {
     failed.hidden = !failure;
   }
   const empty = $("suggestions-empty");
-  const groupsEl = $("suggestions-groups");
+  const list = $("suggestions-groups");
   const count = $("suggestions-count");
-  const groups = visibleGroups(report, query);
-  if (count) count.textContent = countLine(report);
-  if (!report || groups.length === 0) {
-    if (empty) empty.hidden = !report && !!failure;
-    if (groupsEl) groupsEl.innerHTML = "";
+  const counts = stateCounts(report?.suggestions);
+  const total = report?.suggestions.length || 0;
+  if (count) count.textContent = report ? `${counts.open} open of ${total}` : "";
+  const filter = $("suggestions-state");
+  if (filter && report) filter.innerHTML = filterOptions(counts);
+  if (empty) empty.hidden = !report ? !!failure : total > 0;
+  if (!list) return;
+  if (!report || !total) {
+    list.innerHTML = "";
     return;
   }
-  if (empty) empty.hidden = true;
-  if (groupsEl) groupsEl.innerHTML = groups.map((g) => groupHtml(g)).join("");
-  wireActions(groupsEl);
+  const plan = listPlan(report, { query, filter: stateFilter, all: showAll });
+  const closed = counts.done + counts.dismissed;
+  const rows = plan.groups.map(groupHtml).join("");
+  const more = plan.hidden ? `<button type="button" class="btn" data-sug-more>Show all (${plan.total})</button>` : "";
+  const held = !stateFilter && closed
+    ? `<button type="button" class="linklike" data-sug-closed>Show ${closed} dismissed or done</button>` : "";
+  list.innerHTML = (rows ? `<section class="sug-list">${rows}</section>` : '<p class="empty">Nothing matches this filter.</p>')
+    + (more || held ? `<div class="sug-foot">${more}${held}</div>` : "");
 }
 
-function groupHtml(group) {
-  const rows = groupSuggestions(report, group);
-  // Only the ids `suggestion_task` would actually accept: one already
-  // dismissed or done in the same group must not sink the whole request
-  // (`#275` QA) -- the button sends exactly `taskableIds`, never the
-  // group's full (possibly multi-scope) `ids`.
-  const ids = taskableIds(report, group);
-  return `<section class="sug-group">
-    <div class="bar sug-group-head">
-      <div>
-        <div class="title">[${esc(kindLabel(group.kind))}] ${esc(group.target)}</div>
-        <span class="sub">${esc(groupSummaryLine(group))}</span>
-      </div>
-      <span class="sp"></span>
-      ${ids.length ? `<button type="button" class="btn primary" data-sug-group-task="${esc(ids.join(","))}">Create improvement task</button>` : ""}
-    </div>
-    <table class="sug-rows">
-      <tbody>${rows.map((s) => rowHtml(s)).join("")}</tbody>
-    </table>
-  </section>`;
+/// A target only one suggestion names needs no heading of its own: its row
+/// says it. Two or more share one, with the count, the cost and one button.
+function groupHtml({ group, rows, size, taskable }) {
+  if (group.ids.length < 2 && size < 2) return rows.map((s) => rowHtml(s, true)).join("");
+  const task = taskable.length > 1
+    ? `<button type="button" class="btn" data-sug-group-task="${esc(taskable.join(","))}">Create one task for ${taskable.length}</button>` : "";
+  return `<div class="sug-group">
+      <span class="sug-target">${esc(group.target)}</span>
+      <span class="sub">${esc(kindLabel(group.kind))} · ${esc(groupSummaryLine(group))}</span>
+      <span class="sp"></span>${task}
+    </div>${rows.map((s) => rowHtml(s, false)).join("")}`;
 }
 
-function rowHtml(s) {
-  const key = (action) => `${action}:${s.id}`;
-  const entry = pending.get(key("dismiss")) || pending.get(key("ask")) || pending.get(key("task")) || pending.get(key("done"));
-  const taskLink = s.improvement_task_id
-    ? `<a href="${esc(suggestionTaskHref(s.scope, s.improvement_task_id))}">task →</a>`
-    : "";
-  const runLink = `<a href="${esc(suggestionRunHref(s.scope, s.task_id, s.run_id))}">${esc(s.scope)}/${esc(s.agent)} →</a>`;
-  const cost = formatCost(s.usage?.cost_usd);
-  const tokens = s.wasted_tokens ? `~${esc(formatTokens(s.wasted_tokens))} tokens` : "";
-  return `<tr class="sug-row" data-sug-id="${esc(s.id)}">
-    <td>${statusChip(s.state)}</td>
-    <td>
-      <div class="title">${esc(s.summary)}</div>
-      ${s.detail ? `<div class="sub">${esc(s.detail)}</div>` : ""}
-      <div class="sub">${[runLink, `<code class="id">${esc(shortId(s.id))}</code>`, taskLink].filter(Boolean).join(" · ")}</div>
-      ${actionAreaHtml(s, entry)}
-    </td>
-    <td class="sub">${[tokens, cost].filter(Boolean).join(" · ") || "—"}</td>
-    <td><div class="sug-row-actions">
-      ${canDismiss(s) ? `<button type="button" class="btn" data-sug-open-dismiss="${esc(s.id)}">Dismiss</button>` : ""}
-      ${canDone(s) ? `<button type="button" class="btn" data-sug-done="${esc(s.id)}">Done</button>` : ""}
-      ${canAsk(s) ? `<button type="button" class="btn" data-sug-open-ask="${esc(s.id)}">Ask the agent</button>` : ""}
-    </div></td>
-  </tr>`;
-}
-
-function actionAreaHtml(s, entry) {
-  const error = entry?.phase === "error" ? `<div class="sub sug-err">${esc(entry.message)}</div>` : "";
+function rowHtml(s, alone) {
+  const entry = ["dismiss", "ask", "task", "done"].map((a) => pending.get(`${a}:${s.id}`)).find(Boolean);
   const busy = entry?.phase === "pending";
-  if (openForm === `dismiss:${s.id}`) return dismissFormHtml(s, busy) + error;
-  if (openForm === `ask:${s.id}`) return askFormHtml(s, busy) + error;
-  if (s.ask) return askExchangeHtml(s.ask) + error;
-  return error;
-}
-
-function askExchangeHtml(ask) {
-  const answer = ask.answer ? `answered: ${esc(ask.answer)}` : "waiting on the resumed run…";
-  return `<div class="sug-ask-answer"><div class="sub">asked: ${esc(ask.question)}</div>
-      <div class="sub">${answer}</div></div>`;
-}
-
-/// One inline form: a text input, a confirm button and Cancel. `busy`
-/// disables both while the request is out.
-function inlineFormHtml({ formAttr, inputAttr, confirmAttr, id, placeholder, idle, working, busy }) {
-  const disabled = busy ? " disabled" : "";
-  const label = busy ? working : idle;
-  return `<div class="sug-form" ${formAttr}="${esc(id)}">
-      <input type="text" placeholder="${placeholder}" ${inputAttr}${disabled}>
-      <button type="button" class="btn primary" ${confirmAttr}="${esc(id)}"${disabled}>${label}</button>
-      <button type="button" class="btn" data-sug-cancel-form>Cancel</button>
-    </div>`;
-}
-
-function dismissFormHtml(s, busy) {
-  return inlineFormHtml({
-    formAttr: "data-sug-dismiss-form", inputAttr: "data-sug-reason", confirmAttr: "data-sug-confirm-dismiss",
-    id: s.id, placeholder: "Why?", idle: "Dismiss", working: "Dismissing…", busy,
-  });
-}
-
-function askFormHtml(s, busy) {
-  return inlineFormHtml({
-    formAttr: "data-sug-ask-form", inputAttr: "data-sug-question", confirmAttr: "data-sug-confirm-ask",
-    id: s.id, placeholder: "Ask a follow-up question…", idle: "Ask", working: "Asking…", busy,
-  });
-}
-
-function wireActions(root) {
-  if (!root) return;
-  for (const b of root.querySelectorAll("[data-sug-group-task]")) {
-    b.onclick = () => void createImprovementTask(b.dataset.sugGroupTask.split(","));
-  }
-  for (const b of root.querySelectorAll("[data-sug-open-dismiss]")) {
-    b.onclick = () => { openForm = `dismiss:${b.dataset.sugOpenDismiss}`; renderSuggestions(); };
-  }
-  for (const b of root.querySelectorAll("[data-sug-open-ask]")) {
-    b.onclick = () => { openForm = `ask:${b.dataset.sugOpenAsk}`; renderSuggestions(); };
-  }
-  for (const b of root.querySelectorAll("[data-sug-cancel-form]")) {
-    b.onclick = () => { openForm = null; renderSuggestions(); };
-  }
-  for (const b of root.querySelectorAll("[data-sug-done]")) {
-    b.onclick = () => void markDone(b.dataset.sugDone);
-  }
-  for (const b of root.querySelectorAll("[data-sug-confirm-dismiss]")) {
-    b.onclick = () => {
-      const id = b.dataset.sugConfirmDismiss;
-      const input = root.querySelector(`[data-sug-dismiss-form="${id}"] [data-sug-reason]`);
-      void confirmDismiss(id, input ? input.value : "");
-    };
-  }
-  for (const b of root.querySelectorAll("[data-sug-confirm-ask]")) {
-    b.onclick = () => {
-      const id = b.dataset.sugConfirmAsk;
-      const input = root.querySelector(`[data-sug-ask-form="${id}"] [data-sug-question]`);
-      void confirmAsk(id, input ? input.value : "");
-    };
-  }
+  const meta = [
+    alone ? `<span class="sug-target">${esc(s.target)}</span> (${esc(kindLabel(s.kind))})` : "",
+    `<a href="${esc(suggestionRunHref(s.scope, s.task_id, s.run_id))}">${esc(s.scope)}/${esc(s.agent)}</a>`,
+    timeText(s.filed_at, { relative: true }),
+    s.wasted_tokens ? `~${esc(formatTokens(s.wasted_tokens))} tokens claimed` : "",
+    esc(formatCost(s.usage?.cost_usd) || ""),
+    shortId(s.id),
+    s.improvement_task_id ? `<a href="${esc(suggestionTaskHref(s.scope, s.improvement_task_id))}">improvement task →</a>` : "",
+  ].filter(Boolean).join(" · ");
+  const items = [
+    canDone(s) && { label: "Mark done", action: "done", data: { id: s.id }, disabled: busy },
+    canAsk(s) && { label: "Ask the agent…", action: "ask", data: { id: s.id }, disabled: busy },
+    canDismiss(s) && { label: "Dismiss…", action: "dismiss", data: { id: s.id }, danger: true, disabled: busy },
+  ].filter(Boolean);
+  const ask = s.ask
+    ? fold(`Asked: ${s.ask.question}\n${s.ask.answer ? `Answered: ${s.ask.answer}` : "Waiting on the resumed run…"}`, 2, `ask:${s.id}`) : "";
+  return `<article class="sug-row" data-sug-id="${esc(s.id)}">
+    <span class="badge sug-state sug-${esc(s.state)}">${esc(stateLabel(s.state))}</span>
+    <div class="sug-main">
+      <div class="sug-title" title="${esc(s.summary)}">${esc(s.summary)}</div>
+      ${s.detail ? fold(s.detail, 2, `sug:${s.id}`) : ""}
+      ${s.dismiss_reason ? fold(`Dismissed: ${s.dismiss_reason}`, 2, `why:${s.id}`) : ""}
+      ${ask}
+      <div class="sub sug-meta">${meta}</div>
+      ${entry?.phase === "error" ? `<div class="sub sug-err">${esc(entry.message)}</div>` : ""}
+    </div>
+    <div class="sug-actions">
+      ${canTask(s) ? `<button type="button" class="btn" data-sug-task="${esc(s.id)}"${busy ? " disabled" : ""}>Create task</button>` : ""}
+      ${items.length ? menu(items, { label: `More actions for ${s.summary}` }) : ""}
+    </div>
+  </article>`;
 }
 
 export async function createImprovementTask(ids) {
@@ -264,7 +226,6 @@ export async function confirmDismiss(id, reason) {
   try {
     await api(`/api/suggestions/${id}/dismiss`, { method: "POST", body: JSON.stringify(dismissBody(reason)) });
     pending.delete(`dismiss:${id}`);
-    openForm = null;
     await loadSuggestions();
   } catch (e) {
     pending.set(`dismiss:${id}`, { phase: "error", message: e.message });
@@ -296,7 +257,6 @@ export async function confirmAsk(id, question) {
   try {
     await api(`/api/suggestions/${id}/ask`, { method: "POST", body: JSON.stringify(askBody(question)) });
     pending.delete(`ask:${id}`);
-    openForm = null;
     await loadSuggestions();
   } catch (e) {
     pending.set(`ask:${id}`, { phase: "error", message: e.message });

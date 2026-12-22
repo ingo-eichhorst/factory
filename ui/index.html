@@ -146,20 +146,22 @@
   <div id="view-budget" hidden>
     <div class="bar">
       <h2>Budget</h2><span class="sub" id="budget-month"></span><span class="sp"></span>
-      <label for="budget-group">Spend by</label><select id="budget-group"></select>
       <button class="btn" id="budget-refresh">Refresh</button>
     </div>
     <template data-help="budget"><p>USD · UTC calendar months · runs assigned to their start day.
-      Each limit covers its subtree. Parent and child cards overlap; never sum them.
+      Each limit covers its subtree. Parent and child rows overlap; never sum them.
       Month-end pace is a linear estimate, not a guarantee. Limits are hand-authored; this view is read-only.</p></template>
     <p class="env-note bad" id="budget-error" hidden></p>
     <p class="empty" id="budget-loading">loading…</p>
     <div id="budget-body" hidden>
-            <p class="env-note bad" id="budget-findings" hidden></p>
-      <div class="budget-cards" id="budget-cards"></div>
-      <h3>Selected spend (not a sum of caps)</h3>
+      <p class="env-note bad" id="budget-findings" hidden></p>
+      <section class="budget-cards" id="budget-cards"></section>
+      <div class="budget-spend-head">
+        <h3>Selected spend (not a sum of caps)</h3>
+        <label for="budget-group">Spend by</label><select id="budget-group"></select>
+      </div>
       <p class="scope-line" id="budget-spend-note"></p>
-      <div class="budget-spend" id="budget-spend"></div>
+      <section class="budget-spend" id="budget-spend"></section>
     </div>
   </div>
 
@@ -1011,26 +1013,23 @@
       <h2>Suggestions</h2>
       <span class="sub" id="suggestions-count"></span>
       <span class="sp"></span>
-      <label class="sub">Kind
-        <select id="suggestions-kind" aria-label="Filter by kind">
-          <option value="">any</option>
-          <option value="capability">capability</option>
-          <option value="docs">docs</option>
-          <option value="spec">spec</option>
-          <option value="process">process</option>
-          <option value="entity">entity</option>
-          <option value="other">other</option>
-        </select>
-      </label>
-      <label class="sub">State
-        <select id="suggestions-state" aria-label="Filter by state">
-          <option value="">any</option>
-          <option value="open">open</option>
-          <option value="tasked">tasked</option>
-          <option value="dismissed">dismissed</option>
-          <option value="done">done</option>
-        </select>
-      </label>
+      <select id="suggestions-kind" aria-label="Filter by kind">
+        <option value="">Any kind</option>
+        <option value="capability">Capability</option>
+        <option value="docs">Docs</option>
+        <option value="spec">Spec</option>
+        <option value="process">Process</option>
+        <option value="entity">Entity</option>
+        <option value="other">Other</option>
+      </select>
+      <select id="suggestions-state" aria-label="Filter by state">
+        <option value="">Open and tasked</option>
+        <option value="open">Open</option>
+        <option value="tasked">Tasked</option>
+        <option value="dismissed">Dismissed</option>
+        <option value="done">Done</option>
+        <option value="all">All</option>
+      </select>
       <input type="search" id="suggestions-query" placeholder="Search target, summary, scope…" aria-label="Filter suggestions by text">
       <button class="btn" id="suggestions-refresh">Refresh</button>
     </div>
