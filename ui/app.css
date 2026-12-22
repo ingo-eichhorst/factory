@@ -1238,10 +1238,31 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 2px; }
 .btn.icon { width: 26px; padding: 0; text-align: center; }
 
-.workflow-shell { display: grid; grid-template-columns: 210px minmax(420px, 1fr) 260px; min-height: calc(100vh - 148px); border-top: 1px solid var(--line); }
+/* The list, the canvas and the inspector fit any window from 1000px up, each
+   scrolling by itself; narrower they stack (#403). */
+.workflow-shell {
+  display: grid; grid-template-columns: 210px minmax(0, 1fr) 280px; grid-template-rows: minmax(0, 1fr);
+  height: calc(100dvh - var(--chrome-h) - 84px); min-height: 520px; border-top: 1px solid var(--line);
+}
+.workflow-shell.wf-closed { grid-template-columns: 210px minmax(0, 1fr); }
+.workflow-shell.wf-closed > .workflow-editor, .workflow-shell.wf-closed > .workflow-inspector { display: none; }
+.workflow-empty { align-self: center; justify-self: center; max-width: 36ch; padding: var(--sp-5); text-align: center; color: var(--muted); }
+.workflow-empty strong { display: block; margin-bottom: var(--sp-2); color: var(--ink); font-size: var(--fs-4); }
+.workflow-empty p { margin: 0; }
+main:has(#view-workflows:not([hidden])) { padding-bottom: var(--sp-2); }
+#workflow-properties { display: flex; flex-direction: column; }
+.workflow-shell:not(.wf-running) #workflow-run-status { display: none; }
+.wf-rework > .wf-uses:last-child { margin-top: var(--sp-2); }
+/* What is selected comes first: the node's own fields, or the run's. */
+#workflow-node-fields { order: -1; border-bottom: 1px solid var(--line); margin-bottom: var(--sp-3); }
+#workflow-node-fields details.more { margin: 0 0 var(--sp-3); }
+#workflow-node-fields details.more > summary { margin-bottom: var(--sp-2); }
+.wf-running .workflow-inspector { display: flex; flex-direction: column; }
+.wf-running #workflow-run-panel { order: -1; border-bottom: 1px solid var(--line); margin-bottom: var(--sp-3); }
 .workflow-list, .workflow-inspector { background: var(--panel); padding: 12px; overflow: auto; }
 .workflow-list { border-right: 1px solid var(--line); }
-.workflow-list h3 { margin: 16px 0 8px; font: 700 var(--fs-1)/1 var(--sans); color: var(--muted); }
+.workflow-list h3 { margin: 16px 0 8px; font: 600 var(--fs-2)/1 var(--sans); color: var(--muted); }
+.wf-closed .workflow-list h3, .wf-closed #workflow-runs { display: none; }
 .workflow-inspector { border-left: 1px solid var(--line); }
 .workflow-list-item { width: 100%; display: flex; flex-direction: column; gap: 4px; padding: 10px; margin-bottom: 6px; text-align: left; color: var(--ink); background: transparent; border: 1px solid var(--line-soft); border-radius: var(--r-1); }
 .workflow-list-item:hover, .workflow-list-item.on { border-color: var(--run); background: color-mix(in srgb, var(--run) 8%, transparent); }
@@ -1252,8 +1273,10 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .wf-run-item .sub { display: block; color: var(--faint); }
 
 .workflow-editor { min-width: 0; display: flex; flex-direction: column; background: var(--sunk); }
-.workflow-toolbar { display: flex; gap: 6px; align-items: center; padding: 8px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
-.workflow-canvas { position: relative; flex: 1 1 480px; min-height: 440px; overflow: hidden; cursor: grab; outline: none; background-color: var(--sunk); background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px; }
+.workflow-toolbar { display: flex; gap: 6px; align-items: center; padding: 8px; border-bottom: 1px solid var(--line); background: var(--panel); white-space: nowrap; overflow-x: auto; }
+.workflow-toolbar > * { flex: 0 0 auto; }
+.workflow-toolbar .sp { margin-left: auto; }
+.workflow-canvas { position: relative; flex: 1 1 0; min-height: 260px; overflow: hidden; cursor: grab; outline: none; background-color: var(--sunk); background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px; }
 .workflow-canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--run); }
 .workflow-canvas.wf-run-mode { cursor: default; }
 .workflow-world { position: absolute; width: 2400px; height: 1600px; transform-origin: 0 0; }
@@ -1376,7 +1399,7 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 #workflow-run-meta dt { font: 600 var(--fs-1)/1 var(--sans); color: var(--faint); margin-top: 8px; }
 #workflow-run-meta dd { margin: 2px 0 0; font: 400 var(--fs-1)/1.4 var(--mono); color: var(--ink-2); word-break: break-word; }
 
-.workflow-summary { border-top: 1px solid var(--line); padding: 9px 12px; background: var(--panel); }
+.workflow-summary { border-top: 1px solid var(--line); padding: 9px 12px; background: var(--panel); max-height: 40%; overflow-y: auto; flex: 0 0 auto; }
 .workflow-summary summary { font: 600 var(--fs-1)/1 var(--sans); color: var(--muted); cursor: pointer; }
 .workflow-summary ol { margin: 6px 0 10px; padding-left: 24px; }
 .workflow-summary li { margin: 4px 0; font: 400 var(--fs-1)/1.4 var(--mono); color: var(--muted); }
@@ -1384,10 +1407,19 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .workflow-summary li span:last-child { color: var(--faint); }
 .workflow-summary li .wf-edge-remove { margin-left: 8px; color: var(--fault); text-decoration: underline; border: 0; background: none; padding: 0; font: inherit; cursor: pointer; }
 .loading { opacity: .55; pointer-events: none; }
-@media (max-width: 1000px) {
-  .workflow-shell { grid-template-columns: 170px minmax(360px, 1fr); }
-  .workflow-inspector { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; }
+@media (max-width: 1279px) {
+  .workflow-shell { grid-template-columns: 150px minmax(0, 1fr) 230px; }
+  .workflow-shell.wf-closed { grid-template-columns: 150px minmax(0, 1fr); }
 }
+@media (max-width: 999px) {
+  .workflow-shell, .workflow-shell.wf-closed { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; height: auto; min-height: 0; }
+  .workflow-list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 220px; }
+  .workflow-editor { min-height: 480px; }
+  .workflow-canvas { flex-basis: 380px; }
+  .workflow-inspector { border-left: 0; border-top: 1px solid var(--line); }
+  .workflow-empty { padding: var(--sp-6) var(--sp-4); }
+}
+@media (max-width: 600px) { .workflow-toolbar { flex-wrap: wrap; } }
 /* ===== site plan: hall floor =====
    A dedicated ramp for the floor treemap's tiles, read by both site
    renderers the same way they already read `--wallA` and friends. It is
