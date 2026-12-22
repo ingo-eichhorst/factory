@@ -52,6 +52,7 @@ import {
   normalizeViewMode,
   openTaskFor,
   remediateBody,
+  roundReason,
   scenarioSentence,
   seriesPoints,
   seriesValues,
@@ -299,7 +300,7 @@ function renderHeatmap() {
     .join("");
   // The explanation sits outside the scrolling box: as a `<caption>` it
   // scrolled away with the columns on a phone and was cut off mid-word.
-  el.innerHTML = `<p class="sub qa-hm-caption" id="qa-hm-caption">Worst scenario status per characteristic; border weight is importance.
+  el.innerHTML = `<p class="visually-hidden" id="qa-hm-caption">Worst scenario status per characteristic; border weight is importance.
     A blank cell is not declared — not a stated concern, never failing.</p>
     <div class="qa-scroll"><table class="qa-heatmap" aria-describedby="qa-hm-caption">
     <thead>${head}</thead><tbody>${body}</tbody></table></div>`;
@@ -314,9 +315,7 @@ function legendHtml() {
   const swatch = (s) => `<span class="qa-leg-item"><span class="qa-leg-sw qa-st-${s} qa-imp-M"></span>${esc(statusLabel(s))}</span>`;
   return `${["met", "not_met", "stale", "no_data", "draft"].map(swatch).join("")}
     <span class="qa-leg-item"><span class="qa-leg-sw qa-leg-blank">·</span>not declared</span>
-    <span class="qa-leg-item"><span class="qa-leg-sw qa-leg-weight qa-imp-H"></span>H</span>
-    <span class="qa-leg-item"><span class="qa-leg-sw qa-leg-weight qa-imp-M"></span>M</span>
-    <span class="qa-leg-item"><span class="qa-leg-sw qa-leg-weight qa-imp-L"></span>L importance</span>`;
+    <span class="qa-leg-item">worst status per characteristic · border weight and H/M/L are importance</span>`;
 }
 
 // ------------------------------------------------------------ utility tree
@@ -420,7 +419,7 @@ function scenarioCardHtml(scopeQuality, a, s) {
     <p class="qa-sentence">${sentenceHtml(s)}</p>
     ${bulletHtml(s, history)}
     ${refs.length ? `<div class="qa-refs">${refs.map((l) => `<a href="${esc(l.href)}">${esc(l.label)} <code class="id">${esc(l.id.slice(0, 8))}</code></a>`).join("")}</div>` : ""}
-    ${(s.reasons || []).length ? `<ul class="qa-reasons">${s.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
+    ${(s.reasons || []).length ? `<ul class="qa-reasons">${s.reasons.map((r) => `<li>${esc(roundReason(r))}</li>`).join("")}</ul>` : ""}
     ${remediateCellHtml(scopeQuality, a, s)}
   </article>`;
 }
@@ -688,7 +687,7 @@ function renderTable() {
       <td>${statusChip(r.status)}</td>
       <td class="sub">${esc(r.measure || "no response measure")}</td>
       <td>${r.value === null ? `<span class="sub">—</span>` : esc(formatNumber(r.value))}</td>
-      <td class="sub">${r.reasons.map(esc).join("; ")}</td>
+      <td class="sub">${esc(r.reasons.map(roundReason).join("; "))}</td>
     </tr>`)
     .join("");
 }
@@ -708,4 +707,7 @@ function renderFindings(findings) {
       .join("");
   }
   if (none) none.hidden = groups.size !== 0 || !report;
+  // No findings, no heading over an empty box.
+  const section = $("qa-findings-section");
+  if (section) section.hidden = groups.size === 0;
 }
