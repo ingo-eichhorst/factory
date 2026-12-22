@@ -612,7 +612,8 @@ const knowledgeOverlay = pageDetail("knowledge", "Knowledge", async ([id], pane,
       selectNode(id);
     };
   }
-  setHtml(pane, nodeHtml(id, data));
+  // The box's head already names it.
+  setHtml(pane, nodeHtml(id, data).replace(/<h3>[\s\S]*?<\/h3>/, ""));
   for (const b of pane.querySelectorAll?.("[data-goto]") || []) b.onclick = () => knowledgeOverlay.show(b.dataset.goto);
 });
 
