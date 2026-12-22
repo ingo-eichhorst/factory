@@ -4,3 +4,6 @@
 .factory/factory.sqlite-*
 .factory/factory.sock
 .factory/logs/
+
+# Logs a Claude Code hook probe writes into whatever directory it runs in.
+.irrlicht-cowork-probe/
