@@ -93,6 +93,7 @@ export async function createScene({ canvas, labels, onSelect, onLabel = onSelect
   let width = 1, height = 1, moved = false;
   let running = true;           // false while the page is off screen
   let drawn = 0;                // frames so far, for `stats`
+  let covered = 0;              // how much of the right edge the drawer is over
 
   // ------------------------------------------------------------------ building
 
@@ -725,10 +726,11 @@ export async function createScene({ canvas, labels, onSelect, onLabel = onSelect
   /// The same camera with its target moved, so that the place stands in the
   /// middle of what a drawer over the right edge leaves open (#415).
   function beside(key, inset) {
-    if (!inset || inset >= width / 2) return frameOf(view, key);
+    const framing = () => (key == null ? frameSite(view) : frameOf(view, key));
+    if (!inset || inset >= width / 2) return framing();
     const full = width;
     width = full - inset;
-    const to = frameOf(view, key);
+    const to = framing();
     width = full;
     const by = (inset / 2) * (to.span / height);
     return { ...to, tx: to.tx + Math.cos(to.az) * by, tz: to.tz - Math.sin(to.az) * by };
@@ -1016,7 +1018,8 @@ export async function createScene({ canvas, labels, onSelect, onLabel = onSelect
     },
     /// Select a scope (or nothing) and, when asked, bring the camera to it.
     select(id, { focus = false, inset = 0 } = {}) {
-      const changed = id !== selected;
+      // A drawer opening or closing over the same place moves it too.
+      const changed = id !== selected || inset !== covered;
       selected = id;
       if (!data) return;
       for (const [key, tag] of tags) tag.el.classList.toggle("on", key === id);
@@ -1024,14 +1027,15 @@ export async function createScene({ canvas, labels, onSelect, onLabel = onSelect
       stale = true;
       if (focus && changed) {
         moved = false;
-        travel(id == null ? frameSite(view) : beside(id, inset));
+        covered = inset;
+        travel(beside(id, inset));
       } else request();
     },
     zoom,
     fit() {
       if (!data) return;
       moved = false;
-      travel(frameSite(view));
+      travel(beside(null, covered));
     },
     repaint() {
       if (!data) return;

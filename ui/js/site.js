@@ -45,9 +45,11 @@ let sceneFailed = false;
 let loading = null;        // the drawing being loaded
 let model = null;          // { site, attention }
 let selected = null;       // what is selected: `b:`, `y:` or `a:` and a name
-/// The drawer: closed, the whole site, or the place with that key (#415).
+/// The drawer: closed, the whole site, or the place with that key (#415). A
+/// key starting `?:` is a name from the address, not yet found on the plan.
 let at = null;
-let drawerTab = "work";
+let chosenTab = null;      // the tab the reader picked, which the address names
+let shownTab = null;       // the one on screen, settled once per opening
 let opener = null;         // what had the focus before the drawer took it
 let followed = null;       // the rail selection last applied
 let landed = false;        // the address's own drawer has been applied
@@ -213,6 +215,7 @@ function draw() {
   if (!model) return;
   renderText();
   // A link may name a place that is not on this plan.
+  at = resolve(at);
   if (at && at !== "site" && !placeName(at)) at = null;
   if (scene) {
     const trouble = new Map();
@@ -273,6 +276,7 @@ function select(id, focus = false) {
 /// nor takes the focus.
 function openDrawer(key, { quiet = false } = {}) {
   const was = at;
+  if ((key ?? "site") !== at) chosenTab = shownTab = null;
   at = key ?? "site";
   select(at === "site" ? null : at, true);
   renderDrawer();
@@ -283,7 +287,8 @@ function openDrawer(key, { quiet = false } = {}) {
     opener = document.activeElement;
     // The sheet takes the lower half of a phone: the drawing moves above it.
     if (window.innerWidth <= 600) $("site-wrap").scrollIntoView({ block: "start" });
-    $("site-close")?.focus({ preventScroll: true });
+    // The drawer itself: a ring on its close button would read as a choice.
+    $("site-drawer").focus({ preventScroll: true });
   }
 }
 
@@ -326,7 +331,7 @@ const DRAWER_TABS = [
 function renderDrawer() {
   const drawer = $("site-drawer");
   $("site-say").setAttribute("aria-expanded", String(at === "site"));
-  drawer.hidden = !at || !model;
+  drawer.hidden = !at || !model || at[0] === "?";
   if (drawer.hidden) return;
   const name = at === "site" ? null : at.slice(2);
   const scope = name && scopeNamed(name);
@@ -335,11 +340,15 @@ function renderDrawer() {
   const here = (other) => !within || within.has(other);
   const runs = openRuns.filter((r) => here(r.scope));
   const tasks = [...state.tasks.values()].filter((t) => here(t.scope));
+  const rows = model.rows.filter((r) => !name || (r.scope != null && here(r.scope)));
+  const listed = new Set(rows.map((r) => r.task_id).filter(Boolean));
   const facts = {
     name,
     runs,
-    rows: model.rows.filter((r) => !name || (r.scope != null && here(r.scope))),
-    at: runs.flatMap((r) => occupants([r], roomList(footprint.get(r.scope)?.areas, (r.changes?.folders || []).map((f) => f.name)))),
+    rows,
+    // What needs attention is listed once, at the top.
+    at: runs.filter((r) => !listed.has(r.task_id))
+      .flatMap((r) => occupants([r], roomList(footprint.get(r.scope)?.areas, (r.changes?.folders || []).map((f) => f.name)))),
     waiting: waitingOf(tasks, now),
     done: finishedToday(tasks, now),
     agents: agentsHere(state.scopes, openRuns, within),
@@ -352,11 +361,16 @@ function renderDrawer() {
   setHtml($("site-head"), `<div class="d-what">${esc(what)}</div><h3>${esc(name || "Whole site")}</h3>
     ${path && path !== "." ? `<div class="sub">${path}</div>` : ""}`);
   const counts = { work: facts.rows.length + facts.at.length, waiting: facts.waiting.crates.length, done: facts.done.length, agents: facts.agents.length };
+  // The first tab with something in it, decided when the drawer opens; after
+  // that only the reader switches.
+  const first = ["work", "waiting", "done", "agents"].find((id) => counts[id]) || "work";
+  if (!shownTab && !state.tasksLoading) shownTab = first;
+  const current = chosenTab || shownTab || first;
   setHtml($("site-tabs"), tabsHtml(DRAWER_TABS.map((t) => ({
     ...t, count: counts[t.id],
     dot: t.id === "work" && facts.rows.length ? (worstTone(facts.rows) === "fault" ? "bad" : "warn") : false,
-  })), drawerTab, "This place"));
-  setHtml($("site-rail"), drawerHtml(drawerTab, facts));
+  })), current, "This place"));
+  setHtml($("site-rail"), drawerHtml(current, facts));
 }
 
 /// What the page says when it cannot draw: the problems and the buildings, in
@@ -394,7 +408,8 @@ function wire() {
   $("site-tabs").onclick = (e) => {
     const button = e.target.closest("[data-tab]");
     if (!button) return;
-    drawerTab = pickTab(DRAWER_TABS, button.dataset.tab);
+    chosenTab = shownTab = pickTab(DRAWER_TABS, button.dataset.tab);
+    writeHash(true);
     renderDrawer();
   };
   onMore($("site-rail"), renderDrawer);
@@ -433,19 +448,37 @@ function setView(next) {
   scene?.setView(view);
 }
 
-/// Which view the URL names, and what the drawer is open on. From above with
-/// the drawer closed is the ordinary one and writes nothing.
+/// Which view the URL names, and what the drawer is open on:
+/// `at/<name>` for a building or an area, `…/yard` for a scope's yard, `…/area`
+/// for an area whose name a building shares, `at/all` for the whole site, then
+/// the tab the reader picked. From above with the drawer closed writes nothing.
 export function siteMode() {
-  return [...(view === "side" ? ["side"] : []), ...(at ? ["at", at] : [])];
+  const mode = view === "side" ? ["side"] : [];
+  if (!at) return mode;
+  if (at === "site") return [...mode, "at", "all", ...(chosenTab ? [chosenTab] : [])];
+  const [kind, name] = [at[0], at.slice(2)];
+  const suffix = kind === "y" ? ["yard"] : kind === "a" && model?.site.buildings.some((b) => b.id === name) ? ["area"] : [];
+  return [...mode, "at", name, ...suffix, ...(chosenTab ? [chosenTab] : [])];
+}
+
+/// A `?:` key from the address, found on the plan once there is one.
+function resolve(key) {
+  if (key?.[0] !== "?" || !model) return key;
+  const name = key.slice(2);
+  return keyFor(name) && `${model.site.buildings.some((b) => b.id === name) ? "b" : "a"}:${name}`;
 }
 
 /// Applied from the URL. `render` was the old name of the view from the side.
 export function setSiteMode(segments = []) {
   const cut = segments.indexOf("at");
-  const next = cut < 0 ? null : segments[cut + 1] || null;
+  const [name, ...rest] = cut < 0 ? [] : segments.slice(cut + 1);
+  const kind = ["yard", "area"].includes(rest[0]) ? rest.shift() : null;
+  const next = !name ? null : name === "all" && !kind ? "site" : resolve(`${kind ? kind[0] : "?"}:${name}`);
+  chosenTab = DRAWER_TABS.some((t) => t.id === rest[0]) ? rest[0] : null;
   setView(segments[0] === "side" || segments[0] === "render" ? "side" : "above");
-  if (next === at) return;
+  if (next === at) { if (model) renderDrawer(); return; }
   at = next;
+  shownTab = null;
   if (!model) return;
   select(at && at !== "site" ? at : null, true);
   renderDrawer();

@@ -427,6 +427,8 @@ details.know-options > summary::before { content: none; }
 /* One line per agent: state, name, scope, role, what it is doing and the one
    button that fits. */
 .agent-rows td { vertical-align: middle; padding-block: 6px; }
+.agent-rows th { color: var(--muted); font-weight: 500; }
+.spare-toggle { display: block; margin: var(--sp-3) 0; }
 .agent-rows td.ag-state { width: 104px; }
 .agent-rows td.ag-name { font-weight: 600; font-size: var(--fs-3); overflow-wrap: anywhere; }
 .agent-rows td.ag-name .tag { font-weight: 400; }
@@ -497,11 +499,12 @@ select.rolepick:disabled { opacity: .38; cursor: default; }
 .renamed b { color: var(--ink); }
 .idle { color: var(--faint); font-size: var(--fs-2); }
 @media (max-width: 1180px) {
-  .agent-rows td.ag-role { display: none; }
+  .agent-rows td.ag-role, .agent-rows th.ag-role { display: none; }
 }
 /* A phone: two lines per agent, name over what it is doing. */
 @media (max-width: 600px) {
   .agent-rows, .agent-rows tbody { display: block; }
+  .agent-rows thead { display: none; }
   .agent-rows tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--line-soft); }
   .agent-rows td { display: block; padding: 0; border: 0; min-width: 0; }
   .agent-rows td.ag-name { grid-column: 1; grid-row: 1; }
@@ -833,11 +836,11 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
 .entry .who { font-weight: 600; }
 #m-terminal > label { margin-top: var(--sp-5); }
 /* ------------------------------------------------------ detail overlay (#415)
-   One frame for a task, an agent or a suggestion: a head, tabs, and panes that
-   scroll by themselves. Its height is fixed, so a change of tab or an update
-   moves nothing. */
+   One frame for every detail: a head, tabs, and panes that scroll by
+   themselves. It is as tall as its content and only ever grows while it is
+   open (`detail.js`), so a change of tab or an update makes nothing jump. */
 .detail-scrim { align-items: center; overflow: hidden; padding: 28px 20px; }
-.modal.detail { display: flex; flex-direction: column; width: min(860px, 100%); height: min(720px, 100%); }
+.modal.detail { display: flex; flex-direction: column; width: min(860px, 100%); height: auto; min-height: min(320px, 100%); max-height: min(720px, 100%); }
 .d-head { flex: 0 0 auto; }
 .d-titles { flex: 1 1 280px; min-width: 0; }
 .d-titles h2 { overflow-wrap: anywhere; max-height: 3.5em; overflow-y: auto; }
@@ -1287,6 +1290,7 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
    site. */
 .site-say { display: block; border: 0; background: none; padding: 0; margin: 0 0 var(--sp-2); text-align: left; color: var(--ink); font: 600 var(--fs-3)/1.4 var(--sans); cursor: pointer; }
 .site-say:hover { color: var(--signal); }
+.site-say::after { content: " ›"; color: var(--signal-ink); }
 .site-strip:empty { display: none; }
 .site-strip a.chip { text-decoration: none; }
 .site-note button { border: 0; background: none; padding: 0; color: inherit; font: inherit; pointer-events: auto; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
@@ -1299,6 +1303,7 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-2); box-shadow: var(--shadow); font-size: var(--fs-2);
 }
 .site-drawer[hidden] { display: none; }
+.site-drawer:focus { outline: none; }
 .site-drawer > header { display: flex; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-3) var(--sp-3) var(--sp-1); }
 .site-drawer > header > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .site-drawer h3 { margin: 0; font: 600 var(--fs-4)/1.3 var(--sans); }
@@ -1414,6 +1419,15 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .item-group > .item > .it-dot { display: none; }
 .show-all { margin-top: var(--sp-2); margin-bottom: var(--sp-2); }
 @media (max-width: 520px) { .it-acts { flex-basis: 100%; justify-content: flex-start; padding-left: 19px; } }
+/* One line per entry on the Line page's list: the title, its age and the menu;
+   the rest is in what the line opens (#415). */
+@media (max-width: 600px) {
+  .ops-card .item { flex-wrap: nowrap; align-items: center; }
+  .ops-card .item > .it-t { flex: 1 1 0; }
+  .ops-card .item .it-head { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ops-card .item .it-scope, .ops-card .item .it-reason, .ops-card .item > .it-t > .it-scope { display: none; }
+  .ops-card .item > .it-acts { flex-basis: auto; padding-left: 0; }
+}
 .dcard table { font-size: var(--fs-2); }
 .dcard.wide { grid-column: 1 / -1; }
 .inbox-list { padding: 0 14px; }
@@ -3094,6 +3108,12 @@ td.mono, .ops-sched td.mono { font: 400 var(--fs-1)/1.5 var(--mono); white-space
   .sug-title { grid-column: 1; white-space: normal; }
   .sug-meta { grid-column: 1; grid-row: 2; white-space: normal; max-width: none; text-align: left; }
   .sug-actions { grid-column: 2; grid-row: 1 / span 2; }
+}
+/* A phone: the button is in the overlay the row opens. */
+@media (max-width: 600px) {
+  .sug-row { grid-template-columns: minmax(0, 1fr); }
+  .sug-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .sug-row .sug-actions { display: none; }
 }
 
 #pages-list-host, #pages-detail { padding: 10px 14px; }

@@ -6,7 +6,7 @@
 //! something by.
 
 import { $, esc, api, state, since, statusBadge } from "./core.js";
-import { inScope, scopeLabel, select, writeHash } from "./scopes.js";
+import { inScope, scopeLabel, writeHash } from "./scopes.js";
 import { readinessTag } from "./sandboxes.js";
 import { dateBadges } from "./dates.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
@@ -15,7 +15,7 @@ import { openDetail, registerDetail, showLayer } from "./detail.js";
 import { openCreate } from "./task-form.js";
 import { agentConfigurePayload, agentDeletePayload } from "./agent-config.js";
 import {
-  canRename, canStart, connectLines, findInstance, instanceActions, instanceDetail, instanceSummary, instancesOf,
+  canRename, canStart, isSpare, connectLines, findInstance, instanceActions, instanceDetail, instanceSummary, instancesOf,
   isLive, liveIds, primaryAction, renameNotice, renamePayload, rosterRows, rosterTab, ROSTER_TABS, rowState, scalePayload,
   startInstancePayload, stopPrompt,
 } from "./agents-model.js";
@@ -105,7 +105,8 @@ function doingHtml(a) {
     return `${taskLink(job.task_id, job.run_id, { label: job.task_title, scope: a.scope })} <span class="sub">${since(job.started_at)}</span>${more}`;
   }
   const summary = instanceSummary(a);
-  if (summary?.several) return `<span class="sub">${esc(summary.label)}</span>`;
+  // The state already says how many are up; only what is missing is added.
+  if (summary?.several) return summary.up < summary.wanted ? `<span class="sub">${summary.wanted - summary.up} of ${summary.wanted} not up</span>` : "";
   const only = standing ? instancesOf(a)[0] : null;
   if (only) return `<span class="sub">${esc(instanceDetail(only))}</span>`;
   return standing && isLive(a) ? `<span class="sub">up and waiting${a.started_at ? " · " + since(a.started_at) : ""}</span>` : "";
@@ -139,13 +140,23 @@ function agentRow(a) {
   </tr>`;
 }
 
+function agentTable(rows) {
+  return `<section><table class="agent-rows">
+    <thead><tr><th>State</th><th>Agent</th><th>Scope</th><th class="ag-role">Role</th><th>Doing</th><th></th></tr></thead>
+    <tbody>${rows.map(agentRow).join("")}</tbody></table></section>`;
+}
+
 export function renderAgents() {
   if (state.tab !== "roster") return;
-  const all = rosterRows(state.scopes.filter((s) => inScope(s.name)), "all");
-  const counts = Object.fromEntries(ROSTER_TABS.map((t) => [t.id, rosterRows(state.scopes.filter((s) => inScope(s.name)), t.id).length]));
+  const scopes = state.scopes.filter((s) => inScope(s.name));
+  const all = rosterRows(scopes, "all");
+  const counts = Object.fromEntries(ROSTER_TABS.map((t) => [t.id, rosterRows(scopes, t.id).filter((a) => !isSpare(a)).length]));
   const failing = all.some((a) => ["bad"].includes(rowState(a).tone));
   setHtml($("roster-tabs"), tabsHtml(ROSTER_TABS.map((t) => ({ ...t, count: counts[t.id], dot: t.id === "all" && failing ? "bad" : false })), tab, "Roster"));
-  const rows = rosterRows(state.scopes.filter((s) => inScope(s.name)), tab, filter);
+  const found = rosterRows(scopes, tab, filter);
+  // A search finds anything; otherwise the undeclared defaults wait at the end.
+  const spare = filter ? [] : found.filter(isSpare);
+  const rows = found.filter((a) => !spare.includes(a));
   const search = $("roster-filter");
   if (search) search.hidden = !filter && counts[tab] <= 20;
   const create = $("roster-new");
@@ -155,9 +166,8 @@ export function renderAgents() {
     : !all.length ? (state.scope ? `No agents in ${esc(scopeLabel())}.` : "This instance has no configured scopes.")
       : tab === "up" ? "No agent is up or working." : "No agents here.";
   setHtml($("agents"), [...renamed.keys()].filter(inScope).map(renamedBlock).join("")
-    + (rows.length
-      ? `<section><table class="agent-rows"><tbody>${list.rows.map(agentRow).join("")}</tbody></table></section>${list.more}`
-      : `<div class="empty">${nothing}</div>`));
+    + (rows.length ? agentTable(list.rows) + list.more : `<div class="empty">${nothing}</div>`)
+    + (spare.length ? `<button type="button" class="kb-more spare-toggle" aria-expanded="${spareOpen}" data-spare>${spare.length} undeclared default agent${spare.length === 1 ? "" : "s"}</button>${spareOpen ? agentTable(spare) : ""}` : ""));
 }
 
 export function wireRoster() {
@@ -172,7 +182,10 @@ export function wireRoster() {
   $("roster-filter").oninput = (e) => { filter = e.target.value; closeList(`roster:${tab}`); renderAgents(); };
   $("roster-new").onclick = () => openAgentCreate(state.scope);
   onMore(host, renderAgents);
-  host.addEventListener("click", (e) => actOn(e) || openRow(e));
+  host.addEventListener("click", (e) => {
+    if (e.target.closest("[data-spare]")) { spareOpen = !spareOpen; return renderAgents(); }
+    return actOn(e) || openRow(e);
+  });
 }
 
 /// A click on a `[data-act]` button; `true` when there was one.
@@ -190,6 +203,9 @@ function openRow(e) {
 }
 
 // --------------------------------------------------------------- the agent
+
+/// Whether the undeclared defaults are shown.
+let spareOpen = false;
 
 /// The overlay while an agent is in it: whose, and what is looked at.
 let open = null;
@@ -268,7 +284,9 @@ export function renderAgent() {
   const instances = standing ? instancesOf(a) : [];
   const several = Boolean(instanceSummary(a)?.several);
   const only = !several ? instances[0] : null;
-  view.head(`${esc(a.name)} ${stat(status.tone, status.word)}`,
+  // Several instances are said as the roster says them: how many are up.
+  const many = instanceSummary(a);
+  view.head(`${esc(a.name)} ${many?.several ? stat(many.up ? "ok" : "none", `${many.up} up`) : stat(status.tone, status.word)}`,
     `${scopeLink(scope)} · ${esc(a.adapter)} · ${standing ? esc(a.lifetime) : "starts with its tasks"}`);
 
   const primary = primaryAction(a);
@@ -278,7 +296,8 @@ export function renderAgent() {
     items.push({ label: "Start", action: "start", data: { scope, name }, disabled: !canStart(a) });
     items.push({ label: "Stop", action: "stop", data: { ids: liveIds(a).join(" ") }, disabled: !liveIds(a).length });
   }
-  if (canRename(a, state.scope, scope)) {
+  // The overlay names whose it is, so no scope has to be picked first (#415).
+  if (canRename(a, scope, scope)) {
     items.push({ label: "Rename…", action: "rename", data: { scope, name } });
     items.push({ label: "Delete", action: "delete", data: { scope, name }, danger: true });
   }
@@ -380,7 +399,6 @@ function setupHtml(scope, a, standing, instances) {
   ])}
     ${connect ? `<h3 class="m-h">Connect</h3>${connect}` : ""}
     ${renamedBlock(scope)}
-    ${a.deletable && state.scope !== scope ? `<p class="m-note">Rename and remove appear in the menu once <button type="button" class="link-btn" data-act="select-scope" data-scope="${esc(scope)}">${esc(scope)}</button> is selected.</p>` : ""}
     ${a.description ? `<p class="m-note">${esc(a.description)}</p>` : ""}`;
 }
 
@@ -526,10 +544,6 @@ export async function agentAction(el) {
       await api("/api/agents/role", { method: "POST", body: JSON.stringify({ id: el.dataset.id, role: el.value }) });
     } else if (act === "term") {
       return openAgent(el.dataset.id);
-    } else if (act === "select-scope") {
-      select(el.dataset.scope);
-      renderAgent();
-      return;
     } else if (act === "task") {
       return openCreate({ scope: el.dataset.scope, agent: el.dataset.agent });
     } else if (act === "configure") {
@@ -663,8 +677,8 @@ function renamedBlock(scope) {
 /// Rename one declaration (#351): the current name, the new one, and the
 /// daemon's answer in place if it refuses -- a duplicate, a run in flight.
 export function openRename(scope, name) {
-  if (!scope || state.scope !== scope) return;
-  const fromAgent = state.layer?.kind === "agent";
+  const fromAgent = state.layer?.kind === "agent" && readAgentLayer(state.layer.args()).scope === scope;
+  if (!scope || (state.scope !== scope && !fromAgent)) return;
   dropModal();
   scrim(`
     <header><div><h2>Rename agent</h2><code class="id">${esc(scope)}</code></div>

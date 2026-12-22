@@ -237,6 +237,11 @@ function rosterRank(agent) {
   return instancesOf(agent).some(isLive) || isLive(agent) ? 2 : 3;
 }
 
+/// A bare default adapter nobody declared, with nothing going on (#415).
+export function isSpare(a) {
+  return a.declared === false && !a.active?.length && !instancesOf(a).some(isLive) && !isLive(a);
+}
+
 /// Every agent of `scopes` in one tab, each with its scope's name, narrowed by
 /// `text` over name, scope, harness and role. Up is what is working or has a
 /// session; on demand is what starts with a task.

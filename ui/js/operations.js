@@ -28,7 +28,7 @@ import { inScope, routeHref, scopeLabel, writeHash } from "./scopes.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { showLayer } from "./detail.js";
 import {
-  agentLink, closeList, findDeclared, fold, menu, onMenu, onMore, paged, refLinks, scopeLink, setHtml, taskLink,
+  agentLink, closeList, findDeclared, fold, menu, narrow, onMenu, onMore, paged, refLinks, scopeLink, setHtml, taskLink,
   timeText,
 } from "./ui.js";
 import { agentLayer, formatTime, pickTab, tabsHtml, taskLayer } from "./ui-model.js";
@@ -275,7 +275,8 @@ export function showAllButton(n, id) {
 const RARE = ["cancel", "skip_next", "pause_schedule"];
 
 function actionButtons(row, actions) {
-  const first = actions.find((a) => !RARE.includes(a));
+  // A phone has room for the line and its menu only.
+  const first = narrow() ? undefined : actions.find((a) => !RARE.includes(a));
   const button = first
     ? `<button type="button" class="btn ops-act" data-act="${esc(first)}" data-key="${esc(row.key)}">${esc(actionLabel(first))}</button>` : "";
   const hidden = menu(actions.filter((a) => a !== first)
@@ -470,7 +471,7 @@ function agingHtml() {
   return `<section class="dcard ops-card">
     <h3>Aging WIP${hint("Age of work still in progress against past cycle times, on a log scale. Dashed lines are the scope's p50, p70, p85 and p95 cycle times. A dot's colour is judged against its own task's history when it has five finished runs, else its scope's — hover a dot to see which. Click one to open its run.")}</h3>
     <div class="chleg">${legend}</div><div class="ops-aging-grid">${list.rows.map((g) => agingChartHtml(g, since)).join("")}</div>
-    ${list.more.replace("data-more-rows=", `data-step="4" data-more-rows=`)}
+    ${list.more}
     ${table}
   </section>`;
 }

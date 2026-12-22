@@ -186,10 +186,13 @@ const opened = new Map();
 
 /// The first 20 of `rows` (or as many as were asked for) and the button that
 /// shows the next ones. A click redraws through `onMore`.
-export function paged(key, rows, step = MORE) {
+export function paged(key, rows, step = narrow() ? 10 : MORE) {
   const shown = rows.slice(0, opened.get(key) || step);
   return { rows: shown, more: moreHtml(key, shown.length, rows.length, step) };
 }
+
+/// A phone: lists start shorter and rows keep one button's worth of room.
+export function narrow() { return !!globalThis.matchMedia?.("(max-width: 600px)").matches; }
 
 /// Start a list again, as when its filter changes.
 export function closeList(key) { opened.delete(key); }

@@ -256,5 +256,5 @@ export const MORE = 20;
 
 export function moreHtml(key, shown, total, step = MORE) {
   const rest = total - shown;
-  return rest > 0 ? `<button type="button" class="btn show-all" data-more-rows="${esc(key)}">Show ${Math.min(step, rest)} more <span class="pt-n">of ${total}</span></button>` : "";
+  return rest > 0 ? `<button type="button" class="btn show-all" data-more-rows="${esc(key)}" data-step="${step}">Show ${Math.min(step, rest)} more <span class="pt-n">of ${total}</span></button>` : "";
 }

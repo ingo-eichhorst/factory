@@ -49,6 +49,19 @@ export function layerNow() {
   return state.layer ? [state.layer.kind, ...state.layer.args()] : [];
 }
 
+/// Hold on to the tallest the box has been. `100%` keeps a window that got
+/// smaller from being overrun.
+function neverShrink(box) {
+  if (!box || typeof ResizeObserver !== "function") return;
+  let tallest = 0;
+  new ResizeObserver(() => {
+    const height = box.offsetHeight;
+    if (height <= tallest) return;
+    tallest = height;
+    box.style.minHeight = `min(${tallest}px, 100%)`;
+  }).observe(box);
+}
+
 /// The frame itself. `tabs` lists the panes, `[{ id, label }]`; one pane draws
 /// no tab row. The caller fills the parts and calls `tabs` again as counts
 /// change; `onTab(id)` follows the reader.
@@ -73,6 +86,7 @@ export function openDetail({ kind, args, init, what, panes, tab, onTab }) {
     <div class="d-top" id="m-top"></div>
     <div class="d-body">${panes.map((p) => `<div class="d-pane" role="tabpanel" id="pane-${p.id}" aria-label="${p.label}" tabindex="-1" hidden></div>`).join("")}</div>`, "detail");
   el.classList?.add("detail-scrim");
+  neverShrink(el.querySelector?.(".modal"));
   el.querySelector?.(".modal")?.setAttribute("aria-labelledby", "m-title");
   $("m-close").onclick = closeModal;
 

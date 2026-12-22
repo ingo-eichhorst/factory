@@ -203,7 +203,7 @@ test("after a rename the roster says what moved and what still names the old age
 
 test("the roster offers Rename beside Delete, opens its dialog and keeps the answer on the page", () => {
   // The actions live in the agent's overlay since #415; the rule is the same.
-  assert.match(view, /canRename\(a, state\.scope, scope\)/);
+  assert.match(view, /canRename\(a, scope, scope\)/);
   assert.match(view, /action: "rename"/, "Rename is in the agent's menu (#415)");
   assert.match(view, /\/api\/agents\/rename/);
   assert.match(view, /renameNotice\(/);

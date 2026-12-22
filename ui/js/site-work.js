@@ -22,6 +22,19 @@ const WORDS = {
   harness_unhealthy: "does not start",
 };
 
+/// The same for a count of them, one and several.
+const SAID = {
+  suspected_stuck: ["task may be stuck", "tasks may be stuck"],
+  aging: ["task runs long", "tasks run long"],
+  schedule_late: ["schedule is late", "schedules are late"],
+  schedule_missed: ["schedule missed slots", "schedules missed slots"],
+  liveness_lost: ["agent lost its session", "agents lost their sessions"],
+  triggered_signpost: ["signpost is triggered", "signposts are triggered"],
+  sandbox_not_ready: ["sandbox is not ready", "sandboxes are not ready"],
+  sandbox_image_stale: ["sandbox image is stale", "sandbox images are stale"],
+  credential_expiring: ["credential is expiring", "credentials are expiring"],
+};
+
 /// An age in whole units, spelled for reading at a glance: "17 min", "5 h".
 export function ageText(secs) {
   if (!Number.isFinite(secs)) return "—";
@@ -432,12 +445,16 @@ export function sentence(runs, rows, known = true) {
   const waits = rows.filter((r) => r.kind === "blocked").length;
   const down = rows.filter((r) => r.kind === "harness_unhealthy").length;
   const stuck = rows.filter((r) => r.kind === "failed_exhausted").length;
-  const other = rows.length - waits - down - stuck;
+  // Everything else is named too, as the strip names it (#415).
+  const rest = new Map();
+  for (const r of rows) {
+    if (!["blocked", "harness_unhealthy", "failed_exhausted"].includes(r.kind)) rest.set(r.kind, (rest.get(r.kind) || 0) + 1);
+  }
   const parts = [
     waits ? count(waits, "task waits for you", "tasks wait for you") : "",
     stuck ? count(stuck, "task is stuck", "tasks are stuck") : "",
     down ? count(down, "agent does not start", "agents do not start") : "",
-    other ? count(other, "other thing needs attention", "other things need attention") : "",
+    ...[...rest].map(([kind, n]) => (SAID[kind] ? count(n, ...SAID[kind]) : `${n} × ${kindLabel(kind)}`)),
   ].filter(Boolean);
   return `${first} ${parts.length ? `${parts.join(", ")}.` : "Nothing is stuck."}`;
 }
