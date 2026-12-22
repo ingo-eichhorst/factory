@@ -2791,7 +2791,6 @@ td.mono, .ops-sched td.mono { font: 400 var(--fs-1)/1.5 var(--mono); white-space
 .budget-spend-head label { margin: 0; }
 .budget-spend-head select { width: auto; }
 .budget-spend { overflow-x: auto; }
-.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* A phone gets each scope as a small block: a six-column table would scroll
    the numbers that matter out of sight. */
 @media (max-width: 640px) {

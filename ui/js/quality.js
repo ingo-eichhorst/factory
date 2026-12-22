@@ -300,7 +300,7 @@ function renderHeatmap() {
     .join("");
   // The explanation sits outside the scrolling box: as a `<caption>` it
   // scrolled away with the columns on a phone and was cut off mid-word.
-  el.innerHTML = `<p class="visually-hidden" id="qa-hm-caption">Worst scenario status per characteristic; border weight is importance.
+  el.innerHTML = `<p class="vh" id="qa-hm-caption">Worst scenario status per characteristic; border weight is importance.
     A blank cell is not declared — not a stated concern, never failing.</p>
     <div class="qa-scroll"><table class="qa-heatmap" aria-describedby="qa-hm-caption">
     <thead>${head}</thead><tbody>${body}</tbody></table></div>`;

@@ -44,7 +44,7 @@ function rowHtml(raw, month) {
 
 function budgetTableHtml(budgets, month) {
   if (!budgets.length) return '<p class="empty">No configured scopes.</p>';
-  return `<table class="budget-table"><thead><tr><th>Scope</th><th class="num">Spent</th><th class="num">Limit</th><th class="num">Remaining</th><th class="num">Month-end pace</th><th><span class="visually-hidden">Used</span></th></tr></thead><tbody>${budgets.map(c => rowHtml(c, month)).join("")}</tbody></table>`;
+  return `<table class="budget-table"><thead><tr><th>Scope</th><th class="num">Spent</th><th class="num">Limit</th><th class="num">Remaining</th><th class="num">Month-end pace</th><th><span class="vh">Used</span></th></tr></thead><tbody>${budgets.map(c => rowHtml(c, month)).join("")}</tbody></table>`;
 }
 
 function spendTableHtml(rows) {
