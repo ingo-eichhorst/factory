@@ -17,6 +17,7 @@
 import { $, api, esc, state } from "./core.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { openTask } from "./tasks.js";
+import { menu, onMenu, shortId } from "./ui.js";
 import {
   ACTION_LABELS,
   COLUMNS,
@@ -70,6 +71,10 @@ let board = null;
 let boardError = null;
 let asked = 0;
 let visible = false;
+
+/// A column longer than this shows the first ones and "Show all (n)" (#403).
+const PAGE = 20;
+const shownAll = new Set();
 
 /// The reporting clock (`#157`/`#170` phase 2), read alongside the board
 /// only when it might say something -- `hasConfirmedSecurityReport`, below.
@@ -173,23 +178,27 @@ function outboundNote(card) {
   return `GitHub: ${OUTBOUND_STATE_LABELS[info.state] || info.state}`;
 }
 
-/// One card. `axes` is the board's own list, so a card never keeps a copy.
+/// One card (#403): the title, one quiet line saying where it is from and how
+/// long it has waited, and only what says something about it. `axes` is the
+/// board's own list, so a card never keeps a copy. The marks appear once
+/// there is an assessment: seven dots for "not looked at yet" say nothing.
 export function intakeCard(card, axes = board ? board.axes : []) {
   const note = cardNote(card);
   const outbound = outboundNote(card);
   const badge = securityBadge(card);
   const deadlines = clockDeadlinesHtml(card);
+  const marks = card.triage ? `<span class="ik-marks" aria-label="readiness axes">${marksRow(card, axes)}</span>` : "";
+  const extra = [
+    card.questions && card.questions.length ? `? ${card.questions[0]}${card.questions.length > 1 ? ` (+${card.questions.length - 1})` : ""}` : "",
+    note, outbound,
+  ].filter(Boolean);
   return `
     <div class="kbc ik-card${badge ? " ik-fast-lane" : ""}" data-id="${esc(card.id)}" tabindex="0" role="button">
-      <div class="kbc-top"><span class="ik-marks" aria-label="readiness axes">${marksRow(card, axes)}</span>
-        <span class="sub" title="waiting since ${esc(card.received_at)}">${esc(fmtAge(card.age_seconds))}</span></div>
+      <div class="title" title="${esc(card.title)}">${esc(card.title)}</div>
+      <div class="kbc-meta">${esc(card.scope)} · from ${esc(card.requester)} · ${esc(sourceText(card.source))} · <span title="waiting since ${esc(card.received_at)}">${esc(fmtAge(card.age_seconds))}</span></div>
       ${badge ? `<div class="ik-chips">${badge}${deadlines}</div>` : ""}
-      <div class="title">${esc(card.title)}</div>
-      <div class="sub">${esc(card.scope)} · from ${esc(card.requester)} · ${esc(sourceText(card.source))}</div>
-      ${chips(card)}
-      ${card.questions && card.questions.length ? `<div class="sub ik-q">? ${esc(card.questions[0])}${card.questions.length > 1 ? ` (+${card.questions.length - 1})` : ""}</div>` : ""}
-      ${note ? `<div class="sub ik-note">${esc(note)}</div>` : ""}
-      ${outbound ? `<div class="sub ik-note">${esc(outbound)}</div>` : ""}
+      ${chips(card)}${marks}
+      ${extra.map(line => `<div class="kbc-now clamp2" title="${esc(line)}">${esc(line)}</div>`).join("")}
     </div>`;
 }
 
@@ -205,17 +214,20 @@ export function renderIntake() {
   }
   host.innerHTML = `<div class="kbcols">${COLUMNS.map(c => {
     const items = cards(board, c.key);
+    const shown = shownAll.has(c.key) ? items : items.slice(0, PAGE);
     return `
-      <div class="kbcol" data-col="ik-${c.key}">
-        <div class="kbcol-head" title="${esc(c.hint)}"><span>${esc(c.label)}</span><span class="kbcol-count">${items.length}</span></div>
-        <div class="kbcol-body">${items.length ? items.map(c => intakeCard(c, board.axes)).join("") : `<div class="kbcol-empty">—</div>`}</div>
+      <div class="kbcol${items.length ? "" : " empty-col"}" data-col="ik-${c.key}">
+        <div class="kbcol-head" title="${esc(c.hint)}"><span class="kb-dot"></span><span>${esc(c.label)}</span><span class="kbcol-count">${items.length}</span></div>
+        <div class="kbcol-body">${items.length ? shown.map(c => intakeCard(c, board.axes)).join("") : `<div class="kbcol-empty">Nothing here</div>`}${
+          shown.length < items.length ? `<button type="button" class="kb-more" data-more="${c.key}">Show all (${items.length})</button>` : ""}</div>
       </div>`;
   }).join("")}</div>`;
   for (const el of host.querySelectorAll(".ik-card")) {
     const open = () => openItem(el.dataset.id);
     el.onclick = open;
-    el.onkeydown = (e) => { if (e.key === "Enter") open(); };
+    el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } };
   }
+  for (const b of host.querySelectorAll("[data-more]")) b.onclick = () => { shownAll.add(b.dataset.more); renderIntake(); };
 }
 
 function findCard(id) {
@@ -250,10 +262,10 @@ function routeText(routing) {
 function nextActionsBlock(card) {
   const next = nextActions(card);
   if (!next.length) return "";
-  return `<div class="ik-next"><label>What moves it forward</label>${next.map(n => `
+  return `<div class="ik-next"><label>What moves it forward</label>${next.map((n, i) => `
     <div class="ik-next-item"><p>${esc(n.hint)}</p>
       <ul class="sub">${n.reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>
-      <button class="btn primary" data-act="${n.act}">${esc(n.label)}</button></div>`).join("")}</div>`;
+      <button class="btn${i ? "" : " primary"}" data-act="${n.act}">${esc(n.label)}</button></div>`).join("")}</div>`;
 }
 
 function proposedSplit(t) {
@@ -333,13 +345,24 @@ export function openItem(id) {
   const t = card.triage;
   const next = nextActions(card).map(n => n.act);
   const actions = cardActions(card).filter(a => !next.includes(a));
+  // Rare and destructive actions sit in the menu; the first thing that would
+  // move the item on is the one primary button.
+  const rare = actions.filter(a => a === "wontfix" || a === "flag_security");
+  const shown = actions.filter(a => !rare.includes(a));
+  const main = next.length ? null : shown.find(a => a === "release" || a === "publish") || shown[0];
   scrim(`
-    <header><div><h2>${esc(card.title)}</h2><code class="id">${esc(card.id)}</code></div>
+    <header><div class="m-head"><h2>${esc(card.title)} <span class="badge s-intake">${esc(card.stage.replace("_", " "))}</span></h2>
+      <div class="sub">${esc(card.scope)} · from ${esc(card.requester)} (${esc(sourceText(card.source))}${card.source.reference ? `: ${esc(card.source.reference)}` : ""}) · waiting ${esc(fmtAge(card.age_seconds))}</div></div>
       <button class="x" id="ik-close" aria-label="Close">&times;</button></header>
     <div class="body">
-      <p class="sub">${esc(card.stage.replace("_", " "))} · ${esc(card.scope)} · from ${esc(card.requester)} (${esc(sourceText(card.source))}${card.source.reference ? `: ${esc(card.source.reference)}` : ""}) · waiting ${esc(fmtAge(card.age_seconds))}</p>
+      <div class="row-btns m-actions" id="ik-actions">
+        ${shown.map(a => `<button class="btn ${a === main ? "primary" : ""}" data-act="${a}">${esc(ACTION_LABELS[a])}</button>`).join("")}
+        <button class="btn" id="ik-task">Open as task</button>
+        ${menu(rare.map(a => ({ label: ACTION_LABELS[a], action: a, danger: a === "wontfix" })))}
+      </div>
       ${securityBlock(card)}
       ${outboundBlock(card)}
+      ${nextActionsBlock(card)}
       ${t ? `<p><span class="badge ik-p ik-${esc(t.priority)}">${esc(t.priority)}</span> <span class="tag">${esc(t.assessment.category)}</span>
         impact ${esc(t.assessment.impact)} × urgency ${esc(t.assessment.urgency)} · complexity ${esc(t.assessment.complexity)} · ${esc(estimateText(t.estimate))}
         · route ${esc(routeText(t.assessment.routing))}
@@ -352,18 +375,15 @@ export function openItem(id) {
       ${card.questions && card.questions.length ? `<label>Asked of the requester</label><ul>${card.questions.map(q => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}
       ${proposedSplit(t)}
       ${candidatesBlock(card)}
-      ${nextActionsBlock(card)}
       ${card.decision ? `<p class="sub">decided ${esc(card.decision.decision.decision.replace("_", "-"))} by ${esc(card.decision.by)}</p>` : ""}
-      <div class="row-btns" style="margin-top:16px">
-        ${actions.map(a => `<button class="btn ${a === "release" || a === "publish" ? "primary" : a === "wontfix" ? "danger" : ""}" data-act="${a}">${esc(ACTION_LABELS[a])}</button>`).join("")}
-        <button class="btn" id="ik-task">Open as task</button>
-      </div>
-    </div>`);
+      <p class="sub">Id ${shortId(card.id)}</p>
+    </div>`, "narrow");
   $("ik-close").onclick = closeModal;
   $("ik-task").onclick = () => openTask(card.id);
   for (const b of document.querySelectorAll(".scrim [data-act]")) {
     b.onclick = () => openAction(b.dataset.act, card);
   }
+  onMenu($("ik-actions"), (action) => openAction(action, card));
 }
 
 function openAction(action, card) {
@@ -429,15 +449,15 @@ function openSecurityDecisionDialog(verdict, card) {
 function dialog(title, subtitle, body, button, build, problem = () => null, danger = false) {
   dropModal();
   scrim(`
-    <header><div><h2>${esc(title)}</h2>${subtitle ? `<code class="id">${esc(subtitle)}</code>` : ""}</div>
+    <header><div class="m-head"><h2>${esc(title)}</h2>${subtitle ? `<div class="sub">${esc(subtitle)}</div>` : ""}</div>
       <button class="x" id="ik-close" aria-label="Close">&times;</button></header>
     <div class="body">${body}
       <div class="err" id="ik-err" role="alert"></div>
-      <div class="row-btns" style="margin-top:16px">
+      <div class="row-btns f-foot">
         <button class="btn ${danger ? "danger" : "primary"}" id="ik-go">${esc(button)}</button>
         <button class="btn" id="ik-back">Back</button>
       </div>
-    </div>`);
+    </div>`, "narrow");
   $("ik-close").onclick = closeModal;
   $("ik-back").onclick = closeModal;
   const go = $("ik-go");
@@ -486,7 +506,7 @@ const scopeOptions = (selected) =>
   (state.scopeNames || []).map(n => `<option value="${esc(n)}"${n === selected ? " selected" : ""}>${esc(n)}</option>`).join("");
 
 function openAddDialog() {
-  dialog("Hand in work", "intake", `
+  dialog("Hand in work", "", `
     <p class="env-note">It is held in intake, and no agent runs it, until it is triaged and released.</p>
     <label for="ik-title">Title</label><input id="ik-title">
     <label for="ik-text">What is asked</label><textarea id="ik-text" rows="5"></textarea>

@@ -266,15 +266,15 @@ tr.row:hover { background: var(--panel-2); }
    The Tasks board's columns and cards, with the seven readiness axes as a
    row of marks: pass, fail, tolerated (a cheap observability gap) and not
    yet assessed. */
-#intake .kbcol[data-col="ik-needs_info"] { border-top-color: var(--wait); }
-#intake .kbcol[data-col="ik-ready"] { border-top-color: var(--run); }
+/* An empty column stays out of the way. */
+#intake .kbcol.empty-col { flex-basis: 140px; }
 .ik-marks { display: inline-flex; gap: 2px; font: 600 var(--fs-1)/1 var(--mono); }
 .ik-axis { width: 12px; text-align: center; }
 .ik-pass { color: var(--run); }
 .ik-fail { color: var(--fault); }
 .ik-tolerated { color: var(--wait); }
 .ik-unassessed { color: var(--faint); }
-.ik-chips { display: flex; gap: 6px; align-items: center; margin-top: 4px; flex-wrap: wrap; }
+.ik-chips { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .ik-p.ik-P1 { color: var(--fault); border-color: transparent; background: var(--fault-wash); }
 .ik-p.ik-P2 { color: var(--wait); border-color: transparent; background: var(--wait-wash); }
 .ik-note, .ik-q { margin-top: 3px; }
@@ -286,7 +286,7 @@ table.ik-axes.ik-form .checkrow { margin: 4px 0; }
 .ik-grid { display: flex; gap: 12px; flex-wrap: wrap; }
 .ik-grid label { flex: 1 1 140px; }
 .ik-preview { font: 500 var(--fs-1)/1.4 var(--mono); color: var(--ink-2); }
-.ik-next { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--wait); border-radius: var(--r-2); background: var(--wait-wash); }
+.ik-next { margin: var(--sp-4) 0; padding-left: var(--sp-3); border-left: 2px solid var(--wait); }
 .ik-next-item + .ik-next-item { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
 .ik-next-item p { margin: 4px 0; }
 .ik-next-item ul { margin: 4px 0 8px; padding-left: 18px; }
@@ -346,7 +346,6 @@ fieldset.ik-part legend { font: 500 var(--fs-1)/1 var(--mono); color: var(--ink-
 .kbc-now.t-fault { color: var(--st-failed); }
 .kbc-now.t-wait { color: var(--st-blocked); }
 .kbc-now.t-closed { color: var(--muted); }
-.kbc-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .kb-more {
   flex: 0 0 auto; align-self: stretch; background: none; border: 1px dashed var(--line); color: var(--signal-ink);
 }
@@ -393,6 +392,7 @@ textarea { min-height: 84px; resize: vertical; font: 400 var(--fs-2)/1.6 var(--m
 }
 .btn:hover:not(:disabled) { border-color: var(--signal); color: var(--signal); }
 .btn:disabled { opacity: .38; cursor: default; }
+.btn.quiet { background: none; border-color: transparent; color: var(--muted); }
 .btn.primary { background: var(--signal); border-color: var(--signal); color: var(--on-signal); }
 .btn.primary:hover:not(:disabled) { filter: brightness(1.12); color: var(--on-signal); }
 .btn.danger { color: var(--fault); }
@@ -774,6 +774,10 @@ section > .dep-documents { padding: 0 14px var(--sp-3); }
 .m-details dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--sp-1) var(--sp-4); margin: var(--sp-3) 0 0; font-size: var(--fs-2); }
 .m-details dt { color: var(--muted); }
 .m-details dd { margin: 0; overflow-wrap: anywhere; }
+
+/* A dialog is already a box: its notes are just quiet lines (#403). */
+.modal .env-note { margin: 0; padding: 0; border: 0; background: none; color: var(--muted); }
+.modal .env-note.bad, .modal .env-note.warn { color: var(--ink); }
 
 /* The task form (#403): the few things every task needs, the rest folded. */
 .f-label { display: block; margin: var(--sp-3) 0 var(--sp-1); color: var(--muted); font: 500 var(--fs-2)/1.3 var(--sans); }
