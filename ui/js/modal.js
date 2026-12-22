@@ -36,6 +36,9 @@ export function scrim(inner, kind) {
   el.className = "scrim";
   el.innerHTML = `<div class="modal${kind ? ` ${kind}` : ""}" role="dialog" aria-modal="true">${inner}</div>`;
   el.onclick = (e) => { if (e.target === el) requestClose(); };
+  // What a person typed, not what a form was filled with when it was drawn.
+  el.typed = new Set();
+  el.addEventListener?.("input", (e) => { if (losable(e.target)) el.typed.add(e.target); });
   document.body.appendChild(el);
   // A modal whose caller focuses no field still takes the keyboard, or it
   // stays on the page underneath.
@@ -73,11 +76,16 @@ export function closeModal() {
 
 const NOT_TEXT = ["checkbox", "radio", "range", "button", "submit", "file", "search"];
 
-/// Has something been typed into a field of `box` that closing would lose?
+/// Is this a field whose text closing would lose? `data-live` marks fields that
+/// write into a draft as they are typed, so nothing is lost with those.
+function losable(field) {
+  return field.matches?.("textarea, input") && !NOT_TEXT.includes(field.type) && field.id !== "t-term"
+    && !field.readOnly && !field.closest("[data-live]");
+}
+
+/// Has something been typed into a field of `box` that is still there?
 function typedInto(box) {
-  return [...(box?.querySelectorAll?.("textarea, input") || [])]
-    // `data-live` marks fields that write into a draft as they are typed: closing loses nothing.
-    .some((i) => !NOT_TEXT.includes(i.type) && i.id !== "t-term" && !i.readOnly && i.value !== i.defaultValue && !i.closest?.("[data-live]"));
+  return [...(box?.typed || [])].some((field) => field.isConnected && field.value !== "");
 }
 
 /// A click beside the box or Escape: easy to do by accident, so what was typed
