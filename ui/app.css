@@ -2110,21 +2110,18 @@ button.linklike:hover { color: var(--signal); }
    one list, the soonest first; a row opens to its evidence. */
 .dates-summary { margin: 0; color: var(--muted); font-size: var(--fs-2); }
 .dates-list { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); }
-.dates-entry { padding: var(--sp-2) var(--sp-4); border-bottom: 1px solid var(--line-soft); }
+.dates-entry { display: grid; grid-template-columns: 110px minmax(0, 1fr) auto; gap: var(--sp-3); align-items: center; min-height: 30px; padding: var(--sp-2) var(--sp-4); border-bottom: 1px solid var(--line-soft); }
 .dates-entry:last-child { border-bottom: 0; }
-.dates-entry .disc > summary { display: grid; grid-template-columns: 10px 100px minmax(0, 1fr) auto; gap: var(--sp-3); align-items: center; min-height: 30px; }
 .dates-name { color: var(--ink); font-weight: 600; font-size: var(--fs-3); overflow-wrap: anywhere; }
 .dates-when { color: var(--ink-2); text-align: right; }
 .dates-entry[data-tone="bad"] .dates-when { color: var(--fault); font-weight: 600; }
 .dates-entry[data-tone="warn"] .dates-when { color: var(--wait); font-weight: 600; }
-.dates-entry p { margin: 0 0 var(--sp-1); }
-.dates-entry .infra-facts { margin: var(--sp-2) 0; }
 @media (max-width: 600px) {
   .dates-entry { padding-inline: var(--sp-3); }
-  .dates-entry .disc > summary { grid-template-columns: 10px minmax(0, 1fr) auto; }
-  .dates-state { grid-column: 2; }
-  .dates-name { grid-column: 2; grid-row: 2; }
-  .dates-when { grid-column: 3; grid-row: 1 / span 2; max-width: 150px; }
+  .dates-entry { grid-template-columns: minmax(0, 1fr) auto; }
+  .dates-state { grid-column: 1; }
+  .dates-name { grid-column: 1; grid-row: 2; }
+  .dates-when { grid-column: 2; grid-row: 1 / span 2; max-width: 150px; }
 }
 
 /* ======================================================= L1 operations (#185):

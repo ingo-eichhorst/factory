@@ -1108,12 +1108,14 @@
     <p class="env-note" id="doctor-unavailable" hidden>Doctor is not available on this daemon: it was built before
       <code>/api/doctor</code> existed. Rebuild and restart the daemon to inspect the installed release.</p>
     <p class="env-note bad" id="doctor-error" hidden></p>
+    <div id="doctor-tabs"></div>
     <div class="doctor-page" id="doctor" hidden></div>
   </div>
 
   <div id="view-dates" hidden>
     <div class="bar"><h2>Important dates</h2><span class="sp"></span><button class="btn" id="dates-refresh">Refresh</button></div>
     <template data-help="dates"><p>Expiry metadata only: no credential values, no automatic renewal. Observations refresh in the background; declarations are read live. Native policy and CRA clocks keep their own rules.</p></template>
+    <div id="dates-tabs"></div>
     <div class="bk-page" id="dates"></div>
   </div>
   <div id="view-backup" hidden>

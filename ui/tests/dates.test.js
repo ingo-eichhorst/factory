@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { state } from "../js/core.js";
 import { datesQuery, expiryText, stateText, dependencyWarnings, renewalInboxRows, datesSummary } from "../js/dates-model.js";
-import { dateRow, dateBadges, loadDateBadges, refreshDates, renderDates } from "../js/dates.js";
+import { dateRow, dateBody, dateBadges, loadDateBadges, refreshDates, renderDates } from "../js/dates.js";
 import { neededEndpoints } from "../js/dashboard-tiles-model.js";
 import { validateTile } from "../js/dashboard-model.js";
 
@@ -62,7 +62,7 @@ test("date rows show conflicts, last-known failures, renewal and native links, e
   date.observation.name = '<img src=x onerror="bad">';
   date.observation.issue = "tool unavailable";
   date.observation.source = "policy_attestation";
-  const html = dateRow(date);
+  const html = dateRow(date) + dateBody(date);
   assert.doesNotMatch(html, /<img/);
   assert.match(html, /&lt;img/);
   assert.match(html, /2090-01-01.*Observed metadata wins/);
@@ -77,7 +77,7 @@ test("Important Dates is served, navigable and a valid gated dashboard tile", ()
   const assets = readFileSync(new URL("../../crates/factory-daemon/src/ui.rs", import.meta.url), "utf8");
   assert.match(page, /id="tab-dates".*Important dates/);
   assert.match(page, /id="view-dates"/);
-  assert.match(app, /dates: \{ onShow: startDates, onHide: stopAgentPoll \}/);
+  assert.match(app, /dates: \{ onShow: startDates, onHide: stopAgentPoll, tail: dateTabs\.tail\(\) \}/);
   assert.match(app, /important_dates_updated/);
   assert.match(assets, /"js\/dates-model.js"/);
   assert.deepEqual(validateTile({ view: "important_dates", size: "m" }), []);

@@ -2,7 +2,7 @@
 //! Factory build. The daemon owns the current/behind/missing verdict.
 
 import { $, api, esc, state } from "./core.js";
-import { shortId, timeText } from "./ui.js";
+import { onMore, pageTabs, paged, shortId, timeText } from "./ui.js";
 import { disclose, stat } from "./infra-model.js";
 import { scanLabel, shapeFindings } from "./dependencies-model.js";
 import { findingCard } from "./dependency-finding.js";
@@ -79,6 +79,8 @@ function imageFailureSection(rows) {
   }).join("")}</section>`;
 }
 
+export const doctorTabs = pageTabs(["factory", "gateway", "findings"], "Doctor");
+
 export function renderDoctor() {
   const unavailable = $("doctor-unavailable");
   if (unavailable) unavailable.hidden = !state.doctorUnavailable;
@@ -93,26 +95,35 @@ export function renderDoctor() {
   page.hidden = !report;
   if (!report) {
     page.innerHTML = "";
+    doctorTabs.apply($("doctor-tabs"), []);
     return;
   }
   const status = statusSummary(report.status);
   const findings = shapeFindings(report.findings);
   const counts = findingSummary(findings);
-  page.innerHTML = `<section class="infra-card doctor-hero" data-level="${esc(status.level)}">
+  const { rows: shown, more } = paged("doctor-findings", findings, 10);
+  const gateway = gatewaySection(report.openshell) + imageFailureSection(report.openshell_image_failures);
+  page.innerHTML = `<div id="doctor-pane-factory"><section class="infra-card doctor-hero" data-level="${esc(status.level)}">
       <header class="infra-card-head">${stat(status.level, status.label)}<span class="sub">Factory dependencies</span></header>
       <p class="infra-hint">${esc(status.detail)}</p>
       <div class="doctor-evidence-card">
         ${evidenceRow("Newest build", report.built, report.now)}
         ${evidenceRow("Installed binaries", report.running, report.now)}
       </div>
-    </section>
-    ${gatewaySection(report.openshell)}
-    ${imageFailureSection(report.openshell_image_failures)}
-    <section class="doctor-findings">
+    </section></div>
+    ${gateway ? `<div id="doctor-pane-gateway">${gateway}</div>` : ""}
+    <div id="doctor-pane-findings"><section class="doctor-findings">
       <h3>Running findings <span class="sub">${counts.open} open · ${counts.assessed} assessed · ${counts.total} total</span></h3>
-      ${findings.length ? `<div class="doctor-finding-list">${findings.map(findingCard).join("")}</div>`
+      ${findings.length ? `<div class="doctor-finding-list">${shown.map((f) => findingCard(f)).join("")}</div>${more}`
         : `<div class="empty">No findings in the newest running scan.</div>`}
-    </section>`;
+    </section></div>`;
+  const pane = (id) => page.querySelector?.(`#doctor-pane-${id}`);
+  const stale = report.openshell_image_failures?.length || 0;
+  doctorTabs.apply($("doctor-tabs"), [
+    { id: "factory", label: "Factory", dot: status.level !== "ok", els: [pane("factory")] },
+    ...(gateway ? [{ id: "gateway", label: "Gateway", dot: stale > 0 || report.openshell?.some((g) => gatewaySummary(g).level !== "ok"), els: [pane("gateway")] }] : []),
+    { id: "findings", label: "Findings", count: counts.open, dot: counts.open > 0, els: [pane("findings")] },
+  ]);
 }
 
 export async function refreshDoctor() {
@@ -122,4 +133,6 @@ export async function refreshDoctor() {
 
 export function wireDoctor() {
   $("doctor-refresh").onclick = refreshDoctor;
+  const page = $("doctor");
+  if (page?.addEventListener) onMore(page, renderDoctor);
 }
