@@ -1952,7 +1952,19 @@ because the scope's workspace cap was already full (`#387`) is `skipped`
 too, the same as a reset failure — the agent was never involved, so it
 never counts against the configuration's resolve rate. Free capacity with
 `factory bench clean <id>...` (several ids at once) and rerun the missing
-attempts. A run cancelled mid-flight settles every remaining attempt
+attempts.
+
+`bench run` also looks before it starts (`#387`). Every attempt that would be
+dispatched takes a worktree of its own and keeps it until `bench clean`, so
+the run needs that many slots whatever its `--concurrency`; attempts that
+would only be `skipped` need none. If any scope directory has fewer free, the
+run is refused (`bad_request`) with the number needed, free and the cap, and
+nothing is stored or dispatched. It is a check at that moment, not a
+reservation: other work, including an earlier bench run's pending attempts,
+can still take a slot afterwards, and the attempt that then finds none is
+`skipped` as above. `bench compose` and restart recovery are not checked.
+
+A run cancelled mid-flight settles every remaining attempt
 `cancelled`, even one whose judgement was already queued or under way —
 that verdict, once written, is never overwritten by a
 late judgement landing after the cancel. One lost, timed out, or that never

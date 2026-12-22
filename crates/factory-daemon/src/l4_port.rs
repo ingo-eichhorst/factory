@@ -31,6 +31,11 @@ impl L4Port<'_> {
         self.0.check_run_token(run, given, task_id)
     }
 
+    /// Ok when the scope has `wanted` workspaces free, else a refusal saying how short it is (`#387`).
+    pub(crate) async fn require_workspace_room(&self, scope: &str, scope_path: &Path, wanted: usize) -> Result<()> {
+        self.0.require_workspace_room(scope, scope_path, wanted).await
+    }
+
     /// Cancel a task's run in progress (the one named, when `expected` is given).
     pub(crate) async fn cancel_task_run(&self, task_id: &str, expected: Option<&str>, kind: FailKind) -> Result<Run> {
         self.0.cancel_task_run(task_id, expected, kind).await

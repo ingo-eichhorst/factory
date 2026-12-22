@@ -312,6 +312,16 @@ mod tests {
     }
 }
 
+/// The workspaces counted against a scope's cap: every receipt recorded under
+/// its canonical path, whatever its lifetime. Admission and the advance check
+/// (`#387`) both count here, so the two cannot drift apart.
+fn held(records: &[OwnedWorkspace], scope_path: &Path) -> usize {
+    records
+        .iter()
+        .filter(|record| record.scope_path == scope_path)
+        .count()
+}
+
 pub struct Owner {
     root: PathBuf,
     lock: tokio::sync::Mutex<()>,
@@ -419,6 +429,23 @@ impl Owner {
         Ok(())
     }
 
+    /// Whether `wanted` more workspaces would fit under the scope's cap:
+    /// `None` when they would, otherwise how many are still free (`#387`). A
+    /// look, not a reservation -- another writer can take a slot right after,
+    /// and `provision` still refuses then.
+    pub async fn short_of_room(
+        &self,
+        scope_path: &Path,
+        wanted: usize,
+    ) -> Result<Option<usize>, String> {
+        let _guard = self.lock.lock().await;
+        let records = self.read()?;
+        let scope_path = scope_path.canonicalize().map_err(|e| e.to_string())?;
+        // Adoption can leave a scope over its cap: that is no room, not less.
+        let free = SCOPE_WORKSPACE_CAP.saturating_sub(held(&records, &scope_path));
+        Ok((wanted > free).then_some(free))
+    }
+
     pub async fn provision(
         &self,
         spec: WorkspaceSpec,
@@ -443,12 +470,7 @@ impl Owner {
         if records.iter().any(|record| record.path == candidate) || candidate.exists() {
             return Err("workspace candidate already exists; refusing to overwrite it".into());
         }
-        if records
-            .iter()
-            .filter(|record| record.scope_path == scope_path)
-            .count()
-            >= SCOPE_WORKSPACE_CAP
-        {
+        if held(&records, &scope_path) >= SCOPE_WORKSPACE_CAP {
             return Err(format!("scope workspace cap ({SCOPE_WORKSPACE_CAP}) reached; release clean, backed-up closed workspaces before starting new work"));
         }
         let reference = format!("refs/heads/{branch}");

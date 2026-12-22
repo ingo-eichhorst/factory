@@ -1,5 +1,6 @@
 //! L4 releases intent through L3; L2 alone checks and removes owned workspaces.
 use crate::l4_service::L4Service;
+use crate::worktree::SCOPE_WORKSPACE_CAP;
 use factory_core::adapter::runtime::RuntimeStatus;
 use factory_core::error::{FactoryError, Result};
 use factory_core::task::{TaskEntry, TaskFilter, TaskStatus};
@@ -8,6 +9,25 @@ use factory_kernel::WorkspaceLifetime;
 use std::path::Path;
 
 impl L4Service<'_> {
+    /// Refuse work that needs more new workspaces than `scope_path` has free
+    /// (`#387`). Point in time only: nothing is held for the caller.
+    pub(crate) async fn require_workspace_room(&self, scope: &str, scope_path: &Path, wanted: usize) -> Result<()> {
+        let short = self
+            .state
+            .workspaces
+            .short_of_room(scope_path, wanted)
+            .await
+            .map_err(|e| FactoryError::adapter("workspace", e))?;
+        match short {
+            None => Ok(()),
+            Some(free) => Err(FactoryError::BadRequest(format!(
+                "scope {scope:?} does not have the workspaces for this: {wanted} needed, {free} free under the cap \
+                 of {SCOPE_WORKSPACE_CAP}; free some with `factory bench clean <run-id>...` (finished bench runs \
+                 keep their worktrees) or plan fewer attempts"
+            ))),
+        }
+    }
+
     /// Upgrade legacy ownership from authoritative run receipts, never from a
     /// directory/branch scan. Require the exact daemon-generated run directory.
     pub(crate) async fn recover_workspaces(&self) {
