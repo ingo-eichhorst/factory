@@ -512,8 +512,9 @@ export function placeLabels(items, view) {
   for (const item of order) {
     const step = item.h + 4;
     const near = item.fixed ? [[0, 0], [item.w * 0.6, 0], [item.w * 1.2, 0]] : [[0, 0], [0, step], [0, -(item.h + 6)]];
-    const far = item.insist ? [2, -2, 3, -3, 4].map((n) => [0, n * step]).concat(
-      [0, 1, -1, 2].flatMap((n) => [[item.w / 2 + 6, n * step], [-item.w / 2 - 6, n * step]])) : [];
+    // Never far from its place: a label that drifts names the wrong one.
+    const far = item.insist ? [[0, 2 * step]].concat(
+      [0, 1, -1].flatMap((n) => [[item.w / 2 + 6, n * step], [-item.w / 2 - 6, n * step], [item.w + 6, n * step], [-item.w - 6, n * step]])) : [];
     for (const [aside, lift] of near.concat(far)) {
       // A problem near the edge is slid into the picture, not dropped.
       const at = item.x - item.w / 2 + aside;

@@ -583,8 +583,9 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
       tag.place = place;
       tag.rank = item.rank;
       tag.el.className = `site-label ${item.type}${selected === key ? " on" : ""}${item.tone ? ` ${item.tone}` : ""}`;
-      if (tag.el.textContent !== item.text) {
-        tag.el.textContent = item.text;
+      const text = width < 500 ? item.short : item.text;
+      if (tag.el.textContent !== text) {
+        tag.el.textContent = text;
         tag.size = null;
       }
       if (tag.tone !== item.tone) {

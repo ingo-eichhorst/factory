@@ -106,6 +106,8 @@ function labelItems({ site, attention }) {
   const items = [];
   const place = (type, id, text, what, rows, rank) => items.push({
     key: `${type[0]}:${id}`, type, rank,
+    // A phone has room for the name alone; colour and the strip say why.
+    short: id,
     text: rows.length ? `${text} · ${troubleLine(rows)}`
       : rank[1] ? `${text} · ${rank[1] > 1 ? `${rank[1]} ` : ""}working` : text,
     tone: rows.length ? worstTone(rows) : rank[1] ? "busy" : null,
@@ -127,6 +129,7 @@ function labelItems({ site, attention }) {
     const inside = (attention.within.get(a.id) || 0);
     items.push({
       key: `a:${a.id}`, type: "area", tone: null, rank: [inside, 0, a.w * a.h],
+      short: a.id,
       text: inside ? `${a.id} · ${inside} ${inside === 1 ? "problem" : "problems"}` : a.id,
       aria: `${a.id}, area${inside ? `, ${inside} need attention inside` : ""}${own.length ? `, ${troubleLine(own)}` : ""}`,
     });

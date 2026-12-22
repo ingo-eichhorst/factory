@@ -235,6 +235,8 @@ test("a problem's label is moved rather than dropped, and never for a place out 
   const crowd = [0, 1, 2, 3, 4].map((i) => item(`p${i}`, 150, [2], true));
   const placed = placeLabels([...crowd, item("quiet", 150, [0], false), item("away", 400, [1], true), item("edge", 290, [3], true)], view);
   assert.ok(crowd.every((c) => placed.has(c.key)));
+  // ...and none of them further than two label heights or so from its place.
+  assert.ok(crowd.every((c) => Math.abs(placed.get(c.key).top - (c.y - c.h)) <= 2 * (c.h + 6)));
   assert.ok(!placed.has("away"));
   assert.ok(placed.get("edge").left + 90 <= view.width);
 });
