@@ -1,7 +1,8 @@
 //! The L5 Improvement Suggestions tab (`#275`): what agents flagged as
-//! friction or an improvement idea while they worked, newest first,
-//! filterable, folded by target with a count and summed cost -- the
-//! prioritisation signal the issue asks for. `suggestions-model.js` holds
+//! friction or an improvement idea while they worked, one line each in three
+//! tabs, folded by target with a count and summed cost -- the prioritisation
+//! signal the issue asks for. The whole text, and everything that can be done
+//! with one, is in its overlay (#415). `suggestions-model.js` holds
 //! every pure shaping function this file draws from; this file only
 //! fetches, draws and wires clicks, the same split `quality.js` keeps.
 //!
@@ -15,6 +16,8 @@
 //! (a task entry of kind `suggestion`) once that wiring exists there.
 
 import { $, api, esc, state } from "./core.js";
+import { writeHash } from "./scopes.js";
+import { openDetail, registerDetail, showLayer } from "./detail.js";
 import {
   canAsk,
   canDismiss,
@@ -30,34 +33,40 @@ import {
   stateCounts,
   stateLabel,
   suggestionById,
-  suggestionRunHref,
+  SUGGESTION_TABS,
+  suggestionTab,
   suggestionTaskHref,
   taskBody,
   validDismissReason,
   validQuestion,
 } from "./suggestions-model.js";
-import { fold, menu, onMenu, promptDialog, shortId, timeText } from "./ui.js";
+import {
+  agentLink, closeList, fold, layerLink, menu, onMenu, onMore, paged, promptDialog, refLinks, scopeLink, setHtml,
+  shortId, taskLink, timeText,
+} from "./ui.js";
+import { tabsHtml, taskLayer } from "./ui-model.js";
 
 let asked = 0;
 let report = null;
 let failure = null;
 
-/// Ephemeral UI-only state: a person's place (filter, "Show all", a request
-/// still out) survives a redraw, but never a fetch error.
+/// Ephemeral UI-only state: a person's place (tab, filter, how far the list
+/// is open, a request still out) survives a redraw, but never a fetch error.
 let kindFilter = "";
-let stateFilter = "";
+let tab = "open";
 let query = "";
-let showAll = false;
 /// `"<action>:<id>"` -> `{phase:"pending"|"error", message?}`.
 const pending = new Map();
+/// The suggestion in the overlay: its id and the frame.
+let open = null;
 
 export async function loadSuggestions() {
   const mine = ++asked;
   const params = new URLSearchParams();
   if (state.scope !== null) params.set("scope", state.scope);
   if (kindFilter) params.set("kind", kindFilter);
-  // The state is filtered here, not by the daemon: the filter has to say how
-  // many it is holding back.
+  // The state is filtered here, not by the daemon: the tabs have to say how
+  // many each holds.
   const search = params.toString();
   try {
     const answer = await api(search ? `/api/suggestions?${search}` : "/api/suggestions");
@@ -70,36 +79,49 @@ export async function loadSuggestions() {
     failure = e.message;
   }
   renderSuggestions();
+  renderSuggestion();
 }
 
 export function reloadSuggestions() {
   void loadSuggestions();
 }
 
+/// Which tab the URL names; the first one is not written.
+export function suggestionsTail() { return tab === SUGGESTION_TABS[0].id ? [] : [tab]; }
+
+export function readSuggestionsTail([name], again) {
+  tab = suggestionTab(name);
+  if (again) renderSuggestions();
+}
+
 export function wireSuggestions() {
   const refresh = $("suggestions-refresh");
   if (refresh) refresh.onclick = () => void loadSuggestions();
   const kind = $("suggestions-kind");
-  if (kind) kind.onchange = () => { kindFilter = kind.value; showAll = false; void loadSuggestions(); };
-  const st = $("suggestions-state");
-  if (st) st.onchange = () => { stateFilter = st.value; showAll = false; renderSuggestions(); };
+  if (kind) kind.onchange = () => { kindFilter = kind.value; closeList(`sug:${tab}`); void loadSuggestions(); };
+  const tabs = $("suggestions-tabs");
+  if (tabs) tabs.onclick = (e) => {
+    const button = e.target.closest("[data-tab]");
+    if (!button) return;
+    tab = button.dataset.tab;
+    writeHash();
+    renderSuggestions();
+  };
   const q = $("suggestions-query");
-  if (q) q.oninput = () => { query = q.value; renderSuggestions(); };
+  if (q) q.oninput = () => { query = q.value; closeList(`sug:${tab}`); renderSuggestions(); };
   const list = $("suggestions-groups");
   if (!list) return;
+  onMore(list, renderSuggestions);
   list.onclick = (e) => {
-    const t = e.target.closest?.("button");
-    if (!t) return;
-    if (t.dataset.sugGroupTask) void createImprovementTask(t.dataset.sugGroupTask.split(","));
-    else if (t.dataset.sugTask) void createImprovementTask([t.dataset.sugTask]);
-    else if (t.dataset.sugMore !== undefined) { showAll = true; renderSuggestions(); }
-    else if (t.dataset.sugClosed !== undefined) {
-      stateFilter = "all";
-      if (st) st.value = "all";
-      renderSuggestions();
+    const button = e.target.closest?.("button");
+    if (button) {
+      if (button.dataset.sugGroupTask) void createImprovementTask(button.dataset.sugGroupTask.split(","));
+      else if (button.dataset.sugTask) void createImprovementTask([button.dataset.sugTask]);
+      return;
     }
+    const row = e.target.closest?.("[data-sug-id]");
+    if (row && !e.target.closest("a")) showLayer(["suggestion", row.dataset.sugId]);
   };
-  onMenu(list, (action, data) => void act(action, data.id));
 }
 
 async function act(action, id) {
@@ -115,20 +137,6 @@ async function act(action, id) {
   }
 }
 
-/// The state filter's own options, each saying how many it holds.
-function filterOptions(counts) {
-  const active = counts.open + counts.tasked;
-  const all = active + counts.done + counts.dismissed;
-  return [["", `Open and tasked (${active})`], ...["open", "tasked", "dismissed", "done"].map((s) => [s, `${stateLabel(s)} (${counts[s]})`]), ["all", `All (${all})`]]
-    .map(([value, label]) => `<option value="${value}"${value === stateFilter ? " selected" : ""}>${label}</option>`)
-    .join("");
-}
-
-/// What the list shows by default: what is open and what already has a task.
-function countText({ open, tasked }) {
-  return tasked ? `${open} open · ${tasked} with a task` : `${open} open`;
-}
-
 export function renderSuggestions() {
   const failed = $("suggestions-error");
   if (failed) {
@@ -137,26 +145,24 @@ export function renderSuggestions() {
   }
   const empty = $("suggestions-empty");
   const list = $("suggestions-groups");
-  const count = $("suggestions-count");
   const counts = stateCounts(report?.suggestions);
   const total = report?.suggestions.length || 0;
-  if (count) count.textContent = report ? countText(counts) : "";
-  const filter = $("suggestions-state");
-  if (filter && report) filter.innerHTML = filterOptions(counts);
+  const held = { open: counts.open, tasked: counts.tasked, closed: counts.done + counts.dismissed };
+  setHtml($("suggestions-tabs"), tabsHtml(SUGGESTION_TABS.map((t) => ({ ...t, count: report ? held[t.id] : undefined })), tab, "Suggestions"));
   if (empty) empty.hidden = !report ? !!failure : total > 0;
   if (!list) return;
   if (!report || !total) {
-    list.innerHTML = "";
+    setHtml(list, "");
     return;
   }
-  const plan = listPlan(report, { query, filter: stateFilter, all: showAll });
-  const closed = counts.done + counts.dismissed;
+  const filter = SUGGESTION_TABS.find((t) => t.id === tab).filter;
+  const all = listPlan(report, { query, filter, all: true });
+  const page = paged(`sug:${tab}`, Array(all.total));
+  const plan = listPlan(report, { query, filter, limit: page.rows.length });
   const rows = plan.groups.map(groupHtml).join("");
-  const more = plan.hidden ? `<button type="button" class="btn" data-sug-more>Show all (${plan.total})</button>` : "";
-  const held = !stateFilter && closed
-    ? `<button type="button" class="linklike" data-sug-closed>Show ${closed} dismissed or done</button>` : "";
-  list.innerHTML = (rows ? `<section class="sug-list">${rows}</section>` : '<p class="empty">Nothing matches this filter.</p>')
-    + (more || held ? `<div class="sug-foot">${more}${held}</div>` : "");
+  const nothing = query ? "Nothing matches this filter."
+    : tab === "open" ? "Nothing is waiting for a decision." : tab === "tasked" ? "Nothing has a task yet." : "Nothing is closed yet.";
+  setHtml(list, (rows ? `<section class="sug-list">${rows}</section>` : `<p class="empty">${nothing}</p>`) + page.more);
 }
 
 /// A target only one suggestion names needs no heading of its own: its row
@@ -172,104 +178,152 @@ function groupHtml({ group, rows, size, taskable }) {
     </div>${rows.map((s) => rowHtml(s, false)).join("")}`;
 }
 
+function entryOf(id) {
+  return ["dismiss", "ask", "task", "done"].map((a) => pending.get(`${a}:${id}`)).find(Boolean);
+}
+
+/// One line: what it says, who filed it and when, and one button.
 function rowHtml(s, alone) {
-  const entry = ["dismiss", "ask", "task", "done"].map((a) => pending.get(`${a}:${s.id}`)).find(Boolean);
+  const entry = entryOf(s.id);
   const busy = entry?.phase === "pending";
-  // A row that has its task leads there; another one is a rare wish (#403).
-  const live = canTask(s) && s.improvement_task_id;
-  const meta = [
-    alone ? `<span class="sug-target">${esc(s.target)}</span> (${esc(kindLabel(s.kind))})` : "",
-    `<a href="${esc(suggestionRunHref(s.scope, s.task_id, s.run_id))}">${esc(s.scope)}/${esc(s.agent)}</a>`,
+  const facts = [
+    alone ? `<span class="sug-target">${esc(s.target)}</span>` : "",
+    agentLink(s.scope, s.agent, { label: `${s.scope}/${s.agent}` }),
     timeText(s.filed_at, { relative: true }),
-    s.wasted_tokens ? `~${esc(formatTokens(s.wasted_tokens))} tokens claimed` : "",
-    esc(formatCost(s.usage?.cost_usd) || ""),
-    shortId(s.id),
-    s.improvement_task_id && !live ? `<a href="${esc(suggestionTaskHref(s.scope, s.improvement_task_id))}">improvement task →</a>` : "",
+    s.state === "dismissed" || s.state === "done" ? esc(stateLabel(s.state)) : "",
   ].filter(Boolean).join(" · ");
-  const items = [
-    canDone(s) && { label: "Mark done", action: "done", data: { id: s.id }, disabled: busy },
-    live && { label: "Create another task", action: "task", data: { id: s.id }, disabled: busy },
-    canAsk(s) && { label: "Ask the agent…", action: "ask", data: { id: s.id }, disabled: busy },
-    canDismiss(s) && { label: "Dismiss…", action: "dismiss", data: { id: s.id }, danger: true, disabled: busy },
-  ].filter(Boolean);
-  const ask = s.ask
-    ? fold(`Asked: ${s.ask.question}\n${s.ask.answer ? `Answered: ${s.ask.answer}` : "Waiting on the resumed run…"}`, 2, `ask:${s.id}`) : "";
   return `<article class="sug-row" data-sug-id="${esc(s.id)}">
-    <span class="badge sug-state sug-${esc(s.state)}">${esc(stateLabel(s.state))}</span>
-    <div class="sug-main">
-      <div class="sug-title" title="${esc(s.summary)}">${esc(s.summary)}</div>
-      ${s.detail ? fold(s.detail, 2, `sug:${s.id}`) : ""}
-      ${s.dismiss_reason ? fold(`Dismissed: ${s.dismiss_reason}`, 2, `why:${s.id}`) : ""}
-      ${ask}
-      <div class="sub sug-meta">${meta}</div>
-      ${entry?.phase === "error" ? `<div class="sub sug-err">${esc(entry.message)}</div>` : ""}
-    </div>
-    <div class="sug-actions">
-      ${live ? `<a class="btn" href="${esc(suggestionTaskHref(s.scope, s.improvement_task_id))}">Open task</a>` : ""}
-      ${canTask(s) && !live ? `<button type="button" class="btn" data-sug-task="${esc(s.id)}"${busy ? " disabled" : ""}>Create task</button>` : ""}
-      ${items.length ? menu(items, { label: `More actions for ${s.summary}` }) : ""}
-    </div>
+    <div class="sug-title" title="${esc(s.summary)}">${layerLink(["suggestion", s.id], s.summary, { scope: s.scope })}</div>
+    <div class="sub sug-meta">${facts}</div>
+    <div class="sug-actions">${s.improvement_task_id
+    ? `<a class="btn" href="${esc(suggestionTaskHref(s.scope, s.improvement_task_id))}" data-layer="${esc(JSON.stringify(taskLayer(s.improvement_task_id)))}">Open task</a>`
+    : canTask(s) ? `<button type="button" class="btn" data-sug-task="${esc(s.id)}"${busy ? " disabled" : ""}>Create task</button>` : ""}</div>
+    ${entry?.phase === "error" ? `<div class="sub sug-err">${esc(entry.message)}</div>` : ""}
   </article>`;
+}
+
+// ---------------------------------------------------------- one suggestion
+
+function openSuggestion([id]) {
+  const view = openDetail({ kind: "suggestion", what: "Suggestion", panes: [{ id: "one", label: "Suggestion" }], args: () => [id] });
+  open = { id, view };
+  view.el.addEventListener?.("click", (e) => {
+    const button = e.target.closest("button[data-sug-act]");
+    if (button) void act(button.dataset.sugAct, id);
+  });
+  onMenu(view.el, (action) => void act(action, id));
+  renderSuggestion();
+  if (!report) void loadSuggestions();
+}
+
+registerDetail("suggestion", {
+  open: openSuggestion,
+  apply: ([id]) => open?.id === id && !!open.view.el.isConnected,
+});
+
+function renderSuggestion() {
+  if (!open || state.layer?.kind !== "suggestion" || !open.view.el.isConnected) return;
+  const { view, id } = open;
+  const s = suggestionById(report, id);
+  if (!s) {
+    if (report || failure) {
+      view.head("No such suggestion", "");
+      setHtml(view.pane("one"), `<p class="empty">${failure ? esc(failure) : "It is not in the selected scope, or no longer filed."}</p>`);
+    }
+    return;
+  }
+  const entry = entryOf(id);
+  const busy = entry?.phase === "pending" ? " disabled" : "";
+  view.head(`${refLinks(s.summary, s.scope)} <span class="badge sug-state sug-${esc(s.state)}">${esc(stateLabel(s.state))}</span>`,
+    `${esc(kindLabel(s.kind))} · ${esc(s.target)}`);
+  const task = s.improvement_task_id;
+  const items = [
+    task && canTask(s) && { label: "Create another task", action: "task" },
+    canAsk(s) && { label: "Ask the agent…", action: "ask" },
+    canDismiss(s) && { label: "Dismiss…", action: "dismiss", danger: true },
+  ].filter(Boolean);
+  setHtml($("m-actions"), `${canDone(s) ? `<button type="button" class="btn" data-sug-act="done"${busy}>Mark done</button>` : ""}
+    ${!task && canTask(s) ? `<button type="button" class="btn primary" data-sug-act="task"${busy}>Create task</button>` : ""}
+    ${menu(items, { label: `More actions for ${s.summary}` })}`);
+  const rows = [
+    ["Filed by", `${agentLink(s.scope, s.agent)} in ${scopeLink(s.scope)} · ${timeText(s.filed_at)}`],
+    ["While", taskLink(s.task_id, s.run_id, { label: state.tasks.get(s.task_id)?.title || "the run that filed it", scope: s.scope })],
+    task && ["Improvement task", taskLink(task, null, { label: state.tasks.get(task)?.title || "open it", scope: s.scope })],
+    s.wasted_tokens && ["Wasted", `~${esc(formatTokens(s.wasted_tokens))} tokens claimed`],
+    s.usage?.cost_usd !== undefined && s.usage?.cost_usd !== null && ["Run cost", esc(formatCost(s.usage.cost_usd))],
+    ["Id", shortId(s.id)],
+  ].filter(Boolean);
+  setHtml(view.pane("one"), `
+    ${entry?.phase === "error" ? `<div class="err">${esc(entry.message)}</div>` : ""}
+    ${s.detail ? `<div class="m-text">${fold(s.detail, 14, `sug:${s.id}`, { scope: s.scope })}</div>` : ""}
+    ${s.dismiss_reason ? `<h3 class="m-h">Dismissed</h3>${fold(s.dismiss_reason, 6, `why:${s.id}`, { scope: s.scope })}` : ""}
+    ${s.ask ? `<h3 class="m-h">Asked</h3>${fold(`${s.ask.question}\n\n${s.ask.answer ? `Answered: ${s.ask.answer}` : "Waiting on the resumed run…"}`, 8, `ask:${s.id}`, { scope: s.scope })}` : ""}
+    <dl class="d-facts">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`);
 }
 
 export async function createImprovementTask(ids) {
   pending.set(`task:${ids[0]}`, { phase: "pending" });
-  renderSuggestions();
+  redraw();
   try {
     await api("/api/suggestions/task", { method: "POST", body: JSON.stringify(taskBody(ids)) });
     for (const id of ids) pending.delete(`task:${id}`);
     await loadSuggestions();
   } catch (e) {
     pending.set(`task:${ids[0]}`, { phase: "error", message: e.message });
-    renderSuggestions();
+    redraw();
   }
 }
 
 export async function confirmDismiss(id, reason) {
   if (!validDismissReason(reason)) {
     pending.set(`dismiss:${id}`, { phase: "error", message: "give a reason before dismissing it" });
-    renderSuggestions();
+    redraw();
     return;
   }
   pending.set(`dismiss:${id}`, { phase: "pending" });
-  renderSuggestions();
+  redraw();
   try {
     await api(`/api/suggestions/${id}/dismiss`, { method: "POST", body: JSON.stringify(dismissBody(reason)) });
     pending.delete(`dismiss:${id}`);
     await loadSuggestions();
   } catch (e) {
     pending.set(`dismiss:${id}`, { phase: "error", message: e.message });
-    renderSuggestions();
+    redraw();
   }
 }
 
 export async function markDone(id) {
   pending.set(`done:${id}`, { phase: "pending" });
-  renderSuggestions();
+  redraw();
   try {
     await api(`/api/suggestions/${id}/done`, { method: "POST", body: "{}" });
     pending.delete(`done:${id}`);
     await loadSuggestions();
   } catch (e) {
     pending.set(`done:${id}`, { phase: "error", message: e.message });
-    renderSuggestions();
+    redraw();
   }
 }
 
 export async function confirmAsk(id, question) {
   if (!validQuestion(question)) {
     pending.set(`ask:${id}`, { phase: "error", message: "ask something before sending it" });
-    renderSuggestions();
+    redraw();
     return;
   }
   pending.set(`ask:${id}`, { phase: "pending" });
-  renderSuggestions();
+  redraw();
   try {
     await api(`/api/suggestions/${id}/ask`, { method: "POST", body: JSON.stringify(askBody(question)) });
     pending.delete(`ask:${id}`);
     await loadSuggestions();
   } catch (e) {
     pending.set(`ask:${id}`, { phase: "error", message: e.message });
-    renderSuggestions();
+    redraw();
   }
+}
+
+function redraw() {
+  renderSuggestions();
+  renderSuggestion();
 }

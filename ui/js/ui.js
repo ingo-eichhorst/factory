@@ -8,8 +8,12 @@
 //! as it loads, so markup from these helpers works wherever it is drawn and
 //! keeps working across re-renders.
 
-import { $, esc, state } from "./core.js";
-import { foldHtml, formatNum, menuHtml, relativeTo, shortIdHtml, timeHtml } from "./ui-model.js";
+import { $, api, esc, state } from "./core.js";
+import { layerHref, scopeHref } from "./scopes.js";
+import {
+  agentLayer, foldHtml, formatNum, menuHtml, MORE, moreHtml, refAnchor, refPartHtml, relativeTo, reposOf, shortIdHtml,
+  splitRefs, taskLayer, timeHtml,
+} from "./ui-model.js";
 
 const doc = typeof document === "undefined" ? null : document;
 const win = typeof window === "undefined" ? null : window;
@@ -39,9 +43,9 @@ const openFolds = new Set();
 /// shown only when the text really overflows. Which ones are open is
 /// remembered by `key` (the text itself unless given -- pass one, such as a
 /// run id, when the same text can appear twice or keeps growing).
-export function fold(text, lines = 2, key) {
+export function fold(text, lines = 2, key, { scope } = {}) {
   const k = String(key ?? `${lines}:${text ?? ""}`);
-  return foldHtml(text, lines, k, openFolds.has(k));
+  return foldHtml(text, lines, k, openFolds.has(k), (part) => refLinks(part, scope));
 }
 
 /// Disable `button` and say why, in words beside it (`#<id>-why`) that a
@@ -54,6 +58,152 @@ export function whyDisabled(button, reason, title = "") {
   if (why) { why.textContent = reason; why.hidden = !reason; }
   if (reason && why) button.setAttribute?.("aria-describedby", why.id);
   else button.removeAttribute?.("aria-describedby");
+}
+
+// ------------------------------------------------------------------- links
+//
+// Everything that is named is a link (#415): a real `<a href>`, so a new
+// browser tab and "copy link" work. A plain click opens it over the page that
+// is already there (`detail.js`).
+
+/// What the code list says each scope's repository is: `null` until asked,
+/// which happens only once a text holds a reference.
+let repos = null;
+let asking = null;
+
+function askRepos() {
+  asking ||= api("/api/backup").then(
+    (answer) => { repos = reposOf(answer?.report?.code); },
+    () => { repos = new Map(); },
+  ).then(upgradeRefs);
+}
+
+/// References drawn before the answer came become links where they stand.
+function upgradeRefs() {
+  for (const el of doc?.querySelectorAll?.(".gh-pending") || []) {
+    const repo = repos?.get(el.dataset.scope);
+    if (repo) el.outerHTML = refAnchor(`https://github.com/${repo}/issues/${el.dataset.n}`, el.textContent);
+  }
+}
+
+function parts(text, scope) {
+  if (!String(text ?? "").includes("#") && !String(text ?? "").includes("github.com/")) return [{ text: String(text ?? "") }];
+  const agents = new Set((state.scopes || []).flatMap((s) => (s.agents || []).map((a) => `${s.name}/${a.name}`)));
+  const out = splitRefs(text, { scope, repos, scopeNames: (state.scopes || []).map((s) => s.name), notRefs: agents });
+  if (out.some((p) => p.pending)) askRepos();
+  return out;
+}
+
+/// `text` escaped, with its GitHub references as links that open in a new tab.
+/// `scope` is the repository a bare `#12` belongs to.
+export function refLinks(text, scope) {
+  return parts(text, scope).map(refPartHtml).join("");
+}
+
+function linkAttrs(layer) {
+  return `href="${esc(layerHref(layer))}" data-layer="${esc(JSON.stringify(layer))}"`;
+}
+
+/// A link to a layer around `label`. A GitHub reference inside the label is
+/// its own link beside it, never a link in a link. `extra` is more attributes.
+export function layerLink(layer, label, { scope, cls = "ref", extra = "" } = {}) {
+  let first = true;
+  return parts(label, scope).map((p) => {
+    if (p.ref) return refPartHtml(p);
+    // One stop for the keyboard, however many pieces the label fell into.
+    const again = first ? "" : ' tabindex="-1"';
+    first = false;
+    return `<a class="${cls}" ${linkAttrs(layer)}${again}${extra ? ` ${extra}` : ""}>${esc(p.text)}</a>`;
+  }).join("");
+}
+
+/// The roster row of an agent, or `null` when there is none by that name.
+export function findDeclared(scope, name) {
+  return (state.scopes || []).find((s) => s.name === scope)?.agents.find((a) => a.name === name) || null;
+}
+
+/// An agent that no longer exists is plain text.
+export function agentLink(scope, name, { label, ...options } = {}) {
+  const text = label ?? name;
+  return findDeclared(scope, name) ? layerLink(agentLayer(scope, name), text, options) : esc(text);
+}
+
+/// `task` is the task or its id. A deleted task is plain text once the list
+/// is here to say so.
+export function taskLink(task, run, { label, scope, ...options } = {}) {
+  const id = typeof task === "string" ? task : task?.id;
+  const known = state.tasks.get(id) || (typeof task === "object" ? task : null);
+  const text = label ?? known?.title ?? String(id ?? "").slice(0, 8);
+  const where = scope ?? known?.scope;
+  if (!id || (!known && !state.tasksLoading && state.tasks.size)) return refLinks(text, where);
+  return layerLink(taskLayer(id, run), text, { scope: where, ...options });
+}
+
+/// Picks the scope in the rail. An unknown name is plain text.
+export function scopeLink(name, { label } = {}) {
+  const text = label ?? name;
+  return (state.scopes || []).some((s) => s.name === name)
+    ? `<a class="ref" href="${esc(scopeHref(name))}" data-scope-link="${esc(name)}">${esc(text)}</a>`
+    : esc(text);
+}
+
+// ------------------------------------------------------------------- drawing
+
+const drawn = new WeakMap();
+
+const STOPS = "a[href], button, input, select, textarea, summary, [tabindex]";
+
+/// Write `html` into `el` only when it says something new, keeping the focus
+/// and the scroll positions: a live update must not disturb a reader (#415).
+/// While somebody types or picks inside `el` it is left alone, unless `force`.
+export function setHtml(el, html, { force = false } = {}) {
+  if (!el || (!force && drawn.get(el) === html)) return false;
+  const active = doc?.activeElement;
+  const inside = !!active && !!el.contains?.(active) && active !== el;
+  if (inside && !force && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) return false;
+  const at = inside ? [...el.querySelectorAll(STOPS)].indexOf(active) : -1;
+  const href = inside ? active.getAttribute?.("href") : null;
+  const scrolled = [...(el.querySelectorAll?.("[data-keep-scroll]") || [])].map((n) => [n.dataset.keepScroll, n.scrollTop, n.scrollLeft]);
+  const top = el.scrollTop;
+  drawn.set(el, html);
+  el.innerHTML = html;
+  if (top) el.scrollTop = top;
+  for (const [key, y, x] of scrolled) {
+    const n = el.querySelector(`[data-keep-scroll="${CSS.escape(key)}"]`);
+    if (n) { n.scrollTop = y; n.scrollLeft = x; }
+  }
+  if (inside) {
+    const same = href && el.querySelector(`a[href="${CSS.escape(href)}"]`);
+    (same || el.querySelectorAll(STOPS)[at])?.focus({ preventScroll: true });
+  }
+  return true;
+}
+
+// -------------------------------------------------------------------- lists
+
+/// How far each long list has been opened, by its key.
+const opened = new Map();
+
+/// The first 20 of `rows` (or as many as were asked for) and the button that
+/// shows the next ones. A click redraws through `onMore`.
+export function paged(key, rows, step = MORE) {
+  const shown = rows.slice(0, opened.get(key) || step);
+  return { rows: shown, more: moreHtml(key, shown.length, rows.length, step) };
+}
+
+/// Start a list again, as when its filter changes.
+export function closeList(key) { opened.delete(key); }
+
+/// `handler(key)` when "Show more" inside `root` is pressed.
+export function onMore(root, handler) {
+  root?.addEventListener?.("click", (e) => {
+    const button = e.target.closest?.("[data-more-rows]");
+    if (!button) return;
+    const key = button.dataset.moreRows;
+    const step = Number(button.dataset.step) || MORE;
+    opened.set(key, (opened.get(key) || step) + step);
+    handler(key);
+  });
 }
 
 // ------------------------------------------------------------------- toast
@@ -342,6 +492,21 @@ function wire() {
     }
     if (helpView && !t.closest(".help-pop, .help-btn")) closeHelp();
   }, true);
+
+  // Arrow keys move along a row of tabs and open the one they land on.
+  doc.addEventListener("keydown", (e) => {
+    const tab = e.target.closest?.('[role="tab"]');
+    const step = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity }[e.key];
+    if (!tab || step === undefined) return;
+    const row = [...tab.parentElement.querySelectorAll('[role="tab"]')];
+    const at = Math.abs(step) === Infinity ? (step < 0 ? 0 : row.length - 1) : (row.indexOf(tab) + step + row.length) % row.length;
+    e.preventDefault();
+    const next = row[at].dataset.tab;
+    const list = tab.parentElement;
+    row[at].click();
+    // The row is redrawn by its owner: find the tab again.
+    (list.isConnected ? list : doc).querySelector(`[role="tab"][data-tab="${CSS.escape(next)}"]`)?.focus();
+  });
 
   win.addEventListener("keydown", (e) => {
     if (dialogs.length) {

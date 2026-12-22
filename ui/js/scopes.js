@@ -30,6 +30,10 @@ const ALL = "all";
 /// could be written into the URL and none of the three could be read back.
 let pages = [];
 let tailOf = () => [];
+/// What is open over the page, as its own segments, and the words one starts
+/// with (`#415`).
+let layerOf = () => [];
+let layers = [];
 let redirects = {};
 
 /// True while a route read out of the URL is being applied to the page. The
@@ -44,6 +48,8 @@ let applying = false;
 export function setRouter(r) {
   pages = r.pages;
   if (r.tailOf) tailOf = r.tailOf;
+  if (r.layerOf) layerOf = r.layerOf;
+  layers = r.layers || [];
   redirects = r.redirects || {};
 }
 
@@ -159,7 +165,7 @@ function known(name) {
   return state.scopes.some(s => s.name === name) ? name : null;
 }
 
-function select(name) {
+export function select(name) {
   if (name === state.scope) return;
   state.scope = name;
   render();
@@ -263,10 +269,7 @@ export function writeHash(replace) {
   // While a route is being applied the URL is the truth and the page is the one
   // catching up. `applyRoute` writes the corrected hash once, at the end.
   if (applying) return;
-  const head = scopeSegment(state.scope);
-  const tail = tailOf().filter(seg => seg !== null && seg !== undefined && seg !== "");
-  const level = state.level || levelForPage(state.tab);
-  const next = `#${[head, level, state.tab, ...tail.map(encodeURIComponent)].join("/")}`;
+  const next = hashWith(state.scope, layerOf());
   written = next;
   // Assigning the hash it already carries would push nothing anyway; assigning
   // a different one fires `hashchange`, and this runs on every tab switch.
@@ -274,6 +277,29 @@ export function writeHash(replace) {
   if (replace) history.replaceState(null, "", next);
   else location.hash = next;
 }
+
+const given = (seg) => seg !== null && seg !== undefined && seg !== "";
+
+/// A view's own segment that happens to be a layer's first word is written
+/// with that letter escaped, so it can never be read as one.
+function viewSegment(seg) {
+  const text = encodeURIComponent(seg);
+  return layers.includes(text) ? `%${text.charCodeAt(0).toString(16)}${text.slice(1)}` : text;
+}
+
+/// The hash for the page on screen with `scope` selected and `layer` open.
+function hashWith(scope, layer) {
+  const view = tailOf().filter(given).map(viewSegment);
+  const over = layer.filter(given).map(encodeURIComponent);
+  const level = state.level || levelForPage(state.tab);
+  return `#${[scopeSegment(scope), level, state.tab, ...view, ...over].join("/")}`;
+}
+
+/// A link to `layer` over the page that is on screen (`#415`).
+export function layerHref(layer) { return hashWith(state.scope, layer); }
+
+/// A link to this page with `name` selected in the rail.
+export function scopeHref(name) { return hashWith(name, []); }
 
 /// The hash segment for a selection. `all` is the keyword for no selection, so
 /// a scope actually called `all` has to be written as something that decodes
@@ -325,14 +351,18 @@ export function readHash() {
   // A hash can be typed by hand, and a broken escape in one makes
   // decodeURIComponent throw. A route nobody can read is no route.
   try {
-    let tail = parts.slice(levelled ? 3 : 2).map(decodeURIComponent);
+    const raw = parts.slice(levelled ? 3 : 2);
+    // Where the layer starts is read before decoding: only a plain word is one.
+    const at = raw.findIndex((seg) => layers.includes(seg));
+    const over = at < 0 ? 0 : raw.length - at;
+    let tail = raw.map(decodeURIComponent);
     if (redirects[page]) ({ page, tail } = redirects[page](tail));
     if (!pages.includes(page)) return null;
     const level = levelSeg && levelViews[levelSeg] && levelViews[levelSeg].includes(page)
       ? levelSeg
       : levelForPage(page);
     const head = parts[0];
-    return { scope: head === ALL ? null : decodeURIComponent(head), level, page, tail };
+    return { scope: head === ALL ? null : decodeURIComponent(head), level, page, tail, cut: tail.length - Math.min(over, tail.length) };
   } catch {
     return null;
   }
@@ -378,5 +408,5 @@ function onHashChange() {
   // Back and forward move the level, the page and whatever is open inside it as
   // well as the selection, and those are the page's. Whoever wired the rail up
   // gets told what the URL now says.
-  applyRoute(() => onSelect({ scope: state.scope, level: route.level, page: route.page, tail: route.tail }));
+  applyRoute(() => onSelect({ scope: state.scope, level: route.level, page: route.page, tail: route.tail, cut: route.cut }));
 }

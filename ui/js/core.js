@@ -36,6 +36,7 @@ export const state = {
                        // null until boot derives it from the tab, or a hash
                        // names one -- app.js's LEVEL_VIEWS is the one place
                        // that says which
+  layer: null,         // `{ kind, args() }` of the overlay that is open (#415), for the URL
   open: null,          // task id shown in the modal
   runs: [],            // runs of the open task
   run: null,           // selected run id

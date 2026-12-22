@@ -171,6 +171,7 @@ export const PAGE = 20;
 /// to be dealt with: open and tasked, never dismissed or done.
 export function inFilter(state, filter) {
   if (filter === "all") return true;
+  if (filter === "closed") return isTerminal(state);
   return filter ? state === filter : !isTerminal(state);
 }
 
@@ -184,7 +185,7 @@ export function stateCounts(suggestions) {
 /// the state filter, open ones first, cut after `PAGE` rows unless `all`.
 /// `taskable` stays the whole group's answer to the query, not only the rows
 /// drawn, so a cut list never files a task for part of a group by accident.
-export function listPlan(report, { query = "", filter = "", all = false } = {}) {
+export function listPlan(report, { query = "", filter = "", all = false, limit = PAGE } = {}) {
   const best = (rows) => Math.min(...rows.map((s) => RANK[s.state] ?? 9));
   const groups = visibleGroups(report, query)
     .map((group) => {
@@ -197,7 +198,7 @@ export function listPlan(report, { query = "", filter = "", all = false } = {}) 
     .filter((g) => g.rows.length)
     .sort((a, b) => best(a.rows) - best(b.rows));
   const total = groups.reduce((n, g) => n + g.rows.length, 0);
-  let room = all ? total : PAGE;
+  let room = all ? total : limit;
   const shown = [];
   for (const g of groups) {
     if (room <= 0) break;
@@ -218,4 +219,17 @@ export function suggestionTaskHref(scope, taskId) {
 export function suggestionRunHref(scope, taskId, runId) {
   const links = refLinks(scope, [{ kind: "task", id: taskId }, { kind: "run", id: runId }]);
   return (links[1] || links[0]).href;
+}
+
+// -- the list's tabs (#415) --------------------------------------------------
+
+/// `filter` is the value `listPlan` takes.
+export const SUGGESTION_TABS = [
+  { id: "open", label: "Open", filter: "open" },
+  { id: "tasked", label: "Tasked", filter: "tasked" },
+  { id: "closed", label: "Closed", filter: "closed" },
+];
+
+export function suggestionTab(name) {
+  return SUGGESTION_TABS.some((t) => t.id === name) ? name : SUGGESTION_TABS[0].id;
 }

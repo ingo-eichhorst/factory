@@ -14,7 +14,9 @@ let opener = null;
 /// in the meantime.
 function remember(el) {
   if (!el?.focus || el === document.body || el.closest?.(".scrim")) return;
-  const id = el.id ? `#${CSS.escape(el.id)}` : el.dataset?.id ? `${el.tagName}[data-id="${CSS.escape(el.dataset.id)}"]` : null;
+  const href = el.getAttribute?.("href");
+  const id = el.id ? `#${CSS.escape(el.id)}` : el.dataset?.id ? `${el.tagName}[data-id="${CSS.escape(el.dataset.id)}"]`
+    : href ? `a[href="${CSS.escape(href)}"]` : null;
   opener = { el, id };
 }
 
@@ -52,6 +54,7 @@ export function scrim(inner, kind) {
 export function dropModal() {
   for (const el of document.querySelectorAll(".scrim")) el.remove();
   state.open = null; state.runs = []; state.run = null;
+  state.layer = null;
   stopTerminal();
   state.term = null;
 }
@@ -66,9 +69,33 @@ export function closeModal() {
   if (open) handBack();
 }
 
+/// Closed by the URL (Back), which needs no writing.
+export function dismissModal() {
+  const open = document.querySelector?.(".scrim");
+  dropModal();
+  if (open) handBack();
+}
+
+const TABBABLE = "a[href], button, input, select, textarea, summary, [tabindex]";
+
+/// Tab stays inside the modal on top (#415). A terminal that took the key for
+/// the agent has already said so.
+function trapTab(e) {
+  if (e.defaultPrevented || document.querySelector?.(".dlg-scrim")) return;
+  const box = [...(document.querySelectorAll?.(".scrim") || [])].at(-1);
+  if (!box) return;
+  const stops = [...box.querySelectorAll(TABBABLE)].filter((n) => !n.disabled && n.tabIndex >= 0 && n.getClientRects().length);
+  if (!stops.length) return;
+  const first = stops[0], last = stops.at(-1);
+  const inside = box.contains(document.activeElement);
+  if (e.shiftKey && (!inside || document.activeElement === first || document.activeElement === box.querySelector(".modal"))) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && (!inside || document.activeElement === last)) { e.preventDefault(); first.focus(); }
+}
+
 document.addEventListener("keydown", (e) => {
   // Escape closes the modal -- unless the terminal input has focus, where it is
   // a key the agent is waiting for.
+  if (e.key === "Tab") return trapTab(e);
   if (e.key !== "Escape") return;
   if (document.activeElement && document.activeElement.id === "t-term") return;
   closeModal();

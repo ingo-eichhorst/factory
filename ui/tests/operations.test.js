@@ -30,7 +30,8 @@ test("Line is L4's last tab, after Tasks, Intake and Workflows, and is served", 
   assert.doesNotMatch(page, /id="tab-operations"/);
   assert.match(page, /title="L4 · Tasks, intake, workflows, line">Process<\/button>/);
   assert.match(wiring, /proc: \["tasks", "intake", "workflows", "line"\]/);
-  assert.match(wiring, /line: \{ onShow: showOperations, onHide: hideOperations \}/);
+  // Its tab is part of the address since #415.
+  assert.match(wiring, /line: \{ onShow: showOperations, onHide: hideOperations, tail: \{ write: operationsTail, read: readOperationsTail \} \}/);
   // An old link to the tab lands on it under its new name.
   assert.match(wiring, /operations: \(tail\) => \(\{ page: "line", tail \}\)/);
   assert.match(served, /"js\/operations\.js"/);

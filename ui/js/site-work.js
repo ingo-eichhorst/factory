@@ -252,6 +252,7 @@ export function floorPlan({ inner, yard = false, areas, areasKnown = true, runs,
       x: figures.reduce((n, f) => n + f.x, 0) / figures.length,
       z: figures[0].z,
       text: list.map((o) => o.run.agent).join(", "),
+      agents: list.map((o) => o.run.agent),
     });
   }
 
@@ -260,7 +261,7 @@ export function floorPlan({ inner, yard = false, areas, areasKnown = true, runs,
     const desk = plan.desks.find((s) => s.agent === agent.name);
     const at = desk ? { x: desk.x, z: desk.z + 0.3 } : { x: x0 + side + 0.3 + i * 0.4, z: frontZ };
     plan.figures.push({ ready: true, agent: agent.name, ...at });
-    if (!desk) plan.notes.push({ type: "goods", x: at.x, z: at.z + 0.2, text: `${agent.name}, free` });
+    if (!desk) plan.notes.push({ type: "goods", x: at.x, z: at.z + 0.2, text: `${agent.name}, free`, agents: [agent.name] });
   });
 
   for (let i = 0; i < Math.min(CRATES, waiting.crates.length); i++) {
