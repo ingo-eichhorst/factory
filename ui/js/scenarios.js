@@ -13,8 +13,10 @@
 //! measured baselines, outcomes and the slider panel share one subtree.
 
 import { $, api, esc, state } from "./core.js";
-import { fold } from "./ui.js";
+import { pageDetail } from "./detail.js";
+import { fold, layerLink, pageTabs, setHtml } from "./ui.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
+import { writeHash } from "./scopes.js";
 import { refLinks } from "./policy-model.js";
 import {
   DRIVER_DEFS,
@@ -50,6 +52,8 @@ import {
 // the app reads a scenario, a slider position or which board segment is
 // showing, and keeping it here means an edit to this file never touches the
 // shared state object another tab's own PR is also changing.
+
+export const scenarioTabs = pageTabs(["board", "compare", "drivers", "whatif", "signposts", "findings"], "Scenarios");
 
 let report = null;
 let reportError = null;
@@ -187,7 +191,7 @@ function signpostStripHtml() {
     <span class="scn-light ${r.cls}" aria-hidden="true"></span>
     <span class="scn-signpost-title">${esc(metricTitle(r.metric, metricDefs))} <span class="sub">${esc(words.threshold)}</span></span>
     <span class="scn-signpost-reading">${esc(words.reason)}</span>
-    <span class="sub scn-signpost-scenario">${esc(r.scenarioTitle)}</span>
+    <span class="sub scn-signpost-scenario">${scenarioLink(r.scenario, r.scenarioTitle)}</span>
     <span class="sub scn-signpost-state">${esc(r.label)}</span>
   </div>`;
     })
@@ -234,45 +238,44 @@ function driverOverrideChipsHtml(s) {
     .join("")}</div>`;
 }
 
+const scenarioLink = (name, label) => (name ? layerLink(["scenario", name], label) : esc(label));
+
+/// A scenario on the board: its band and the two sentences it is judged by.
+/// What it assumes and overrides is behind its name (#415).
 function scenarioCardHtml(s) {
   const geo = fanGeometry(s.forecast, { backlog: s.backlog.total });
   const fc = s.forecast.completion_week;
-  const kindChips = (s.scenario.kind || []).map((k) => `<span class="scn-chip">${esc(k)}</span>`).join("");
-  const signposts = signpostRows(s);
-  // A short label next to each light -- metric title + state -- not a bare
-  // dot: a tooltip/title alone is a mouse-only affordance, and a card is
-  // meant to be scanned without hovering every one of them.
-  const lights = signposts
-    .map((sp) => {
-      const title = metricTitle(sp.metric, metricDefs);
-      const words = signpostWords(sp);
-      const full = `${title} ${words.threshold} — ${sp.label}: ${words.reason}`;
-      // The state class rides the dot (`.scn-light`), the same element it
-      // decorates in the signpost strip -- so the strip's own colour rules
-      // (`.scn-sp-triggered` etc.) apply unchanged; the chip around it is a
-      // plain, neutral pill, with the state name already spelled out in the
-      // visible text.
-      return `<span class="scn-signpost-chip" title="${esc(full)}"><i class="scn-light ${sp.cls}" aria-hidden="true"></i>${esc(title)}: ${esc(sp.label)}</span>`;
-    })
-    .join("");
-  const goalsChips = (s.goals || [])
-    .map((g) => `<span class="scn-chip">${esc(krLabel(g.kr))}: ${esc(goalProbabilityLabel(g.probability))}</span>`)
-    .join("");
+  const triggered = signpostRows(s).filter((sp) => sp.cls === "scn-sp-triggered");
   return `<article class="scn-card" data-scenario="${esc(s.scenario.name)}">
-    <div class="scn-card-head"><h3 title="${esc(s.scenario.name)}">${esc(s.scenario.title)}</h3></div>
-    <div class="scn-chips">${kindChips}</div>
-    ${s.scenario.assumptions ? `<details class="scn-assumptions"><summary>Assumptions</summary><p>${esc(s.scenario.assumptions.trim())}</p></details>` : ""}
-    ${driverOverrideChipsHtml(s)}
+    <div class="scn-card-head"><h3 title="${esc(s.scenario.name)}">${scenarioLink(s.scenario.name, s.scenario.title)}</h3></div>
     ${fanChartSvg(geo, s.scenario.title)}
     <div class="sub">completion: ${esc(completionSummary(fc, s.backlog.total))} · backlog ${esc(String(s.backlog.total))}</div>
     <div class="sub">${esc(complianceSummary(s))}</div>
-    ${goalsChips ? `<div class="scn-chips">${goalsChips}</div>` : ""}
-    ${lights ? `<div class="scn-card-signposts">${lights}</div>` : ""}
-    <div class="row-btns" style="margin-top:8px">
-      <button type="button" class="btn" data-select-driver="${esc(s.scenario.name)}">Drivers</button>
-      <button type="button" class="btn" data-promote="${esc(s.scenario.name)}">Promote…</button>
-    </div>
+    ${triggered.length ? `<div class="sub scn-sp-triggered"><i class="scn-light scn-sp-triggered" aria-hidden="true"></i> ${triggered.length} signpost${triggered.length === 1 ? "" : "s"} triggered</div>` : ""}
   </article>`;
+}
+
+/// The rest of one scenario: what it assumes, overrides and watches.
+function scenarioBodyHtml(s) {
+  const kindChips = (s.scenario.kind || []).map((k) => `<span class="scn-chip">${esc(k)}</span>`).join("");
+  const goalsChips = (s.goals || [])
+    .map((g) => `<span class="scn-chip">${esc(krLabel(g.kr))}: ${esc(goalProbabilityLabel(g.probability))}</span>`)
+    .join("");
+  const lights = signpostRows(s)
+    .map((sp) => {
+      const words = signpostWords(sp);
+      return `<li><i class="scn-light ${sp.cls}" aria-hidden="true"></i> ${esc(metricTitle(sp.metric, metricDefs))} <span class="sub">${esc(words.threshold)} — ${esc(sp.label)}: ${esc(words.reason)}</span></li>`;
+    })
+    .join("");
+  const geo = fanGeometry(s.forecast, { backlog: s.backlog.total });
+  return `${fanChartSvg(geo, s.scenario.title)}
+    <p class="sub">completion: ${esc(completionSummary(s.forecast.completion_week, s.backlog.total))} · backlog ${esc(String(s.backlog.total))}</p>
+    <p class="sub">${esc(complianceSummary(s))}</p>
+    ${s.scenario.assumptions ? `<h3 class="pol-sub-head">Assumptions</h3><p>${esc(s.scenario.assumptions.trim())}</p>` : ""}
+    <div class="scn-chips">${kindChips}</div>
+    ${driverOverrideChipsHtml(s)}
+    ${goalsChips ? `<h3 class="pol-sub-head">Goals</h3><div class="scn-chips">${goalsChips}</div>` : ""}
+    ${lights ? `<h3 class="pol-sub-head">Signposts</h3><ul class="scn-findings">${lights}</ul>` : ""}`;
 }
 
 function emptyStateHtml() {
@@ -285,23 +288,6 @@ horizon: 13w
 drivers:
   capacity_factor: "-20%"</pre>
     See README.md, "Scenarios", for the full field list.</div>`;
-}
-
-function wireBoardButtons(root) {
-  for (const b of root.querySelectorAll("[data-select-driver]")) {
-    b.onclick = () => {
-      driverScenario = b.dataset.selectDriver;
-      moved = {};
-      whatifResult = null;
-      whatifError = null;
-      renderDriverPanel();
-      doWhatif();
-      $("scn-drivers")?.scrollIntoView({ block: "start" });
-    };
-  }
-  for (const b of root.querySelectorAll("[data-promote]")) {
-    b.onclick = () => openPromoteModal(b.dataset.promote);
-  }
 }
 
 // -------------------------------------------------------------- delta table
@@ -329,7 +315,7 @@ function formatDeltaCell(c, unit) {
 function deltaTableHtml() {
   const t = deltaTable(report);
   if (!t.rows.length) return `<div class="empty">Nothing to compare yet.</div>`;
-  const head = `<tr><th>Metric / outcome</th>${t.scenarios.map((n) => `<th>${esc(n)}</th>`).join("")}</tr>`;
+  const head = `<tr><th>Metric / outcome</th>${t.scenarios.map((n) => `<th>${scenarioLink(n, n)}</th>`).join("")}</tr>`;
   const rows = t.rows
     .map(
       (r) => `<tr>
@@ -587,8 +573,8 @@ function matrixSectionHtml() {
     ${matrixTableHtml(result)}`;
 }
 
-function openMatrixCell(result, scope, fw) {
-  dropModal();
+/// The controls one cell of the what-if matrix counts.
+function matrixCellHtml(result, scope, fw) {
   const m = matrixCells(result);
   const cell = (m.cells[scope] || {})[fw] || { newly_open: [], newly_stale: [], covered: [] };
   const rows = [
@@ -596,20 +582,53 @@ function openMatrixCell(result, scope, fw) {
     ...cell.newly_stale.map((ref) => ({ ref, kind: "newly_stale", label: "newly stale" })),
     ...cell.covered.map((ref) => ({ ref, kind: "covered", label: "already covered" })),
   ];
-  scrim(`
-    <header><div><h2>${esc(fw)} in ${esc(scope)}</h2><span class="sub">${esc(result.scenario.title)}</span></div>
-      <button class="x" id="mx-close">&times;</button></header>
-    <div class="body">
-      <table><thead><tr><th>Control</th><th>Change</th><th>Reason</th></tr></thead>
-      <tbody>${rows
-        .map(
-          (r) =>
-            `<tr><td><code class="id">${esc(r.ref)}</code></td><td>${esc(r.label)}</td><td class="sub">${esc(controlReason(result.scenario, r.ref, r.kind))}</td></tr>`,
-        )
-        .join("")}</tbody></table>
-      <div class="row-btns" style="margin-top:12px"><a class="btn" href="${esc(policyTabHref(scope))}">Open Policy tab →</a></div>
-    </div>`);
-  $("mx-close").onclick = closeModal;
+  return `<p>${layerLink(["scenario", result.scenario.name], `← ${result.scenario.title}`)}</p>
+    <table><thead><tr><th>Control</th><th>Change</th><th>Reason</th></tr></thead>
+    <tbody>${rows
+      .map(
+        (r) =>
+          `<tr><td>${layerLink(["policy", scope, fw, r.ref], r.ref, { cls: "id" })}</td><td>${esc(r.label)}</td><td class="sub">${esc(controlReason(result.scenario, r.ref, r.kind))}</td></tr>`,
+      )
+      .join("")}</tbody></table>
+    <p><a class="btn" href="${esc(policyTabHref(scope))}">Open Policy tab →</a></p>`;
+}
+
+/// A scenario over the page; with a scope and a framework, one cell of its
+/// policy what-if.
+async function drawScenario([name, scope, fw], pane, view) {
+  if (!report) await loadScenarios();
+  const s = (report?.scenarios || []).find((x) => x.scenario.name === name);
+  const actions = view.el.querySelector("#m-actions");
+  if (!s) {
+    view.head(esc(name), "");
+    if (actions) actions.innerHTML = "";
+    setHtml(pane, `<p class="empty">${report ? "No such scenario in the selected scope." : esc(reportError || "The scenarios could not be read.")}</p>`);
+    return;
+  }
+  view.head(esc(scope ? `${fw} in ${scope}` : s.scenario.title), scope ? esc(s.scenario.title) : `<code class="id">${esc(name)}</code>`);
+  if (actions) {
+    setHtml(actions, `<button type="button" class="btn" data-drivers>Drivers</button><button type="button" class="btn" data-promote>Promote…</button>`);
+    actions.onclick = (e) => {
+      if (e.target.closest("[data-drivers]")) showDrivers(name);
+      else if (e.target.closest("[data-promote]")) openPromoteModal(name);
+    };
+  }
+  setHtml(pane, scope ? matrixCellHtml(s, scope, fw) : scenarioBodyHtml(s));
+}
+
+const scenarioOverlay = pageDetail("scenario", "Scenario", drawScenario);
+
+/// The driver panel, moved by one scenario.
+function showDrivers(name) {
+  closeModal();
+  driverScenario = name;
+  moved = {};
+  whatifResult = null;
+  whatifError = null;
+  scenarioTabs.open("drivers");
+  writeHash();
+  renderDriverPanel();
+  void doWhatif();
 }
 
 function wireMatrix(root) {
@@ -627,7 +646,7 @@ function wireMatrix(root) {
   const result = (report.scenarios || []).find((s) => s.scenario.name === matrixScenario);
   if (!result || !root) return;
   for (const b of root.querySelectorAll("[data-matrix-scope]")) {
-    b.onclick = () => openMatrixCell(result, b.dataset.matrixScope, b.dataset.matrixFw);
+    b.onclick = () => scenarioOverlay.show(result.scenario.name, b.dataset.matrixScope, b.dataset.matrixFw);
   }
 }
 
@@ -705,6 +724,7 @@ async function submitPromote(scenarioName) {
 
 function openPromoteModal(scenarioName) {
   dropModal();
+  const back = () => { closeModal(); scenarioOverlay.show(scenarioName); };
   const scope = state.scope || (state.scopes[0] && state.scopes[0].name) || "";
   scrim(`
     <header><div><h2>Promote ${esc(scenarioName)}</h2><span class="sub">creates one task per newly-open control in the chosen scope; a control that already has an open task is skipped, not refused</span></div>
@@ -721,8 +741,8 @@ function openPromoteModal(scenarioName) {
       </div>
       <div id="pm-result"></div>
     </div>`);
-  $("pm-close").onclick = closeModal;
-  $("pm-cancel").onclick = closeModal;
+  $("pm-close").onclick = back;
+  $("pm-cancel").onclick = back;
   $("pm-scope").onchange = () => {
     $("pm-agent").innerHTML = agentOptionsHtml($("pm-scope").value, "");
   };
@@ -733,7 +753,7 @@ function openPromoteModal(scenarioName) {
 
 function narrativeCardHtml(s) {
   return `<div class="scn-narrative-card">
-    <div class="title">${esc(s.scenario.title)}</div>
+    <div class="title">${scenarioLink(s.scenario.name, s.scenario.title)}</div>
     <code class="id">${esc(s.scenario.name)}</code>
     ${s.scenario.assumptions ? `<p class="sub">${esc(s.scenario.assumptions.trim())}</p>` : ""}
   </div>`;
@@ -836,7 +856,6 @@ export function renderScenarios() {
       boardEl.innerHTML = emptyStateHtml();
     } else {
       boardEl.innerHTML = baselineCardHtml() + scenarios.map(scenarioCardHtml).join("");
-      wireBoardButtons(boardEl);
     }
   }
 
@@ -856,6 +875,18 @@ export function renderScenarios() {
 
   const findingsEl = $("scn-findings");
   if (findingsEl) findingsEl.innerHTML = findingsHtml();
+
+  const faults = (report.findings || []).length + (report.policy_findings || []).length;
+  const triggered = signpostStrip(report).filter((r) => r.cls === "scn-sp-triggered").length;
+  scenarioTabs.apply($("scn-tabs"), [
+    { id: "board", label: "Board", els: [$("scn-mode"), $("scn-board-wrap"), $("scn-workshop-wrap")] },
+    { id: "compare", label: "Compare", els: [$("scn-compare")] },
+    { id: "drivers", label: "Drivers", els: [$("scn-drivers")] },
+    { id: "whatif", label: "Policy what-if", els: [$("scn-matrix")] },
+    { id: "signposts", label: "Signposts", count: triggered, dot: triggered > 0, els: [$("scn-signposts")] },
+    { id: "findings", label: "Findings", count: faults, dot: faults > 0, els: [$("scn-findings")] },
+  ]);
+  scenarioOverlay.render();
 }
 
 async function loadMetricDefs() {

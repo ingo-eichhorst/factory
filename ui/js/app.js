@@ -41,7 +41,7 @@ import { goalsTabs, loadGoals, reloadGoals, wireGoals } from "./goals.js";
 import { loadQuality, reloadQuality, wireQuality } from "./quality.js";
 import { loadSuggestions, reloadSuggestions, wireSuggestions, suggestionsTail, readSuggestionsTail } from "./suggestions.js";
 import { loadMetrics, wireMetrics } from "./metrics.js";
-import { loadScenarios, reloadScenarios, wireScenarios } from "./scenarios.js";
+import { loadScenarios, reloadScenarios, scenarioTabs, wireScenarios } from "./scenarios.js";
 import { budgetTabs, loadBudget, reloadBudget, wireBudget } from "./budget.js";
 import { budgetEvent } from "./budget-model.js";
 import { showPages, hidePages, loadPages, pagesTailNow, readPagesTailNow } from "./pages.js";
@@ -98,7 +98,7 @@ const VIEWS = {
   // seeds the driver panel with one `POST /api/scenarios/whatif` call, so
   // this is a heavier `onShow` than its two neighbours -- still no poll,
   // since nothing here changes on a clock either.
-  scenarios: { onShow: loadScenarios },
+  scenarios: { onShow: loadScenarios, tail: scenarioTabs.tail() },
   activity: {
     onShow: () => { if (!activityStarted) { initActivity(); activityStarted = true; } },
     tail: { write: activityFilter, read: ([f]) => setActivityFilter(f || "all") },

@@ -404,7 +404,7 @@
       line. The two are never mixed into one number.</p></template>
     <p class="env-note bad" id="scn-error" hidden></p>
 
-    <div class="scn-signposts" id="scn-signposts"></div>
+    <div id="scn-tabs"></div>
 
     <div class="seg" id="scn-mode">
       <button type="button" class="on" data-mode="board">Board</button>
@@ -413,28 +413,20 @@
 
     <div id="scn-board-wrap">
       <div class="scn-board" id="scn-board"></div>
-
-      <div class="scn-part">
-        <h3>Delta table</h3>
-        <div id="scn-delta"></div>
-      </div>
-
-      <div class="scn-part" id="scn-drivers"></div>
-
-      <div class="scn-part" id="scn-matrix"></div>
     </div>
 
     <div id="scn-workshop-wrap" hidden>
       <div id="scn-workshop"></div>
     </div>
 
-    <div class="scn-part">
-      <h3>Findings</h3>
-      <div id="scn-findings"></div>
-    </div>
+    <div id="scn-compare" class="tab-off"><div id="scn-delta"></div></div>
+    <div id="scn-drivers" class="tab-off"></div>
+    <div id="scn-matrix" class="tab-off"></div>
+    <div class="scn-signposts tab-off" id="scn-signposts"></div>
+    <div id="scn-findings" class="tab-off"></div>
   </div>
 
-  <div id="view-activity" hidden>
+<div id="view-activity" hidden>
     <div class="bar">
       <h2>Activity</h2>
       <span class="sub" id="activity-note" style="text-transform:none"></span>
