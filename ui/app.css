@@ -577,9 +577,7 @@ section > .dep-heading { margin-inline: 14px; }
 .metrics-table .metric-figure.none { font-size: var(--fs-3); color: var(--muted); }
 .metric-better { color: var(--muted); font-size: var(--fs-2); }
 .metric-fresh { color: var(--muted); }
-.metric-used summary { cursor: pointer; }
-.metric-used summary .badge { margin-right: 2px; }
-.metric-used ul { list-style: none; margin: var(--sp-2) 0 0; padding: 0; }
+.metric-used { list-style: none; margin: 0; padding: 0; }
 .metric-used li { display: flex; gap: var(--sp-2); align-items: baseline; margin: var(--sp-1) 0; overflow-wrap: anywhere; }
 #metrics-rows .bad { color: var(--fault); }
 #metrics-rows a { color: var(--signal-ink); font-weight: 500; text-decoration: none; }

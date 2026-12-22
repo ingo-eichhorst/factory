@@ -11,7 +11,8 @@
 
 import { $, api, esc, state } from "./core.js";
 import { routeHref } from "./scopes.js";
-import { timeText } from "./ui.js";
+import { layerLink, onMore, paged, setHtml, timeText } from "./ui.js";
+import { pageDetail } from "./detail.js";
 import {
   betterLabel,
   consumerBounds,
@@ -35,8 +36,6 @@ let answer = null;
 let failure = null;
 let listed = null;
 let query = "";
-/// Metrics whose consumers a person has unfolded, so a redraw keeps them so.
-const openRows = new Set();
 
 export async function loadMetrics() {
   const mine = ++asked;
@@ -66,6 +65,8 @@ export function wireMetrics() {
   if (refresh) refresh.onclick = () => void loadMetrics();
   const q = $("metrics-query");
   if (q) q.oninput = () => { query = q.value; renderMetrics(); };
+  const view = $("view-metrics");
+  if (view?.addEventListener) onMore(view, renderMetrics);
 }
 
 function chip(cls, label) {
@@ -83,19 +84,45 @@ function sourceHtml(source) {
   return `<div class="${cell.bad ? "bad" : ""}" title="${esc(cell.detail || "")}">${label}</div>${why}`;
 }
 
-/// Who reads the metric, folded to their verdicts.
+/// Who reads the metric: their verdicts here, the list over the page.
 function consumersHtml(row) {
-  const { consumers } = row;
-  if (!consumers.length) return `<span class="sub">declared by the scope; nothing reads it yet</span>`;
-  const items = consumers
-    .map((c) => {
-      const bounds = consumerBounds(c);
-      const why = (c.reasons || []).join("; ");
-      return `<li title="${esc(why)}">${chip(c.status, statusLabel(c.status))} <span>${esc(consumerName(c))}${bounds ? ` <span class="sub">${esc(bounds)}</span>` : ""}</span></li>`;
-    })
-    .join("");
-  const summary = consumerSummary(consumers).map((s) => chip(s.status, s.text)).join(" ");
-  return `<details class="metric-used" data-metric="${esc(row.id)}"${openRows.has(row.id) ? " open" : ""}><summary>${summary}</summary><ul>${items}</ul></details>`;
+  if (!row.consumers.length) return `<span class="sub">declared by the scope; nothing reads it yet</span>`;
+  return consumerSummary(row.consumers).map((s) => chip(s.status, s.text)).join(" ");
+}
+
+function consumerList(row) {
+  if (!row.consumers.length) return `<p class="sub">Declared by the scope; nothing reads it yet.</p>`;
+  const items = row.consumers.map((c) => {
+    const bounds = consumerBounds(c);
+    const why = (c.reasons || []).join("; ");
+    return `<li>${chip(c.status, statusLabel(c.status))} <span>${esc(consumerName(c))}${bounds ? ` <span class="sub">${esc(bounds)}</span>` : ""}${why ? `<div class="sub">${esc(why)}</div>` : ""}</span></li>`;
+  }).join("");
+  return `<ul class="metric-used">${items}</ul>`;
+}
+
+/// One metric over the page: its figure, source and every reader.
+const metricOverlay = pageDetail("metric", "Metric", ([id], pane, view) => {
+  if (!answer && !failure) { void loadMetrics(); return; }
+  const row = shapeRows(answer).find((r) => r.id === id);
+  view.head(esc(row?.title || id), `<code>${esc(id)}</code>`);
+  if (!row) {
+    setHtml(pane, `<p class="empty">${esc(failure || "No metric of this name is read here.")}</p>`);
+    return;
+  }
+  setHtml(pane, `<p><span class="metric-figure${row.value === null ? " none" : ""}">${esc(formatValue(row.value, row.unit))}</span>${row.value === null && row.reason ? ` <span class="sub">${esc(row.reason)}</span>` : ""}</p>
+    ${freshnessHtml(row)}
+    <h3 class="m-h">Source</h3>${sourceHtml(row.source)}
+    <h3 class="m-h">Used by</h3>${consumerList(row)}`);
+  wireServiceLinks(pane);
+});
+
+function wireServiceLinks(box) {
+  for (const link of box.querySelectorAll?.("a[data-dep-service]") || []) {
+    link.onclick = () => {
+      state.dependenciesSegment = "services";
+      state.dependenciesFocus = link.dataset.depService;
+    };
+  }
 }
 
 /// One short line: a badge only when the value is not simply current, then how
@@ -113,7 +140,7 @@ function rowHtml(row) {
   const why = row.value === null && row.reason && row.reason !== row.source?.reason ? row.reason : "";
   const better = row.better ? `<span class="metric-better" title="${esc(betterLabel(row.better))}">${row.better === "higher" ? "↑" : "↓"}</span>` : "";
   return `<tr>
-    <td class="metric-name"><span class="title" title="${esc(row.id)}">${esc(row.title)}</span></td>
+    <td class="metric-name">${layerLink(["metric", row.id], row.title)}</td>
     <td class="metric-value"><span class="metric-figure${row.value === null ? " none" : ""}">${esc(value)}</span> ${better}${why ? `<div class="sub">${esc(why)}</div>` : ""}</td>
     <td>${freshnessHtml(row)}</td>
     <td class="metric-source">${sourceHtml(row.source)}</td>
@@ -136,6 +163,7 @@ export function renderMetrics() {
   if (!listed) {
     if (note) note.textContent = "No scope sits on the instance root. Select one scope in the rail.";
     body.innerHTML = "";
+    setHtml($("metrics-more"), "");
     if (count) count.textContent = "";
     if (empty) empty.hidden = true;
     if (findings) findings.innerHTML = "";
@@ -148,7 +176,9 @@ export function renderMetrics() {
   }
   const rows = filterRows(shapeRows(answer), query);
   if (count) count.textContent = answer ? countLine(rows) : "";
-  body.innerHTML = rows.map(rowHtml).join("");
+  const { rows: shown, more } = paged("metrics", rows);
+  body.innerHTML = shown.map(rowHtml).join("");
+  setHtml($("metrics-more"), more);
   if (empty) empty.hidden = !answer || rows.length !== 0;
   if (findings) {
     const list = answer?.findings || [];
@@ -158,13 +188,6 @@ export function renderMetrics() {
           .join("")}`
       : "";
   }
-  for (const d of body.querySelectorAll("details[data-metric]")) {
-    d.ontoggle = () => { if (d.open) openRows.add(d.dataset.metric); else openRows.delete(d.dataset.metric); };
-  }
-  for (const link of body.querySelectorAll("a[data-dep-service]")) {
-    link.onclick = () => {
-      state.dependenciesSegment = "services";
-      state.dependenciesFocus = link.dataset.depService;
-    };
-  }
+  wireServiceLinks(body);
+  metricOverlay.render();
 }
