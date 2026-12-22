@@ -80,7 +80,7 @@ let controlAsked = 0;
 
 /// The page's sections. A policy and a control are not among them: each opens
 /// over the page, as a layer of the address (#415).
-export const policyTabs = pageTabs(["policies", "deadlines", "coverage", "enforcement", "findings"], "Policies");
+export const policyTabs = pageTabs(["policies", "deadlines", "coverage", "templates", "enforcement", "findings"], "Policies");
 
 /// The router's half of the address. `<owner>/<framework>` is how a policy's
 /// own page was addressed: such a link still opens it, over the list.
@@ -471,6 +471,8 @@ function renderSections(report, deadlines) {
   if (applicabilityEl) applicabilityEl.innerHTML = applicability.map(applicabilityRow).join("");
   const applicabilitySection = $("policy-applicability-section");
   if (applicabilitySection) applicabilitySection.hidden = applicability.length === 0;
+  const covered = $("policy-covered");
+  if (covered) covered.hidden = applicability.length !== 0;
 
   const templatesBody = $("policy-templates");
   if (templatesBody) templatesBody.innerHTML = templates.map(templateRow).join("");
@@ -496,6 +498,7 @@ function renderSections(report, deadlines) {
     // Distinct scopes, not (scope, framework) pairs: a scope missing two
     // frameworks is one scope to look at.
     { id: "coverage", label: "Coverage", count: noPolicy, els: [$("policy-coverage")] },
+    { id: "templates", label: "Templates", els: [$("policy-templates-section")] },
     { id: "enforcement", label: "Enforcement", count: enforcement.length, els: [$("policy-enforcement")] },
     { id: "findings", label: "Findings", count: faults, dot: faults > 0, els: [$("policy-findings-section")] },
   ]);

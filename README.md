@@ -2140,16 +2140,16 @@ the subtree selected on the rail, grouped by framework with how many scopes
 hold it and how many are compliant, and under each group one row per scope
 with its non-zero status counts and whether it is compliant (folded away when
 there are more than five) — so a parent scope's list is the aggregate of its
-descendants'. A row opens that policy's own page,
-`#<scope>/dir/policy/<owner>/<framework>`: its controls, open and stale
+descendants'. A row opens that policy over the page,
+`#<scope>/dir/policy/policy/<owner>/<framework>`: its controls, open and stale
 first, each with what would close it and a "Create task" button; its `n/a`
 controls with their rationale; the template controls it left unselected;
-and the workflows whose injected steps it requires. A control opens the
-detail modal, where it is attested or an attestation withdrawn. What
-concerns the subtree rather than one policy is folded away beneath the
-list: the reporting clock, scopes with no policy for a framework another
-scope there uses, the templates, every finding, and the workflow
-enforcement no listed policy requires.
+and the workflows whose injected steps it requires. A control opens its own
+detail, where it is attested or an attestation withdrawn. What concerns the
+subtree rather than one policy has a tab each: the reporting clock
+(Deadlines), scopes with no policy for a framework another scope there uses
+(Coverage), the templates, the workflow enforcement no listed policy requires,
+and every finding.
 
 **Legacy `policies:` blocks.** Earlier versions bound frameworks centrally:
 the root's top-level `policies:` (`frameworks` with `scopes`/`except`,
@@ -6587,6 +6587,22 @@ not a security boundary; every agent can reach the credentials Secrets lists).
 Questions and notices are the page's own dialogs and toasts, never the
 browser's.
 
+Three things work the same on every page (`#415`):
+
+- **Tabs.** A page that has more than one box shows one at a time, as tabs
+  with a count and, where something wants attention, a dot. A tab with nothing
+  in it stays, muted. The tab is part of the address
+  (`#<scope>/<level>/<page>/<tab>`), so a reload and back/forward keep it.
+- **Overlays.** Whatever opens from a click (a task, an agent, a policy and its
+  controls, a key result, a metric, a release, a day's detail) opens over the
+  page, full screen on a phone. It has an address of its own after the page's,
+  Back and Escape close it, and one opened from another goes back to it.
+  Closing a form asks before it throws away what you typed.
+- **Links.** A task, run, agent or scope named anywhere is a link to it.
+
+A list holds one line per entry and shows the first 20 (10 per board column),
+with **Show more** below; a long table has a filter field.
+
 A task or run state has one colour everywhere: queued grey, running blue,
 blocked amber, done green, failed red. Green, amber and red also mean ok, warn
 and bad where the page speaks of health rather than of a state. There are six
@@ -6596,11 +6612,11 @@ text sizes, none below 11 px outside a drawing.
 scope and agent. The board's columns are Blocked, In progress, Due and waiting
 (a slot that has come due, a queued retry, a wait for a `max_sessions` slot),
 Scheduled, Manual and Closed; they are equally wide, fill the window and scroll
-by themselves, and each shows its newest 20 until "Show all". A card says the
-title, the scope and agent, and the one thing that matters now: its age, its
-schedule in words, or why it failed.
+by themselves, and each shows its newest 10 until asked for more. A card says
+the title, the scope and agent, and the one thing that matters now, in one
+line: its age, its schedule in words, or why it failed.
 
-Clicking a task opens it in a dialog: title and status, then what it failed on
+Clicking a task opens its overlay: title and status, then what it failed on
 or produced, once; then its instructions, runs, journal, terminal and usage,
 with ids, worktree path, branch and the rest under **Details**. Run or Cancel
 is the one primary button, and Close and Delete are in the `…` menu (Delete
@@ -6612,11 +6628,11 @@ there is never a button to press to find out what an agent is doing.
 (now, manually or on a schedule); worktree, knowledge hints, estimates,
 timeouts and labels are under **More options**, which opens by itself when an
 edited task uses any of them. Its one button follows **When**: *Create and run*
-for now, *Create task* otherwise. Closing any dialog puts the keyboard back
+for now, *Create task* otherwise. Closing any overlay puts the keyboard back
 where it was.
 
 **Intake** is the same board over the four stages of the quality gate. A
-dialog opens per item; closing it as won't fix and flagging it as a security
+overlay opens per item; closing it as won't fix and flagging it as a security
 report are in its `…` menu.
 
 Both pages show a terminal, and it is a real one. The daemon asks the runtime
@@ -6675,7 +6691,8 @@ scheduled run has room to be read. A group heading is the scope's name (its
 path is in the tooltip), and task agents with nothing in the window fold into
 one "n idle agents" line (`#403`); a narrow chart takes fewer ticks.
 
-**Roster** is the list: each scope (name and path), then one row per agent —
+**Roster** is the list, tabbed into the agents that are up, those on demand
+and all of them: each scope (name and path), then one row per agent —
 a state dot with a word, name and harness, role, and what it is doing. A row
 has one button, whichever fits (**Start task…**, **Terminal** while it runs,
 **Start**); everything else is in its menu, **Delete** last and confirmed
@@ -6695,7 +6712,7 @@ asks the daemon first and, when a person is attached or the instance is in
 the middle of something, says which in the page and waits for **Stop anyway**
 -- see "Task agents and standing agents". A standing agent can be started,
 stopped, and opened —
-its terminal is live, and there is a line to type into it with keys for Enter,
+the agent's overlay has its facts, instances and runs, and its terminal is live, and there is a line to type into it with keys for Enter,
 Esc, ↑, ↓ and Ctrl-C. That is enough to answer the prompt an agent is sitting
 on, which is usually a first-run trust dialog or a login. Every agent also
 offers **Start task…**, which opens the create form with that scope and agent
@@ -6708,20 +6725,19 @@ and server versions and protocols, compatibility, restart-needed state and
 capabilities. An unsupported adapter or failed probe remains a card with an
 honest state; it does not take the daemon or the other runtime cards down.
 
-**Roles** (`#<scope>/harn/roles`) says, for every role in effect in the
-selected scope, one line saying what it may do ("Runs a scope: 34
-permissions", `#403`), which opens to what it is for; what it may (and, on
-request, may not) do, in the phrases
-the daemon checks with, grouped into tasks, agents, runs and workflows; how far
-it reaches, in words; where it was defined — `built-in`, `instance`,
-`inherited from projects`, `defined here`, or `defined here · overrides
-projects`, linking to the scope that defines it; and which agents in the scope
-hold it, with a role given by `factory agent role` marked apart from a declared
-one. **Compare all roles** folds a compact matrix, and scopes
-below the selected one that add or override roles are listed as links, so one
-scope's view is not mistaken for the whole tree. With **All scopes** it shows
-the inheritance itself: the built-in and instance roles once, then each scope
-that defines roles, nested by path, with what it adds and what it replaces.
+**Roles** (`#<scope>/harn/roles`) has three tabs: the built-in roles, the
+roles this scope writes or inherits, and **Who has which**, a matrix of roles
+against grants. A role is one line saying what it may do ("Runs a scope: 34
+permissions"); its overlay has what it is for, what it may and may not do, in
+the phrases the daemon checks with, how far it reaches, in words, which agents
+in the scope hold it (one given by `factory agent role` marked apart from a
+declared one), and **Edit** / **Delete**. Where it was defined — `built-in`,
+`instance`, `inherited from projects`, `defined here`, or `defined here ·
+overrides projects` — links to that scope, and scopes below the selected one
+that add or override roles are listed as links, so one scope's view is not
+mistaken for the whole tree. With **All scopes** it shows the inheritance
+itself: the built-in and instance roles once, then each scope that defines
+roles, nested by path, with what it adds and what it replaces.
 
 **New role…**, **Edit**, **Delete** and **Override here** act on the selected
 scope and write its own `.factory/config.yaml` — `scope.roles`, or the top-level
@@ -6742,13 +6758,17 @@ not a security boundary.
 The other pages of the Agent, Environment and Infrastructure levels share
 one look (`#403`): a status as a dot and a word first, evidence folded, dates
 in the reader's own clock, and colour only for a state that needs attention.
-**Sandboxes** groups by scope and puts agents with the same settings on one
-line ("No sandbox" means the agent runs on this machine without limits).
-**Secrets** folds "used by" and copies a renew command with one button.
-**Dependencies** with no scope selected lists the scopes that have data.
-**Important dates** is one list: overdue, then unknown, then the soonest.
+**Sandboxes** tabs what is sandboxed, what is not ("No sandbox" means the
+agent runs on this machine without limits) and the evidence. **Secrets** tabs
+declared, undeclared, locations and changes, folds "used by" and copies a renew
+command with one button. **Dependencies** tabs documents, findings, services
+and enforcement; with no scope selected it lists the scopes that have data.
+**Important dates** is what is due (overdue, then unknown, then the soonest)
+beside the full list. **Infrastructure**, **Doctor**, **Operations** and
+**Backup** are tabbed the same way, one subject a tab.
 
-**Dashboard** is a resolved list of tiles (`GET /api/dashboard?scope=`, `#159`;
+**Dashboard** tabs what is happening now, history, the scopes and (where there
+are any) scenario signposts. It is a resolved list of tiles (`GET /api/dashboard?scope=`, `#159`;
 the built-in default is five KPI tiles, a by-scope table and an inbox). The
 five default tiles still read the same `state.tasks`/`state.scopes` every
 other view already holds, nothing fetched specially for them; a registry
@@ -6756,16 +6776,17 @@ other view already holds, nothing fetched specially for them; a registry
 strip, compliance, cost -- `#162`) reads `/api/metrics`, `/api/occupancy`,
 `/api/policy` or `/api/costs` instead, one shared request per endpoint per
 render cycle, fetched only when the resolved layout actually names a tile
-that needs it. The inbox lives inside the dashboard rather
-than beside it: every blocked, failed and cancelled task, and every schedule
+that needs it. An `inbox` tile puts the same list on the
+dashboard: every blocked, failed and cancelled task, and every schedule
 that missed its own next run, newest first. `blocked` is a real, first-class
 status — "the agent needs a human before it can go on" — so this is never a
 stub of one; what the daemon genuinely does not record is the *question*
 itself, and the closest thing to an answer is the journal entry the agent
 wrote when it blocked, shown if it wrote one.
 
-The **Inbox** view shows each item as a title line, a reason folded to two
-lines, its age and its action. Items that stopped for the same reason sit
+The **Inbox** view tabs what needs you, renewals, proposed skill changes and
+scenario signposts. Each item is a title line, a reason, its age and its
+action. Items that stopped for the same reason sit
 under one heading with a count, and each stays reachable and answerable on its
 own. The Line's "Needs attention" uses the same rows (`#403`).
 
@@ -6831,27 +6852,29 @@ and jumps the camera; a browser without WebGL gets the same facts as text.
 (`#<scope>/imp/benchmarks/datasets/<name>`, `.../runs/<id>`,
 `.../configurations`) that boots directly and survives reload and
 back/forward. **Datasets** lists every dataset, company-wide; selecting one
-shows its cases and findings, with *Add case* and *Run…* (which starts a bench
+opens its overlay with cases and findings, *Add case* and *Run…* (which starts a bench
 run and switches to **Runs**) beside a `…` menu for *Add from tasks…*,
-*Import…* and *Delete dataset…*. **Runs** lists every bench run and, for the
-selected one, a results table per configuration, an attempts matrix of case ×
+*Import…* and *Delete dataset…*. **Runs** lists every bench run on a line; a
+run's overlay has a results table per configuration, an attempts matrix of case ×
 configuration whose verdict chips link to each attempt's task, and a small
 scatter of resolve rate against mean wall-clock; it updates live on
 `bench_run_updated` and offers *Cancel run* while it is going and *Remove
 worktrees…* once it has finished. The rail narrows a selected dataset's own
 cases and a selected run's attempts matrix; it never narrows the company-wide
 dataset list or the aggregated results table, which stays the daemon's own
-numbers for the whole run. **Configurations** is v1's cards.
+numbers for the whole run. **Configurations** is one line each, the recorded
+and unrecorded fields and the declaring agents in its overlay.
 
-The rest of L5 and L6 show one thing first. **Goals** leads with the vision;
-its map is the north star and its inputs, then each objective with its key
-results as rows with a progress bar. **Budget** is one table of spent, limit,
-remaining and month-end pace per scope, then the selected spend. **Scenarios**
-lists its signposts, triggered ones first, above the board. **Quality** leads
-with the heatmap. **Suggestions** is one compact list, open and tasked first,
-with dismissed and done behind the state filter; a suggestion that already has
-a task offers *Open task*, and another one is in its `…` menu. **Metrics** shows each value
-and its direction, with freshness in one line and consumers folded.
+The rest of L5 and L6 are tabbed by question. **Goals**: objectives (map,
+roadmap, orbit or table), strategy, findings. **Budget**: limits (one row of
+spent, limit, remaining and month-end pace per scope) and spend. **Policies**:
+the list, deadlines, coverage, templates, enforcement and findings; a policy and its
+controls open over it. **Scenarios**: board, compare, drivers, policy what-if,
+signposts and findings. **Quality** leads with the heatmap. **Knowledge**:
+graph, pages, tags, documents, gaps and findings. **Suggestions** tabs open,
+tasked and closed; a suggestion with a task offers *Open task*. **Metrics**
+shows each value and its direction, and a metric's overlay says who reads it,
+each reader a link.
 
 ## Architecture: six levels, commands down, facts up
 
@@ -7360,6 +7383,7 @@ the command ladder between them are in place (#193); see Architecture.
     ui/js/core.js              DOM helpers, client state, the HTTP call, the socket
     ui/js/app.js               the wiring: which page shows, what an event means
     ui/js/{tasks,task-form,agents,occupancy,terminal,modal}.js   one per view
+    ui/js/{detail,ui,ui-model}.js                                the three shared parts: overlays, page tabs, links, paged lists (#415)
     ui/js/{dashboard,activity}.js                                the dashboard and the live tail
     ui/js/site.js                                                the site plan page (#413): gathers the facts, owns what surrounds the drawing
     ui/js/{site-model,site-work}.js                              its pure halves: areas, streets, layout, labels; rooms, people, vans, words

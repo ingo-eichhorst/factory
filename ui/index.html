@@ -352,6 +352,7 @@
         </section>
 
         <div id="policy-coverage" class="tab-off">
+        <p class="empty" id="policy-covered" hidden>No scope here is missing a policy another one has.</p>
         <section id="policy-applicability-section" hidden>
           <h3 class="pol-sub-head">Scopes without a policy</h3>
           <p class="sub pol-note">Nothing is inherited: a scope without its own policy for a framework another scope here
@@ -362,7 +363,9 @@
           </table>
         </section>
 
-        <section>
+        </div>
+
+        <section id="policy-templates-section" class="tab-off">
           <h3 class="pol-sub-head">Templates</h3>
           <p class="sub pol-note">Lists of possible controls, with no evidence, in
             <code class="id">.factory/policies/templates/</code>. <code>factory policy template show &lt;name&gt; --scope S</code>
@@ -373,7 +376,6 @@
           </table>
           <div class="empty" id="policy-no-templates" hidden>No templates on disk.</div>
         </section>
-        </div>
 
         <section id="policy-findings-section" class="tab-off">
           <div id="policy-findings"></div>

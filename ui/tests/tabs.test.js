@@ -45,3 +45,28 @@ test("each tab definition names an element, or its page redraws on ui-tab", () =
   }
   assert.ok(seen.size >= 18, `only ${seen.size} tab bars were found`);
 });
+
+// The boxes of a page are its sections. One tab holds one, or views of one
+// that the page's own switch shows one at a time (Goals, Quality).
+test("no tab holds two boxes", () => {
+  const named = new Set();
+  for (const source of Object.values(sources)) {
+    for (const [, els] of source.matchAll(/\bels: \[([^\]]*)\]/g)) {
+      for (const [, id] of els.matchAll(/\$\("([\w-]+)"\)/g)) named.add(id);
+    }
+  }
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const open = [];
+  const boxes = new Map();
+  for (const [, closing, tag, attributes] of html.replace(/<!--[\s\S]*?-->/g, "").matchAll(/<(\/?)(div|section)\b([^>]*)>/g)) {
+    if (closing) { open.pop(); continue; }
+    const id = /\bid="([^"]+)"/.exec(attributes)?.[1];
+    if (tag === "section") {
+      const tab = [...open, id].reverse().find((i) => named.has(i));
+      if (tab && !/^(goal-objectives|qa-attributes)$/.test(tab)) boxes.set(tab, (boxes.get(tab) || 0) + 1);
+    }
+    open.push(id);
+  }
+  assert.ok(boxes.size > 5, "the walk found no boxes");
+  assert.deepEqual([...boxes].filter(([, count]) => count > 1), []);
+});
