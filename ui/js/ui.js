@@ -9,9 +9,9 @@
 //! keeps working across re-renders.
 
 import { $, api, esc, state } from "./core.js";
-import { layerHref, scopeHref } from "./scopes.js";
+import { layerHref, scopeHref, writeHash } from "./scopes.js";
 import {
-  agentLayer, foldHtml, formatNum, menuHtml, MORE, moreHtml, refAnchor, refPartHtml, relativeTo, reposOf, shortIdHtml,
+  agentLayer, pickTab, tabsHtml, foldHtml, formatNum, menuHtml, MORE, moreHtml, refAnchor, refPartHtml, relativeTo, reposOf, shortIdHtml,
   splitRefs, taskLayer, timeHtml,
 } from "./ui-model.js";
 
@@ -207,6 +207,53 @@ export function onMore(root, handler) {
     opened.set(key, (opened.get(key) || step) + step);
     handler(key);
   });
+}
+
+// ------------------------------------------------------------- a page's tabs
+
+/// A page's sections as tabs (#415): `ids` in order, the first the default and
+/// not written in the address. The view calls `apply` with what each tab holds
+/// every time it has drawn; the others are only hidden, so what a view keeps in
+/// them stays as it was.
+export function pageTabs(ids, label) {
+  let current = ids[0];
+  let last = null;
+  const show = () => {
+    if (!last) return;
+    const [bar, defs] = last;
+    setHtml(bar, defs.length > 1 ? tabsHtml(defs, current, label) : "");
+    for (const def of defs) for (const el of def.els || []) el?.classList?.toggle("tab-off", def.id !== current);
+  };
+  return {
+    get current() { return current; },
+    /// Switch, without a new address: for a link or an address that names it.
+    open(id) { current = pickTab(ids.map((id) => ({ id })), id); show(); },
+    apply(bar, defs) {
+      if (!bar) return;
+      last = [bar, defs];
+      bar.onclick = (e) => {
+        const button = e.target.closest("[data-tab]");
+        if (!button) return;
+        current = button.dataset.tab;
+        writeHash();
+        show();
+        bar.dispatchEvent(new CustomEvent("ui-tab", { detail: current, bubbles: true }));
+      };
+      show();
+    },
+    /// The view's part of the address: the tab, then whatever `own` adds.
+    tail(own) {
+      return {
+        write: () => [...(current === ids[0] ? [] : [current]), ...(own?.write() || [])],
+        read: (segments, again) => {
+          const rest = [...segments];
+          current = ids.includes(rest[0]) ? rest.shift() : ids[0];
+          own?.read(rest, again);
+          if (again) show();
+        },
+      };
+    },
+  };
 }
 
 // ------------------------------------------------------------------- toast

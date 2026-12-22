@@ -37,12 +37,12 @@ import { refreshDates, wireDates, loadDateBadges } from "./dates.js";
 import { refreshEnvironments, wireEnvironments } from "./environments.js";
 import { isEnvironmentsEvent } from "./environments-model.js";
 import { loadPolicy, policyTailNow, readPolicyTailNow, reloadPolicy, wirePolicy } from "./policy.js";
-import { loadGoals, reloadGoals, wireGoals } from "./goals.js";
+import { goalsTabs, loadGoals, reloadGoals, wireGoals } from "./goals.js";
 import { loadQuality, reloadQuality, wireQuality } from "./quality.js";
 import { loadSuggestions, reloadSuggestions, wireSuggestions, suggestionsTail, readSuggestionsTail } from "./suggestions.js";
 import { loadMetrics, wireMetrics } from "./metrics.js";
 import { loadScenarios, reloadScenarios, wireScenarios } from "./scenarios.js";
-import { loadBudget, reloadBudget, wireBudget } from "./budget.js";
+import { budgetTabs, loadBudget, reloadBudget, wireBudget } from "./budget.js";
 import { budgetEvent } from "./budget-model.js";
 import { showPages, hidePages, loadPages, pagesTailNow, readPagesTailNow } from "./pages.js";
 
@@ -80,8 +80,8 @@ const VIEWS = {
   // Same reasoning as Policy: two small YAML files and a handful of already-
   // cached metric computations, re-read on every request, and a change only
   // ever arrives as `goals_changed` (a check-in), not on a clock.
-  goals: { onShow: loadGoals },
-  budget: { onShow: loadBudget },
+  goals: { onShow: loadGoals, tail: goalsTabs.tail() },
+  budget: { onShow: loadBudget, tail: budgetTabs.tail() },
   // Same again: the profiles are small YAML files re-read on every request,
   // and every value a scenario is judged on is already computed elsewhere.
   // What can change it arrives on the socket (`onEvent` below).

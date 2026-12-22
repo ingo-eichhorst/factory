@@ -157,9 +157,10 @@
     <p class="env-note bad" id="budget-error" hidden></p>
     <p class="empty" id="budget-loading">loading…</p>
     <div id="budget-body" hidden>
+      <div id="budget-tabs"></div>
       <p class="env-note bad" id="budget-findings" hidden></p>
       <section class="budget-cards" id="budget-cards"></section>
-      <div class="budget-spend-head">
+      <div class="budget-spend-head" id="budget-spend-head">
         <h3>Selected spend (not a sum of caps)</h3>
         <label for="budget-group">Spend by</label><select id="budget-group"></select>
       </div>
@@ -185,15 +186,20 @@
       what is authored and what the data already says about it.</div>
 
     <div id="goals-body" hidden>
-      <div class="goal-header">
-        <div class="goal-vision" id="goal-vision"></div>
-        <div class="goal-mission" id="goal-mission"></div>
-        <div class="goal-values" id="goal-values"></div>
-        <div class="goal-cycle-row">
-          <label for="goal-cycle-select" style="margin:0">Cycle</label>
-          <select id="goal-cycle-select" aria-label="Cycle"></select>
-          <div class="goal-progress" id="goal-progress"></div>
+      <div class="goal-cycle-row">
+        <label for="goal-cycle-select" style="margin:0">Cycle</label>
+        <select id="goal-cycle-select" aria-label="Cycle"></select>
+        <div class="goal-progress" id="goal-progress"></div>
+      </div>
+      <div id="goals-tabs"></div>
+
+      <div id="goal-strategy">
+        <div class="goal-header">
+          <div class="goal-vision" id="goal-vision"></div>
+          <div class="goal-mission" id="goal-mission"></div>
+          <div class="goal-values" id="goal-values"></div>
         </div>
+        <div id="goal-northstar"></div>
       </div>
 
       <div class="seg" id="goal-view-seg" role="tablist" aria-label="Goals view">
@@ -203,6 +209,7 @@
         <button type="button" data-view="table">Table</button>
       </div>
 
+      <div id="goal-objectives">
       <div id="goal-view-map">
         <div class="goal-map" id="goal-map"></div>
       </div>
@@ -225,8 +232,9 @@
         </table>
       </section>
 
-      <section style="margin-top:14px" id="goal-findings-section">
-        <h3>Findings</h3>
+      </div>
+
+      <section id="goal-findings-section">
         <div id="goal-findings"></div>
         <div class="empty" id="goal-no-findings" hidden>No findings.</div>
       </section>

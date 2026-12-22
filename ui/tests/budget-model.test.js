@@ -55,7 +55,7 @@ test("Only spend-changing events refresh; no default dashboard Budget fetch", ()
   assert.equal(budgetEvent({type: "agent_activity"}), false);
   const app = readFileSync(new URL("../js/app.js", import.meta.url), "utf8");
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
-  assert.match(app, /budget: \{ onShow: loadBudget \}/);
+  assert.match(app, /budget: \{ onShow: loadBudget, tail: budgetTabs\.tail\(\) \}/);
   assert.match(app, /dir: \["goals", "budget", "policy", "scenarios"\]/);
   assert.match(app, /state.tab === "budget" && budgetEvent/);
   assert.match(html, /id="tab-budget" hidden/);

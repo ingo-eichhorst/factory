@@ -1,7 +1,7 @@
 //! Read-only L6 authored limits plus the typed L4 spend port, via HTTP.
 import { $, api, esc, state } from "./core.js";
 import { GROUPS, budgetUrl, budgetCard, spendRows, usd, uncertainty, burnDown } from "./budget-model.js";
-import { pageHelp, timeText } from "./ui.js";
+import { pageHelp, timeText, pageTabs, scopeLink } from "./ui.js";
 
 let asked = 0;
 let group = "scope";
@@ -17,6 +17,9 @@ function chartHtml(raw, month) {
 
 /// One scope, one row. A scope with no limit says so once: it has no
 /// remainder or pace to be unknown about, so those are dashes (#403).
+const findScope = (name) => state.scopes.some((s) => s.name === name);
+export const budgetTabs = pageTabs(["limits", "spend"], "Budget");
+
 function rowHtml(raw, month) {
   const c = budgetCard(raw);
   const state = c.assessment.state;
@@ -31,7 +34,7 @@ function rowHtml(raw, month) {
   const toggle = chart ? `<button type="button" class="linklike budget-trend" data-budget-trend="${esc(c.id)}" aria-expanded="${open}">Burn-down</button>` : "";
   const num = (label, text) => `<td class="num" data-label="${label}">${text}</td>`;
   const row = `<tr class="budget-row budget-${esc(state)}">
-    <td class="budget-scope"><span class="title" title="${esc(c.id)}">${esc(c.scope)}</span> ${mark}
+    <td class="budget-scope"><span class="title" title="${esc(c.id)}">${scopeLink(c.scope)}</span> ${mark}
       ${c.path === "." ? "" : `<div class="sub">${esc(c.path)}</div>`}${why}${ancestor}</td>
     <td class="num" data-label="Spent"${c.spentNote ? ` title="${esc(c.spentNote)}"` : ""}>${esc(c.spentText)}</td>
     ${num("Limit", limited ? esc(c.limit) : '<span class="muted">no limit</span>')}
@@ -44,12 +47,18 @@ function rowHtml(raw, month) {
 
 function budgetTableHtml(budgets, month) {
   if (!budgets.length) return '<p class="empty">No configured scopes.</p>';
-  return `<table class="budget-table"><thead><tr><th>Scope</th><th class="num">Spent</th><th class="num">Limit</th><th class="num">Remaining</th><th class="num">Month-end pace</th><th><span class="vh">Used</span></th></tr></thead><tbody>${budgets.map(c => rowHtml(c, month)).join("")}</tbody></table>`;
+  // A scope with neither a limit nor a run is said in one line (#415).
+  const idle = budgets.filter((c) => c.monthly_usd == null && !c.spent?.runs);
+  const quiet = idle.length
+    ? `<p class="sub budget-idle">No limit and no spend: ${idle.map((c) => scopeLink(c.scope)).join(", ")}</p>` : "";
+  const busy = budgets.filter((c) => !idle.includes(c));
+  if (!busy.length) return quiet;
+  return `<table class="budget-table"><thead><tr><th>Scope</th><th class="num">Spent</th><th class="num">Limit</th><th class="num">Remaining</th><th class="num">Month-end pace</th><th><span class="vh">Used</span></th></tr></thead><tbody>${busy.map(c => rowHtml(c, month)).join("")}</tbody></table>${quiet}`;
 }
 
 function spendTableHtml(rows) {
   if (!rows.length) return '<p class="empty">No runs started in this month-to-date window.</p>';
-  const body = rows.map(r => `<tr><td>${esc(r.name)}</td><td>${r.runs}</td><td>${esc(r.cost)}</td><td>${esc(r.tokenText)}</td><td>${esc(r.uncertainty) || "—"}</td></tr>`).join("");
+  const body = rows.map(r => `<tr><td>${group === "scope" && findScope(r.name) ? scopeLink(r.name) : esc(r.name)}</td><td>${r.runs}</td><td>${esc(r.cost)}</td><td>${esc(r.tokenText)}</td><td>${esc(r.uncertainty) || "—"}</td></tr>`).join("");
   return `<table><thead><tr><th>Group</th><th>Runs</th><th>USD</th><th>Tokens</th><th>Uncertainty</th></tr></thead><tbody>${body}</tbody></table>`;
 }
 
@@ -65,6 +74,11 @@ function render(report) {
   $("budget-spend-note").textContent = `${state.scope || "Whole instance"} · ${total.runs} runs · ${usd(total.cost_usd)} known. ${uncertainty(total, report.spend.unattributed_runs)}`;
   const rows = spendRows(report.spend);
   $("budget-spend").innerHTML = spendTableHtml(rows);
+  const over = report.budgets.filter((c) => c.assessment.state === "over").length;
+  budgetTabs.apply($("budget-tabs"), [
+    { id: "limits", label: "Limits", dot: over ? "bad" : false, els: [$("budget-findings"), $("budget-cards")] },
+    { id: "spend", label: "Spend", els: [$("budget-spend-head"), $("budget-spend-note"), $("budget-spend")] },
+  ]);
 }
 
 export async function loadBudget() {

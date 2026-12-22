@@ -44,6 +44,28 @@ export function applyLayer(layer) {
   known.open(args);
 }
 
+/// The plain kind of detail: one pane, drawn from what its view holds.
+/// `draw(args, pane, view)` runs on opening and on every `render()`; it fetches
+/// what it lacks, since a link can open it over any page. `focus` for one that
+/// takes typing, `closed` to forget what it was about.
+export function pageDetail(kind, what, draw, { closed } = {}) {
+  let open = null;
+  const live = () => open && state.layer?.kind === kind && open.view?.el.isConnected !== false;
+  const render = () => { if (live()) draw(open.args, open.view.pane("one"), open.view); };
+  registerDetail(kind, {
+    open(args) {
+      const view = openDetail({
+        kind, what, panes: [{ id: "one", label: what }], args: () => open.args,
+        init: () => { open = { args, view: null }; },
+      });
+      open.view = view;
+      render();
+    },
+    apply: (args) => live() && args.join("/") === open.args.join("/"),
+  });
+  return { render, show: (...args) => showLayer([kind, ...args.filter((a) => a !== undefined && a !== null)]), get args() { return live() ? open.args : null; }, closed };
+}
+
 /// The segments of what is open, for the URL.
 export function layerNow() {
   return state.layer ? [state.layer.kind, ...state.layer.args()] : [];

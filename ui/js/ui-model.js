@@ -127,7 +127,10 @@ export function foldHtml(text, lines, key, open, format = esc) {
 /// The kinds of thing that open over any page, each an address of its own:
 /// `…/task/<id>[/<run>][/<tab>]`, `…/agent/<scope>/<name>[/<tab>[/<n>]]`,
 /// `…/suggestion/<id>` (#415).
-export const LAYERS = ["task", "agent", "suggestion"];
+export const LAYERS = [
+  "task", "agent", "suggestion", "objective", "kr", "policy", "scenario", "metric", "knowledge", "bench", "dataset",
+  "evidence", "incidents", "role", "date", "delivery", "node", "wfrun",
+];
 
 const TASK_TABS = ["terminal", "journal", "runs", "details"];
 

@@ -91,6 +91,8 @@
 /* A `display` on a class beats the browser's own `[hidden]` rule, so anything
    given a layout has to be told again that hidden means hidden. */
 [hidden] { display: none !important; }
+/* What another tab of the page holds (#415). */
+.tab-off { display: none !important; }
 body {
   margin: 0; background: var(--canvas); color: var(--ink);
   font: 400 var(--fs-3)/1.5 var(--sans); -webkit-font-smoothing: antialiased;
@@ -2319,7 +2321,7 @@ tr.sys-failed td:first-child { box-shadow: inset 3px 0 0 var(--fault); }
    North star, its inputs, then the objectives with their key results as
    plain rows: space and one hairline instead of boxes (#403). */
 #goal-view-orbit, #goal-view-table { margin-top: var(--sp-4); }
-.goal-map { display: flex; flex-direction: column; gap: var(--sp-6); padding-top: var(--sp-5); }
+.goal-map { display: flex; flex-direction: column; gap: var(--sp-3); padding-top: var(--sp-4); }
 .goal-northstar { display: flex; flex-wrap: wrap; gap: var(--sp-5) var(--sp-6); align-items: flex-start; }
 .goal-ns-hero { flex: 1 1 280px; max-width: 420px; }
 .goal-ns-value { font: 700 var(--fs-6)/1.15 var(--sans); color: var(--ink); margin: var(--sp-1) 0; font-variant-numeric: tabular-nums; }

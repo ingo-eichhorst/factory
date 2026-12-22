@@ -25,7 +25,7 @@ test("L6 Direction's Goals tab exists, is ordered before Policy, and is wired to
   // (#100) after this pair; this assertion only cares that Goals still
   // precedes Policy in it.
   assert.match(wiring, /dir:\s*\["goals",\s*"budget",\s*"policy"/);
-  assert.match(wiring, /goals:\s*\{\s*onShow:\s*loadGoals\s*\}/);
+  assert.match(wiring, /goals:\s*\{\s*onShow:\s*loadGoals,\s*tail:\s*goalsTabs\.tail\(\)\s*\}/);
 });
 
 test("a goals_changed event reloads the tab through the same loader the refresh button uses", () => {
@@ -161,7 +161,8 @@ test("loadGoals fetches the selected scope and cycle, then a second /api/metrics
   assert.match(elements["goal-mission"].textContent, /operating data/);
   assert.match(elements["goal-values"].innerHTML, /Evidence over assertion/);
   assert.match(elements["goal-map"].innerHTML, /Every product can ship CRA-compliant/);
-  assert.match(elements["goal-map"].innerHTML, /No open CRA controls/);
+  // Its key results are behind the objective (#415).
+  assert.match(elements["goal-map"].innerHTML, /1 key result/);
   assert.match(elements["goal-table"].innerHTML, /No open CRA controls/);
   assert.match(elements["goal-roadmap"].innerHTML, />X<\/h4>/);
   assert.match(elements["goal-findings"].innerHTML, /six objectives/);
