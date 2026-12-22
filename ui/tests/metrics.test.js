@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { state } from "../js/core.js";
-import { loadMetrics } from "../js/metrics.js";
+import { loadMetrics, consumerList } from "../js/metrics.js";
 
 const IDS = ["metrics-note", "metrics-error", "metrics-rows", "metrics-empty", "metrics-count", "metrics-findings"];
 
@@ -46,7 +46,8 @@ test("loadMetrics asks for the selected scope's listing and draws one row per me
     assert.match(html, /Bookings without Beleg/);
     assert.match(html, /service · fava/);
     assert.match(html, /data-dep-service="fava"/);
-    assert.match(html, /control gobd\/belegprinzip @ finance/);
+    assert.match(html, /data-layer="[^"]*metric[^"]*reported\.finance/, "the row opens the metric");
+    assert.match(consumerList({ consumers: [{ kind: "policy", id: "gobd/belegprinzip", scope: "finance", status: "not_met" }] }), /control gobd\/belegprinzip @ finance/);
     assert.match(html, /s-not_met/);
     assert.equal(elements["metrics-count"].textContent, "1 metric");
     assert.equal(elements["metrics-empty"].hidden, true);

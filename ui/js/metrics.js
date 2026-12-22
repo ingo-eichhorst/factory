@@ -90,7 +90,7 @@ function consumersHtml(row) {
   return consumerSummary(row.consumers).map((s) => chip(s.status, s.text)).join(" ");
 }
 
-function consumerList(row) {
+export function consumerList(row) {
   if (!row.consumers.length) return `<p class="sub">Declared by the scope; nothing reads it yet.</p>`;
   const items = row.consumers.map((c) => {
     const bounds = consumerBounds(c);
