@@ -53,6 +53,7 @@ import {
   workflowNodeKindLabel,
   workflowRouteTail,
 } from "./workflow-model.js";
+import { confirmDialog } from "./ui.js";
 
 const uid = prefix =>
   `${prefix}-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
@@ -657,7 +658,7 @@ function renderInputs() {
       <label>Name<input type="text" data-field="name" value="${esc(input.name)}" spellcheck="false"${readOnly ? " disabled" : ""}></label>
       <label>Description<input type="text" data-field="description" value="${esc(input.description || "")}"${readOnly ? " disabled" : ""}></label>
       ${readOnly ? "" : `<button type="button" class="wf-input-remove" data-remove-input="${i}" aria-label="Remove input ${esc(input.name || i + 1)}">Remove</button>`}
-    </div>`).join("") : `<p class="wf-uses">None -- a run starts with nothing to fill in.</p>`;
+    </div>`).join("") : `<p class="wf-uses">None — a run starts with nothing to fill in.</p>`;
   if (readOnly) return;
   // Only the index is captured: `current` is looked up when the key is
   // pressed, so a reload that replaced it since cannot swallow the edit.
@@ -698,7 +699,7 @@ function renderNodeUses() {
     : `<code>{{${esc(name)}}}</code>`).join(", ");
   const html = !used.length ? ""
     : graph.inputs?.length ? `Uses ${list}`
-    : `${list} stay${used.length === 1 ? "s" : ""} as written -- this workflow declares no inputs`;
+    : `${list} stay${used.length === 1 ? "s" : ""} as written — this workflow declares no inputs`;
   // Written only when it changes: the line is `aria-live`, and this runs on
   // every keystroke in every inspector field.
   // Compared with what was last written rather than with `innerHTML`, which
@@ -732,7 +733,7 @@ function renderReworkField(node, graph, readOnly) {
       ${backward ? `<label>Max rounds<input type="number" min="1" step="1" data-exit-field="max_rounds" value="${esc(exit.max_rounds ?? "")}"${readOnly || gate ? " disabled" : ""}></label>` : ""}
       ${readOnly || gate ? "" : `<span class="wf-exit-actions"><button type="button" data-exit-up="${index}"${index === 0 ? " disabled" : ""}>↑</button><button type="button" data-exit-down="${index}"${index === exits.length - 1 ? " disabled" : ""}>↓</button><button type="button" data-exit-remove="${index}">Remove</button></span>`}
     </div>`;
-  }).join("") : `<p class="wf-uses">None -- plain edges are the default.</p>`;
+  }).join("") : `<p class="wf-uses">None — plain edges are the default.</p>`;
   $("workflow-node-exit-add").hidden = readOnly;
   $("workflow-node-exit-add").disabled = gate;
   $("workflow-node-rework-note").textContent = gate
@@ -1093,12 +1094,17 @@ async function cancel() {
 }
 
 async function removeWorkflow() {
-  if (!current?.id || !confirm(`Delete workflow "${current.name}"? Run history and spawned tasks remain.`)) return;
-  const id = current.id;
+  if (!current?.id) return;
+  // What is asked about is what is deleted, whatever an event loads meanwhile.
+  const { id, name } = current;
+  const sure = await confirmDialog({
+    title: `Delete workflow "${name}"?`, body: "Run history and spawned tasks remain.", action: "Delete workflow", danger: true,
+  });
+  if (!sure) return;
   try {
     await api(`/api/workflows/${id}`, { method: "DELETE" });
     workflows = workflows.filter(workflow => workflow.id !== id);
-    closeWorkflow();
+    if (current?.id === id) closeWorkflow();
     renderWorkflows(); writeHash();
   } catch (error) { showServerError(error); }
 }

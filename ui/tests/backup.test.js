@@ -140,7 +140,7 @@ const REPORT = {
 test("L1 gains a Backup tab after Infrastructure, with a view and a sub-label that names it", () => {
   assert.match(page, /id="tab-infrastructure"[^>]*>Infrastructure<\/button>[\s\S]*<button id="tab-backup" hidden>Backup<\/button>/);
   assert.match(page, /id="view-backup"/);
-  assert.match(page, /<span class="lv-sub">Host, daemon, Doctor, operations, backup and Mac<\/span>/);
+  assert.match(page, /title="L1 · Host, daemon, Doctor, operations, backup and Mac">Infrastructure<\/button>/);
   assert.match(app, /infra: \["infrastructure", "doctor", "environments", "backup", "mac", "dates"\]/);
   assert.match(app, /backup: \{ onShow: startBackup, onHide: stopAgentPoll \}/);
   assert.match(app, /state\.tab === "backup"/, "the rail's re-render names every tab");
@@ -374,7 +374,7 @@ test("no scope name reads as the missing dash instead of an empty row", () => {
 test("time machine reads observed, unknown or unsupported -- never asserted from nothing", () => {
   assert.deepEqual(timeMachineText({ time_machine: { state: "configured", destinations: ["Backup Disk"] } }), {
     level: "ok",
-    text: "configured -- Backup Disk",
+    text: "configured — Backup Disk",
   });
   assert.equal(timeMachineText(REPORT).level, "warn");
   assert.equal(timeMachineText(REPORT).text, "not configured");

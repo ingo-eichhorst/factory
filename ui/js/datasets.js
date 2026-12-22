@@ -31,11 +31,12 @@ import {
   ungated,
   visibleCases,
 } from "./bench-model.js";
+import { confirmDialog, pageHelp, toast } from "./ui.js";
 
 const NOTE_TEXT =
-  "The dataset list is company-wide -- the rail beside this page narrows only a selected dataset's own cases, " +
+  "The dataset list is company-wide — the rail beside this page narrows only a selected dataset's own cases, " +
   "never which datasets are listed. gate and reset run as shell commands, as the owner, inside each attempt's " +
-  "own git worktree -- the same trust the shell agent already carries.";
+  "own git worktree — the same trust the shell agent already carries.";
 
 // ------------------------------------------------------------------ loading
 
@@ -168,8 +169,7 @@ function renderDatasetDetail() {
 }
 
 export function renderDatasetsSegment() {
-  const note = $("datasets-note");
-  if (note) note.textContent = NOTE_TEXT;
+  if (state.benchSegment === "datasets") pageHelp("benchmarks", `<p>${esc(NOTE_TEXT)}</p>`);
   const failed = $("datasets-error");
   if (failed) {
     failed.textContent = state.datasetsError || "";
@@ -251,14 +251,14 @@ function openAddCaseForm(datasetName) {
       <label for="ac-instructions">Instructions</label>
       <textarea id="ac-instructions" rows="6"></textarea>
       <div class="grid2">
-        <div><label for="ac-base">Base commit <span class="sub" style="text-transform:none">optional -- absent means scope HEAD</span></label>
+        <div><label for="ac-base">Base commit <span class="sub" style="text-transform:none">optional — absent means scope HEAD</span></label>
           <input id="ac-base"></div>
         <div><label for="ac-timeout">Timeout (seconds) <span class="sub" style="text-transform:none">optional</span></label>
           <input id="ac-timeout" type="number" min="1"></div>
       </div>
-      <label for="ac-reset">Reset command <span class="sub" style="text-transform:none">optional -- runs in the attempt worktree before the agent starts</span></label>
+      <label for="ac-reset">Reset command <span class="sub" style="text-transform:none">optional — runs in the attempt worktree before the agent starts</span></label>
       <input id="ac-reset" placeholder="./scripts/reset.sh">
-      <label for="ac-gate">Gate command <span class="sub" style="text-transform:none">optional -- its exit status is the verdict; absent runs unverified</span></label>
+      <label for="ac-gate">Gate command <span class="sub" style="text-transform:none">optional — its exit status is the verdict; absent runs unverified</span></label>
       <input id="ac-gate" placeholder="./scripts/check.sh">
       <div class="err" id="ac-err"></div>
       <div class="row-btns" style="margin-top:16px">
@@ -319,7 +319,7 @@ function openFromTasksPicker(datasetName) {
         <div><label for="ft-status">Status</label>
           <select id="ft-status"><option value="">(any)</option>${TASK_STATUSES.map((s) => `<option value="${s}">${s}</option>`).join("")}</select></div>
       </div>
-      <label>Tasks <span class="sub" style="text-transform:none">recorded runs carry no configuration and no gate -- a generated case starts unverified</span></label>
+      <label>Tasks <span class="sub" style="text-transform:none">recorded runs carry no configuration and no gate — a generated case starts unverified</span></label>
       <div id="ft-list" class="picker-list"></div>
       <div class="err" id="ft-err"></div>
       <div class="row-btns" style="margin-top:16px">
@@ -393,7 +393,7 @@ function openImportForm(datasetName) {
     }
     const format = importFormat(file.name);
     if (!format) {
-      $("im-err").textContent = `unrecognised extension on "${file.name}" -- use .jsonl, .json, .yaml, .yml or .csv`;
+      $("im-err").textContent = `unrecognised extension on "${file.name}" — use .jsonl, .json, .yaml, .yml or .csv`;
       return;
     }
     try {
@@ -476,18 +476,22 @@ function openRunModal(datasetName, cases) {
 // ------------------------------------------------------------------ delete
 
 async function deleteCase(name, id) {
-  if (!confirm(`Delete case "${id}" from "${name}"?`)) return;
+  const sure = await confirmDialog({ title: `Delete case "${id}" from "${name}"?`, action: "Delete case", danger: true });
+  if (!sure) return;
   try {
     await api(`/api/datasets/${encodeURIComponent(name)}/cases/${encodeURIComponent(id)}`, { method: "DELETE" });
     await loadDataset(name);
   } catch (e) {
-    alert(e.message);
+    toast(e.message, "bad");
   }
 }
 
 async function deleteDataset(name) {
   if (!name) return;
-  if (!confirm(`Delete dataset "${name}"? This cannot be undone.`)) return;
+  const sure = await confirmDialog({
+    title: `Delete dataset "${name}"?`, body: "This cannot be undone.", action: "Delete dataset", danger: true,
+  });
+  if (!sure) return;
   try {
     await api(`/api/datasets/${encodeURIComponent(name)}`, { method: "DELETE" });
     state.benchDatasetName = null;
@@ -496,7 +500,7 @@ async function deleteDataset(name) {
     writeHash();
     await loadDatasets();
   } catch (e) {
-    alert(e.message);
+    toast(e.message, "bad");
   }
 }
 

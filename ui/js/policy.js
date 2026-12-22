@@ -327,7 +327,7 @@ function clockTableRow(row) {
     <td>${esc(row.label)}</td>
     <td class="sub">${esc(when(row.dueAt))}</td>
     <td><span class="badge s-${esc(row.state)}">${esc(row.stateLabel)}</span></td>
-    <td class="sub">${esc(row.text)}${row.submission ? ` -- ${esc(row.submission.by)}, ${esc(when(row.submission.at))}` : ""}</td>
+    <td class="sub">${esc(row.text)}${row.submission ? ` — ${esc(row.submission.by)}, ${esc(when(row.submission.at))}` : ""}</td>
   </tr>`;
 }
 
@@ -575,7 +575,7 @@ function attestationRow(a) {
 function attestFormHtml() {
   return `
     <h3 class="pol-sub-head">Attest</h3>
-    <label for="cd-evidence">Evidence <span class="sub" style="text-transform:none">a pointer -- a document, a ticket, a page -- not the evidence itself</span></label>
+    <label for="cd-evidence">Evidence <span class="sub" style="text-transform:none">a pointer — a document, a ticket, a page — not the evidence itself</span></label>
     <input id="cd-evidence" placeholder="https://…">
     <label for="cd-expires">Expires <span class="sub" style="text-transform:none">30d, 12w, a date (2027-01-01), or a full timestamp</span></label>
     <input id="cd-expires" value="365d">
@@ -628,7 +628,7 @@ function controlBodyHtml(detail) {
       : `<div class="empty">No attestations recorded.</div>`}
 
     ${na
-      ? `<p class="sub">Not applicable here -- the server refuses an attestation for a control marked n/a.</p>`
+      ? `<p class="sub">Not applicable here — the server refuses an attestation for a control marked n/a.</p>`
       : attestFormHtml()}`;
 }
 
@@ -714,7 +714,7 @@ function openWithdrawForm(id) {
       <button class="x" id="wd-close">&times;</button></header>
     <div class="body">
       <p class="env-note">Append-only, like the rest of the store: this writes a new row that references
-        the attestation above and never touches it -- the audit trail keeps both.</p>
+        the attestation above and never touches it — the audit trail keeps both.</p>
       <label for="wd-reason">Reason <span class="sub" style="text-transform:none">optional</span></label>
       <textarea id="wd-reason" rows="3"></textarea>
       <div class="err" id="wd-err"></div>

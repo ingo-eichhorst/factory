@@ -33,16 +33,15 @@ import {
   decodeToolbarFlags,
   knowledgeSearchUrl,
 } from "./knowledge-graph.js";
+import { pageHelp } from "./ui.js";
 
-// Assigned through `textContent` below, like `CORRECTION`/`BOUNDARY` in
-// secrets.js -- never `esc()`, which is for `innerHTML` interpolation only
-// and would double-escape a path containing `&`.
+// Plain text, escaped where it is put into the page's help below.
 const INDEX_NOTE = (root) =>
   `Factory adds files to ${root || "this vault"} only when you add or import them, and never edits or deletes ` +
   "one. The browser sees titles, tags, links and file metadata, never a page's text or a document's contents.";
 
 const SCOPE_NOTE =
-  "The knowledge base is company-wide -- nothing on disk ties a page to a scope today, so the rail beside this " +
+  "The knowledge base is company-wide — nothing on disk ties a page to a scope today, so the rail beside this " +
   "page does not filter it. Every page below is shown regardless of the current selection.";
 
 // ------------------------------------------------------------------- state
@@ -560,7 +559,7 @@ function renderResults() {
   const head = `<p class="sub">${asked.hits.length} page${asked.hits.length === 1 ? "" : "s"} for
     <strong>${esc(asked.text)}</strong>, ranked by the <code>${esc(asked.provider)}</code> provider.</p>`;
   if (!asked.hits.length) {
-    el.innerHTML = `${head}<p class="sub">Nothing matched. This provider reads tags, titles and links -- not a page's text.</p>`;
+    el.innerHTML = `${head}<p class="sub">Nothing matched. This provider reads tags, titles and links — not a page's text.</p>`;
     return;
   }
   el.innerHTML = `${head}<ol class="know-hits">${asked.hits
@@ -784,10 +783,7 @@ function wireToolbarOnce() {
 export function renderKnowledge() {
   wireToolbarOnce();
 
-  const note = $("knowledge-note");
-  if (note) note.textContent = INDEX_NOTE(state.knowledge && state.knowledge.root);
-  const scopeNote = $("knowledge-scope-note");
-  if (scopeNote) scopeNote.textContent = SCOPE_NOTE;
+  pageHelp("knowledge", `<p>${esc(SCOPE_NOTE)}</p><p>${esc(INDEX_NOTE(state.knowledge && state.knowledge.root))}</p>`);
 
   const failed = $("knowledge-error");
   if (failed) {
@@ -803,7 +799,7 @@ export function renderKnowledge() {
     empty.hidden = !(data && data.present === false);
     if (data && data.present === false) {
       empty.textContent = data.legacy
-        ? `No vault at ${data.root}. Found the old wiki at ${data.legacy} -- bring it in with: factory knowledge import ${data.legacy}`
+        ? `No vault at ${data.root}. Found the old wiki at ${data.legacy} — bring it in with: factory knowledge import ${data.legacy}`
         : `No vault at ${data.root}. Start one with: factory knowledge import <dir>`;
     }
   }

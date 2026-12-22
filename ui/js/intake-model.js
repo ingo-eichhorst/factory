@@ -191,7 +191,7 @@ function triageRunNote(card) {
   const run = card.triage_task_status;
   if (!triageEnded(card)) return `triage run ${run || "starting"}`;
   const how = run === "blocked" ? "failed" : run;
-  return `the triage run ended (${how}) without an assessment -- triage it again or assess it by hand`;
+  return `the triage run ended (${how}) without an assessment — triage it again or assess it by hand`;
 }
 
 /// One line under a card saying what is happening to it, or null.
@@ -200,8 +200,8 @@ export function cardNote(card) {
   if (card.stage === "triaging" && !card.triage && card.triage_task) return triageRunNote(card);
   if (card.stage === "triaging" && card.triage) {
     return card.triage.verdict.verdict === "ready"
-      ? "assessed ready -- waiting for release"
-      : "assessed needs-info -- waiting for a decision";
+      ? "assessed ready — waiting for release"
+      : "assessed needs-info — waiting for a decision";
   }
   if (card.stage === "ready" && card.decision) {
     return card.decision.workflow_run

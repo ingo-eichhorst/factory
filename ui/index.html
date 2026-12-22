@@ -15,49 +15,38 @@
 <script src="/ui/js/theme-boot.js"></script>
 </head>
 <body>
-<!-- The title bar, the primary-menu row and the view-tab row stick together as one
-     unit. On origin/main the five view tabs lived inside `header` itself and
-     stuck with it; splitting them into two rows below it would otherwise
-     scroll both away on a long table, with the content then sliding under
-     the still-sticky title bar. One sticky wrapper is also the only version
-     of this that stays right as `header`'s own height changes -- it wraps at
-     narrow widths -- since nothing here hardcodes a `top` for the rows under
-     it (see `.chrome` in app.css). -->
+<!-- The header and the view-tab row stick together as one unit, so a long table
+     never slides under a title bar that has scrolled half away. Nothing
+     hardcodes a `top` for what sits below it: app.js measures this wrapper
+     and publishes it as `--chrome-h` (#403). -->
 <div class="chrome">
+<!-- One row: wordmark, instance, the seven areas, the connection and the theme.
+     On a narrow window the areas take a second row of their own, which
+     scrolls sideways rather than wrapping. -->
 <header>
   <h1>Factory</h1>
-  <span class="meta" id="instance">—</span>
-  <span class="meta" style="margin-left:auto"><span class="dot" id="dot"></span><span id="conn">connecting</span></span>
-  <button class="theme-switch" id="theme" title="switch theme">foundry dark</button>
+  <!-- The root path is in this element's title only; app.js sets both. -->
+  <span class="meta instance" id="instance">—</span>
+  <!-- Dashboard and the six decision levels Factory runs at, L6 (what it is
+       for) through L1 (what it runs on). The level number and what the area
+       holds are each button's tooltip. Which view tabs belong to each primary
+       entry is `LEVEL_VIEWS` in app.js. -->
+  <nav class="levels" id="levels" aria-label="Primary menu">
+    <button id="lv-dash" class="lvl on" data-level="dash" title="Overview · Pages, site, activity and inbox">Dashboard</button>
+    <button id="lv-dir" class="lvl" data-level="dir" data-lv="6" title="L6 · Goals, budget, policy, scenarios">Direction</button>
+    <button id="lv-imp" class="lvl" data-level="imp" data-lv="5" title="L5 · Benchmarks, knowledge and quality">Improvement</button>
+    <button id="lv-proc" class="lvl" data-level="proc" data-lv="4" title="L4 · Tasks, intake, workflows, line">Process</button>
+    <button id="lv-harn" class="lvl" data-level="harn" data-lv="3" title="L3 · Who may work">Agent</button>
+    <button id="lv-env" class="lvl" data-level="env" data-lv="2" title="L2 · Sandboxes, secrets and dependencies">Environment</button>
+    <button id="lv-infra" class="lvl" data-level="infra" data-lv="1" title="L1 · Host, daemon, Doctor, operations, backup and Mac">Infrastructure</button>
+  </nav>
+  <span class="meta conn"><span class="dot" id="dot"></span><span id="conn">connecting</span></span>
+  <!-- Icon only; the label says what pressing it does (`setTheme`). -->
+  <button class="theme-switch" id="theme" type="button" aria-label="Switch to light theme" title="Switch to light theme">
+    <svg class="i-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.500V22M2 12h2.5M19.500 12H22M4.900 4.900l1.800 1.800M17.300 17.300l1.800 1.800M19.100 4.900l-1.800 1.800M6.700 17.300l-1.800 1.800"/></svg>
+    <svg class="i-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.500z"/></svg>
+  </button>
 </header>
-
-<!-- Dashboard and the six decision levels Factory runs at, L6 (what it is for)
-     through L1 (what it runs on). All six are built, so none carries
-     `disabled` any more. Which view tabs belong to each primary entry is
-     `LEVEL_VIEWS` in app.js. -->
-<nav class="levels" id="levels" aria-label="Primary menu">
-  <button id="lv-dash" class="lvl on" data-level="dash">
-    <span class="lv-n">Overview</span><span class="lv-name">Dashboard</span><span class="lv-sub">Pages, site, activity and inbox</span>
-  </button>
-  <button id="lv-dir" class="lvl" data-level="dir" data-lv="6">
-    <span class="lv-n">L6</span><span class="lv-name">Direction</span><span class="lv-sub">Goals, budget, policy, scenarios</span>
-  </button>
-  <button id="lv-imp" class="lvl" data-level="imp" data-lv="5">
-    <span class="lv-n">L5</span><span class="lv-name">Improvement</span><span class="lv-sub">Benchmarks, knowledge and quality</span>
-  </button>
-  <button id="lv-proc" class="lvl" data-level="proc" data-lv="4">
-    <span class="lv-n">L4</span><span class="lv-name">Process</span><span class="lv-sub">Tasks, intake, workflows, line</span>
-  </button>
-  <button id="lv-harn" class="lvl" data-level="harn" data-lv="3">
-    <span class="lv-n">L3</span><span class="lv-name">Agent</span><span class="lv-sub">Who may work</span>
-  </button>
-  <button id="lv-env" class="lvl" data-level="env" data-lv="2">
-    <span class="lv-n">L2</span><span class="lv-name">Environment</span><span class="lv-sub">Sandboxes, secrets and dependencies</span>
-  </button>
-  <button id="lv-infra" class="lvl" data-level="infra" data-lv="1">
-    <span class="lv-n">L1</span><span class="lv-name">Infrastructure</span><span class="lv-sub">Host, daemon, Doctor, operations, backup and Mac</span>
-  </button>
-</nav>
 
 <!-- The second row is filtered to whichever
      ones belong to the selected level (`renderTabRow` in app.js). Hidden by
@@ -97,6 +86,8 @@
   <button id="tab-dates" hidden>Important dates</button>
 </nav>
 </div>
+
+<div id="toasts" role="status" aria-live="polite"></div>
 
 <main>
   <!-- The rail is a sibling of every view, not a part of one: the selected
@@ -158,17 +149,16 @@
       <label for="budget-group">Spend by</label><select id="budget-group"></select>
       <button class="btn" id="budget-refresh">Refresh</button>
     </div>
-    <p class="env-note">USD · UTC calendar months · runs assigned to their start day.
+    <template data-help="budget"><p>USD · UTC calendar months · runs assigned to their start day.
       Each limit covers its subtree. Parent and child cards overlap; never sum them.
-      Month-end pace is a linear estimate, not a guarantee. Limits are hand-authored; this view is read-only.</p>
+      Month-end pace is a linear estimate, not a guarantee. Limits are hand-authored; this view is read-only.</p></template>
     <p class="env-note bad" id="budget-error" hidden></p>
     <p class="empty" id="budget-loading">loading…</p>
     <div id="budget-body" hidden>
-      <p class="env-note" id="budget-catalogue"></p>
-      <p class="env-note bad" id="budget-findings" hidden></p>
+            <p class="env-note bad" id="budget-findings" hidden></p>
       <div class="budget-cards" id="budget-cards"></div>
       <h3>Selected spend (not a sum of caps)</h3>
-      <p class="env-note" id="budget-spend-note"></p>
+      <p class="scope-line" id="budget-spend-note"></p>
       <div class="budget-spend" id="budget-spend"></div>
     </div>
   </div>
@@ -180,20 +170,16 @@
       <span class="sp"></span>
       <button class="btn" id="goals-refresh">Refresh</button>
     </div>
-    <p class="env-note" id="goals-scope-note"></p>
+    <p class="scope-line" id="goals-scope-note"></p>
     <p class="env-note bad" id="goals-error" hidden></p>
     <div class="empty" id="goals-empty" hidden>No direction authored yet. Write
       <code class="id">.factory/goals/direction.yaml</code> (vision, mission, values, an optional
       north star and its inputs) and at least one cycle file, e.g.
-      <code class="id">.factory/goals/2026-q4.yaml</code> (objectives, key results, a roadmap) --
+      <code class="id">.factory/goals/2026-q4.yaml</code> (objectives, key results, a roadmap) —
       see the README's "Goals" section for the shape. Nothing here enforces anything; it only shows
       what is authored and what the data already says about it.</div>
 
     <div id="goals-body" hidden>
-      <!-- A `<div>`, not `<header>`: a bare `header` element selector (the
-           page's own title bar, above) would otherwise bleed `align-items:
-           center`/`flex-wrap`/`background` into this one too -- every
-           property `.goal-header` does not itself override. -->
       <div class="goal-header">
         <div class="goal-vision" id="goal-vision"></div>
         <div class="goal-mission" id="goal-mission"></div>
@@ -250,11 +236,11 @@
       <span class="sp"></span>
       <button class="btn" id="qa-refresh">Refresh</button>
     </div>
-    <p class="env-note" id="qa-scope-note"></p>
+    <p class="scope-line" id="qa-scope-note"></p>
     <!-- In the markup, not the fetched answer, so it survives a failed fetch:
          the tab's two guardrails, said where a person reads it. -->
-    <p class="env-note">Measured, never claimed: a scenario is met only when its response measure holds on fresh
-      evidence. A blank cell is not declared -- not a stated concern, never failing. There is no overall quality score.</p>
+    <template data-help="quality"><p>Measured, never claimed: a scenario is met only when its response measure holds on fresh
+      evidence. A blank cell is not declared — not a stated concern, never failing. There is no overall quality score.</p></template>
     <p class="env-note bad" id="qa-error" hidden></p>
     <div class="empty" id="qa-empty" hidden>No quality profile is bound anywhere yet. Write a utility tree to
       <code class="id">.factory/quality/&lt;profile&gt;.yaml</code>, then bind it with
@@ -392,7 +378,7 @@
     <!-- In the markup, not the fetched answer, so it survives a failed fetch
          -- the sentence ADR 0004 asks this tab to say in so many words. -->
     <p class="sub pol-disclaimer">"Compliant" means the evidence is complete for every regulation and standard that
-      applies here -- never that anything is certified. A best-practice control is shown but never counted.</p>
+      applies here — never that anything is certified. A best-practice control is shown but never counted.</p>
   </div>
 
   <div id="view-scenarios" hidden>
@@ -402,10 +388,10 @@
       <span class="sp"></span>
       <button class="btn" id="scn-refresh">Refresh</button>
     </div>
-    <p class="env-note" id="scn-scope-note"></p>
-    <p class="env-note">A scenario is an overlay evaluated in memory -- it never changes the real config. Exact
+    <p class="scope-line" id="scn-scope-note"></p>
+    <template data-help="scenarios"><p>A scenario is an overlay evaluated in memory — it never changes the real config. Exact
       policy results are drawn as counts, never a band; every forecast is always a p10–p90 band, never a single
-      line. The two are never mixed into one number.</p>
+      line. The two are never mixed into one number.</p></template>
     <p class="env-note bad" id="scn-error" hidden></p>
 
     <div class="scn-signposts" id="scn-signposts"></div>
@@ -672,7 +658,7 @@
         <button id="occ-now" title="back to the live window that follows now" disabled>now</button>
       </fieldset>
       <fieldset class="seg" aria-label="filter the rows">
-        <button id="occ-standing" aria-pressed="false" title="show only standing agents -- the permanent and temporary ones with a session of their own">standing only</button>
+        <button id="occ-standing" aria-pressed="false" title="show only standing agents — the permanent and temporary ones with a session of their own">Standing only</button>
       </fieldset>
       <select id="occ-window" aria-label="time window" title="how far back the chart looks — choosing one also returns to now">
         <option value="60">last hour</option>
@@ -709,10 +695,11 @@
     <!-- In the markup, not the fetched answer, so it goes on being said when
          the request fails. A page that lays grants out like permissions is
          exactly where someone would read them as a wall. -->
-    <p class="env-note">Roles are guard-rails, not a security boundary. Every agent runs as the owner of
+    <p class="trust-line">Roles are guard-rails, not a security boundary.</p>
+    <template data-help="roles"><p>Roles are guard-rails, not a security boundary. Every agent runs as the owner of
       this instance and can reach the same socket, so an agent that leaves its token out cannot be told
       apart from you. A role keeps an agent that follows its instructions inside its job; it does not
-      stop one that does not.</p>
+      stop one that does not.</p></template>
     <div class="roles" id="roles"></div>
   </div>
 
@@ -722,7 +709,6 @@
       <span class="sp"></span>
       <button class="btn" id="environment-refresh">Refresh</button>
     </div>
-    <p class="env-note" id="sandboxes-note"></p>
     <p class="env-note bad" id="sandboxes-error" hidden></p>
     <section>
       <table>
@@ -742,13 +728,11 @@
       <span class="sp"></span>
       <button class="btn" id="secrets-refresh">Refresh</button>
     </div>
-    <!-- All three notes speak about the rows "below", so all three sit above
-         the table. The error is an element of its own rather than text that
-         takes a note's place: a page that cannot say what is reachable is
-         exactly the page that must keep the sentence saying everything is. -->
-    <p class="env-note warn" id="secrets-correction"></p>
-    <p class="env-note" id="secrets-reach"></p>
-    <p class="env-note" id="secrets-boundary"></p>
+    <!-- The sentence that limits what this page may be read to mean stays in
+         view; the rest is behind "?". The error is an element of its own
+         rather than text that takes its place: a page that cannot say what is
+         reachable is exactly the page that must keep saying everything is. -->
+    <p class="trust-line" id="secrets-reach"></p>
     <p class="env-note bad" id="secrets-error" hidden></p>
     <!-- The declared catalogue (#244): the instance root's secrets:, each
          entry's presence, whether it resolves, its expiry and who names it.
@@ -794,7 +778,8 @@
       </fieldset>
       <button class="btn" id="dependencies-refresh">Refresh</button>
     </div>
-    <p class="env-note" id="dependencies-note"></p>
+    <p class="scope-line" id="dependencies-note"></p>
+    <template data-help="dependencies"><p>Dependencies are scoped to one product. Status is derived from immutable scan attachments and authored VEX; it cannot be set here.</p></template>
     <p class="env-note bad" id="dependencies-error" hidden></p>
 
     <div id="dependencies-pane-sbom">
@@ -835,7 +820,6 @@
 
     <!-- ------------------------------------------------------- datasets -->
     <div id="bench-pane-datasets">
-      <p class="env-note" id="datasets-note"></p>
       <p class="env-note bad" id="datasets-error" hidden></p>
       <div class="bar" style="margin:0 14px 10px">
         <span class="sp"></span>
@@ -860,7 +844,7 @@
           <button class="btn primary" id="dataset-run">Run…</button>
           <button class="btn danger" id="dataset-delete">Delete dataset</button>
         </div>
-        <p class="env-note" id="dataset-description" style="margin:10px 14px 0"></p>
+        <p class="sub" id="dataset-description" style="margin:10px 14px 0"></p>
         <div id="dataset-findings"></div>
         <table>
           <thead><tr>
@@ -874,7 +858,6 @@
 
     <!-- ----------------------------------------------------------- runs -->
     <div id="bench-pane-runs" hidden>
-      <p class="env-note" id="bench-runs-note"></p>
       <p class="env-note bad" id="bench-runs-error" hidden></p>
       <section>
         <table>
@@ -892,7 +875,7 @@
           <button class="btn" id="bench-run-cancel">Cancel</button>
           <button class="btn danger" id="bench-run-clean">Remove worktrees</button>
         </div>
-        <p class="env-note" id="bench-run-scope-note" style="margin:10px 14px 0"></p>
+
 
         <h4 style="margin:14px 14px 4px">Results</h4>
         <table>
@@ -919,7 +902,6 @@
 
     <!-- --------------------------------------------------- configurations -->
     <div id="bench-pane-configurations" hidden>
-      <p class="env-note" id="benchmarks-note"></p>
       <p class="env-note bad" id="benchmarks-error" hidden></p>
       <div class="bench-cards" id="benchmarks-cards"></div>
       <div class="empty" id="noBenchmarks" hidden>No agents declared yet.</div>
@@ -937,8 +919,6 @@
       <span class="sp"></span>
       <button class="btn" id="knowledge-refresh">Refresh</button>
     </div>
-    <p class="env-note" id="knowledge-note"></p>
-    <p class="env-note" id="knowledge-scope-note"></p>
     <p class="env-note bad" id="knowledge-error" hidden></p>
     <div class="empty" id="knowledge-empty" hidden></div>
     <form class="know-ask" id="knowledge-ask" hidden>
@@ -974,7 +954,7 @@
              `<g>` `buildGraphSvg` draws in knowledge.js). The tables below
              are the accessible, tabular fallback to this picture. -->
         <svg id="knowledge-graph" viewBox="0 0 640 420" preserveAspectRatio="xMidYMid meet"
-          aria-label="Knowledge graph. Pages are circles sized by backlink count and coloured by area; tags are diamonds; documents are squares; gaps -- links to something never written -- are dashed. Select a node to see it in the inspector."></svg>
+          aria-label="Knowledge graph. Pages are circles sized by backlink count and coloured by area; tags are diamonds; documents are squares; gaps — links to something never written — are dashed. Select a node to see it in the inspector."></svg>
       </section>
       <aside class="know-inspector" id="knowledge-inspector" aria-label="Selected item"></aside>
     </div>
@@ -1017,7 +997,7 @@
         <thead><tr><th>Target</th><th>Pointed at by</th></tr></thead>
         <tbody id="knowledge-gaps"></tbody>
       </table>
-      <div class="empty" id="knowledge-no-gaps" hidden>No gaps -- every link resolves.</div>
+      <div class="empty" id="knowledge-no-gaps" hidden>No gaps — every link resolves.</div>
     </section>
     <section>
       <h3>Findings</h3>
@@ -1067,7 +1047,7 @@
       <input type="search" id="metrics-query" placeholder="Search metric, source, consumer…" aria-label="Filter metrics by text">
       <button class="btn" id="metrics-refresh">Refresh</button>
     </div>
-    <p class="env-note" id="metrics-note"></p>
+    <p class="scope-line" id="metrics-note"></p>
     <p class="env-note bad" id="metrics-error" hidden></p>
     <section>
       <table>
@@ -1087,10 +1067,10 @@
     </div>
     <!-- In the markup, not the fetched answer, so it goes on being said when
          the request fails: this page reads no credential to draw itself. -->
-    <p class="env-note">AI accounts are declared in the root config, never discovered: Factory opens no
+    <template data-help="infrastructure"><p>AI accounts are declared in the root config, never discovered: Factory opens no
       credential file, keychain or <code>.env</code> to draw this page. An account shows its name, vendor, kind
-      and plan, and the agents that use it -- never a value. An API key's environment variable is shown by
-      name only.</p>
+      and plan, and the agents that use it — never a value. An API key's environment variable is shown by
+      name only.</p></template>
     <!-- A daemon built before this level existed has no /api/infrastructure
          and answers a bare 404. That is not a fault, so it is said calmly,
          in a note of its own, and never in the red error element below. -->
@@ -1114,9 +1094,9 @@
     </div>
     <!-- In the markup, not the fetched answer, so it goes on being said when
          the request fails. -->
-    <p class="env-note">The systems Factory builds and runs, not Factory's own work (that is L4 Line). Status, uptime
+    <template data-help="environments"><p>The systems Factory builds and runs, not Factory's own work (that is L4 Line). Status, uptime
       and error budget are computed from the health checks the daemon runs, never typed in; a deployment is recorded
-      by whoever made it, and a success only counts once the environment's own checks pass.</p>
+      by whoever made it, and a success only counts once the environment's own checks pass.</p></template>
     <p class="env-note" id="environments-unavailable" hidden>Operations is not available on this daemon: it was built
       before <code>/api/environments</code> existed. Rebuild and restart the daemon to see environments here.</p>
     <p class="env-note bad" id="environments-error" hidden></p>
@@ -1129,9 +1109,9 @@
       <span class="sp"></span>
       <button class="btn" id="doctor-refresh">Refresh</button>
     </div>
-    <p class="env-note">Doctor compares the newest Factory build evidence with SBOM evidence read from the
+    <template data-help="doctor"><p>Doctor compares the newest Factory build evidence with SBOM evidence read from the
       installed <code>factory</code> and <code>factory-daemon</code> binaries. Scanning runs in the factory
-      scope's workflow, outside the daemon; this page only reads immutable attachments.</p>
+      scope's workflow, outside the daemon; this page only reads immutable attachments.</p></template>
     <p class="env-note" id="doctor-unavailable" hidden>Doctor is not available on this daemon: it was built before
       <code>/api/doctor</code> existed. Rebuild and restart the daemon to inspect the installed release.</p>
     <p class="env-note bad" id="doctor-error" hidden></p>
@@ -1140,7 +1120,7 @@
 
   <div id="view-dates" hidden>
     <div class="bar"><h2>Important dates</h2><button class="btn" id="dates-refresh">Refresh</button></div>
-    <p class="env-note">Expiry metadata only: no credential values, no automatic renewal. Observations refresh in the background; declarations are read live. Native policy and CRA clocks keep their own rules.</p>
+    <template data-help="dates"><p>Expiry metadata only: no credential values, no automatic renewal. Observations refresh in the background; declarations are read live. Native policy and CRA clocks keep their own rules.</p></template>
     <div class="bk-page" id="dates"></div>
   </div>
   <div id="view-backup" hidden>
@@ -1153,10 +1133,10 @@
     </div>
     <!-- In the markup, not the fetched answer, so it goes on being said when
          the request fails. -->
-    <p class="env-note">A backup is the instance's own state: the database, copied consistently while the daemon
+    <template data-help="backup"><p>A backup is the instance's own state: the database, copied consistently while the daemon
       runs, the configs, and the authored content nothing regenerates. Secrets are never read or copied, and scope
       source code is backed up by pushing each repository to its git remote, not here. A backup is only claimed
-      once its manifest verifies.</p>
+      once its manifest verifies.</p></template>
     <!-- A daemon built before this page existed answers a bare 404: said
          calmly, apart from the red error element. -->
     <p class="env-note" id="backup-unavailable" hidden>Backup is not available on this daemon: it was built before
@@ -1173,11 +1153,11 @@
     </div>
     <!-- In the markup, not the fetched answer, so it goes on being said when
          the request fails. -->
-    <p class="env-note">The energy mode (System Settings &rarr; Battery &rarr; Energy Mode) sets how fast every
+    <template data-help="mac"><p>The energy mode (System Settings &rarr; Battery &rarr; Energy Mode) sets how fast every
       agent's build and test runs. Reading it needs nothing; changing it runs
       <code>sudo -n -k -u root -- /usr/bin/pmset -a powermode 0|1|2</code> for every power source, which works only once a sudoers
-      rule scoped to exactly those three commands is installed. Only a person changes it -- no task, schedule or run
-      does on its own.</p>
+      rule scoped to exactly those three commands is installed. Only a person changes it — no task, schedule or run
+      does on its own.</p></template>
     <!-- A daemon built before this page existed answers a bare 404: said
          calmly, apart from the red error element. -->
     <p class="env-note" id="mac-unavailable" hidden>The Mac tab is not available on this daemon: it was built before

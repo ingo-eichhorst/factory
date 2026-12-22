@@ -256,7 +256,7 @@ function codexModels(models) {
 function emptyProviders() {
   return `<article class="infra-card infra-empty">
     <header class="infra-card-head"><h3>No AI accounts declared</h3></header>
-    <p class="infra-hint">Factory never looks for accounts in credential files -- it only knows the ones the
+    <p class="infra-hint">Factory never looks for accounts in credential files — it only knows the ones the
       root config declares. Add a block like this to <code>.factory/config.yaml</code> and every agent on
       those harnesses is shown against its account here:</p>
     <pre class="infra-snippet"><code>${esc(PROVIDERS_SNIPPET)}</code></pre>

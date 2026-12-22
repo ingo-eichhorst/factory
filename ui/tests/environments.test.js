@@ -57,7 +57,7 @@ test("#185: L1 gains an Operations tab between Infrastructure and Backup, and it
   assert.match(page, /<div id="view-environments" hidden>\s*<div class="bar">\s*<h2>Operations<\/h2>/);
   assert.match(page, /id="environments-unavailable"/);
   assert.match(page, /id="environments-error"/);
-  assert.match(page, /<span class="lv-sub">Host, daemon, Doctor, operations, backup and Mac<\/span>/);
+  assert.match(page, /title="L1 · Host, daemon, Doctor, operations, backup and Mac">Infrastructure<\/button>/);
   assert.match(app, /infra: \["infrastructure", "doctor", "environments", "backup", "mac", "dates"\]/);
   assert.match(app, /environments: \{ onShow: startEnvironments, onHide: stopAgentPoll \}/);
   assert.match(app, /state\.agentPoll = setInterval\(refreshEnvironments, 30000\)/);

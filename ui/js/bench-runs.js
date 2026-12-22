@@ -19,6 +19,7 @@ import { $, api, esc, shortSpan, state, statusBadge } from "./core.js";
 import { writeHash } from "./scopes.js";
 import { openTask } from "./tasks.js";
 import { attemptState, attemptsByCell, matrixColumns, progress, scatterPoints, visibleCases } from "./bench-model.js";
+import { confirmDialog, pageHelp, toast } from "./ui.js";
 
 const FIXED_NOTE =
   "A score without its configuration is not a measurement. Resolve rate counts gated attempts only. An " +
@@ -128,13 +129,13 @@ function resultRow(r) {
 function chip(attempt) {
   const task = attempt.task_id ? state.tasks.get(attempt.task_id) : undefined;
   const v = attemptState(attempt, task);
-  const blocked = attempt.reported === "blocked" ? " -- judged on a blocked report" : "";
-  const why = blocked + (attempt.reason ? ` -- ${attempt.reason}` : "");
+  const blocked = attempt.reported === "blocked" ? " — judged on a blocked report" : "";
+  const why = blocked + (attempt.reason ? ` — ${attempt.reason}` : "");
   if (!attempt.task_id) {
     return `<span class="badge v-${esc(v)}" title="attempt ${esc(attempt.attempt)}${esc(why)}">${esc(v)}</span>`;
   }
   return `<button type="button" class="badge v-${esc(v)}" data-open-task="${esc(attempt.task_id)}"
-    title="attempt ${esc(attempt.attempt)} -- open its task${esc(why)}">${esc(v)}</button>`;
+    title="attempt ${esc(attempt.attempt)} — open its task${esc(why)}">${esc(v)}</button>`;
 }
 
 function renderScatter(results) {
@@ -145,7 +146,7 @@ function renderScatter(results) {
   if (caption) {
     caption.textContent = points.length
       ? "Resolve rate (gated attempts only) against mean wall-clock. Cost is not recorded and cannot be plotted."
-      : "Nothing to plot yet -- no configuration in this run has both a resolve rate and a timed attempt.";
+      : "Nothing to plot yet — no configuration in this run has both a resolve rate and a timed attempt.";
   }
   if (!points.length) {
     svg.innerHTML = "";
@@ -245,10 +246,7 @@ function renderBenchRunDetail() {
 }
 
 export function renderBenchRunsSegment() {
-  const note = $("bench-runs-note");
-  if (note) note.textContent = FIXED_NOTE;
-  const scopeNote = $("bench-run-scope-note");
-  if (scopeNote) scopeNote.textContent = SCOPE_NOTE;
+  if (state.benchSegment === "runs") pageHelp("benchmarks", `<p>${esc(FIXED_NOTE)}</p><p>${esc(SCOPE_NOTE)}</p>`);
 
   const failed = $("bench-runs-error");
   if (failed) {
@@ -278,17 +276,22 @@ async function cancelRun(id) {
     await loadBenchRunDetail(id);
     await loadBenchRuns();
   } catch (e) {
-    alert(e.message);
+    toast(e.message, "bad");
   }
 }
 
 async function cleanRun(id) {
-  if (!confirm("Remove this run's worktrees and branches? This cannot be undone.")) return;
+  const sure = await confirmDialog({
+    title: "Remove this run's worktrees and branches?",
+    body: "This cannot be undone.",
+    action: "Remove", danger: true,
+  });
+  if (!sure) return;
   try {
     await api(`/api/bench/runs/${encodeURIComponent(id)}/clean`, { method: "POST" });
     await loadBenchRunDetail(id);
   } catch (e) {
-    alert(e.message);
+    toast(e.message, "bad");
   }
 }
 

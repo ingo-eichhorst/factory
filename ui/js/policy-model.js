@@ -485,7 +485,7 @@ export function looksLikeExpiry(text) {
 /// for a role name pattern the daemon also re-checks.
 export function attestBody(control, scope, values) {
   const evidence = String(values.evidence ?? "").trim();
-  if (!evidence) throw new Error("Evidence -- a pointer to what shows this is met -- is required.");
+  if (!evidence) throw new Error("Evidence — a pointer to what shows this is met — is required.");
   const expires = String(values.expires ?? "").trim();
   if (!expires) throw new Error("Expiry is required: 30d, 12w, a date, or a full timestamp.");
   const note = String(values.note ?? "").trim();

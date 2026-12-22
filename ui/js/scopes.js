@@ -18,7 +18,7 @@
 //! What they mean is the view's business; `app.js` registers the one function
 //! that can turn what is on screen back into them.
 
-import { $, esc, state } from "./core.js";
+import { $, esc, revealActive, state } from "./core.js";
 
 /// The hash segment that stands for no selection at all.
 const ALL = "all";
@@ -141,6 +141,7 @@ function render() {
   if (html === drawn) return;
   drawn = html;
   rail.innerHTML = html;
+  revealActive(rail);
   if (!state.scopes.length) return;
 
   $("rail-all").onclick = () => select(null);

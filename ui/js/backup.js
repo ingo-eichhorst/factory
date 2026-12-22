@@ -97,7 +97,7 @@ function hero(report) {
         ${fact("Last verified", lastVerifiedText(report), report.last_verified ? (report.last_verified.ok ? "ok" : "bad") : "warn")}
         ${fact("Encrypted", config.encrypt_to
           ? `encrypted to ${config.encrypt_to}`
-          : "no -- writes plaintext archives; keep the destination private")}
+          : "no — writes plaintext archives; keep the destination private")}
         ${fact("Retention", keepText(config))}
         ${fact("Logs", config.include_logs ? "included" : "not included")}
       </dl>`
@@ -289,7 +289,7 @@ export function confirmRun() {
   ask({
     title: "Back up now",
     body: `<p class="infra-hint">Takes a snapshot of the database (a consistent copy while the daemon runs), the
-      configs and the authored content into <code>${esc(dest)}</code>, then applies retention -- which may delete
+      configs and the authored content into <code>${esc(dest)}</code>, then applies retention — which may delete
       older snapshots no rule keeps. Secrets are never read or copied.</p>`,
     label: "Back up now",
     work: "Backing up…",
@@ -312,7 +312,7 @@ export function confirmVerify(name) {
   ask({
     title: "Verify",
     id: target,
-    body: `<p class="infra-hint">Unpacks the snapshot into a temporary directory -- never over this instance --
+    body: `<p class="infra-hint">Unpacks the snapshot into a temporary directory — never over this instance —
       and proves it would restore: every checksum in its manifest, <code>integrity_check</code> on the database
       copy, and every authored-content loader. Nothing in the destination or the instance changes.</p>`,
     label: "Verify",

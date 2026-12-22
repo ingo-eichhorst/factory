@@ -118,6 +118,7 @@ import {
   canReset,
   rootScopeName,
 } from "./dashboard-editor-model.js";
+import { promptDialog, toast } from "./ui.js";
 
 /// The three presets the window selector offers. `bin` travels with every
 /// request rather than being guessed from `minutes` server-side, so a caller
@@ -342,6 +343,12 @@ export function renderDashboard() {
   renderDashSource();
   const el = $("dash");
   if (!el) return;
+  // Every count below is read off the task list: until it is here, a figure
+  // would be a zero nobody measured (#403).
+  if (state.tasksLoading) {
+    el.innerHTML = `<div class="empty">Loading tasks…</div>`;
+    return;
+  }
   // The rail decides how much of the instance this reads as. Every figure
   // below is a count of what is selected, so a scope's dashboard and the whole
   // instance's are the same page asked a narrower question.
@@ -353,7 +360,7 @@ export function renderDashboard() {
       ? `<div class="empty">Nothing in ${esc(scopeLabel())}.</div>`
       : `<div class="empty">This instance has no configured scopes yet. Add a scope block to a
       directory's <code>.factory/config.yaml</code> and the dashboard, activity log, and site plan
-      have something to draw -- right now there is nothing to show but this sentence.</div>`;
+      have something to draw — right now there is nothing to show but this sentence.</div>`;
     return;
   }
 
@@ -688,7 +695,7 @@ function throughput(prod, everFinished) {
   const meanLine = full.length ? `<line x1="${padL}" y1="${y(mean).toFixed(1)}" x2="${W - padR}" y2="${y(mean).toFixed(1)}" class="bc-mean"/>` : "";
   const last = buckets[buckets.length - 1];
   const partialNote = last.partial
-    ? `<div class="dnote">The last bar covers ${esc(partialWords(last))} of a full ${esc(prod.bin)} -- it has not finished collecting yet, so a short bar there is not a slow period.</div>`
+    ? `<div class="dnote">The last bar covers ${esc(partialWords(last))} of a full ${esc(prod.bin)} — it has not finished collecting yet, so a short bar there is not a slow period.</div>`
     : "";
 
   return `<svg class="bigchart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img"
@@ -736,27 +743,27 @@ function onTheLine(tasks, prod, everFinished) {
     todayNote = "";
   } else {
     todayRows =
-      stnRow("Shipped", shipped, today.finished, "run") +
-      stnRow("Scrapped", scrappedToday, today.finished, "fault");
+      stnRow("Shipped", shipped, today.finished, "st-done") +
+      stnRow("Scrapped", scrappedToday, today.finished, "st-failed");
     todayNote = today.partial
-      ? ` Today is ${esc(partialWords(today))} -- more may still land before it ends.`
+      ? ` Today is ${esc(partialWords(today))} — more may still land before it ends.`
       : "";
   }
 
   return `<section class="dcard">
     <h3>On the line<span class="r">right now</span></h3>
     ${stnGroup("Holding an agent")}
-    ${stnRow("Running", running.length, holding || 1, "run")}
-    ${stnRow("Blocked", blocked.length, holding || 1, "wait")}
+    ${stnRow("Running", running.length, holding || 1, "st-running")}
+    ${stnRow("Blocked", blocked.length, holding || 1, "st-blocked")}
     ${stnGroup("Not started · no run yet")}
-    ${stnRow("Due", waiting.due.length, pending || 1, "idle")}
-    ${stnRow("Scheduled later", waiting.later.length, pending || 1, "idle")}
-    ${stnRow("Manual, not run", waiting.manual.length, pending || 1, "idle")}
-    ${stnRow("Waiting for a slot", waiting.waiting.length, pending || 1, "idle")}
+    ${stnRow("Due", waiting.due.length, pending || 1, "st-queued")}
+    ${stnRow("Scheduled later", waiting.later.length, pending || 1, "st-queued")}
+    ${stnRow("Manual, not run", waiting.manual.length, pending || 1, "st-queued")}
+    ${stnRow("Waiting for a slot", waiting.waiting.length, pending || 1, "st-queued")}
     ${stnGroup(`Left the line today${today ? ` · against ${today.finished} finished` : ""}`)}
     ${todayRows}
-    <p class="dnote">${holding} above hold an agent -- the same count the In flight KPI shows. ${pending} more
-      ${pending === 1 ? "has" : "have"} not started: ${waiting.due.length} due, which the scheduler will fire -- the Due KPI
+    <p class="dnote">${holding} above hold an agent — the same count the In flight KPI shows. ${pending} more
+      ${pending === 1 ? "has" : "have"} not started: ${waiting.due.length} due, which the scheduler will fire — the Due KPI
       and the Operations queue. Nothing starts a manual task on its own; run it with
       <code>factory task run &lt;id&gt;</code> or its Run button.${todayNote}</p>
   </section>`;
@@ -827,7 +834,7 @@ function productionYear(prod, everFinished) {
   }
   if (!everFinished) {
     return `<section class="dcard"><h3>The production year<span class="r">one tile per day</span></h3>
-      <div class="empty">Nothing has finished in this instance yet -- every tile would read "no record".</div></section>`;
+      <div class="empty">Nothing has finished in this instance yet — every tile would read "no record".</div></section>`;
   }
   const daily = prod.daily;
   const weeks = buildWeeks(daily);
@@ -862,7 +869,7 @@ function productionYear(prod, everFinished) {
       </div>
     </div>
     <p class="calfoot">Colour is ${calMode === "runs" ? "how many runs finished" : "what share was scrapped"} that day. A
-      hatch marks any day where more than 15% of what finished was scrapped -- a busy day producing rework can look
+      hatch marks any day where more than 15% of what finished was scrapped — a busy day producing rework can look
       like a good day on volume alone, and the hatch is what tells the two apart.
       ${earliest ? `The earliest recorded run is ${dmy(earliest)}; that is a lower bound on how long this instance has existed, not its birthday, so days before it read "no record".` : ""}</p>
   </section>`;
@@ -1228,8 +1235,10 @@ function wireInboxRows(host) {
       } else if (isSkillAction(action)) {
         // A skill change (`#339`) is named by its proposal, not a run.
         if (!row?.dataset.proposal) return;
-        const reason = action === "reject_skill" ? window.prompt("Reject reason:") : "";
-        if (action === "reject_skill" && !reason?.trim()) return;
+        const reason = action === "reject_skill"
+          ? await promptDialog({ title: "Reject this skill change", label: "Reason", action: "Reject", required: true, danger: true })
+          : "";
+        if (action === "reject_skill" && !reason) return;
         req = skillActionRequest(action, row.dataset.proposal, { reason });
       } else {
         const items = inboxItems(inboxReport, (Date.now() - inboxReceivedAt) / 1000);
@@ -1243,9 +1252,12 @@ function wireInboxRows(host) {
           return;
         }
         const reason = ["approve", "reject"].includes(action)
-          ? window.prompt(`${ACTION_LABELS[action]} reason:`)
+          ? await promptDialog({
+            title: `${ACTION_LABELS[action]}: ${item.title || "this item"}`, label: "Reason",
+            action: ACTION_LABELS[action], required: true, danger: action === "reject",
+          })
           : "";
-        if (["approve", "reject"].includes(action) && !reason?.trim()) return;
+        if (["approve", "reject"].includes(action) && !reason) return;
         req = actionRequest(action, item, { reason });
       }
       if (!req) return;
@@ -1256,7 +1268,7 @@ function wireInboxRows(host) {
         if (state.tab === "dashboard") renderDashboard();
       } catch (error) {
         button.disabled = false;
-        window.alert(error.message || String(error));
+        toast(error.message || String(error), "bad");
       }
     };
   }
@@ -1415,7 +1427,7 @@ function renderEditorTiles() {
   const host = $("de-tiles");
   if (!host) return;
   if (!editorTiles.length) {
-    host.innerHTML = `<div class="empty">No tiles yet -- add one from the catalogue.</div>`;
+    host.innerHTML = `<div class="empty">No tiles yet — add one from the catalogue.</div>`;
     return;
   }
   const sizes = Object.keys(SIZES);

@@ -34,7 +34,7 @@ export const DRIVER_DEFS = [
   { id: "first_pass_yield", title: "First-pass yield", description: "Finished runs that ended done without being rework, over finished, trailing 28 days.", unit: "ratio", assumption: false, metric: "first_pass_yield", better: "higher" },
   { id: "scrap_rate", title: "Scrap rate", description: "scrapped/finished, trailing 28 days.", unit: "ratio", assumption: false, metric: "scrap_rate", better: "lower" },
   { id: "rework_rate", title: "Rework rate", description: "Re-attempts of work that did not succeed, over finished, trailing 28 days.", unit: "ratio", assumption: false, metric: "rework_rate", better: "lower" },
-  { id: "capacity_factor", title: "Capacity factor", description: "A multiplier on effective throughput with no data source -- a person's own what-if.", unit: "multiplier", assumption: true, metric: null, better: "higher" },
+  { id: "capacity_factor", title: "Capacity factor", description: "A multiplier on effective throughput with no data source — a person's own what-if.", unit: "multiplier", assumption: true, metric: null, better: "higher" },
   { id: "unit_cost", title: "Unit cost", description: "API-equivalent USD per finished unit, from measured usage. Feeds weekly USD.", unit: "usd", assumption: false, measuredCost: true, metric: "unit_cost", better: "lower" },
   { id: "tokens_per_run", title: "Tokens per run", description: "Measured tokens spent per run. Feeds weekly tokens, without an assumed token price.", unit: "count", assumption: false, measuredCost: true, metric: "tokens_per_run", better: "lower" },
 ];

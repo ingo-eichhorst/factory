@@ -6,6 +6,18 @@ export const $ = (id) => document.getElementById(id);
 export const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 export const TERMINAL = ["done", "failed", "cancelled"];
 
+/// Bring the lit item of a row that scrolls sideways (the areas, the view
+/// tabs, the scope list on a phone) into view, without moving the page.
+export function revealActive(row) {
+  const on = row?.querySelector?.(".on, [aria-current=true]");
+  if (!on?.getBoundingClientRect) return;
+  const box = row.getBoundingClientRect();
+  const at = on.getBoundingClientRect();
+  if (!box.width) return;
+  if (at.left < box.left) row.scrollLeft -= box.left - at.left + 16;
+  else if (at.right > box.right) row.scrollLeft += at.right - box.right + 16;
+}
+
 export const state = {
   roles: [],           // the roles that hold in every scope
   scopeRoles: {},      // scope name -> its roles, where they differ from `roles`
@@ -13,6 +25,7 @@ export const state = {
   roleBoardError: null,
   tab: "dashboard",
   tasks: new Map(),
+  tasksLoading: false,  // true from boot until the first task list arrives (#403): views say "loading", never "none"
   scopes: [],          // configured scopes, each with its agents
   adapters: [],        // every agent adapter name, for the create form
   scopeNames: [],
@@ -127,11 +140,12 @@ export function connect(handlers) {
 
 // -------------------------------------------------------------- the theme
 
-/// Two named themes, remembered per browser. The choice is applied by an
-/// inline script in the page head before the first paint; all this does is
+/// Two named themes, remembered per browser. The choice is applied by a
+/// script in the page head before the first paint; all this does is
 /// change it and write it down. A browser that refuses storage still gets a
 /// working switch, it just forgets by the next visit.
-const THEMES = { "foundry-dark": "foundry dark", "foundry-light": "foundry light" };
+/// Each theme, and what pressing the switch would do from it.
+const THEMES = { "foundry-dark": "Switch to light theme", "foundry-light": "Switch to dark theme" };
 
 export function currentTheme() {
   const t = document.documentElement.dataset.theme;
@@ -143,7 +157,8 @@ export function setTheme(name) {
   document.documentElement.dataset.theme = theme;
   try { localStorage.setItem("factory-theme", theme); } catch (e) { /* private window */ }
   const button = $("theme");
-  if (button) button.textContent = THEMES[theme];
+  // The switch is an icon (CSS picks which by theme); its name is the action.
+  if (button) { button.setAttribute?.("aria-label", THEMES[theme]); button.title = THEMES[theme]; }
   // The site plan's two renderers read the palette through CSS custom
   // properties and cache it, so a switch has to tell them to read it again --
   // otherwise a scene already on screen keeps the colours it booted with.

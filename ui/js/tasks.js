@@ -129,6 +129,16 @@ function renderBoard(rows) {
 }
 
 export function renderTasks() {
+  // Not while another view is up (#403): a board of hundreds of cards nobody
+  // can see is work for nothing. Showing the tab draws it.
+  if (state.tab !== "tasks") return;
+  if (state.tasksLoading) {
+    $("noTasks").hidden = false;
+    $("noTasks").textContent = "Loading tasks…";
+    $("tasks").innerHTML = "";
+    $("kanban").innerHTML = "";
+    return;
+  }
   // The selection is applied here and not by asking the daemon for one scope:
   // the socket sends the whole task list again on connect and after a lag, and
   // replaces `state.tasks` with it. A fetched subset would be flooded away.
@@ -390,7 +400,7 @@ export function renderModal() {
 /// answer's own text is never in it, and the line says so.
 function entryHtml(e) {
   const tone = entryTone(e);
-  const note = e.kind === "answer" ? `<div class="sub">What was typed is not recorded -- only that someone answered, and why.</div>` : "";
+  const note = e.kind === "answer" ? `<div class="sub">What was typed is not recorded — only that someone answered, and why.</div>` : "";
   return `
         <div class="entry${tone ? ` e-${tone}` : ""}">
           <div class="when">${esc(new Date(e.at).toLocaleTimeString())} · <span class="who" data-source="${esc(e.source)}">${esc(e.source)}</span> · ${esc(entryKindLabel(e.kind))}</div>

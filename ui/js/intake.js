@@ -273,7 +273,7 @@ export function candidatesBlock(card) {
   return `<label>Possible duplicates</label><ul class="ik-dupes">${rows.map(r => `
     <li><span class="tag">${esc(r.kind)}</span> <code>${esc(r.reference)}</code> ${esc(r.title)}
       <span class="badge ik-dup-${esc(r.verdict)}">${esc(r.verdict)}</span>
-      <br><span class="sub">${esc(r.matchText)} match -- ${esc(r.evidence)}</span></li>`).join("")}</ul>`;
+      <br><span class="sub">${esc(r.matchText)} match — ${esc(r.evidence)}</span></li>`).join("")}</ul>`;
 }
 
 /// One item: its axes with evidence, what was asked, and what can be done.
@@ -304,7 +304,7 @@ function clockDeadlinesBlock(card) {
       .map(
         (d) => {
           const submission = d.submission ? `<br>submitted by ${esc(d.submission.by)} at ${esc(d.submission.at)}` : "";
-          return `<li><span class="badge s-${esc(d.state)}">${esc(d.stateLabel)}</span> ${esc(d.label)}, due ${esc(d.dueAt)} -- ${esc(d.text)}
+          return `<li><span class="badge s-${esc(d.state)}">${esc(d.stateLabel)}</span> ${esc(d.label)}, due ${esc(d.dueAt)} — ${esc(d.text)}
             ${submission}</li>`;
         },
       )
@@ -386,9 +386,9 @@ function openPublishDialog(card) {
   const info = outboundInfo(card);
   dialog("Approve and post to GitHub", card.title, `
     <p class="env-note">Posts the decided triage comment and applies the labels to the GitHub issue this item
-      came from. Factory never does this on its own -- this is the approval.</p>
+      came from. Factory never does this on its own — this is the approval.</p>
     ${info ? `<p class="sub">last attempt: ${esc(OUTBOUND_STATE_LABELS[info.state] || info.state)}${info.commentUrl
-        ? ` -- <a href="${esc(info.commentUrl)}" target="_blank" rel="noopener">comment</a>`
+        ? ` — <a href="${esc(info.commentUrl)}" target="_blank" rel="noopener">comment</a>`
         : ""}</p>
       ${info.labelsSkipped.length ? `<p class="sub">labels skipped (missing in the repository): ${esc(info.labelsSkipped.join(", "))}</p>` : ""}
       ${info.error ? `<p class="sub">${esc(info.error)}</p>` : ""}` : ""}`,
@@ -411,7 +411,7 @@ function openFlagSecurityDialog(card) {
 /// the owner asking. Evidence is required to dismiss, optional to confirm.
 function openSecurityDecisionDialog(verdict, card) {
   const title = verdict === "confirm" ? "Confirm security report" : "Dismiss security report";
-  const evidenceHint = verdict === "confirm" ? "optional" : "what clears it -- required";
+  const evidenceHint = verdict === "confirm" ? "optional" : "what clears it — required";
   dialog(title, card.title, `
     <p class="env-note">${verdict === "confirm"
       ? "Marks it a real security report. It journals the decision and stays evidence even if the task is later released or closed."
@@ -494,7 +494,7 @@ function openAddDialog() {
     <select id="ik-scope">${scopeOptions(state.scope || (state.scopeNames || [])[0])}</select>
     <label for="ik-requester">On behalf of <span class="sub">optional</span></label><input id="ik-requester">
     <label for="ik-ref">Reference <span class="sub">optional: an issue URL, a mail id</span></label><input id="ik-ref">
-    <label class="checkrow"><input type="checkbox" id="ik-security"><span>Possible security report -- moves it to the front of the queue and holds it until a person confirms or dismisses it</span></label>`,
+    <label class="checkrow"><input type="checkbox" id="ik-security"><span>Possible security report — moves it to the front of the queue and holds it until a person confirms or dismisses it</span></label>`,
   "Hand in",
   () => addRequest({ title: $("ik-title").value, instructions: $("ik-text").value, scope: $("ik-scope").value,
     requester: $("ik-requester").value, reference: $("ik-ref").value, security: $("ik-security").checked }),
@@ -681,7 +681,7 @@ function checksHtml(route, prior) {
       <td><input data-check-evidence="${esc(c.id)}" data-check-categories="${esc((c.categories || []).join(","))}"
         placeholder="${esc(c.pass_condition)}" value="${esc(p.evidence)}"></td></tr>`;
   }).join("");
-  return `<label>${esc(route.scope)}'s own definition of ready adds these checks -- leave one out of your
+  return `<label>${esc(route.scope)}'s own definition of ready adds these checks — leave one out of your
       category and it is dropped, never submitted</label>
     <table class="ik-axes ik-form"><tbody>${rows}</tbody></table>`;
 }
@@ -782,7 +782,7 @@ function openAssessDialog(card) {
     $("ik-route-how").innerHTML = `
       <label for="ik-route-workflow">Workflow <span class="sub">the way of working that suits it best</span></label>
       <select id="ik-route-workflow"><option value="">none: run it as one task</option>${(r.workflows || []).map(x =>
-        `<option value="${esc(x.id)}"${w && w.id === x.id ? " selected" : ""}>${esc(x.name)}${x.description ? ` -- ${esc(x.description)}` : ""}</option>`).join("")}</select>
+        `<option value="${esc(x.id)}"${w && w.id === x.id ? " selected" : ""}>${esc(x.name)}${x.description ? ` — ${esc(x.description)}` : ""}</option>`).join("")}</select>
       ${w ? `${(w.inputs || []).map(i => `
         <label>Input ${esc(i.name)} <span class="sub">${esc(i.description || "")}</span>
           <input data-input="${esc(i.name)}" value="${esc((keep.inputs || {})[i.name] || "")}"></label>`).join("")}

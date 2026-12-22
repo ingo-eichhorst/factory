@@ -535,7 +535,7 @@ const FINDING_LABELS = {
   unavailable_metric: "Names a metric that cannot be computed yet",
   missing_threshold: "Metric measure with no threshold",
   non_finite_threshold: "Threshold is not a finite number",
-  impossible_band: "above is over below -- can never be met",
+  impossible_band: "above is over below — can never be met",
   unknown_daemon_fact: "Unknown daemon fact",
   unknown_secrets_location: "Unknown secrets location",
   bad_tradeoff: "Trade-off between an attribute and itself",

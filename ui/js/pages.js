@@ -296,7 +296,7 @@ function renderDetail(page) {
     head.innerHTML = `<h3>${esc(shown.title || page.title)}</h3>
       <div class="sub">version <code>${esc(row.short)}</code> · ${esc(row.bytes)}${row.data ? ` · data ${esc(row.data)}` : ""}
         · ${esc(row.when)} · ${esc(row.by)}${runLink(page.scope, row)}</div>
-      ${previewing ? `<div class="pages-preview">Previewing an older version -- the Pages list and the dashboard still show
+      ${previewing ? `<div class="pages-preview">Previewing an older version — the Pages list and the dashboard still show
         <code>${esc(shortSha(page.current.sha256))}</code>. <button class="btn small" id="pages-preview-end">Back to the current one</button></div>` : ""}`;
     const end = $("pages-preview-end");
     if (end) end.onclick = () => select({ ...selection, version: null });

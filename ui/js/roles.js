@@ -12,6 +12,7 @@
 import { $, api, esc, state } from "./core.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { routeHref } from "./scopes.js";
+import { confirmDialog, pageHelp, toast } from "./ui.js";
 
 /// Answers can arrive out of order when the rail moves quickly; only the
 /// newest request is allowed to draw.
@@ -304,11 +305,17 @@ async function roleAction(act, name) {
   if (act === "override") return openRoleForm("override", findRole(name));
   if (act === "delete") {
     const scope = state.roleBoard?.scope;
-    if (!scope || !confirm(`Delete the role ${name} from ${scope}? Agents below it that inherit a definition from further up keep that one.`)) return;
+    if (!scope) return;
+    const sure = await confirmDialog({
+      title: `Delete the role ${name} from ${scope}?`,
+      body: "Agents below it that inherit a definition from further up keep that one.",
+      action: "Delete role", danger: true,
+    });
+    if (!sure) return;
     try {
       await api("/api/roles", { method: "DELETE", body: JSON.stringify({ scope, name }) });
     } catch (e) {
-      alert(e.message);
+      toast(e.message, "bad");
     }
     loadRoles();
   }

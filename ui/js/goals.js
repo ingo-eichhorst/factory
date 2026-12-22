@@ -614,7 +614,7 @@ function renderOrbit(report) {
   const objectives = (report.report && report.report.objectives) || [];
   const layout = orbitLayout(objectives, { width: 640, height: 640 });
   if (layout.tooMany) {
-    el.innerHTML = `<div class="empty">The orbit view is a showpiece, readable to about 20 key results -- this cycle has
+    el.innerHTML = `<div class="empty">The orbit view is a showpiece, readable to about 20 key results — this cycle has
       ${layout.totalKrs}. Use the Map or Table view instead.</div>`;
     return;
   }

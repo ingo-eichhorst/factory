@@ -319,9 +319,9 @@ export function actionConsequence(action, row) {
     case "pause_schedule":
       return `Stops the line for ${what}: nothing fires until the schedule is resumed. The schedule itself is kept.`;
     case "resume_schedule":
-      return `Resumes the schedule of ${what}. The next slot is worked out from now -- slots passed while paused are not caught up.`;
+      return `Resumes the schedule of ${what}. The next slot is worked out from now — slots passed while paused are not caught up.`;
     case "answer":
-      return `Types your answer into the waiting run's own session and presses enter. If that session is gone -- the blocked timeout closed it, or it was lost -- a new attempt resumes the same conversation with your answer instead.`;
+      return `Types your answer into the waiting run's own session and presses enter. If that session is gone — the blocked timeout closed it, or it was lost — a new attempt resumes the same conversation with your answer instead.`;
     case "approve":
       return `Records an attributed approval and dispatches ${what}. The executing agent cannot approve its own work.`;
     case "reject":
@@ -506,8 +506,8 @@ export function basisText(basis) {
   return {
     task: "against this task's own finished runs",
     scope: "against its scope's finished runs (the task has fewer than 5)",
-    not_enough_history: "not enough history -- fewer than 5 finished runs",
-    not_paced: "not paced -- no run yet to compare",
+    not_enough_history: "not enough history — fewer than 5 finished runs",
+    not_paced: "not paced — no run yet to compare",
   }[basis] || words(basis);
 }
 

@@ -97,7 +97,7 @@ const roofs = {};
 /// What the roof beacon is coloured by. The same four state colours the rest
 /// of the page uses, in the same order of urgency `hallState` has always
 /// applied: a person waited on comes first.
-const BEACON_COLOUR = { blocked: "wait", fault: "fault", working: "run", waiting: "idle", off: "idle" };
+const BEACON_COLOUR = { blocked: "st-blocked", fault: "fault", working: "st-running", waiting: "idle", off: "idle" };
 
 /// What a lit window is coloured by, which is a different question -- and the
 /// answer is: nothing. How far up a hall is lit says how *much* of it is
@@ -506,7 +506,7 @@ let renderMod = null, renderFailed = false, renderMode = 0;
 function readPalette() {
   const s = getComputedStyle(document.documentElement);
   ["ground", "ground2", "plate", "paint", "roof", "roof2", "wallA", "wallB", "ink", "muted", "faint",
-   "line", "signal", "run", "idle", "wait", "fault", "lit", "panel", "sunk",
+   "line", "signal", "run", "idle", "wait", "fault", "st-running", "st-blocked", "lit", "panel", "sunk",
    "ly1", "ly2", "ly3", "ly4", "ly5", "ly6"].forEach((k) => {
     C[k] = (s.getPropertyValue("--" + k) || "").trim() || "#888888";
   });
@@ -542,7 +542,7 @@ function text(t, gx, gy, gz, font, color, align, dy) {
   ctx.fillText(t, p[0], p[1] + (dy || 0));
 }
 
-const stateCol = { run: "run", wait: "wait", idle: "idle", fault: "fault", q: "idle" };
+const stateCol = { run: "st-running", wait: "st-blocked", idle: "idle", fault: "fault", q: "idle" };
 
 function drawGround() {
   if (!ZONE) return;
@@ -793,7 +793,7 @@ function worker(wk, gx, gy, t) {
     const pulse = 0.5 + 0.5 * Math.sin(t * 3);
     ctx.save(); ctx.globalAlpha = 0.55 + 0.45 * pulse;
     const bp = P(gx, gy, 1.5);
-    ctx.beginPath(); ctx.arc(bp[0], bp[1], 7.2 * cam.z, 0, 6.283); ctx.fillStyle = C.wait; ctx.fill();
+    ctx.beginPath(); ctx.arc(bp[0], bp[1], 7.2 * cam.z, 0, 6.283); ctx.fillStyle = C["st-blocked"]; ctx.fill();
     ctx.fillStyle = C.panel; ctx.font = (9 * cam.z) + 'px "IBM Plex Sans", sans-serif';
     ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("?", bp[0], bp[1] + 0.5 * cam.z);
     ctx.restore();
@@ -1148,8 +1148,8 @@ function renderLegend() {
     <div class="row"><span class="sw sz sm"></span>taller and wider is a larger codebase</div>
     <div class="grp">the lights &mdash; what is happening now</div>
     <div class="row"><span class="sw lt"></span>lit floors: how much of the scope's agents are spoken for</div>
-    <div class="row"><span class="sw" style="background:var(--run)"></span>beacon beating: a run is going, faster the more of them</div>
-    <div class="row"><span class="sw" style="background:var(--wait)"></span>steady amber: blocked, waiting on a person</div>
+    <div class="row"><span class="sw" style="background:var(--st-running)"></span>beacon beating: a run is going, faster the more of them</div>
+    <div class="row"><span class="sw" style="background:var(--st-blocked)"></span>steady amber: blocked, waiting on a person</div>
     <div class="row"><span class="sw" style="background:var(--fault)"></span>steady red: an agent failed to start</div>`;
 }
 
