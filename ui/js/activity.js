@@ -11,8 +11,11 @@
 import { $, esc, state } from "./core.js";
 import { inScope, writeHash } from "./scopes.js";
 import { progress } from "./bench-model.js";
+import { shortId, timeText } from "./ui.js";
 
 const LIMIT = 500;
+const PAGE = 20;
+let showAll = false;
 let log = [];
 let kind = "all";
 let q = "";
@@ -40,8 +43,8 @@ export function markWatching() {
 function updateNote() {
   const el = $("activity-note");
   if (!el) return;
-  el.textContent = watchSince
-    ? `watching live since ${watchSince.toLocaleTimeString()} — nothing earlier is shown`
+  el.innerHTML = watchSince
+    ? `live since ${timeText(watchSince.toISOString())} · nothing earlier is shown`
     : "connecting…";
 }
 
@@ -144,54 +147,83 @@ function scopeOf(ev) {
   }
 }
 
+/// The state a word is about, as one of the five state colours (`--st-*`).
+const TONES = {
+  pending: "queued", queued: "queued", idle: "queued",
+  dispatching: "running", running: "running", verifying: "running", working: "running", ready: "running", starting: "running",
+  blocked: "blocked", stopped: "queued",
+  done: "done",
+  failed: "failed", cancelled: "failed", error: "failed",
+};
+
+const plain = (word) => String(word ?? "").replace(/_/g, " ");
+
+/// Journal notes name worktrees by their full path; inside the instance the
+/// root says nothing.
+function underRoot(text) {
+  const root = String(state.root || "").replace(/\/+$/, "");
+  return root ? text.split(`${root}/`).join("") : text;
+}
+
+/// A task named by its title when this page knows it, by a short id when not.
+/// Markup.
+function taskName(id) {
+  const t = state.tasks.get(id);
+  return t?.title ? esc(t.title) : `task ${shortId(id)}`;
+}
+
+/// One event in plain words: `label` and `text` are what is read and
+/// filtered, `detail` is markup, `tone` the state it is about.
 function describe(ev) {
   const at = new Date();
+  const row = (kind, label, detail, status, text) => ({
+    at, kind, label, detail, tone: TONES[status] || "", text: text ?? detail,
+  });
+  const say = (kind, label, parts, status) => {
+    const text = underRoot(parts.filter(Boolean).join(" · "));
+    return row(kind, label, esc(text), status, text);
+  };
   switch (ev.type) {
     case "task_created":
-      return { at, kind: "task_", label: "task created", detail: `${ev.task.scope} · ${ev.task.title}` };
+      return say("task_", "Task created", [ev.task.scope, ev.task.title]);
     case "task_updated":
-      return { at, kind: "task_", label: `task → ${ev.task.status}`, detail: `${ev.task.scope} · ${ev.task.title}` };
+      return say("task_", `Task ${plain(ev.task.status)}`, [ev.task.scope, ev.task.title], ev.task.status);
     case "task_deleted":
-      return { at, kind: "task_", label: "task deleted", detail: ev.id };
+      return row("task_", "Task deleted", taskName(ev.id), "", ev.id);
     case "task_entry":
-      return {
-        at,
-        kind: "task_",
-        label: "journal entry",
-        detail: `${ev.entry.source} · ${ev.entry.kind}: ${ev.entry.message}`,
-      };
+      return say("task_", "Note", [ev.entry.source, plain(ev.entry.kind), ev.entry.message]);
     case "run_started":
-      return { at, kind: "run_", label: "run started", detail: `task ${ev.run.task_id} · attempt ${ev.run.attempt} · ${ev.run.trigger}` };
-    case "run_updated":
-      return { at, kind: "run_", label: `run → ${ev.run.status}`, detail: `task ${ev.run.task_id} · attempt ${ev.run.attempt}` };
+    case "run_updated": {
+      const title = state.tasks.get(ev.run.task_id)?.title;
+      const label = ev.type === "run_started" ? "Run started" : `Run ${plain(ev.run.status)}`;
+      const tail = `attempt ${ev.run.attempt}${ev.type === "run_started" ? ` · ${plain(ev.run.trigger)}` : ""}`;
+      return row("run_", label, `${taskName(ev.run.task_id)} · ${esc(tail)}`,
+        ev.type === "run_started" ? "running" : ev.run.status, `${title || ev.run.task_id} · ${tail}`);
+    }
     // A bench run has no single scope of its own -- its cases can span
     // several -- so `scopeOf`'s default (`undefined`, narrowed by nothing)
     // is the honest answer for it, the same as for `daemon_started`.
     case "bench_run_updated": {
       const { settled, total } = progress(ev.run.attempts);
-      return {
-        at,
-        kind: "run_",
-        label: `bench run → ${ev.run.status}`,
-        detail: `${ev.run.dataset}@${ev.run.dataset_revision} · ${settled}/${total} settled`,
-      };
+      return say("run_", `Bench run ${plain(ev.run.status)}`,
+        [`${ev.run.dataset}@${ev.run.dataset_revision}`, `${settled}/${total} settled`], ev.run.status);
     }
     case "agent_updated":
-      return { at, kind: "agent_", label: "agent updated", detail: `${ev.agent.scope}/${ev.agent.name} · ${ev.agent.state}` };
+      return say("agent_", `Agent ${plain(ev.agent.state)}`, [`${ev.agent.scope}/${ev.agent.name}`], ev.agent.state);
     case "agent_removed":
-      return { at, kind: "agent_", label: "agent removed", detail: ev.id };
+      return say("agent_", "Agent removed", [ev.id]);
     case "agent_configured":
-      return { at, kind: "agent_", label: "agent configured", detail: `${ev.scope}/${ev.name}` };
+      return say("agent_", "Agent configured", [`${ev.scope}/${ev.name}`]);
     case "agent_deleted":
-      return { at, kind: "agent_", label: "agent deleted", detail: `${ev.scope}/${ev.name}` };
+      return say("agent_", "Agent deleted", [`${ev.scope}/${ev.name}`]);
     case "agent_renamed":
-      return { at, kind: "agent_", label: "agent renamed", detail: `${ev.scope}/${ev.from} → ${ev.to}` };
+      return say("agent_", "Agent renamed", [`${ev.scope}/${ev.from} → ${ev.to}`]);
     case "roles_changed":
-      return { at, kind: "agent_", label: "role changed", detail: `${ev.name} in ${ev.scope}` };
+      return say("agent_", "Role changed", [`${ev.name} in ${ev.scope}`]);
     case "agent_activity":
-      return { at, kind: "runtime_", label: `${ev.agent} → ${ev.status}`, detail: `${ev.scope} · ${ev.subject}` };
+      return say("runtime_", `${ev.agent} ${plain(ev.status)}`, [ev.scope, ev.subject], ev.status);
     case "daemon_started":
-      return { at, kind: "all", label: "daemon started", detail: ev.instance };
+      return say("all", "Daemon started", [ev.instance]);
     default:
       return null;
   }
@@ -209,14 +241,23 @@ export function renderActivity() {
     // never learned the scope of; either way there is nothing to narrow.
     if (r.scope != null && !inScope(r.scope)) return false;
     if (!q) return true;
-    return (r.label + " " + r.detail).toLowerCase().includes(q);
+    return (r.label + " " + r.text).toLowerCase().includes(q);
   });
   $("activity-count").textContent = log.length ? `${rows.length} of ${log.length} seen` : "";
-  empty.hidden = log.length > 0;
-  tbody.innerHTML = rows.map((r) => `
+  empty.hidden = rows.length > 0;
+  empty.textContent = log.length
+    ? "No events match."
+    : "Nothing yet. This shows live events only: what happens while this page is open.";
+  const shown = showAll ? rows : rows.slice(0, PAGE);
+  tbody.innerHTML = shown.map((r) => `
     <tr>
-      <td class="sub">${esc(r.at.toLocaleTimeString())}</td>
-      <td><span class="badge">${esc(r.label)}</span></td>
-      <td class="sub">${esc(r.detail)}</td>
+      <td class="act-time">${timeText(r.at.toISOString())}</td>
+      <td class="act-event"><span class="act-dot${r.tone ? ` ${r.tone}` : ""}"></span>${esc(r.label)}</td>
+      <td class="act-detail">${r.detail}</td>
     </tr>`).join("");
+  const more = $("activity-more");
+  if (!more) return;
+  more.hidden = showAll || rows.length <= PAGE;
+  more.textContent = `Show all (${rows.length})`;
+  more.onclick = () => { showAll = true; renderActivity(); };
 }

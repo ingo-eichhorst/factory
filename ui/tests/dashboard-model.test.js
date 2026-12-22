@@ -279,6 +279,27 @@ test("renderDashboard renders the default tile list's sections, in order, from #
   }
 });
 
+test("an instance nothing has run on shows how to start instead of zeros (#403)", async () => {
+  const elements = { dash: { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] } };
+  document.getElementById = (id) => (id in elements ? elements[id] : null);
+  globalThis.fetch = async (path) => ({
+    status: 200, statusText: "OK",
+    json: async () => (path.startsWith("/api/production")
+      ? { status: "ok", data: { production: { bin: "day", buckets: [], daily: [], earliest_run: null } } }
+      : { status: "ok", data: { kind: "dashboard", tiles: null, source: null } }),
+  });
+  state.scope = null;
+  state.scopes = [{ name: "root", path: "root", agents: [] }];
+  state.tasks = new Map();
+
+  await loadDashboard();
+
+  assert.match(elements.dash.innerHTML, /Nothing has run yet/);
+  assert.match(elements.dash.innerHTML, /<h3>By scope/);
+  assert.doesNotMatch(elements.dash.innerHTML, /class="kpis"|<h3>Throughput/);
+  delete globalThis.fetch;
+});
+
 // -------------------------------------------------- loadDashboard (#159)
 
 const PRODUCTION_ANSWER = {
@@ -381,7 +402,8 @@ test("no `dashboard:` anywhere (tiles: null, source: null) draws exactly DEFAULT
   };
   state.scope = null;
   state.scopes = [{ name: "root", path: "root", agents: [] }];
-  state.tasks = new Map();
+  // One task, or the default layout gives way to the start card (#403).
+  state.tasks = new Map([["t", { id: "t", scope: "root", status: "pending", title: "one" }]]);
 
   await loadDashboard();
 
@@ -403,7 +425,8 @@ test("a failed /api/dashboard fetch falls back to DEFAULT_DASHBOARD, never a bla
   };
   state.scope = null;
   state.scopes = [{ name: "root", path: "root", agents: [] }];
-  state.tasks = new Map();
+  // One task, or the default layout gives way to the start card (#403).
+  state.tasks = new Map([["t", { id: "t", scope: "root", status: "pending", title: "one" }]]);
 
   await loadDashboard();
 

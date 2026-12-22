@@ -3349,7 +3349,7 @@ reloads when it is shown and when the rail selection changes.
 
 What a scope's agents produce for a person to look at (`#343`): an HTML page
 the scope declares, its agents publish at runtime, and Factory shows under the
-scope -- the **Pages** view beside the Dashboard -- and as a dashboard tile.
+scope -- the **Pages** view under Overview -- and as a dashboard tile.
 No daemon rebuild and no UI release: a new version is on screen the next time
 the view reads.
 
@@ -3479,7 +3479,7 @@ window.parent.postMessage({ type: "factory:page-ready" }, "*");
 so a page template can re-render from fresh data without being republished.
 `GET /api/pages/data?scope=&name=&version=` is where the UI reads it.
 
-**In the UI.** The **Pages** view (Dashboard row) lists the pages of the
+**In the UI.** The **Pages** view (Overview row) lists the pages of the
 selected scope and the scopes below it -- title, version, published when and
 by whom -- and opens one full width, with its version history: preview any
 kept version, or **Show this version** to roll back (`POST
@@ -6563,7 +6563,7 @@ messages in".
 
 The header is one slim row (`#403`): the wordmark, the instance's name (its
 root path is in the tooltip), the seven areas as plain text tabs, the
-connection dot and the theme switch. **Dashboard** and the six levels each
+connection dot and the theme switch. **Overview** and the six levels each
 have their views in the row below. On a narrow window the areas, the views
 and the scope list each become a row that scrolls sideways rather than
 wrapping. The scope list stays beside the view under the header and scrolls
@@ -6724,12 +6724,18 @@ stub of one; what the daemon genuinely does not record is the *question*
 itself, and the closest thing to an answer is the journal entry the agent
 wrote when it blocked, shown if it wrote one.
 
+The **Inbox** view shows each item as a title line, a reason folded to two
+lines, its age and its action. Items that stopped for the same reason sit
+under one heading with a count, and each stays reachable and answerable on its
+own. The Line's "Needs attention" uses the same rows (`#403`).
+
 **Activity** is a live tail, not an archive: every event this page has seen
 since it was opened, filterable by kind and by free text. There is a `/ws`
 stream and a journal per task, but no queryable history behind either yet, so
 the banner says plainly that nothing earlier than "now" is shown here.
 
-**Site plan** draws the same scopes as a place: one hall per scope, and a
+**Site plan** (which says so while the first footprint walk is still out)
+draws the same scopes as a place: one hall per scope, and a
 figure for every agent actually present — never a bay, because Factory has no
 bay ("a row is an agent, not a bay", `occupancy.rs`). A second, lit three.js
 render of the same facts toggles from the same HUD, orbits, and picks the same

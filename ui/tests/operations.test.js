@@ -109,7 +109,8 @@ test("the tab renders every section from one read that asks for the charts", asy
   assert.match(html, /data-act="answer"/);
   assert.match(html, /Europe\/Berlin/);
   assert.match(html, /Aging WIP as a table/);
-  assert.match(el["ops-generated"].textContent, /^as of 2026-09-25 12:39 UTC$/);
+  // Through the shared helper (#403): local, short, with the exact stamp in its tooltip.
+  assert.match(el["ops-generated"].innerHTML, /^as of <time datetime="2026-09-25T12:39/);
   hideOperations();
 });
 
@@ -168,9 +169,10 @@ test("the Inbox lists the attention queue, every scope, with the reason inline",
   // `undefined` on it), same as a daemon that predates the endpoint.
   assert.deepEqual([...requested].sort(), ["/api/important-dates", "/api/operations", "/api/policy/clock", "/api/signposts", "/api/skills/proposals?state=open"]);
   const html = el.inbox.innerHTML;
-  assert.equal((html.match(/class="inbox-item"/g) || []).length, REPORT.attention.length);
+  assert.equal((html.match(/class="item inbox-item"/g) || []).length, REPORT.attention.length);
   assert.match(html, /summarise support inbox<\/b> — blocked/);
-  assert.match(html, /which vault entry should I use\? · alpha/);
+  // The scope sits on the title line, the reason folds under it (#403).
+  assert.match(html, /class="it-scope">alpha<[\s\S]*?which vault entry should I use\?/);
   state.scope = null;
 });
 
@@ -269,7 +271,7 @@ test("the Inbox also lists the reporting clock's overdue and due-soon deadlines 
   };
   await loadInbox();
   const html = el.inbox.innerHTML;
-  assert.equal((html.match(/class="inbox-item"/g) || []).length, 4, "two clock rows coexist with two decisions; the met deadline is not a to-do");
+  assert.equal((html.match(/class="item inbox-item"/g) || []).length, 4, "two clock rows coexist with two decisions; the met deadline is not a to-do");
   // The overdue report leads (a fault outranks a warning), named by its
   // task's own title, not its bare id.
   assert.match(html, /Checkout crashes on coupon<\/b> — 72h notification, overdue/);

@@ -15,6 +15,7 @@
 //! wiring.
 
 import { $, api, esc, state, currentTheme } from "./core.js";
+import { shortId, timeText } from "./ui.js";
 import { writeHash } from "./scopes.js";
 import { refLinks } from "./policy-model.js";
 import {
@@ -28,7 +29,6 @@ import {
   pageRows,
   pagesTail,
   readPagesTail,
-  shortSha,
   shownVersion,
   versionRows,
 } from "./pages-model.js";
@@ -237,6 +237,9 @@ export function renderPages() {
   else renderList();
 }
 
+const LIST_LIMIT = 20;
+let showAll = false;
+
 function renderList() {
   const host = $("pages-list-host");
   const count = $("pages-count");
@@ -248,24 +251,28 @@ function renderList() {
   const rows = pageRows(pages);
   count.textContent = `${rows.length} page${rows.length === 1 ? "" : "s"}`;
   if (!rows.length) {
-    host.innerHTML = `<div class="empty">No page is declared here. A scope declares one under <code>scope.pages</code> in its
-      <code>.factory/config.yaml</code>, and its agents publish it with <code>factory page publish</code>.</div>`;
+    host.innerHTML = `<div class="empty">No pages yet. A scope declares one under <code>scope.pages</code> and its
+      agents publish it with <code>factory page publish</code>.</div>`;
     return;
   }
+  const current = (r) => findPage(pages, r.scope, r.name)?.current;
+  const shown = showAll ? rows : rows.slice(0, LIST_LIMIT);
   host.innerHTML = `<table class="pages-table"><thead><tr>
-      <th>Page</th><th>Scope</th><th>Version</th><th>Published</th><th>By</th><th>Kept</th>
-    </tr></thead><tbody>${rows
+      <th>Page</th><th>Scope</th><th>Version</th><th>Size</th><th>Published</th><th>Kept</th>
+    </tr></thead><tbody>${shown
       .map(
         (r) => `<tr class="pages-row" data-scope="${esc(r.scope)}" data-name="${esc(r.name)}" tabindex="0">
-        <td><span class="pages-title">${esc(r.title)}</span><span class="sub"> ${esc(r.name)}</span></td>
+        <td><span class="pages-title" title="${esc(r.name)}">${esc(r.title)}</span></td>
         <td>${esc(r.scope)}</td>
-        <td>${r.published ? `<code>${esc(r.version)}</code> <span class="sub">${esc(r.bytes)}</span>` : `<span class="sub">not published yet</span>`}</td>
-        <td>${esc(r.when)}</td>
-        <td>${esc(r.by)}</td>
+        <td>${r.published ? shortId(current(r).sha256) : `<span class="sub">not published yet</span>`}</td>
+        <td>${esc(r.bytes)}</td>
+        <td>${r.published ? `${timeText(current(r).published_at)} <span class="sub">${esc(r.by)}</span>` : ""}</td>
         <td>${r.versions}</td>
       </tr>`
       )
-      .join("")}</tbody></table>`;
+      .join("")}</tbody></table>${shown.length < rows.length ? `<button type="button" class="btn show-all" id="pages-all">Show all (${rows.length})</button>` : ""}`;
+  const all = shown.length < rows.length ? $("pages-all") : null;
+  if (all) all.onclick = () => { showAll = true; renderList(); };
   for (const row of host.querySelectorAll(".pages-row")) {
     const open = () => select({ scope: row.dataset.scope, name: row.dataset.name, version: null });
     row.onclick = open;
@@ -294,10 +301,10 @@ function renderDetail(page) {
   } else {
     const row = versionRows({ ...page, current: shown, versions: [shown] })[0];
     head.innerHTML = `<h3>${esc(shown.title || page.title)}</h3>
-      <div class="sub">version <code>${esc(row.short)}</code> · ${esc(row.bytes)}${row.data ? ` · data ${esc(row.data)}` : ""}
-        · ${esc(row.when)} · ${esc(row.by)}${runLink(page.scope, row)}</div>
+      <div class="sub">version ${shortId(shown.sha256)} · ${esc(row.bytes)}${row.data ? ` · data ${esc(row.data)}` : ""}
+        · ${timeText(shown.published_at)} · ${esc(row.by)}${runLink(page.scope, row)}</div>
       ${previewing ? `<div class="pages-preview">Previewing an older version — the Pages list and the dashboard still show
-        <code>${esc(shortSha(page.current.sha256))}</code>. <button class="btn small" id="pages-preview-end">Back to the current one</button></div>` : ""}`;
+        ${shortId(page.current.sha256)}. <button class="btn small" id="pages-preview-end">Back to the current one</button></div>` : ""}`;
     const end = $("pages-preview-end");
     if (end) end.onclick = () => select({ ...selection, version: null });
   }
@@ -325,9 +332,9 @@ function renderVersions(page, shown) {
              <button class="btn small" data-act="rollback" data-sha="${esc(r.sha)}"${pending?.phase === "pending" ? " disabled" : ""}>Show this version</button>
              ${pending?.phase === "error" ? `<span class="err">${esc(pending.message)}</span>` : ""}`;
         return `<tr${looking ? ' class="on"' : ""}>
-          <td><code>${esc(r.short)}</code></td>
+          <td>${shortId(r.sha)}</td>
           <td>${esc(r.bytes)}${r.data ? ` <span class="sub">data ${esc(r.data)}</span>` : ""}</td>
-          <td>${esc(r.when)}</td>
+          <td>${timeText(page.versions.find((v) => v.sha256 === r.sha)?.published_at)}</td>
           <td>${esc(r.by)}${runLink(page.scope, r)}</td>
           <td class="pages-actions">${actions}</td>
         </tr>`;
