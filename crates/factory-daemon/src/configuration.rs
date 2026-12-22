@@ -75,6 +75,8 @@ fn append_agent(document: &mut Value, agent: &ScopeAgent, path: &Path) -> Result
     })?;
     match scope.get_mut(&agents_key) {
         Some(Value::Sequence(agents)) => agents.push(encoded),
+        // `agents:` with nothing, or only comments, under it.
+        Some(value @ Value::Null) => *value = Value::Sequence(vec![encoded]),
         Some(_) => {
             return Err(bad(format!(
                 "scope.agents in {} must be a list",
@@ -157,12 +159,15 @@ fn key_rest<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 }
 
 fn insert_at(text: &str, offset: usize, addition: &str) -> String {
+    // What is added ends its lines the way the file's own do.
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let addition = addition.replace('\n', eol);
     let mut out = String::with_capacity(text.len() + addition.len() + 1);
     out.push_str(&text[..offset]);
     if offset > 0 && !out.ends_with('\n') {
-        out.push('\n');
+        out.push_str(eol);
     }
-    out.push_str(addition);
+    out.push_str(&addition);
     out.push_str(&text[offset..]);
     out
 }
@@ -254,16 +259,7 @@ fn edit_text(text: &str, document: &Value, agent: &ScopeAgent, path: &Path) -> R
         return Ok(out);
     }
 
-    let scope_end = lines
-        .iter()
-        .enumerate()
-        .skip(scope_index + 1)
-        .find(|(_, (_, _, line))| {
-            let trimmed = line.trim();
-            !trimmed.is_empty() && indentation(line) == Some(0)
-        })
-        .map(|(index, _)| index)
-        .unwrap_or(lines.len());
+    let scope_end = block_end(&lines, scope_index, lines.len(), 0);
     let child_indent = lines[scope_index + 1..scope_end]
         .iter()
         .filter_map(|(_, _, line)| {
@@ -282,11 +278,13 @@ fn edit_text(text: &str, document: &Value, agent: &ScopeAgent, path: &Path) -> R
         .map(|index| index + scope_index + 1);
 
     let Some(agents_index) = agents_index else {
-        let at = if scope_end < lines.len() {
-            lines[scope_end].0
-        } else {
-            text.len()
-        };
+        // Before whatever follows the scope block, comments included.
+        let last = last_content(&lines, scope_index + 1, scope_end).unwrap_or(scope_index);
+        let next = (last + 1..lines.len()).find(|index| {
+            let line = lines[*index].2;
+            !line.trim().is_empty() && indentation(line) == Some(0)
+        });
+        let at = offset_of(&lines, text, next.unwrap_or(lines.len()));
         let addition = format!(
             "{}agents:\n{}",
             " ".repeat(child_indent),
@@ -307,16 +305,13 @@ fn edit_text(text: &str, document: &Value, agent: &ScopeAgent, path: &Path) -> R
             .get(Value::String("agents".into()))
             .and_then(Value::as_sequence)
             .ok_or_else(|| bad(format!("scope.agents in {} must be a list", path.display())))?;
-        let mut replacement = format!("{}agents:\n", " ".repeat(child_indent));
+        let comment = agents_rest
+            .find('#')
+            .map(|at| format!(" {}", agents_rest[at..].trim()))
+            .unwrap_or_default();
+        let mut replacement = format!("{}agents:{comment}\n", " ".repeat(child_indent));
         for value in agents {
-            let decoded: ScopeAgent =
-                serde_yaml_ng::from_value(value.clone()).map_err(|error| {
-                    bad(format!(
-                        "parsing scope.agents in {}: {error}",
-                        path.display()
-                    ))
-                })?;
-            replacement.push_str(&rendered_item(&decoded, child_indent + 2)?);
+            replacement.push_str(&rendered_value_item(value, child_indent + 2)?);
         }
         let (start, end, _) = lines[agents_index];
         let mut out = String::with_capacity(text.len() + replacement.len());
@@ -326,17 +321,7 @@ fn edit_text(text: &str, document: &Value, agent: &ScopeAgent, path: &Path) -> R
         return Ok(out);
     }
 
-    let list_end = lines
-        .iter()
-        .enumerate()
-        .take(scope_end)
-        .skip(agents_index + 1)
-        .find(|(_, (_, _, line))| {
-            let trimmed = line.trim();
-            !trimmed.is_empty() && indentation(line).is_some_and(|indent| indent <= child_indent)
-        })
-        .map(|(index, _)| index)
-        .unwrap_or(scope_end);
+    let list_end = list_end(&lines, agents_index, scope_end, child_indent);
     let item_indent = lines[agents_index + 1..list_end]
         .iter()
         .find_map(|(_, _, line)| {
@@ -344,14 +329,11 @@ fn edit_text(text: &str, document: &Value, agent: &ScopeAgent, path: &Path) -> R
                 .starts_with('-')
                 .then(|| indentation(line))
                 .flatten()
-        })
-        .unwrap_or(child_indent + 2);
-    let at = if list_end < lines.len() {
-        lines[list_end].0
-    } else {
-        text.len()
-    };
-    Ok(insert_at(text, at, &rendered_item(agent, item_indent)?))
+        });
+    let last = last_content(&lines, agents_index + 1, list_end).unwrap_or(agents_index);
+    let after = own_end(&lines, last, list_end, item_indent.unwrap_or(child_indent));
+    let item = rendered_item(agent, item_indent.unwrap_or(child_indent + 2))?;
+    Ok(insert_at(text, offset_of(&lines, text, after), &item))
 }
 
 /// Remove exactly one declaration while leaving sibling settings and agent
@@ -403,13 +385,7 @@ fn remove_text(
         return Ok(format!("{}{}{}", &text[..start], replacement, &text[end..]));
     }
 
-    let scope_end = lines
-        .iter()
-        .enumerate()
-        .skip(scope_index + 1)
-        .find(|(_, (_, _, line))| !line.trim().is_empty() && indentation(line) == Some(0))
-        .map(|(index, _)| index)
-        .unwrap_or(lines.len());
+    let scope_end = block_end(&lines, scope_index, lines.len(), 0);
     let child_indent = lines[scope_index + 1..scope_end]
         .iter()
         .filter_map(|(_, _, line)| {
@@ -432,17 +408,7 @@ fn remove_text(
         .map(|index| index + scope_index + 1)
         .ok_or_else(|| bad(format!("scope.{key} is missing from {}", path.display())))?;
 
-    let value_end = lines
-        .iter()
-        .enumerate()
-        .take(scope_end)
-        .skip(key_index + 1)
-        .find(|(_, (_, _, line))| {
-            !line.trim().is_empty()
-                && indentation(line).is_some_and(|indent| indent <= child_indent)
-        })
-        .map(|(index, _)| index)
-        .unwrap_or(scope_end);
+    let value_end = list_end(&lines, key_index, scope_end, child_indent);
 
     if matches!(location, AgentLocation::Singular) {
         let start = lines[key_index].0;
@@ -472,14 +438,7 @@ fn remove_text(
                 .unwrap_or_default();
             let mut rendered = format!("{}agents:{comment}\n", " ".repeat(child_indent));
             for value in agents {
-                let decoded: ScopeAgent =
-                    serde_yaml_ng::from_value(value.clone()).map_err(|error| {
-                        bad(format!(
-                            "parsing scope.agents in {}: {error}",
-                            path.display()
-                        ))
-                    })?;
-                rendered.push_str(&rendered_item(&decoded, child_indent + 2)?);
+                rendered.push_str(&rendered_value_item(value, child_indent + 2)?);
             }
             rendered
         } else {
@@ -515,33 +474,41 @@ fn remove_text(
             path.display()
         ))
     })?;
+    let next = items
+        .iter()
+        .copied()
+        .find(|index| *index > item)
+        .unwrap_or(value_end);
+    // The item's own lines, and the blank ones after it. A comment further
+    // left is about what follows, and stays.
+    let own = own_end(
+        &lines,
+        last_content(&lines, item, next).unwrap_or(item),
+        next,
+        item_indent,
+    );
+    let after = if lines[own..next].iter().all(|line| line.2.trim().is_empty()) {
+        next
+    } else {
+        own
+    };
+    let start = lines[item].0;
+    let end = offset_of(&lines, text, after);
     if items.len() == 1 {
         let rest = key_rest(lines[key_index].2, "agents").unwrap_or_default();
         let comment = rest
             .find('#')
             .map(|at| format!(" {}", rest[at..].trim()))
             .unwrap_or_default();
-        let replacement = format!("{}agents: []{comment}\n", " ".repeat(child_indent));
-        let start = lines[key_index].0;
-        let end = if value_end < lines.len() {
-            lines[value_end].0
-        } else {
-            text.len()
-        };
-        return Ok(format!("{}{}{}", &text[..start], replacement, &text[end..]));
+        let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        return Ok(format!(
+            "{}{}agents: []{comment}{eol}{}{}",
+            &text[..lines[key_index].0],
+            " ".repeat(child_indent),
+            &text[lines[key_index].1..start],
+            &text[end..]
+        ));
     }
-
-    let next = items
-        .iter()
-        .copied()
-        .find(|index| *index > item)
-        .unwrap_or(value_end);
-    let start = lines[item].0;
-    let end = if next < lines.len() {
-        lines[next].0
-    } else {
-        text.len()
-    };
     Ok(format!("{}{}", &text[..start], &text[end..]))
 }
 
@@ -650,13 +617,7 @@ fn set_key_text(
         return Ok(replace(scope_index, scope_index + 1, &rendered_scope(scope_value, &comment, path)?));
     }
 
-    let scope_end = lines
-        .iter()
-        .enumerate()
-        .skip(scope_index + 1)
-        .find(|(_, (_, _, line))| !line.trim().is_empty() && indentation(line) == Some(0))
-        .map(|(index, _)| index)
-        .unwrap_or(lines.len());
+    let scope_end = block_end(&lines, scope_index, lines.len(), 0);
     let child_indent = lines[scope_index + 1..scope_end]
         .iter()
         .filter_map(|(_, _, line)| is_content(line).then(|| indentation(line)).flatten())
@@ -671,17 +632,7 @@ fn set_key_text(
         .position(|(_, _, line)| indentation(line) == Some(child_indent) && key_rest(line, key).is_some())
         .map(|index| index + scope_index + 1)
         .ok_or_else(|| bad(format!("scope.{key} is missing from {}", path.display())))?;
-    // A list may sit at its key's own indent (`agents:` then `- name: x`
-    // straight below it); those lines are still the list's.
-    let value_end = (key_index + 1..scope_end)
-        .find(|index| {
-            let line = lines[*index].2;
-            is_content(line)
-                && indentation(line).is_some_and(|at| {
-                    at < child_indent || (at == child_indent && !line.trim_start().starts_with('-'))
-                })
-        })
-        .unwrap_or(scope_end);
+    let value_end = list_end(&lines, key_index, scope_end, child_indent);
     let key_value = scope_value
         .as_mapping()
         .and_then(|scope| scope.get(Value::String(key.into())))
@@ -830,15 +781,36 @@ fn edited_declaration(
     let rendered = yaml_scalar(&value)?;
     let expected = expected_with(document, location, key, value, path)?;
     let serialized = set_key_text(text, &expected, location, key, &rendered, new_key, path)?;
+    verified(serialized, &expected, path, || {
+        format!("could not set {key} in {} without changing something else; set `{key}: {rendered}` there by hand", path.display())
+    })
+}
+
+/// The edited text, if it parses back as exactly `expected`. A text edit that
+/// guessed wrong about somebody's YAML is refused before it is written.
+fn verified(serialized: String, expected: &Value, path: &Path, refusal: impl FnOnce() -> String) -> Result<String> {
     let reread: Value = serde_yaml_ng::from_str(&serialized)
-        .map_err(|error| bad(format!("the edit of {} would not parse: {error}", path.display())))?;
-    if reread != expected {
-        return Err(bad(format!(
-            "could not set {key} in {} without changing something else; set `{key}: {rendered}` there by hand",
-            path.display()
-        )));
+        .map_err(|error| bad(format!("the edit of {} would not parse, so nothing was written: {error}", path.display())))?;
+    if without_empty_agents(&reread) != without_empty_agents(expected) {
+        return Err(bad(refusal()));
     }
     Ok(serialized)
+}
+
+/// `scope.agents: []` and no `agents:` at all declare the same thing: deleting
+/// the last item leaves the first where `remove_agent` leaves the second.
+fn without_empty_agents(document: &Value) -> Value {
+    let mut document = document.clone();
+    if let Some(scope) = document.get_mut("scope").and_then(Value::as_mapping_mut) {
+        if scope
+            .get("agents")
+            .and_then(Value::as_sequence)
+            .is_some_and(|agents| agents.is_empty())
+        {
+            scope.remove("agents");
+        }
+    }
+    document
 }
 
 /// Replace `path` without ever exposing a truncated or half-written config.
@@ -972,7 +944,14 @@ impl Engine {
         from_file.agents.push(agent.clone());
         refuse_bad_instances(&from_file)?;
         append_agent(&mut document, &agent, &path)?;
-        let serialized = edit_text(&text, &document, &agent, &path)?;
+        let serialized = verified(
+            edit_text(&text, &document, &agent, &path)?,
+            &document,
+            &path,
+            || {
+                format!("could not add {name:?} to {} without changing something else; add it there by hand", path.display())
+            },
+        )?;
         atomic_write(&path, &serialized)?;
         self.replace_scope(&current.id, from_file);
         Ok((current.name, agent))
@@ -1019,7 +998,14 @@ impl Engine {
                 from_file.agents.remove(index);
             }
         }
-        let serialized = remove_text(&text, &document, location, &path)?;
+        let serialized = verified(
+            remove_text(&text, &document, location, &path)?,
+            &document,
+            &path,
+            || {
+                format!("could not remove {name:?} from {} without changing something else; remove it there by hand", path.display())
+            },
+        )?;
         atomic_write(&path, &serialized)?;
         self.replace_scope(&current.id, from_file);
         Ok((current.name, removed))
@@ -1306,6 +1292,37 @@ fn block_end(lines: &[(usize, usize, &str)], start: usize, to: usize, indent: us
             is_content(line) && indentation(line).is_some_and(|at| at <= indent)
         })
         .unwrap_or(to)
+}
+
+/// Where the value of a list's (or mapping's) key line ends, before `to`. A
+/// list may sit at its key's own indent (`agents:` then `- name: x` straight
+/// below it); those lines are still the list's.
+fn list_end(lines: &[(usize, usize, &str)], key: usize, to: usize, indent: usize) -> usize {
+    (key + 1..to)
+        .find(|index| {
+            let line = lines[*index].2;
+            is_content(line)
+                && indentation(line).is_some_and(|at| {
+                    at < indent || (at == indent && !line.trim_start().starts_with('-'))
+                })
+        })
+        .unwrap_or(to)
+}
+
+/// The line after the last content line `last`, and after any comments below
+/// it that are indented past `indent` and so still belong to it.
+fn own_end(lines: &[(usize, usize, &str)], last: usize, to: usize, indent: usize) -> usize {
+    let mut end = last + 1;
+    for (index, (_, _, line)) in lines.iter().enumerate().take(to).skip(last + 1) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if !indentation(line).is_some_and(|at| at > indent) {
+            break;
+        }
+        end = index + 1;
+    }
+    end
 }
 
 /// Whether `line` opens the mapping entry `name`, bare or quoted.
@@ -2332,6 +2349,216 @@ mod tests {
         assert!(text.contains("# the store stays below the roster"));
         assert!(text.find("name: first").unwrap() < text.find("name: second").unwrap());
         assert!(text.find("name: second").unwrap() < text.find("task_store: sqlite").unwrap());
+    }
+
+    const HEAD: &str = "version: 1\nscope:\n  id: scope-id\n  name: demo\n";
+
+    /// A list may sit level with its key; the new item goes after the last
+    /// one, at the same indent, and no other byte moves.
+    #[test]
+    fn adding_to_a_level_list_appends_after_the_last_item() {
+        for (tag, before, after) in [
+            ("last", "  agents:\n  - harness: shell\n    name: a-shell\n", ""),
+            ("followed", "  agents:\n  - harness: shell\n    name: a-shell\n", "  runtime: herdr\n"),
+            ("trailing-comments", "  agents: # roster\n  # the first\n  - harness: shell\n    name: a-shell\n    # part of the item\n", "\n  # about the runtime\n  runtime: herdr\n"),
+            ("between", "  agents:\n  - harness: shell\n\n# at column 0\n  - harness: pi\n    name: a-pi\n", "# after the scope\n"),
+            ("indented", "  agents:\n    - harness: shell\n      name: a-shell\n", "  # about the runtime\n  runtime: herdr\n"),
+        ] {
+            let scratch = Scratch::new(&format!("level-add-{tag}"), &format!("{HEAD}{before}{after}"));
+            let engine = engine(&scratch);
+            engine.configure_agent("demo", agent("new-one")).unwrap_or_else(|e| panic!("{tag}: {e}"));
+            let pad = if tag == "indented" { 4 } else { 2 };
+            let item = rendered_item(&agent("new-one"), pad).unwrap();
+            assert_eq!(file_text(&scratch), format!("{HEAD}{before}{item}{after}"), "{tag}");
+        }
+    }
+
+    #[test]
+    fn adding_to_a_level_list_keeps_crlf() {
+        let before = format!("{HEAD}  agents:\n  - harness: shell\n    name: a-shell\n")
+            .replace('\n', "\r\n");
+        let scratch = Scratch::new("level-add-crlf", &before);
+        engine(&scratch)
+            .configure_agent("demo", agent("new-one"))
+            .unwrap();
+        let item = rendered_item(&agent("new-one"), 2)
+            .unwrap()
+            .replace('\n', "\r\n");
+        assert_eq!(file_text(&scratch), format!("{before}{item}"));
+    }
+
+    #[test]
+    fn adding_to_a_list_holding_only_comments_goes_below_them() {
+        let before = format!("{HEAD}  agents:\n    # nobody yet\n");
+        let after = "  # about the runtime\n  runtime: herdr\n";
+        let scratch = Scratch::new("add-comments-only", &format!("{before}{after}"));
+        engine(&scratch)
+            .configure_agent("demo", agent("new-one"))
+            .unwrap();
+        let item = rendered_item(&agent("new-one"), 4).unwrap();
+        assert_eq!(file_text(&scratch), format!("{before}{item}{after}"));
+    }
+
+    /// An inline list is expanded with what a person wrote and nothing more.
+    #[test]
+    fn expanding_an_inline_list_adds_no_defaults_and_keeps_its_comment() {
+        let scratch = Scratch::new(
+            "add-inline",
+            &format!("{HEAD}  agents: [{{ harness: shell }}] # roster\n"),
+        );
+        engine(&scratch)
+            .configure_agent("demo", agent("new-one"))
+            .unwrap();
+        let item = rendered_item(&agent("new-one"), 4).unwrap();
+        assert_eq!(
+            file_text(&scratch),
+            format!("{HEAD}  agents: # roster\n    - harness: shell\n{item}")
+        );
+    }
+
+    const LEVEL: [&str; 3] = [
+        "  # first\n  - harness: shell\n    name: one\n    # part of one\n",
+        "  # second\n  - harness: pi\n    name: two\n\n",
+        "  # third\n  - harness: codex\n    name: three\n",
+    ];
+    const TAIL: &str = "  # about the runtime\n  runtime: herdr\n";
+
+    #[test]
+    fn deleting_from_a_level_list_removes_only_that_item() {
+        let [one, two, three] = LEVEL;
+        let before = format!("{HEAD}  agents:\n{one}{two}{three}{TAIL}");
+        for (name, gone) in [
+            (
+                "one",
+                "  - harness: shell\n    name: one\n    # part of one\n",
+            ),
+            ("two", "  - harness: pi\n    name: two\n"),
+            ("three", "  - harness: codex\n    name: three\n"),
+        ] {
+            let scratch = Scratch::new(&format!("level-delete-{name}"), &before);
+            let engine = engine(&scratch);
+            engine
+                .delete_agent_declaration("demo", name)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(file_text(&scratch), before.replace(gone, ""), "{name}");
+            assert!(engine.resolve_agent("demo", name).is_err());
+        }
+    }
+
+    #[test]
+    fn deleting_the_only_item_of_a_level_list_keeps_the_comments_around_it() {
+        let scratch = Scratch::new(
+            "level-delete-only",
+            &format!(
+                "{HEAD}  agents: # roster\n  # first\n  - harness: shell\n    name: one\n{TAIL}"
+            ),
+        );
+        engine(&scratch)
+            .delete_agent_declaration("demo", "one")
+            .unwrap();
+        assert_eq!(
+            file_text(&scratch),
+            format!("{HEAD}  agents: [] # roster\n  # first\n{TAIL}")
+        );
+    }
+
+    #[test]
+    fn scaling_and_renaming_a_level_list_change_one_line() {
+        let before = format!(
+            "{HEAD}  agents:\n  - harness: shell\n    name: one\n    lifetime: permanent\n# at column 0\n  - harness: pi\n    name: two\n    lifetime: permanent\n{TAIL}"
+        );
+        let scratch = Scratch::new("level-scale-rename", &before);
+        let engine = engine(&scratch);
+
+        engine
+            .set_agent_instances("demo", "two", Some(2), None)
+            .unwrap();
+        let scaled = before.replace(
+            "name: two\n    lifetime: permanent\n",
+            "name: two\n    lifetime: permanent\n    instances: 2\n",
+        );
+        assert_eq!(file_text(&scratch), scaled);
+
+        engine
+            .rename_agent_declaration("demo", "two", "lead", true)
+            .unwrap();
+        assert_eq!(
+            file_text(&scratch),
+            scaled.replace("name: two", "name: lead")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_role_and_a_dashboard_are_written_beside_a_level_list() {
+        let before = format!("{HEAD}  agents:\n  - harness: shell\n    name: one\n");
+        let scratch = Scratch::new("level-splicers", &before);
+        let engine = engine(&scratch);
+        let lines = line_table(&before);
+        let text = splice_roles_block(
+            &before,
+            &lines,
+            4,
+            lines.len(),
+            2,
+            "scribe",
+            Some(&spec("writes", &[], "scope")),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let parsed: ScopeFile = serde_yaml_ng::from_str(&text).unwrap();
+        assert!(
+            parsed.scope.roles.contains_key("scribe") && parsed.scope.agents.len() == 1,
+            "{text}"
+        );
+        engine
+            .set_dashboard("demo", vec![view_tile("inbox", "s")])
+            .unwrap();
+        assert!(
+            file_text(&scratch).starts_with(&before),
+            "{}",
+            file_text(&scratch)
+        );
+    }
+
+    /// An edit the splicer gets wrong is refused: here a multi-line flow list,
+    /// whose key line is all there is to replace.
+    #[test]
+    fn an_edit_that_would_break_the_file_is_refused_and_changes_nothing() {
+        let yaml = format!("{HEAD}  agents: [\n    {{ name: one, harness: pi }},\n    {{ name: two, harness: pi }}\n    ]\n");
+        let scratch = Scratch::new("edit-refused", &yaml);
+        let engine = engine(&scratch);
+
+        let e = engine
+            .configure_agent("demo", agent("new-one"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("nothing was written"), "{e}");
+        let e = engine
+            .delete_agent_declaration("demo", "one")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("nothing was written"), "{e}");
+
+        assert_eq!(file_text(&scratch), yaml);
+        let live = engine
+            .factory_snapshot()
+            .scope("demo")
+            .unwrap()
+            .declared_agents();
+        assert!(live.is_empty(), "the live snapshot is untouched: {live:?}");
+    }
+
+    /// Text that parses but says something else is refused too.
+    #[test]
+    fn an_edit_that_would_change_something_else_is_refused() {
+        let expected: Value = serde_yaml_ng::from_str("scope: { name: demo }").unwrap();
+        let e = verified(
+            "scope: { name: other }\n".into(),
+            &expected,
+            Path::new("x"),
+            || "differs".into(),
+        );
+        assert!(e.unwrap_err().to_string().contains("differs"));
     }
 
     #[test]
