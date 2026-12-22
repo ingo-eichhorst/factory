@@ -1044,6 +1044,8 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
       return {
         frameMs: Math.round(ms * 100) / 100, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
         drawn, view, selected, camera: { ...cam },
+        // What the graphics card holds, to see that a rebuild leaves nothing.
+        geometries: renderer.info.memory.geometries, buttons: labels.childElementCount,
       };
     },
   };

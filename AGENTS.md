@@ -28,7 +28,11 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/js/agents-model.js      the roster's standing-instance count, − / + and Start/Stop rules (#329) and Rename (#351), pure
     ui/js/schedule.js          a task's schedule between the wire and the form, pure
     ui/js/occupancy-model.js   the occupancy chart's window: live or fixed, zoom, pan, ticks, pure
-    ui/js/{dashboard,activity,site,site-render}.js               the new views
+    ui/js/{dashboard,activity}.js                                the dashboard and the live tail
+    ui/js/site.js                                                the site plan page (#413): gathers the facts, owns what surrounds the drawing
+    ui/js/{site-model,site-work}.js                              its pure halves: areas, streets, layout, labels; rooms, people, vans, words
+    ui/js/{site-scene,site-kinds,site-inside}.js                 the three.js drawing: camera and input, the twelve buildings, floors and vans
+    ui/js/site-panel.js                                          the strip of problems and the side panel, as markup
     ui/js/{pages,pages-model}.js                                 the Pages view and page tiles' sandboxed frame, data hand-over and shaping (#343)
     ui/js/theme-boot.js                                          the theme, applied before the first paint; a file so the UI's CSP needs no inline script
     ui/js/{sandboxes,secrets,dependencies}.js                    L2's three tabs
@@ -59,7 +63,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/js/dashboard-tiles-model.js                                metric-tile and view-tile shaping, and which endpoints a layout needs (#162), pure
     ui/js/dashboard-editor-model.js                               the Customise tile editor's catalogue, search and list edits (#160), pure
     ui/js/clock-model.js                                          the CRA Art. 14 reporting clock's pure shaping, shared by Intake, the Inbox and L6 Policy (#157/#170 phase 2)
-    ui/vendor/three.min.js     vendored so the site's lit render works offline
+    ui/vendor/three.min.js     vendored so the site plan draws offline
     examples/plugins         a worked example of an out-of-process adapter
     examples/pages           the reference scope page (#343): calendar/roadmap, map and table over invented data
     examples/openshell       `sandbox: openshell` (#218): the image recipe, provider profiles, the awesome-herdr block

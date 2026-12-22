@@ -277,7 +277,7 @@ export function floorPlan({ inner, yard = false, areas, areasKnown = true, runs,
 
 // ----------------------------------------------------------------------- vans
 
-export const SPEED = 3.2;       // grid units a second
+export const SPEED = 4.5;       // grid units a second
 const DWELL = 2;                // seconds a shuttle stands at either end
 export const VAN = 1.55;        // a van and the space behind it
 /// How far short of the door a van halts: on the street, beside the drive, so
