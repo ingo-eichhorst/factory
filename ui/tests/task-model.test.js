@@ -136,7 +136,7 @@ test("the journal names a close, a reopen and a failure block", () => {
 test("the board takes its column from task-model, and the modal offers close and reopen", () => {
   const tasks = readFileSync(new URL("../js/tasks.js", import.meta.url), "utf8");
   assert.ok(!/function columnFor/.test(tasks), "one columnFor, in task-model.js");
-  assert.match(tasks, /id="m-close-task"/);
+  assert.match(tasks, /action: "close"/);
   assert.match(tasks, /id="m-reopen"/);
   assert.match(tasks, /\/api\/tasks\/\$\{state\.open\}\/close/);
 });

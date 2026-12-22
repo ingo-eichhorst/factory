@@ -502,20 +502,21 @@
     <div class="bar">
       <h2>Tasks</h2>
       <span class="sp"></span>
+      <input type="search" id="tasks-filter" placeholder="Filter by title, scope, agent" aria-label="Filter tasks by title, scope or agent" autocomplete="off">
       <div class="seg" id="tasks-view">
         <button data-view="board" class="on">Kanban</button>
         <button data-view="table">Table</button>
       </div>
       <button class="btn primary" id="newTask">New task</button>
     </div>
-    <section>
-      <div class="kbcols" id="kanban"></div>
+    <div class="board-wrap"><div class="kbcols" id="kanban"></div></div>
+    <section class="tasks-list">
       <table id="tasks-table" hidden>
-        <thead><tr><th style="width:42%">Task</th><th>Status</th><th>Runs</th><th>Scope</th><th>Agent</th></tr></thead>
+        <thead><tr><th style="width:44%">Task</th><th style="width:30%">Status</th><th>Runs</th><th>Scope</th><th>Agent</th></tr></thead>
         <tbody id="tasks"></tbody>
       </table>
-      <div class="empty" id="noTasks" hidden>Nothing here yet.</div>
     </section>
+    <div class="empty" id="noTasks" hidden>Nothing here yet.</div>
   </div>
 
   <div id="view-workflows" hidden>
@@ -533,29 +534,31 @@
       <button class="btn" id="workflow-save">Save</button>
       <button class="btn primary" id="workflow-run">Run</button>
       <button class="btn" id="workflow-cancel">Cancel run</button>
+      <span id="workflow-more"></span>
     </div>
     <div class="err" id="workflow-error" hidden></div>
-    <div class="workflow-shell">
+    <div class="workflow-shell" id="workflow-shell">
       <aside class="workflow-list" aria-label="Workflow definitions">
         <div id="workflow-list"></div>
         <h3>Recent runs</h3>
         <div id="workflow-runs"><div class="empty">No runs yet.</div></div>
       </aside>
+      <div class="workflow-empty" id="workflow-empty" hidden>
+        <strong>No workflow open</strong>
+        <p id="workflow-empty-text"></p>
+      </div>
       <section class="workflow-editor">
         <div class="workflow-toolbar">
           <button class="btn" id="workflow-add-node">Add task</button>
           <button class="btn" id="workflow-connect">Connect</button>
-          <button class="btn" id="workflow-duplicate">Duplicate</button>
-          <button class="btn" id="workflow-delete-node">Delete node</button>
           <button class="btn" id="workflow-delete-edge">Delete link</button>
-          <span class="sep"></span>
+          <span id="workflow-node-more"></span>
+          <span class="sp"></span>
+          <span class="sub" id="workflow-run-status"></span>
           <button class="btn icon" id="workflow-zoom-out" aria-label="Zoom out">−</button>
           <button class="btn" id="workflow-zoom-reset" aria-label="Reset zoom to 100%">100%</button>
           <button class="btn icon" id="workflow-zoom-in" aria-label="Zoom in">+</button>
           <button class="btn" id="workflow-fit">Fit</button>
-          <span class="sp"></span>
-          <span class="sub" id="workflow-run-status"></span>
-          <button class="btn danger" id="workflow-delete">Delete workflow</button>
         </div>
         <div class="workflow-canvas" id="workflow-canvas" tabindex="0"
           aria-label="Workflow canvas. Tab selects a node, arrow keys move it, Delete removes it. The summary below gives the same graph as text.">
@@ -565,7 +568,7 @@
           </div>
         </div>
         <div class="workflow-hint" id="workflow-hint" aria-live="polite"></div>
-        <details class="workflow-summary" open>
+        <details class="workflow-summary">
           <summary>Text workflow summary</summary>
           <p class="sub">Nodes, in dependency order:</p>
           <ol id="workflow-summary"></ol>
@@ -595,11 +598,14 @@
             <label>Scope<input id="workflow-node-scope" type="text" readonly></label>
             <label>Agent<select id="workflow-node-agent"></select></label>
             <label class="check"><input id="workflow-node-worktree" type="checkbox" checked> Own worktree</label>
+            <details class="more">
+            <summary>More options</summary>
             <label>Feedback session<select id="workflow-node-session"><option value="resume">Resume previous conversation</option><option value="fresh">Fresh independent conversation</option></select></label>
             <label>Estimate (seconds)<input id="workflow-node-estimate" type="number" min="1"></label>
             <label>Acknowledgement timeout (seconds)<input id="workflow-node-ack" type="number" min="1"></label>
             <label>Run timeout (seconds)<input id="workflow-node-timeout" type="number" min="1"></label>
             <label>Blocked timeout (seconds)<input id="workflow-node-blocked" type="number" min="1"></label>
+            </details>
             <!-- `#149`: ordered conditional exits, kept on the node rather
                  than among the graph's default edges. -->
             <div class="wf-rework" id="workflow-node-rework" role="group" aria-labelledby="workflow-node-rework-h">
@@ -629,7 +635,7 @@
       <span class="sub" id="intake-summary"></span>
       <span class="sp"></span>
       <button class="btn primary" id="intake-add">Hand in work</button>
-      <button class="btn" id="intake-refresh">Refresh</button>
+      <button class="btn quiet" id="intake-refresh">Refresh</button>
     </div>
     <p class="env-note bad" id="intake-error" hidden></p>
     <div id="intake">loading…</div>

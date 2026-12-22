@@ -240,12 +240,13 @@ tr.row:hover { background: var(--panel-2); }
 /* Why a task is where it is (#122): the failure it is blocked on, a retry
    in flight, or how it was closed -- under its status badge. */
 .standing { margin-top: 5px; font-size: var(--fs-1); line-height: 1.35; }
-.standing .sub { overflow-wrap: anywhere; }
+.standing .fold-text { color: var(--muted); }
 .st-fault { color: var(--st-failed); }
 .st-wait { color: var(--st-blocked); }
-.st-closed { color: var(--muted); font-style: italic; }
-.close-form { margin: 8px 0; padding: 8px; border: 1px solid var(--line); border-radius: var(--r-1); }
+.st-closed { color: var(--muted); }
+.close-form { margin: var(--sp-3) 0; padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line); }
 .close-form input { width: 100%; }
+.close-form .row-btns { margin-top: var(--sp-3); }
 /* Held in the intake gate (#119): not on the line, so no wash of its own. */
 .s-intake { color: var(--signal-ink); border-style: dashed; }
 
@@ -265,15 +266,15 @@ tr.row:hover { background: var(--panel-2); }
    The Tasks board's columns and cards, with the seven readiness axes as a
    row of marks: pass, fail, tolerated (a cheap observability gap) and not
    yet assessed. */
-#intake .kbcol[data-col="ik-needs_info"] { border-top-color: var(--wait); }
-#intake .kbcol[data-col="ik-ready"] { border-top-color: var(--run); }
+/* An empty column stays out of the way. */
+#intake .kbcol.empty-col { flex-basis: 140px; }
 .ik-marks { display: inline-flex; gap: 2px; font: 600 var(--fs-1)/1 var(--mono); }
 .ik-axis { width: 12px; text-align: center; }
 .ik-pass { color: var(--run); }
 .ik-fail { color: var(--fault); }
 .ik-tolerated { color: var(--wait); }
 .ik-unassessed { color: var(--faint); }
-.ik-chips { display: flex; gap: 6px; align-items: center; margin-top: 4px; flex-wrap: wrap; }
+.ik-chips { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .ik-p.ik-P1 { color: var(--fault); border-color: transparent; background: var(--fault-wash); }
 .ik-p.ik-P2 { color: var(--wait); border-color: transparent; background: var(--wait-wash); }
 .ik-note, .ik-q { margin-top: 3px; }
@@ -285,7 +286,7 @@ table.ik-axes.ik-form .checkrow { margin: 4px 0; }
 .ik-grid { display: flex; gap: 12px; flex-wrap: wrap; }
 .ik-grid label { flex: 1 1 140px; }
 .ik-preview { font: 500 var(--fs-1)/1.4 var(--mono); color: var(--ink-2); }
-.ik-next { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--wait); border-radius: var(--r-2); background: var(--wait-wash); }
+.ik-next { margin: var(--sp-4) 0; padding-left: var(--sp-3); border-left: 2px solid var(--wait); }
 .ik-next-item + .ik-next-item { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
 .ik-next-item p { margin: 4px 0; }
 .ik-next-item ul { margin: 4px 0 8px; padding-left: 18px; }
@@ -309,36 +310,66 @@ fieldset.ik-part legend { font: 500 var(--fs-1)/1 var(--mono); color: var(--ink-
 
 /* ---------------------------------------------------------- tasks board
    Columns are statuses and nothing else: blocked sits leftmost because it is
-   the one column a person has to act on, the two pending flavours stay apart
-   so a scheduled task never hides in a manual pile, dispatching and running
-   share a column because a session still opening is not yet work, and a
-   closed card always spells out its outcome so a failure cannot read as done.
-   No drag anywhere here -- a card is clickable and nothing else, because
-   status comes from `factory task report`, never from where a card sits. */
-.kbcols { display: flex; gap: 10px; padding: 14px; overflow-x: auto; align-items: flex-start; }
-.kbcol {
-  flex: 0 0 210px; display: flex; flex-direction: column; gap: 7px;
-  background: var(--panel-2); border: 1px solid var(--line); border-top: 2px solid var(--line);
-  border-radius: var(--r-1); padding: 9px;
-}
-.kbcol[data-col^="pending"] { border-top-color: var(--st-queued); }
-.kbcol[data-col="blocked"] { border-top-color: var(--st-blocked); }
-.kbcol[data-col="active"] { border-top-color: var(--st-running); }
+   the one column a person has to act on, and the pending flavours stay apart
+   so a scheduled task never hides in a manual pile. A column is a heading
+   over its cards, not a box round them (#403). No drag anywhere here -- a
+   card is clickable and nothing else, because status comes from `factory
+   task report`, never from where a card sits. */
+.kbcols { display: flex; gap: var(--sp-3); overflow-x: auto; align-items: stretch; padding-bottom: var(--sp-2); }
+.kbcol { flex: 0 0 280px; display: flex; flex-direction: column; min-height: 0; }
 .kbcol-head {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 6px;
-  font: 600 var(--fs-1)/1 var(--sans); color: var(--faint);
-  padding-bottom: 6px; border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; gap: var(--sp-2);
+  font: 600 var(--fs-2)/1 var(--sans); color: var(--ink-2);
+  padding: 0 2px var(--sp-2); margin-bottom: var(--sp-2); border-bottom: 1px solid var(--line);
 }
-.kbcol-count { font: 500 var(--fs-1)/1 var(--mono); color: var(--muted); }
-.kbcol-body { display: flex; flex-direction: column; gap: 7px; min-height: 6px; }
-.kbcol-empty { color: var(--faint); font-size: var(--fs-1); padding: 3px 2px; }
+.kb-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--st-queued); }
+.kbcol[data-col="blocked"] .kb-dot { background: var(--st-blocked); }
+.kbcol[data-col="active"] .kb-dot, .kbcol[data-col="ik-triaging"] .kb-dot { background: var(--st-running); }
+.kbcol[data-col="closed"] .kb-dot, .kbcol[data-col="ik-ready"] .kb-dot { background: var(--st-done); }
+.kbcol[data-col="ik-needs_info"] .kb-dot { background: var(--st-blocked); }
+.kbcol-count { margin-left: auto; font: 400 var(--fs-1)/1 var(--mono); color: var(--muted); }
+.kbcol-body { display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.kbcol-empty { color: var(--faint); font-size: var(--fs-1); padding: var(--sp-1) 2px; }
 .kbc {
-  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1);
-  padding: 8px 9px; cursor: pointer; display: flex; flex-direction: column; gap: 5px;
+  flex: 0 0 auto; background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--r-1);
+  padding: 10px var(--sp-3); cursor: pointer; display: flex; flex-direction: column; gap: var(--sp-1);
 }
 .kbc:hover { border-color: var(--signal); }
-.kbc-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-.kbc .title { font-size: var(--fs-2); }
+.kbc:focus-visible { outline-offset: -2px; }
+.kbc .title, .clamp2 {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.kbc-meta { color: var(--muted); font-size: var(--fs-1); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.kbc-now { color: var(--ink-2); font-size: var(--fs-1); line-height: 1.45; overflow-wrap: anywhere; }
+.kbc-now::first-letter { text-transform: uppercase; }
+.kbc-now.t-fault { color: var(--st-failed); }
+.kbc-now.t-wait { color: var(--st-blocked); }
+.kbc-now.t-closed { color: var(--muted); }
+.kb-more {
+  flex: 0 0 auto; align-self: stretch; background: none; border: 1px dashed var(--line); color: var(--signal-ink);
+}
+/* A board takes the window: the columns scroll, the page does not. */
+#view-tasks .board-wrap, #view-intake .board-wrap { position: relative; }
+#view-tasks .kbcols { height: calc(100dvh - var(--chrome-h) - 84px); min-height: 360px; }
+main:has(#view-tasks:not([hidden])) { padding-bottom: var(--sp-2); }
+@media (max-width: 900px) { #view-tasks .kbcols { height: 72dvh; } }
+/* A shade on the side that has more to scroll to. */
+.board-wrap::before, .board-wrap::after {
+  content: ""; position: absolute; top: 0; bottom: var(--sp-2); width: 36px; pointer-events: none; opacity: 0; z-index: 1;
+}
+.board-wrap::before { left: 0; background: linear-gradient(to right, var(--canvas), transparent); }
+.board-wrap::after { right: 0; background: linear-gradient(to left, var(--canvas), transparent); }
+.board-wrap.more-left::before, .board-wrap.more-right::after { opacity: 1; }
+.board-wrap:has(> .kbcols[hidden]) { display: none; }
+section.tasks-list:has(> table[hidden]) { display: none; }
+#tasks-filter { width: 240px; flex: 0 1 240px; background: var(--panel); }
+#tasks-table .standing::first-letter { text-transform: uppercase; }
+#tasks-table td .title { font-size: var(--fs-3); }
+#tasks-table .t-nowrap { white-space: nowrap; }
+#tasks-table .t-status { min-width: 200px; }
+#tasks-table td:first-child { min-width: 220px; }
+@media (max-width: 600px) { #tasks-table td:first-child { min-width: 200px; } #tasks-table .t-status { min-width: 140px; } }
 
 /* --------------------------------------------------------------- form */
 label { display: block; margin: var(--sp-3) 0 var(--sp-1); color: var(--muted); font: 500 var(--fs-2)/1.3 var(--sans); }
@@ -363,6 +394,7 @@ textarea { min-height: 84px; resize: vertical; font: 400 var(--fs-2)/1.6 var(--m
 }
 .btn:hover:not(:disabled) { border-color: var(--signal); color: var(--signal); }
 .btn:disabled { opacity: .38; cursor: default; }
+.btn.quiet { background: none; border-color: transparent; color: var(--muted); }
 .btn.primary { background: var(--signal); border-color: var(--signal); color: var(--on-signal); }
 .btn.primary:hover:not(:disabled) { filter: brightness(1.12); color: var(--on-signal); }
 .btn.danger { color: var(--fault); }
@@ -710,22 +742,55 @@ section > .dep-documents { padding: 0 14px var(--sp-3); }
 }
 .x:hover { color: var(--ink); }
 .modal .body { padding: 14px 18px 20px; }
-.runs { display: flex; gap: 6px; flex-wrap: wrap; }
+.modal.narrow { width: min(640px, 100%); }
+.m-head { flex: 1; min-width: 0; }
+.m-head h2 { overflow-wrap: anywhere; }
+.m-head h2 .badge { vertical-align: 3px; }
+.m-actions { align-items: center; }
+.m-h { margin: var(--sp-5) 0 var(--sp-2); font: 600 var(--fs-2)/1.3 var(--sans); color: var(--muted); }
+.outcome { margin-top: var(--sp-4); padding-left: var(--sp-3); border-left: 2px solid var(--line); }
+.outcome.o-fault { border-color: var(--st-failed); }
+.outcome.o-wait { border-color: var(--st-blocked); }
+.outcome.o-done { border-color: var(--st-done); }
+.o-head { font-weight: 600; margin-bottom: var(--sp-1); }
+.outcome .fold-text { color: var(--ink-2); font: 400 var(--fs-2)/1.6 var(--mono); }
+.m-note { margin: var(--sp-3) 0 0; color: var(--muted); font-size: var(--fs-2); }
+.m-text .fold-text { color: var(--ink-2); font: 400 var(--fs-2)/1.7 var(--mono); }
+.runs { display: flex; flex-direction: column; }
 .runs button {
-  cursor: pointer; background: var(--canvas); color: var(--ink-2);
-  border: 1px solid var(--line); border-radius: var(--r-1); padding: 5px 10px; text-align: left;
+  cursor: pointer; background: none; color: var(--ink-2); display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-2);
+  border: 0; border-left: 2px solid transparent; border-radius: 0; padding: 5px var(--sp-2); text-align: left;
   font: 400 var(--fs-2)/1.4 var(--sans);
 }
-.runs button.on { border-color: var(--signal); box-shadow: inset 0 0 0 1px var(--signal); color: var(--ink); }
-.runs button .sub { display: block; }
-.journal {
-  max-height: 220px; overflow-y: auto; border: 1px solid var(--line);
-  border-radius: var(--r-1); padding: 0 12px; background: var(--panel-2);
-}
+.runs button:hover { background: var(--panel-2); }
+.runs button.on { border-left-color: var(--signal); background: var(--panel-2); color: var(--ink); }
+.runs button.kb-more { border: 1px dashed var(--line); border-radius: var(--r-1); justify-content: center; color: var(--signal-ink); }
+.journal .kb-more { width: 100%; margin: var(--sp-2) 0; }
 .entry { border-bottom: 1px solid var(--line-soft); padding: 7px 0; font-size: var(--fs-2); }
 .entry:last-child { border-bottom: 0; }
 .entry .when { color: var(--faint); font: 400 var(--fs-1)/1.5 var(--mono); font-variant-numeric: tabular-nums; }
 .entry .who { font-weight: 600; }
+#m-terminal > label { margin-top: var(--sp-5); }
+.m-details { margin-top: var(--sp-5); border-top: 1px solid var(--line); padding-top: var(--sp-3); }
+.m-details summary { cursor: pointer; color: var(--muted); font: 600 var(--fs-2)/1.3 var(--sans); }
+.m-details dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--sp-1) var(--sp-4); margin: var(--sp-3) 0 0; font-size: var(--fs-2); }
+.m-details dt { color: var(--muted); }
+.m-details dd { margin: 0; overflow-wrap: anywhere; }
+
+/* A dialog is already a box: its notes are just quiet lines (#403). */
+.modal .env-note { margin: 0; padding: 0; border: 0; background: none; color: var(--muted); }
+.modal .env-note.bad, .modal .env-note.warn { color: var(--ink); }
+
+/* The task form (#403): the few things every task needs, the rest folded. */
+.f-label { display: block; margin: var(--sp-3) 0 var(--sp-1); color: var(--muted); font: 500 var(--fs-2)/1.3 var(--sans); }
+label .hint { color: var(--faint); font-size: var(--fs-1); font-weight: 400; }
+.choice { display: flex; flex-wrap: wrap; gap: var(--sp-4); }
+.choice label { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--ink); font-size: var(--fs-3); cursor: pointer; }
+.choice input { width: auto; margin: 0; }
+details.more { margin-top: var(--sp-4); border-top: 1px solid var(--line); padding-top: var(--sp-3); }
+details.more > summary { cursor: pointer; color: var(--muted); font: 600 var(--fs-2)/1.3 var(--sans); }
+textarea.short { min-height: 52px; }
+.f-foot { margin-top: var(--sp-5); }
 
 /* ------------------------------------------------- dashboard editor (#160) */
 .de-cols { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 18px; }
@@ -1266,10 +1331,31 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 2px; }
 .btn.icon { width: 26px; padding: 0; text-align: center; }
 
-.workflow-shell { display: grid; grid-template-columns: 210px minmax(420px, 1fr) 260px; min-height: calc(100vh - 148px); border-top: 1px solid var(--line); }
+/* The list, the canvas and the inspector fit any window from 1000px up, each
+   scrolling by itself; narrower they stack (#403). */
+.workflow-shell {
+  display: grid; grid-template-columns: 210px minmax(0, 1fr) 280px; grid-template-rows: minmax(0, 1fr);
+  height: calc(100dvh - var(--chrome-h) - 84px); min-height: 520px; border-top: 1px solid var(--line);
+}
+.workflow-shell.wf-closed { grid-template-columns: 210px minmax(0, 1fr); }
+.workflow-shell.wf-closed > .workflow-editor, .workflow-shell.wf-closed > .workflow-inspector { display: none; }
+.workflow-empty { align-self: center; justify-self: center; max-width: 36ch; padding: var(--sp-5); text-align: center; color: var(--muted); }
+.workflow-empty strong { display: block; margin-bottom: var(--sp-2); color: var(--ink); font-size: var(--fs-4); }
+.workflow-empty p { margin: 0; }
+main:has(#view-workflows:not([hidden])) { padding-bottom: var(--sp-2); }
+#workflow-properties { display: flex; flex-direction: column; }
+.workflow-shell:not(.wf-running) #workflow-run-status { display: none; }
+.wf-rework > .wf-uses:last-child { margin-top: var(--sp-2); }
+/* What is selected comes first: the node's own fields, or the run's. */
+#workflow-node-fields { order: -1; border-bottom: 1px solid var(--line); margin-bottom: var(--sp-3); }
+#workflow-node-fields details.more { margin: 0 0 var(--sp-3); }
+#workflow-node-fields details.more > summary { margin-bottom: var(--sp-2); }
+.wf-running .workflow-inspector { display: flex; flex-direction: column; }
+.wf-running #workflow-run-panel { order: -1; border-bottom: 1px solid var(--line); margin-bottom: var(--sp-3); }
 .workflow-list, .workflow-inspector { background: var(--panel); padding: 12px; overflow: auto; }
 .workflow-list { border-right: 1px solid var(--line); }
-.workflow-list h3 { margin: 16px 0 8px; font: 700 var(--fs-1)/1 var(--sans); color: var(--muted); }
+.workflow-list h3 { margin: 16px 0 8px; font: 600 var(--fs-2)/1 var(--sans); color: var(--muted); }
+.wf-closed .workflow-list h3, .wf-closed #workflow-runs { display: none; }
 .workflow-inspector { border-left: 1px solid var(--line); }
 .workflow-list-item { width: 100%; display: flex; flex-direction: column; gap: 4px; padding: 10px; margin-bottom: 6px; text-align: left; color: var(--ink); background: transparent; border: 1px solid var(--line-soft); border-radius: var(--r-1); }
 .workflow-list-item:hover, .workflow-list-item.on { border-color: var(--run); background: color-mix(in srgb, var(--run) 8%, transparent); }
@@ -1280,8 +1366,10 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .wf-run-item .sub { display: block; color: var(--faint); }
 
 .workflow-editor { min-width: 0; display: flex; flex-direction: column; background: var(--sunk); }
-.workflow-toolbar { display: flex; gap: 6px; align-items: center; padding: 8px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
-.workflow-canvas { position: relative; flex: 1 1 480px; min-height: 440px; overflow: hidden; cursor: grab; outline: none; background-color: var(--sunk); background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px; }
+.workflow-toolbar { display: flex; gap: 6px; align-items: center; padding: 8px; border-bottom: 1px solid var(--line); background: var(--panel); white-space: nowrap; overflow-x: auto; }
+.workflow-toolbar > * { flex: 0 0 auto; }
+.workflow-toolbar .sp { margin-left: auto; }
+.workflow-canvas { position: relative; flex: 1 1 0; min-height: 260px; overflow: hidden; cursor: grab; outline: none; background-color: var(--sunk); background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 20px 20px; }
 .workflow-canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--run); }
 .workflow-canvas.wf-run-mode { cursor: default; }
 .workflow-world { position: absolute; width: 2400px; height: 1600px; transform-origin: 0 0; }
@@ -1404,7 +1492,7 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 #workflow-run-meta dt { font: 600 var(--fs-1)/1 var(--sans); color: var(--faint); margin-top: 8px; }
 #workflow-run-meta dd { margin: 2px 0 0; font: 400 var(--fs-1)/1.4 var(--mono); color: var(--ink-2); word-break: break-word; }
 
-.workflow-summary { border-top: 1px solid var(--line); padding: 9px 12px; background: var(--panel); }
+.workflow-summary { border-top: 1px solid var(--line); padding: 9px 12px; background: var(--panel); max-height: 40%; overflow-y: auto; flex: 0 0 auto; }
 .workflow-summary summary { font: 600 var(--fs-1)/1 var(--sans); color: var(--muted); cursor: pointer; }
 .workflow-summary ol { margin: 6px 0 10px; padding-left: 24px; }
 .workflow-summary li { margin: 4px 0; font: 400 var(--fs-1)/1.4 var(--mono); color: var(--muted); }
@@ -1412,10 +1500,19 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .workflow-summary li span:last-child { color: var(--faint); }
 .workflow-summary li .wf-edge-remove { margin-left: 8px; color: var(--fault); text-decoration: underline; border: 0; background: none; padding: 0; font: inherit; cursor: pointer; }
 .loading { opacity: .55; pointer-events: none; }
-@media (max-width: 1000px) {
-  .workflow-shell { grid-template-columns: 170px minmax(360px, 1fr); }
-  .workflow-inspector { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; }
+@media (max-width: 1279px) {
+  .workflow-shell { grid-template-columns: 150px minmax(0, 1fr) 230px; }
+  .workflow-shell.wf-closed { grid-template-columns: 150px minmax(0, 1fr); }
 }
+@media (max-width: 999px) {
+  .workflow-shell, .workflow-shell.wf-closed { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; height: auto; min-height: 0; }
+  .workflow-list { border-right: 0; border-bottom: 1px solid var(--line); max-height: 220px; }
+  .workflow-editor { min-height: 480px; }
+  .workflow-canvas { flex-basis: 380px; }
+  .workflow-inspector { border-left: 0; border-top: 1px solid var(--line); }
+  .workflow-empty { padding: var(--sp-6) var(--sp-4); }
+}
+@media (max-width: 600px) { .workflow-toolbar { flex-wrap: wrap; } }
 /* ===== site plan: hall floor =====
    A dedicated ramp for the floor treemap's tiles, read by both site
    renderers the same way they already read `--wallA` and friends. It is

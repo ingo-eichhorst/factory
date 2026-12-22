@@ -15,20 +15,22 @@ export { parseSchedule, scheduleText };
 export function openCreate(prefill) {
   dropModal();
   prefill = prefill || {};
+  const scheduled = !!(prefill.scheduleText || prefill.scheduleZone);
   scrim(`
-    <header><div><h2>New task</h2></div><button class="x" id="c-close">&times;</button></header>
+    <header><div><h2>New task</h2></div><button class="x" id="c-close" aria-label="Close">&times;</button></header>
     <div class="body">
       ${taskFields(prefill)}
       <div class="err" id="c-err"></div>
-      <div class="row-btns" style="margin-top:16px">
-        <button class="btn primary" id="c-create">Create</button>
-        <button class="btn" id="c-createrun">Create and run</button>
+      <div class="row-btns f-foot">
+        <button class="btn${scheduled ? "" : " primary"}" id="c-createrun">Create and run</button>
+        <button class="btn${scheduled ? " primary" : ""}" id="c-create">Create</button>
       </div>
-    </div>`);
+    </div>`, "narrow");
   $("c-close").onclick = closeModal;
   $("c-create").onclick = () => create(false);
   $("c-createrun").onclick = () => create(true);
   wireScopeAgent();
+  wireWhen();
   $("c-title").focus();
 }
 
@@ -38,8 +40,8 @@ export function openCreate(prefill) {
 export function openEdit(task) {
   dropModal();
   scrim(`
-    <header><div><h2>Edit task</h2><code class="id">${esc(task.id)}</code></div>
-      <button class="x" id="c-close">&times;</button></header>
+    <header><div><h2>Edit task</h2></div>
+      <button class="x" id="c-close" aria-label="Close">&times;</button></header>
     <div class="body">
       ${taskFields({
         title: task.title,
@@ -56,13 +58,14 @@ export function openEdit(task) {
         worktree: task.worktree,
         knowledge_hints: task.knowledge_hints,
         editing: true,
+        when: task.schedule ? "schedule" : "manual",
       })}
       <div class="err" id="c-err"></div>
-      <div class="row-btns" style="margin-top:16px">
+      <div class="row-btns f-foot">
         <button class="btn primary" id="c-save">Save</button>
         <button class="btn" id="c-cancel">Cancel</button>
       </div>
-    </div>`);
+    </div>`, "narrow");
   $("c-close").onclick = closeModal;
   $("c-cancel").onclick = () => openTask(task.id);
   $("c-save").onclick = async () => {
@@ -82,9 +85,10 @@ export function openEdit(task) {
         }),
       });
       openTask(task.id);
-    } catch (e) { $("c-err").textContent = e.message; }
+    } catch (e) { showError(e.message); }
   };
   wireScopeAgent();
+  wireWhen();
 }
 
 /// What a task in this scope can be given to: the agents the scope declares, by
@@ -142,6 +146,34 @@ function worktreeHint(capable, reason, editing) {
   return "A fresh git worktree and branch, made before each run. Nothing merges it for you.";
 }
 
+/// Whether an edited or prefilled task uses anything under "More options",
+/// which then opens by itself so nothing set is out of sight.
+export function usesMoreOptions(v) {
+  return !!(v.knowledge_hints || v.estimate || v.estimate_seconds != null || v.ack_timeout_seconds != null
+    || v.timeout_seconds != null || v.labelText);
+}
+
+/// "When" shows the schedule boxes only for a schedule, and the primary
+/// button follows it: a manual or scheduled task is not run by creating it.
+function wireWhen() {
+  for (const radio of document.querySelectorAll('input[name="c-when"]')) {
+    radio.onchange = () => {
+      $("c-when-schedule").hidden = radio.value !== "schedule";
+      if ($("c-createrun")) {
+        $("c-createrun").classList.toggle("primary", radio.value === "now");
+        $("c-create").classList.toggle("primary", radio.value !== "now");
+      }
+      if (radio.value === "schedule") $("c-schedule").focus();
+    };
+  }
+}
+
+/// An error about a box inside "More options" is no use with the box shut.
+function showError(message) {
+  $("c-err").textContent = message;
+  if (/estimate|labels/.test(message) && $("c-more")) $("c-more").open = true;
+}
+
 /// The fields a task carries beyond its title. Shared by create and edit so the
 /// two cannot drift into offering different things -- except the worktree
 /// checkbox, which edit shows but cannot move: a task's worktree setting is
@@ -155,17 +187,31 @@ export function taskFields(v) {
   const { capable, reason } = worktreeCapability(scope);
   const checked = capable && v.worktree !== false;
   const disabled = editing || !capable;
+  const when = v.when || (v.scheduleText || v.scheduleZone ? "schedule" : editing ? "manual" : "now");
+  const choice = (key, label) => `<label><input type="radio" name="c-when" value="${key}"${when === key ? " checked" : ""}><span>${label}</span></label>`;
   return `
     <label for="c-title">Title</label>
     <input id="c-title" placeholder="What should happen" value="${esc(v.title || "")}">
     <label for="c-instructions">Instructions</label>
-    <textarea id="c-instructions" placeholder="What the agent is being asked to do">${esc(v.instructions || "")}</textarea>
+    <textarea id="c-instructions" rows="6" placeholder="What the agent is being asked to do">${esc(v.instructions || "")}</textarea>
     <div class="grid2">
       <div><label for="c-scope">Scope</label>
         <select id="c-scope">${scopeOptions(v.scope)}</select></div>
       <div><label for="c-agent">Agent</label>
         <select id="c-agent">${agentOptions(scope, v.agent)}</select></div>
     </div>
+    <span class="f-label" id="c-when-label">When</span>
+    <div class="choice" role="radiogroup" aria-labelledby="c-when-label">
+      ${editing ? "" : choice("now", "Now")}${choice("manual", "Manually")}${choice("schedule", "On a schedule")}
+    </div>
+    <div class="grid2" id="c-when-schedule"${when === "schedule" ? "" : " hidden"}>
+      <div><label for="c-schedule">Schedule</label>
+        <input id="c-schedule" placeholder="every 5m  ·  0 9 * * 1-5" value="${esc(v.scheduleText || "")}"></div>
+      <div><label for="c-timezone">Timezone <span class="hint">cron only · blank = UTC</span></label>
+        <input id="c-timezone" placeholder="Europe/Berlin" value="${esc(v.scheduleZone || "")}"></div>
+    </div>
+    <details class="more" id="c-more"${usesMoreOptions(v) ? " open" : ""}>
+    <summary>More options</summary>
     <label for="c-worktree">Worktree</label>
     <div class="checkrow">
       <input type="checkbox" id="c-worktree" data-editing="${editing ? "1" : "0"}"
@@ -179,30 +225,27 @@ export function taskFields(v) {
       <span>Hand each run the knowledge pages that match this task</span>
     </div>
     <div class="sub">Searched when a run starts, from the title and instructions. The agent gets paths, not page text.</div>
-    <label for="c-schedule">Schedule <span class="sub" style="text-transform:none">(blank = manual)</span></label>
-    <input id="c-schedule" placeholder="every 5m  ·  0 9 * * 1-5" value="${esc(v.scheduleText || "")}">
-    <label for="c-timezone">Timezone <span class="sub" style="text-transform:none">cron only · blank = UTC</span></label>
-    <input id="c-timezone" placeholder="Europe/Berlin" value="${esc(v.scheduleZone || "")}">
-    <label>Estimated duration <span class="sub" style="text-transform:none">low · expected · high seconds · planning only</span></label>
+    <label>Estimated duration <span class="hint">low · expected · high seconds · planning only</span></label>
     <div class="grid3">
       <input id="c-estimate-low" aria-label="Low duration estimate" type="number" min="1" placeholder="low" value="${v.estimate?.time?.low ?? v.estimate_seconds ?? ""}">
       <input id="c-estimate" aria-label="Expected duration estimate" type="number" min="1" placeholder="expected" value="${v.estimate?.time?.expected ?? v.estimate_seconds ?? ""}">
       <input id="c-estimate-high" aria-label="High duration estimate" type="number" min="1" placeholder="high" value="${v.estimate?.time?.high ?? v.estimate_seconds ?? ""}">
     </div>
-    <label>Estimated API-equivalent cost <span class="sub" style="text-transform:none">low · expected · high USD · optional</span></label>
+    <label>Estimated API-equivalent cost <span class="hint">low · expected · high USD · optional</span></label>
     <div class="grid3">
       <input id="c-estimate-cost-low" aria-label="Low cost estimate" type="number" min="0" step="0.01" placeholder="low" value="${v.estimate?.cost?.low ?? ""}">
       <input id="c-estimate-cost" aria-label="Expected cost estimate" type="number" min="0" step="0.01" placeholder="expected" value="${v.estimate?.cost?.expected ?? ""}">
       <input id="c-estimate-cost-high" aria-label="High cost estimate" type="number" min="0" step="0.01" placeholder="high" value="${v.estimate?.cost?.high ?? ""}">
     </div>
     <div class="grid2">
-      <div><label for="c-ack">Acknowledge within <span class="sub" style="text-transform:none">seconds</span></label>
+      <div><label for="c-ack">Acknowledge within <span class="hint">seconds</span></label>
         <input id="c-ack" type="number" min="1" placeholder="instance default" value="${v.ack_timeout_seconds ?? ""}"></div>
-      <div><label for="c-timeout">Run timeout <span class="sub" style="text-transform:none">seconds</span></label>
+      <div><label for="c-timeout">Run timeout <span class="hint">seconds</span></label>
         <input id="c-timeout" type="number" min="1" placeholder="instance default" value="${v.timeout_seconds ?? ""}"></div>
     </div>
-    <label for="c-labels">Labels <span class="sub" style="text-transform:none">key=value, one per line</span></label>
-    <textarea id="c-labels" style="min-height:52px" placeholder="area=infra">${esc(v.labelText || "")}</textarea>`;
+    <label for="c-labels">Labels <span class="hint">key=value, one per line</span></label>
+    <textarea id="c-labels" class="short" placeholder="area=infra">${esc(v.labelText || "")}</textarea>
+    </details>`;
 }
 
 /// Changing the scope changes which agents exist, so the second select is
@@ -267,12 +310,18 @@ export function readTaskFields() {
     time: { low: time[0], expected: time[1], high: time[2] },
     ...(costs[0] === null ? {} : { cost: { low: costs[0], expected: costs[1], high: costs[2] } }),
   };
+  // A schedule typed and then set aside is not sent: "When" decides.
+  const when = document.querySelector?.('input[name="c-when"]:checked')?.value;
+  const planned = !when || when === "schedule";
+  if (when === "schedule" && !$("c-schedule").value.trim() && !$("c-timezone").value.trim()) {
+    throw new Error("Write the schedule, or choose Manually.");
+  }
   return {
     title: $("c-title").value.trim(),
     instructions: $("c-instructions").value,
     scope: $("c-scope").value || null,
     agent: $("c-agent").value || null,
-    schedule: parseSchedule($("c-schedule").value, $("c-timezone").value),
+    schedule: planned ? parseSchedule($("c-schedule").value, $("c-timezone").value) : null,
     estimate_seconds: estimate?.time.expected ?? null,
     estimate,
     ack_timeout_seconds: num("c-ack"),
@@ -304,6 +353,6 @@ export async function create(andRun) {
     if (andRun) await api(`/api/tasks/${task.id}/run`, { method: "POST" });
     openTask(task.id);
   } catch (e) {
-    $("c-err").textContent = e.message;
+    showError(e.message);
   }
 }
