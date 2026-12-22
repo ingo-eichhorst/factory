@@ -28,7 +28,7 @@ import { inScope, routeHref, scopeLabel, writeHash } from "./scopes.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { showLayer } from "./detail.js";
 import {
-  agentLink, closeList, findDeclared, fold, menu, narrow, onMenu, onMore, paged, refLinks, scopeLink, setHtml, taskLink,
+  agentLink, closeList, findDeclared, fold, menu, narrow, onMenu, onMore, paged, scopeLink, setHtml, taskLink,
   timeText,
 } from "./ui.js";
 import { agentLayer, formatTime, pickTab, tabsHtml, taskLayer } from "./ui-model.js";

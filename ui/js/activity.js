@@ -11,7 +11,7 @@
 import { $, esc, state } from "./core.js";
 import { inScope, writeHash } from "./scopes.js";
 import { progress } from "./bench-model.js";
-import { shortId, timeText, taskLink, scopeLink, agentLink } from "./ui.js";
+import { timeText, taskLink, scopeLink, agentLink } from "./ui.js";
 
 const LIMIT = 500;
 const PAGE = 20;

@@ -30,7 +30,7 @@
 //! No radar chart, no aggregate score -- the issue's guardrails, kept by
 //! having nothing here that could draw one: bars, cells and small grids.
 
-import { pageTabs, scopeLink } from "./ui.js";
+import { pageTabs } from "./ui.js";
 import { $, api, esc, state } from "./core.js";
 import { refLinks } from "./policy-model.js";
 import {

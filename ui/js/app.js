@@ -7,7 +7,7 @@ import { initRail, writeHash, setRouter, readHash, applyRoute } from "./scopes.j
 import { dropModal } from "./modal.js";
 import { applyLayer, layerNow } from "./detail.js";
 import { LAYERS } from "./ui-model.js";
-import { openTask, renderTasks, renderModal, loadJournal, retimeTerminal, applyTasksView, currentTasksView, setTasksView, loadTaskUsage } from "./tasks.js";
+import { renderTasks, renderModal, loadJournal, retimeTerminal, applyTasksView, currentTasksView, setTasksView, loadTaskUsage } from "./tasks.js";
 import { loadAgents, renderAgents, renderAgent, wireRoster, rosterTail, readRosterTail } from "./agents.js";
 import { loadOccupancy, renderOccupancy, wireOccupancy } from "./occupancy.js";
 import { legacyAgentRoute, loadRuntimeConnections, renderRuntimeConnections, runtimeTabs } from "./agent-runtime.js";

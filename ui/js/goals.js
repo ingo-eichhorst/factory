@@ -18,7 +18,6 @@
 //! `policy_changed` drives `reloadPolicy`).
 
 import { $, api, esc, state } from "./core.js";
-import { scrim, closeModal, dropModal } from "./modal.js";
 import { pageDetail } from "./detail.js";
 import { fold, layerLink, pageTabs, scopeLink, setHtml, timeText } from "./ui.js";
 import {

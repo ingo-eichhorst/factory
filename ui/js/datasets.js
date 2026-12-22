@@ -21,7 +21,7 @@ import { writeHash } from "./scopes.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { openTask } from "./tasks.js";
 import { renderBenchCount, setBenchSegment } from "./benchmarks.js";
-import { loadBenchRuns, loadBenchRunDetail } from "./bench-runs.js";
+import { loadBenchRuns } from "./bench-runs.js";
 import {
   agentChoices,
   filterTasksForPicker,

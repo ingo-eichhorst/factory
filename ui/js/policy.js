@@ -32,7 +32,6 @@
 
 import { $, api, esc, state } from "./core.js";
 import { pageDetail } from "./detail.js";
-import { routeHref } from "./scopes.js";
 import {
   applicabilityRows,
   attestBody,

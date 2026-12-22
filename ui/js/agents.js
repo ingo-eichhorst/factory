@@ -19,7 +19,7 @@ import {
   isLive, liveIds, primaryAction, renameNotice, renamePayload, rosterRows, rosterTab, ROSTER_TABS, rowState, scalePayload,
   startInstancePayload, stopPrompt,
 } from "./agents-model.js";
-import { agentLayer, pickTab, readAgentLayer, tabsHtml } from "./ui-model.js";
+import { agentLayer, readAgentLayer, tabsHtml } from "./ui-model.js";
 // The roster and the wiring open each other: the wiring builds the rail at
 // boot, and this is the other place /api/agents is refetched, which is the
 // only thing the rail's tree is made of. A cycle ES modules handle, because
