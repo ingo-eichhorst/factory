@@ -320,6 +320,206 @@ pub fn shape_for(tier: Tier, score: u32) -> Shape {
     }
 }
 
+// ------------------------------------------------------- what it is made of
+
+/// How many files of each family one walk found (`#413`). Sorted by name
+/// only -- nothing is opened -- and counted per file rather than per byte, so
+/// one large binary cannot turn a code repository into a warehouse.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Makeup {
+    /// Code a compiler turns into something else.
+    pub compiled: u64,
+    pub web: u64,
+    pub scripts: u64,
+    pub documents: u64,
+    /// Data and media.
+    pub data: u64,
+    /// Everything else: configuration, lock files, files with no extension.
+    pub other: u64,
+}
+
+impl Makeup {
+    /// Count one file under the family its extension names.
+    pub fn add(&mut self, extension: Option<&str>) {
+        let extension = extension.unwrap_or_default().to_ascii_lowercase();
+        let count = match extension.as_str() {
+            "rs" | "go" | "java" | "kt" | "kts" | "c" | "h" | "cc" | "cpp" | "hpp" | "cs" | "swift" | "m" | "mm"
+            | "scala" | "zig" | "hs" | "ex" | "exs" | "erl" | "clj" | "dart" => &mut self.compiled,
+            "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "vue" | "svelte" | "astro" | "html" | "htm" | "css"
+            | "scss" | "sass" | "less" | "php" => &mut self.web,
+            "sh" | "bash" | "zsh" | "fish" | "py" | "rb" | "pl" | "lua" | "ps1" | "r" | "sql" => &mut self.scripts,
+            "md" | "markdown" | "txt" | "rst" | "adoc" | "tex" | "org" | "pdf" | "doc" | "docx" | "odt" | "rtf"
+            | "ppt" | "pptx" => &mut self.documents,
+            "csv" | "tsv" | "json" | "jsonl" | "ndjson" | "parquet" | "sqlite" | "db" | "xml" | "xlsx" | "xls"
+            | "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "tif" | "tiff" | "mp3" | "wav" | "flac" | "mp4"
+            | "mov" | "webm" | "zip" | "gz" | "tar" | "bin" | "dat" | "npy" => &mut self.data,
+            _ => &mut self.other,
+        };
+        *count += 1;
+    }
+}
+
+// ------------------------------------------------------- what it looks like
+
+/// The building a scope is drawn as (`#413`). The first six can be picked from
+/// what a repository holds; the rest only a person can name, because no file
+/// count says "this is a bank".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildingKind {
+    Works,
+    Studio,
+    Workshop,
+    Library,
+    Warehouse,
+    Office,
+    Bank,
+    Laboratory,
+    Observatory,
+    Lighthouse,
+    Printshop,
+    Clubhouse,
+}
+
+impl BuildingKind {
+    pub const ALL: [BuildingKind; 12] = [
+        Self::Works,
+        Self::Studio,
+        Self::Workshop,
+        Self::Library,
+        Self::Warehouse,
+        Self::Office,
+        Self::Bank,
+        Self::Laboratory,
+        Self::Observatory,
+        Self::Lighthouse,
+        Self::Printshop,
+        Self::Clubhouse,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Works => "works",
+            Self::Studio => "studio",
+            Self::Workshop => "workshop",
+            Self::Library => "library",
+            Self::Warehouse => "warehouse",
+            Self::Office => "office",
+            Self::Bank => "bank",
+            Self::Laboratory => "laboratory",
+            Self::Observatory => "observatory",
+            Self::Lighthouse => "lighthouse",
+            Self::Printshop => "printshop",
+            Self::Clubhouse => "clubhouse",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
+}
+
+/// Where a building's kind came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KindSource {
+    /// The scope's own `scope.building`.
+    Config,
+    /// Picked from the files the walk counted.
+    Contents,
+    /// Nothing to judge by: the directory could not be read, or holds no file
+    /// of a family anything is known about. Drawn as an office.
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Building {
+    pub kind: BuildingKind,
+    pub from: KindSource,
+    /// What the panel says when the authored name was not one it knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl Default for Building {
+    fn default() -> Self {
+        Self { kind: BuildingKind::Office, from: KindSource::Unknown, note: None }
+    }
+}
+
+/// A family holding half the recognised files names the building.
+const KIND_SHARE_PCT: u64 = 50;
+/// Sticky, as the tier is: the kind it already is holds until its share falls
+/// this far below half, and an office stays one until a family is this far
+/// above it.
+const KIND_MARGIN_PCT: u64 = 5;
+
+/// The kind the files alone make, given the one they made last time.
+fn kind_from_contents(makeup: &Makeup, previous: Option<BuildingKind>) -> Option<BuildingKind> {
+    let families = [
+        (BuildingKind::Works, makeup.compiled),
+        (BuildingKind::Studio, makeup.web),
+        (BuildingKind::Workshop, makeup.scripts),
+        (BuildingKind::Library, makeup.documents),
+        (BuildingKind::Warehouse, makeup.data),
+    ];
+    let total: u64 = families.iter().map(|(_, n)| n).sum();
+    if total == 0 {
+        return None;
+    }
+    // Compared in hundredths of the total, so a share is never rounded.
+    let holds = |count: u64, pct: u64| count.saturating_mul(100) >= total.saturating_mul(pct);
+    // Ties go to the family listed first, so the answer does not depend on
+    // the order a walk happened to meet the files in.
+    let (mut largest, mut most) = families[0];
+    for (kind, count) in families {
+        if count > most {
+            (largest, most) = (kind, count);
+        }
+    }
+    let plain = if holds(most, KIND_SHARE_PCT) { largest } else { BuildingKind::Office };
+    let Some(previous) = previous else {
+        return Some(plain);
+    };
+    let keeps = match families.iter().find(|(kind, _)| *kind == previous) {
+        // Still (nearly) half, and nothing has overtaken it.
+        Some((_, count)) => *count == most && holds(*count, KIND_SHARE_PCT - KIND_MARGIN_PCT),
+        None => previous == BuildingKind::Office && !holds(most, KIND_SHARE_PCT + KIND_MARGIN_PCT),
+    };
+    Some(if keeps { previous } else { plain })
+}
+
+/// What a scope is drawn as. `authored` is `scope.building` and wins when it
+/// is a name this list has; an unknown name is never an error -- the contents
+/// decide and a note says so. `previous` is the kind the contents picked last
+/// time; the second value returned is what to remember for next time.
+pub fn building_for(
+    authored: Option<&str>,
+    known: bool,
+    makeup: &Makeup,
+    previous: Option<BuildingKind>,
+) -> (Building, Option<BuildingKind>) {
+    let picked = if known { kind_from_contents(makeup, previous) } else { None };
+    let mut building = match picked {
+        Some(kind) => Building { kind, from: KindSource::Contents, note: None },
+        None => Building::default(),
+    };
+    if let Some(name) = authored.map(str::trim).filter(|name| !name.is_empty()) {
+        match BuildingKind::named(name) {
+            Some(kind) => building = Building { kind, from: KindSource::Config, note: None },
+            None => {
+                let shown: String = name.chars().take(40).collect();
+                building.note = Some(format!(
+                    "scope.building names {shown:?}, which is not a building; drawn as {}",
+                    building.kind.as_str()
+                ));
+            }
+        }
+    }
+    (building, picked)
+}
+
 // -------------------------------------------------------------- the activity
 
 /// How busy a scope is, in four steps.
@@ -891,5 +1091,69 @@ mod tests {
         let first = appearance(&metrics, &activity, None);
         let second = appearance(&metrics, &activity, Some((first.0.tier, first.1.level)));
         assert_eq!(first, second);
+    }
+
+    // ------------------------------------------------------ the kind (`#413`)
+
+    fn made_of(compiled: u64, web: u64, scripts: u64, documents: u64, data: u64) -> Makeup {
+        Makeup { compiled, web, scripts, documents, data, other: 0 }
+    }
+
+    fn picked(makeup: Makeup, previous: Option<BuildingKind>) -> BuildingKind {
+        building_for(None, true, &makeup, previous).0.kind
+    }
+
+    #[test]
+    fn the_family_with_half_the_files_names_the_building() {
+        assert_eq!(picked(made_of(8, 1, 1, 0, 0), None), BuildingKind::Works);
+        assert_eq!(picked(made_of(0, 8, 0, 1, 1), None), BuildingKind::Studio);
+        assert_eq!(picked(made_of(0, 0, 8, 2, 0), None), BuildingKind::Workshop);
+        assert_eq!(picked(made_of(0, 0, 0, 9, 1), None), BuildingKind::Library);
+        assert_eq!(picked(made_of(0, 1, 0, 1, 8), None), BuildingKind::Warehouse);
+        assert_eq!(picked(made_of(3, 3, 3, 3, 0), None), BuildingKind::Office);
+    }
+
+    #[test]
+    fn extensions_are_counted_per_file_and_without_case() {
+        let mut makeup = Makeup::default();
+        for extension in ["RS", "ts", "py", "md", "PNG", "toml"] {
+            makeup.add(Some(extension));
+        }
+        makeup.add(None);
+        assert_eq!(makeup, Makeup { compiled: 1, web: 1, scripts: 1, documents: 1, data: 1, other: 2 });
+    }
+
+    #[test]
+    fn the_kind_is_sticky_around_half() {
+        // 48% compiled: a new scope is an office, one that was works stays.
+        let slipped = made_of(48, 27, 25, 0, 0);
+        assert_eq!(picked(slipped, None), BuildingKind::Office);
+        assert_eq!(picked(slipped, Some(BuildingKind::Works)), BuildingKind::Works);
+        assert_eq!(picked(made_of(44, 30, 26, 0, 0), Some(BuildingKind::Works)), BuildingKind::Office);
+        // And 52% does not yet turn an office into works; 55% does.
+        assert_eq!(picked(made_of(52, 24, 24, 0, 0), Some(BuildingKind::Office)), BuildingKind::Office);
+        assert_eq!(picked(made_of(55, 23, 22, 0, 0), Some(BuildingKind::Office)), BuildingKind::Works);
+        // A kind another family has overtaken is given up at once.
+        assert_eq!(picked(made_of(46, 54, 0, 0, 0), Some(BuildingKind::Works)), BuildingKind::Studio);
+    }
+
+    #[test]
+    fn nothing_to_judge_by_is_said_rather_than_guessed() {
+        for (known, makeup) in [(false, made_of(9, 0, 0, 0, 0)), (true, Makeup { other: 4, ..Default::default() })] {
+            let (building, remember) = building_for(None, known, &makeup, None);
+            assert_eq!((building.kind, building.from, remember), (BuildingKind::Office, KindSource::Unknown, None));
+        }
+    }
+
+    #[test]
+    fn the_authored_name_wins_and_an_unknown_one_only_leaves_a_note() {
+        let makeup = made_of(9, 0, 0, 0, 0);
+        let (bank, remember) = building_for(Some("bank"), true, &makeup, None);
+        assert_eq!((bank.kind, bank.from, bank.note), (BuildingKind::Bank, KindSource::Config, None));
+        assert_eq!(remember, Some(BuildingKind::Works), "the contents are still remembered");
+
+        let (odd, _) = building_for(Some("castle"), true, &makeup, None);
+        assert_eq!((odd.kind, odd.from), (BuildingKind::Works, KindSource::Contents));
+        assert!(odd.note.unwrap().contains("castle"));
     }
 }

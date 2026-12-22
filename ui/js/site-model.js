@@ -1,0 +1,412 @@
+//! The site plan's geometry (#413), with no DOM and no three.js: which scopes
+//! are areas and which are buildings, where each stands, where the streets
+//! run, how a vehicle gets from one door to another, which labels may show at
+//! once, and which problem belongs where.
+//!
+//! The plan is a flat map in grid units: `x` runs east, `y` runs south. Every
+//! door and every gate faces south, onto a street that runs east from its
+//! area's spine; the spine runs down the west side of the area to its gate.
+//! The graph is therefore a tree, and a route is simply the way through it.
+//!
+//! Layout is a pure function of the scopes and their sizes. Nothing that
+//! changes with work -- a run, a queued task, a problem -- is an input, so
+//! work starting or ending moves nothing.
+
+// ------------------------------------------------------------------- measures
+
+/// Road widths. A road carries one lane each way; a driveway is one lane.
+export const ROAD = 1.6;
+export const DRIVE = 0.9;
+const PAD = 0.8;        // area edge to what is inside it
+const HEAD = 1.4;       // the band at the north edge where an area's name lies
+const GAP = 0.9;        // between neighbours in a row, and between rows
+const SETBACK = 0.8;    // from a front door to the kerb
+const CAP = 1.1;        // how far a row street runs past its last door
+const EXIT = 2.6;       // the road outside the main gate
+export const YARD = { w: 5.6, d: 4.4 };
+
+/// A building's footprint and height from the shape the daemon serves. Both
+/// grow with the repository, as `building.rs` decides; the floor is raised so
+/// that the smallest building still has room to be read and, opened, to hold
+/// something.
+export function sizeOf(shape) {
+  const tenths = shape && shape.width_tenths ? shape.width_tenths : 40;
+  const floors = shape && shape.floors ? shape.floors : 2;
+  const w = 4.4 + 0.6 * (tenths / 10);
+  return { w: round(w), d: round(w * 0.76), floors };
+}
+
+const round = (v) => Math.round(v * 1000) / 1000;
+
+// ----------------------------------------------------------------------- tree
+
+const partsOf = (path) => String(path || "").split("/").filter((p) => p && p !== ".");
+
+const isBelow = (child, parent) =>
+  child.length > parent.length && parent.every((part, i) => child[i] === part);
+
+/// The scopes as they nest, by whole path components -- `a/bc` is not below
+/// `a/b`. A scope with scopes below it is an area, one with none a building.
+/// An area with agents or tasks of its own (`own`) gets a yard. When no one
+/// scope holds all the others, the site itself is an unnamed area around them.
+export function buildTree(scopes) {
+  const nodes = scopes
+    .map((s) => ({ id: s.name, parts: partsOf(s.path), own: !!s.own, size: s.size || sizeOf(null), children: [], parent: null }))
+    .sort((a, b) => a.parts.length - b.parts.length || compare(a.id, b.id));
+  const tops = [];
+  nodes.forEach((node, i) => {
+    let parent = null;
+    for (let j = 0; j < i; j++) {
+      const other = nodes[j];
+      if (isBelow(node.parts, other.parts) && (!parent || other.parts.length > parent.parts.length)) parent = other;
+    }
+    node.parent = parent;
+    (parent ? parent.children : tops).push(node);
+  });
+  const sorted = (list) => list.sort((a, b) => compare(a.id, b.id));
+  nodes.forEach((n) => {
+    sorted(n.children);
+    n.area = n.children.length > 0;
+    n.yard = n.area && n.own;
+  });
+  if (tops.length === 1 && tops[0].area) return tops[0];
+  const root = { id: null, parts: [], children: sorted(tops), area: true, yard: false, parent: null };
+  tops.forEach((t) => { t.parent = root; });
+  return root;
+}
+
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+// --------------------------------------------------------------------- layout
+
+/// The shapes an inner area is offered in.
+const SHAPES = [1.45, 0.8, 1.1, 1.9, 2.8];
+
+/// Pack one area so that it comes close to `aspect`. Each inner area can be
+/// had in several shapes; they are tried one at a time, keeping what makes
+/// this area better. `memo` holds each area's shapes once.
+function pack(node, aspect, memo) {
+  const fixed = [];
+  if (node.yard) fixed.push({ kind: "yard", node, w: YARD.w, d: YARD.d, door: YARD.w / 2 });
+  const inner = [];
+  for (const child of node.children) {
+    if (child.area) {
+      let shapes = memo.get(child);
+      if (!shapes) {
+        shapes = SHAPES.map((shape) => {
+          const p = pack(child, shape, memo);
+          return { kind: "area", node: child, w: p.w, d: p.h, door: p.spine, inner: p };
+        });
+        memo.set(child, shapes);
+      }
+      inner.push(shapes);
+    } else {
+      fixed.push({ kind: "building", node: child, w: child.size.w, d: child.size.d, door: child.size.w / 2 });
+    }
+  }
+  let best = null;
+  const attempt = (chosen) => {
+    const packed = packItems([...fixed, ...chosen], aspect);
+    if (best && packed.score >= best.score - 1e-9) return false;
+    best = packed;
+    return true;
+  };
+  // Up to three inner areas, every combination of their shapes can be tried:
+  // two often only fit together when both change. Beyond that, one at a time.
+  if (inner.length <= 3) {
+    const combine = (chosen) => {
+      if (chosen.length === inner.length) return attempt(chosen);
+      for (const shape of inner[chosen.length]) combine([...chosen, shape]);
+    };
+    combine([]);
+    return best;
+  }
+  const chosen = inner.map((shapes) => shapes[0]);
+  attempt(chosen);
+  for (let pass = 0; pass < 2; pass++) {
+    inner.forEach((shapes, i) => {
+      for (const shape of shapes) {
+        const was = chosen[i];
+        if (shape === was) continue;
+        chosen[i] = shape;
+        if (!attempt(chosen)) chosen[i] = was;
+      }
+    });
+  }
+  return best;
+}
+
+/// Rows of buildings, yard and inner areas, each row on its own street.
+function packItems(items, aspect) {
+  // Deepest first: the rows then pack tightly, and the big buildings stand at
+  // the back, where they hide nothing from the side.
+  items.sort((a, b) => b.d - a.d || b.w - a.w || compare(a.node.id || "", b.node.id || ""));
+
+  const spine = PAD + ROAD / 2;
+  const x0 = PAD + ROAD + GAP;
+  let best = null;
+  // Rows alone, or with the one or two deepest things standing beside them at
+  // the east end, as tall as several rows: without that, one large inner area
+  // leaves an empty field beside itself.
+  for (let tall = 0; tall <= Math.min(2, items.length - 1); tall++) {
+    const beside = items.slice(0, tall), rest = items.slice(tall);
+    const widest = Math.max(...rest.map((i) => i.w));
+    const total = rest.reduce((sum, i) => sum + i.w + GAP, -GAP);
+    const widths = new Set([widest]);
+    let running = -GAP;
+    for (const item of rest) {
+      running += item.w + GAP;
+      widths.add(Math.max(widest, running));
+    }
+    for (let n = 1; n <= 8; n++) widths.add(Math.max(widest, total / n));
+    for (const limit of [...widths].sort((a, b) => a - b)) {
+      const packed = arrange(rows(rest, limit), beside, x0);
+      // Rows that reach the spine read better than a column beside them, so
+      // the column has to earn its place.
+      packed.score = packed.w * packed.h * (1 + 0.35 * Math.abs(Math.log(packed.w / packed.h / aspect))) * (1 + 0.02 * tall);
+      if (!best || packed.score < best.score - 1e-9) best = packed;
+    }
+  }
+  return { ...best, spine };
+}
+
+/// First fit: a small building fills the gap an earlier row left.
+function rows(items, limit) {
+  const out = [];
+  for (const item of items) {
+    let row = out.find((r) => r.width + GAP + item.w <= limit + 1e-6);
+    if (!row) out.push(row = { width: -GAP, depth: 0, items: [] });
+    row.items.push(item);
+    row.width += GAP + item.w;
+    row.depth = Math.max(row.depth, item.d);
+  }
+  return out;
+}
+
+/// Coordinates for rows, and for the things standing beside them. Those share
+/// the last row's street, so their fronts line up with its; when they are
+/// deeper than all the rows together, the rows spread out to the same depth.
+function arrange(list, beside, x0) {
+  const rowStep = SETBACK + ROAD + GAP;
+  const stacked = list.reduce((sum, row) => sum + row.depth, 0) + rowStep * (list.length - 1);
+  const height = Math.max(stacked, ...beside.map((i) => i.d));
+  const slack = (height - stacked) / list.length;
+  const wide = Math.max(...list.map((r) => r.width));
+  let y = PAD + HEAD;
+  const placed = list.map((row) => {
+    y += slack;
+    const bottom = y + row.depth;
+    const street = bottom + SETBACK + ROAD / 2;
+    let x = x0;
+    const at = row.items.map((item) => {
+      const p = { item, x, y: bottom - item.d };
+      x += item.w + GAP;
+      return p;
+    });
+    y = bottom + rowStep;
+    return { at, bottom, street };
+  });
+  let x = x0 + wide + GAP;
+  const last = placed[placed.length - 1];
+  for (const item of beside) {
+    last.at.push({ item, x, y: last.bottom - item.d });
+    x += item.w + GAP;
+  }
+  return { w: x - GAP + PAD, h: last.street + ROAD / 2 + PAD, rows: placed };
+}
+
+/// The whole site: areas, buildings, yards and the street graph.
+export function layoutSite(scopes, { aspect = 1.5 } = {}) {
+  const tree = buildTree(scopes);
+  const site = { tree, areas: [], buildings: [], yards: [], nodes: new Map(), edges: [], width: 0, height: 0 };
+  if (!tree.children.length) return site;
+
+  const best = pack(tree, aspect, new Map());
+  site.width = round(best.w);
+  site.height = round(best.h);
+
+  const node = (id, x, y, extra = {}) => {
+    site.nodes.set(id, { id, x: round(x), y: round(y), ...extra });
+    return id;
+  };
+  const edge = (a, b, kind, owner) => site.edges.push({ a, b, kind, owner });
+  let junction = 0;
+
+  const place = (area, packed, ox, oy, depth) => {
+    const spineX = ox + packed.spine;
+    const rect = { id: area.id, x: round(ox), y: round(oy), w: round(packed.w), h: round(packed.h), depth };
+    site.areas.push(rect);
+    const gate = node(`gate:${area.id ?? ""}`, spineX, oy + packed.h, { gate: area.id });
+    let previous = null;
+    for (const row of packed.rows) {
+      const streetY = oy + row.street;
+      const corner = node(`j${junction++}`, spineX, streetY);
+      if (previous) edge(previous, corner, "road", area.id);
+      previous = corner;
+      let along = corner;
+      for (const { item, x, y } of row.at) {
+        const doorX = ox + x + item.door;
+        const onStreet = node(`j${junction++}`, doorX, streetY);
+        edge(along, onStreet, "road", area.id);
+        along = onStreet;
+        if (item.kind === "area") {
+          const innerGate = place(item.node, item.inner, ox + x, oy + y, depth + 1);
+          edge(innerGate, onStreet, "road", area.id);
+          continue;
+        }
+        const door = node(`door:${item.node.id}`, doorX, oy + row.bottom, { door: item.node.id });
+        edge(door, onStreet, "drive", area.id);
+        const box = { id: item.node.id, x: round(ox + x), y: round(oy + y), w: round(item.w), h: round(item.d), door };
+        if (item.kind === "yard") site.yards.push(box);
+        else site.buildings.push({ ...box, floors: item.node.size.floors });
+      }
+      // A street ends at a turning place a little past its last door.
+      const last = site.nodes.get(along);
+      const end = node(`j${junction++}`, Math.min(last.x + CAP + ROAD / 2, ox + packed.w - PAD / 2), streetY, { end: true });
+      edge(along, end, "road", area.id);
+    }
+    edge(previous, gate, "road", area.id);
+    return gate;
+  };
+
+  const gate = place(tree, best, 0, 0, 0);
+  const at = site.nodes.get(gate);
+  node("main", at.x, at.y + EXIT, { main: true });
+  edge(gate, "main", "road", tree.id);
+  return site;
+}
+
+// --------------------------------------------------------------------- routes
+
+/// The street node a scope is reached at: its door, or an area's yard door,
+/// or an area's gate. `null` -- a person, a schedule -- is the main gate.
+export function nodeOf(site, scope) {
+  if (scope == null) return "main";
+  if (site.nodes.has(`door:${scope}`)) return `door:${scope}`;
+  if (site.nodes.has(`gate:${scope}`)) return `gate:${scope}`;
+  return "main";
+}
+
+/// The points from one scope to another over the streets.
+export function route(site, from, to) {
+  const start = nodeOf(site, from);
+  const goal = nodeOf(site, to);
+  if (!site.nodes.has(start) || !site.nodes.has(goal)) return [];
+  const next = new Map();
+  for (const { a, b } of site.edges) {
+    if (!next.has(a)) next.set(a, []);
+    if (!next.has(b)) next.set(b, []);
+    next.get(a).push(b);
+    next.get(b).push(a);
+  }
+  const came = new Map([[start, null]]);
+  const queue = [start];
+  while (queue.length && !came.has(goal)) {
+    const here = queue.shift();
+    for (const there of next.get(here) || []) {
+      if (came.has(there)) continue;
+      came.set(there, here);
+      queue.push(there);
+    }
+  }
+  if (!came.has(goal)) return [];
+  const points = [];
+  for (let id = goal; id !== null; id = came.get(id)) {
+    const n = site.nodes.get(id);
+    points.unshift({ x: n.x, y: n.y });
+  }
+  return points;
+}
+
+/// The same way, driven on the right: each stretch moved `offset` to the right
+/// of the direction of travel, so two vehicles going opposite ways pass. All
+/// streets run east-west or north-south, which makes a corner just the two
+/// shifted coordinates.
+export function lanePath(points, offset = ROAD / 4) {
+  const legs = [];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    const dx = Math.sign(round(b.x - a.x)), dy = Math.sign(round(b.y - a.y));
+    if (!dx && !dy) continue;
+    const last = legs[legs.length - 1];
+    if (last && last.dx === dx && last.dy === dy) last.to = b;
+    else legs.push({ dx, dy, from: a, to: b });
+  }
+  if (!legs.length) return [];
+  // x grows east, y south: the right of (dx, dy) is (-dy, dx).
+  const shift = (leg, p) => ({ x: round(p.x - leg.dy * offset), y: round(p.y + leg.dx * offset) });
+  const out = [shift(legs[0], legs[0].from)];
+  for (let i = 1; i < legs.length; i++) {
+    const a = legs[i - 1], b = legs[i];
+    if (a.dx === -b.dx && a.dy === -b.dy) {
+      out.push(shift(a, a.to), shift(b, b.from));
+    } else {
+      const p = shift(a, a.to), q = shift(b, b.from);
+      out.push(a.dx ? { x: q.x, y: p.y } : { x: p.x, y: q.y });
+    }
+  }
+  const last = legs[legs.length - 1];
+  out.push(shift(last, last.to));
+  return out;
+}
+
+// ------------------------------------------------------------------ attention
+
+/// Put the attention list's rows where they happened. `rows` are the Inbox's
+/// own, already in its order (worst first); a row with no scope on the plan is
+/// `elsewhere`, for the strip only. `within` counts each area's rows,
+/// everything below it included.
+export function joinAttention(site, rows) {
+  const at = new Map(), within = new Map(), elsewhere = [];
+  const nodes = new Map();
+  const visit = (node) => {
+    if (node.id != null) nodes.set(node.id, node);
+    node.children.forEach(visit);
+  };
+  visit(site.tree);
+  for (const row of rows) {
+    const node = row.scope != null ? nodes.get(row.scope) : null;
+    if (!node) { elsewhere.push(row); continue; }
+    if (!at.has(node.id)) at.set(node.id, []);
+    at.get(node.id).push(row);
+    for (let n = node; n && n.id != null; n = n.parent) {
+      if (n.area) within.set(n.id, (within.get(n.id) || 0) + 1);
+    }
+  }
+  return { at, within, elsewhere };
+}
+
+// --------------------------------------------------------------------- labels
+
+/// Which labels can be shown together. Each item is `{key, x, y, w, h, rank}`
+/// with `(x, y)` the point it names, in screen pixels; the label sits centred
+/// just above it, or failing that one label-height higher. `rank` is compared
+/// part by part, higher first -- trouble, then work, then size. What does not
+/// fit is left out; zooming in makes room.
+export function placeLabels(items, view) {
+  const order = items.slice().sort((a, b) => {
+    for (let i = 0; i < Math.max(a.rank.length, b.rank.length); i++) {
+      const d = (b.rank[i] || 0) - (a.rank[i] || 0);
+      if (d) return d;
+    }
+    return compare(a.key, b.key);
+  });
+  const taken = [];
+  const placed = new Map();
+  for (const item of order) {
+    for (const lift of [0, item.h + 2, -(item.h + 6)]) {
+      const box = { left: item.x - item.w / 2, top: item.y - item.h - lift, w: item.w, h: item.h };
+      if (box.left < 0 || box.top < 0 || box.left + box.w > view.width || box.top + box.h > view.height) continue;
+      if (taken.some((t) => overlaps(t, box, 3))) continue;
+      taken.push(box);
+      placed.set(item.key, box);
+      break;
+    }
+  }
+  return placed;
+}
+
+function overlaps(a, b, margin) {
+  return a.left < b.left + b.w + margin && b.left < a.left + a.w + margin &&
+    a.top < b.top + b.h + margin && b.top < a.top + a.h + margin;
+}

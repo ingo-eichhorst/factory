@@ -39,8 +39,9 @@ pub struct Shared {
     /// `site::WALK_TTL`.
     pub(crate) site_walks:
         std::sync::Mutex<std::collections::HashMap<String, (Instant, crate::site::Measured)>>,
-    /// The tier and activity level each hall was last drawn at, which is what
-    /// makes both steps sticky instead of flipping whenever a metric sits on a
+    /// The tier, activity level and contents-picked kind each hall was last
+    /// drawn at (`#413`), which is what
+    /// makes every step sticky instead of flipping whenever a metric sits on a
     /// threshold. Lost on restart, like `seen_status`, and for the same
     /// reason: the first answer after one is genuinely new.
     pub(crate) site_memory: std::sync::Mutex<
@@ -49,6 +50,7 @@ pub struct Shared {
             (
                 factory_core::building::Tier,
                 factory_core::building::ActivityLevel,
+                Option<factory_core::building::BuildingKind>,
             ),
         >,
     >,
@@ -126,6 +128,11 @@ pub struct L3State {
 /// L4 Process: tasks, runs, workflows, dispatch admission and scheduling.
 pub struct L4State {
     pub(crate) store: Arc<dyn TaskStore>,
+    /// What each open run's worktree had changed when last asked, for the
+    /// site plan -- see `worksite`. Forgotten as soon as the run ends.
+    pub(crate) changes: std::sync::Mutex<
+        std::collections::HashMap<String, (Instant, Option<factory_core::protocol::RunChanges>)>,
+    >,
     /// How far into L3's standing-agent observations the occupancy record has read.
     pub(crate) standing_cursor: tokio::sync::Mutex<u64>,
     /// How far into what L3 was asked to do to its standing agents the `factory:agents` journal has read (`#330`).

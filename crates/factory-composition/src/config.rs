@@ -1688,6 +1688,12 @@ pub struct Scope {
     /// `tiles: []` is refused at validation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dashboard: Option<DashboardConfig>,
+    /// What the site plan draws this scope's building as (`#413`), from
+    /// `building::BuildingKind`. Kept as the string that was written, so an
+    /// unknown name neither stops the daemon nor gets lost when the roster
+    /// editor rewrites the file; the page says it is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub building: Option<String>,
     /// The legacy `scope.policies` block (#390): read by nothing, reported
     /// as a finding naming the migration. This scope's own policies are the
     /// files in its `.factory/policies/`.

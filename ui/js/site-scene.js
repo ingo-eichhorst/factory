@@ -1,0 +1,739 @@
+//! The site plan's one drawing (#413): a three.js model on a table, looked at
+//! from above with the roofs off, or from the side with them on. It draws what
+//! `site.js` hands it and reads nothing itself.
+//!
+//! Frames are drawn only while something is moving: the camera, a roof, or a
+//! drag. Labels are real buttons laid over the canvas, so their text is sharp
+//! and the keyboard and a screen reader reach every building and area.
+//!
+//! three.js is vendored (`ui/vendor/three.min.js`, r128) and loaded on first
+//! use; a browser without WebGL gets `null` from `createScene` and the page
+//! says why.
+
+import { ROAD, DRIVE, placeLabels } from "./site-model.js";
+import { Batch, building, hueOf } from "./site-kinds.js";
+
+const STILL = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+const TRAVEL_MS = 750;
+/// The two cameras. From above is straight down through a long lens, which is
+/// all but a floor plan; from the side is low, a little off the south.
+const VIEWS = {
+  above: { pol: 0.0015, az: 0, fov: 14 },
+  side: { pol: 0.8, az: -0.13, fov: 24 },
+};
+
+async function loadThree() {
+  if (window.THREE) return window.THREE;
+  await new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "/ui/vendor/three.min.js";
+    script.onload = resolve;
+    script.onerror = () => reject(new Error("three.js did not load"));
+    document.head.appendChild(script);
+  });
+  return window.THREE;
+}
+
+/// The theme's colours for the model, read from the page's custom properties.
+function readPalette(T) {
+  const style = getComputedStyle(document.documentElement);
+  const text = (name) => style.getPropertyValue(`--site-${name}`).trim();
+  const colour = (name) => new T.Color(text(name)).convertSRGBToLinear();
+  const number = (name) => Number.parseFloat(text(name));
+  const pal = { evening: text("evening") === "1" };
+  for (const name of ["table", "ground", "area1", "area2", "area3", "kerb", "road", "line", "drive", "yard",
+    "wall", "stone", "door", "pane", "glass", "lit", "deck", "paper", "edge", "mark", "sky", "bounce", "sun"]) pal[name] = colour(name);
+  for (const name of ["saturation", "accent", "floor", "sun-strength", "sky-strength", "edge-strength"]) pal[name] = number(name);
+  return pal;
+}
+
+export async function createScene({ canvas, labels, onSelect }) {
+  let T, renderer;
+  try {
+    T = await loadThree();
+    renderer = new T.WebGLRenderer({ canvas, antialias: true });
+    if (!renderer.getContext()) throw new Error("no WebGL context");
+  } catch (e) {
+    console.warn("[factory] the site plan's drawing is unavailable:", e);
+    return null;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.outputEncoding = T.sRGBEncoding;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  // The model stands still between changes, and so do its shadows.
+  renderer.shadowMap.autoUpdate = false;
+
+  const scene = new T.Scene();
+  const camera = new T.PerspectiveCamera(30, 1, 1, 1000);
+  const hemisphere = new T.HemisphereLight(0xffffff, 0x888888, 0.6);
+  const sun = new T.DirectionalLight(0xffffff, 0.6);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.03;
+  sun.shadow.radius = 3;
+  scene.add(hemisphere, sun, sun.target);
+  const raycaster = new T.Raycaster();
+
+  let pal = null, materials = null, data = null;
+  let world = null, ring = null;
+  let buildings = new Map();    // id -> { group, parts, open, box }
+  let picks = [];               // meshes a click can name
+  let tags = new Map();         // label key -> { el, anchor, rank, id, size }
+  let view = "above", side = 0; // `side`: 0 from above, 1 from the side
+  let cam = { tx: 0, tz: 0, span: 30, ...VIEWS.above };
+  let tween = null, raf = 0, selected = null, hovered = null;
+  let width = 1, height = 1, moved = false;
+
+  // ------------------------------------------------------------------ building
+
+  function clear() {
+    if (!world) return;
+    world.traverse((o) => o.geometry?.dispose());
+    scene.remove(world);
+    world = null;
+  }
+
+  function makeMaterials() {
+    materials?.matte.dispose();
+    materials?.glass.dispose();
+    materials?.edge.dispose();
+    materials = {
+      matte: new T.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }),
+      glass: new T.MeshBasicMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }),
+      edge: new T.LineBasicMaterial({ color: pal.edge.clone().convertLinearToSRGB(), transparent: true, opacity: pal["edge-strength"] }),
+    };
+  }
+
+  /// The ground, the areas on it, their kerbs, the streets and the gates, as
+  /// one batch: it never moves. Each level of nesting lies a step higher.
+  const levelOf = (area) => 0.02 + area.depth * 0.07;
+
+  function ground(site) {
+    const batch = new Batch(T);
+    const flat = (x, z, w, d, y, color, options) => batch.box(x, y - 0.3, z, w, 0.3, d, color, options);
+    const tints = [pal.ground, pal.area1, pal.area2, pal.area3];
+    const areas = new Map(site.areas.map((a) => [a.id, a]));
+    for (const a of site.areas) {
+      const y = levelOf(a);
+      flat(a.x + a.w / 2, a.y + a.h / 2, a.w, a.h, y, tints[Math.min(a.depth, tints.length - 1)], { edges: false });
+      const gate = site.nodes.get(`gate:${a.id ?? ""}`);
+      const gap = ROAD + 0.5;
+      const kerb = (x, z, w, d) => batch.box(x, y, z, w, 0.14, d, pal.kerb);
+      const t = 0.16;
+      kerb(a.x + a.w / 2, a.y + t / 2, a.w, t);
+      kerb(a.x + t / 2, a.y + a.h / 2, t, a.h - t * 2);
+      kerb(a.x + a.w - t / 2, a.y + a.h / 2, t, a.h - t * 2);
+      const left = gate.x - gap / 2 - a.x, right = a.x + a.w - gate.x - gap / 2;
+      kerb(a.x + left / 2, a.y + a.h - t / 2, left, t);
+      kerb(a.x + a.w - right / 2, a.y + a.h - t / 2, right, t);
+      const main = a.depth === 0;
+      if (main) batch.box(gate.x, y + 1.15, a.y + a.h - t / 2, gap + 0.4, 0.16, 0.2, pal.stone);
+      for (const s of [-1, 1]) batch.box(gate.x + s * (gap / 2 + 0.06), y, a.y + a.h - t / 2, 0.28, main ? 1.15 : 0.62, 0.28, pal.stone);
+    }
+    // Streets: a kerb strip, the asphalt over it, the centre line on top --
+    // three heights a hair apart, so nothing flickers against anything else.
+    for (const edge of site.edges) {
+      const a = site.nodes.get(edge.a), b = site.nodes.get(edge.b);
+      const owner = areas.get(edge.owner);
+      const y = levelOf(owner) + (a.main || b.main ? -0.005 : 0);
+      const road = edge.kind === "road";
+      const wide = road ? ROAD : DRIVE;
+      const flatRun = Math.abs(a.y - b.y) < 0.002;
+      const length = Math.abs(flatRun ? b.x - a.x : b.y - a.y);
+      const cx = (a.x + b.x) / 2, cz = (a.y + b.y) / 2;
+      const strip = (w, grow, h, color) => flat(cx, cz, flatRun ? length + grow : w, flatRun ? w : length + grow, h, color, { edges: false });
+      if (road) {
+        strip(wide + 0.28, wide + 0.28, y + 0.012, pal.kerb);
+        strip(wide, wide, y + 0.022, pal.road);
+      } else {
+        strip(wide, 0, y + 0.008, pal.drive);
+      }
+    }
+    for (const edge of site.edges) {
+      if (edge.kind !== "road") continue;
+      const a = site.nodes.get(edge.a), b = site.nodes.get(edge.b);
+      const y = levelOf(areas.get(edge.owner)) + 0.028;
+      const flatRun = Math.abs(a.y - b.y) < 0.002;
+      const from = flatRun ? Math.min(a.x, b.x) : Math.min(a.y, b.y);
+      const to = flatRun ? Math.max(a.x, b.x) : Math.max(a.y, b.y);
+      for (let at = from + ROAD / 2 + 0.15; at + 0.45 < to - ROAD / 2; at += 0.9) {
+        flat(flatRun ? at + 0.22 : a.x, flatRun ? a.y : at + 0.22, flatRun ? 0.45 : 0.08, flatRun ? 0.08 : 0.45, y, pal.line, { edges: false });
+      }
+    }
+    // A street ends rounded off, never cut off in nothing.
+    for (const node of site.nodes.values()) {
+      if (!node.end) continue;
+      const owner = areas.get(site.edges.find((e) => e.b === node.id).owner);
+      const y = levelOf(owner);
+      batch.cylinder(node.x, y - 0.3, node.y, ROAD / 2 + 0.14, 0.311, pal.kerb, { edges: false, segments: 28 });
+      batch.cylinder(node.x, y - 0.3, node.y, ROAD / 2, 0.3215, pal.road, { edges: false, segments: 28 });
+    }
+    // The road on past the main gate, out of the picture: it must not be
+    // seen to stop.
+    const main = site.nodes.get("main");
+    if (main) flat(main.x, main.y + 300, ROAD, 600, 0.03, pal.road, { edges: false });
+    // Yards: a paved plot with posts, open to the sky.
+    for (const yard of site.yards) {
+      const y = levelOf(areas.get(yard.id));
+      flat(yard.x + yard.w / 2, yard.y + yard.h / 2, yard.w, yard.h, y + 0.015, pal.yard);
+      for (let x = yard.x + 0.1; x <= yard.x + yard.w - 0.05; x += (yard.w - 0.2) / 4) {
+        batch.box(x, y, yard.y + 0.1, 0.12, 0.42, 0.12, pal.stone);
+      }
+      for (const x of [yard.x + 0.1, yard.x + yard.w - 0.1]) {
+        for (let i = 1; i < 4; i++) batch.box(x, y, yard.y + 0.1 + (i * (yard.h - 0.2)) / 3, 0.12, 0.42, 0.12, pal.stone);
+      }
+      batch.box(yard.x + yard.w / 2, y + 0.3, yard.y + 0.1, yard.w - 0.2, 0.05, 0.05, pal.stone, { edges: false });
+      // Two benches, so that an empty yard reads as a place and not a gap.
+      for (const s of [-1, 1]) {
+        const bx = yard.x + yard.w / 2 + s * yard.w * 0.22, bz = yard.y + yard.h * 0.34;
+        batch.box(bx, y, bz, 1.3, 0.2, 0.42, pal.deck);
+        batch.box(bx, y + 0.2, bz - 0.18, 1.3, 0.22, 0.07, pal.deck);
+      }
+    }
+    const group = batch.build(materials, { cast: true });
+    const table = new T.Mesh(new T.PlaneGeometry(2000, 2000), new T.MeshStandardMaterial({ color: pal.table, roughness: 1 }));
+    table.rotation.x = -Math.PI / 2;
+    table.position.y = -0.32;
+    table.receiveShadow = true;
+    group.add(table);
+    return group;
+  }
+
+  function pickBox(id, x, y, z, w, h, d, priority) {
+    const mesh = new T.Mesh(new T.BoxGeometry(w, h, d), new T.MeshBasicMaterial({ visible: false }));
+    mesh.position.set(x, y + h / 2, z);
+    mesh.userData = { id, priority };
+    picks.push(mesh);
+    world.add(mesh);
+  }
+
+  function rebuild() {
+    clear();
+    pal = readPalette(T);
+    makeMaterials();
+    scene.background = pal.table.clone().convertLinearToSRGB();
+    hemisphere.color.copy(pal.sky);
+    hemisphere.groundColor.copy(pal.bounce);
+    hemisphere.intensity = pal["sky-strength"];
+    sun.color.copy(pal.sun);
+    sun.intensity = pal["sun-strength"];
+    const { site } = data;
+    const cx = site.width / 2, cz = site.height / 2;
+    const reach = Math.max(site.width, site.height) * 0.62 + 4;
+    // A high sun: short shadows, which read as height and not as a second wall.
+    sun.position.set(cx - reach * 0.32, reach * 1.15, cz + reach * 0.3);
+    sun.target.position.set(cx, 0, cz);
+    Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: reach * 3 });
+    sun.shadow.camera.updateProjectionMatrix();
+
+    world = new T.Group();
+    picks = [];
+    buildings = new Map();
+    world.add(ground(site));
+    const levels = new Map();
+    const nest = (node, depth) => {
+      levels.set(node.id, depth);
+      node.children.forEach((c) => nest(c, depth + (c.area ? 1 : 0)));
+    };
+    nest(site.tree, 0);
+    const areas = new Map(site.areas.map((a) => [a.id, a]));
+    const parentArea = new Map();
+    const own = (node) => node.children.forEach((c) => { parentArea.set(c.id, node.id); own(c); });
+    own(site.tree);
+
+    const hues = neighbourHues(site.buildings);
+    for (const b of site.buildings) {
+      const y = levelOf(areas.get(parentArea.get(b.id)));
+      const parts = building(T, { id: b.id, kind: data.kinds.get(b.id), w: b.w, d: b.h, floors: b.floors }, pal, materials, hues.get(b.id));
+      const group = new T.Group();
+      group.position.set(b.x + b.w / 2, y, b.y + b.h / 2);
+      group.add(parts.walls, parts.fixtures, parts.roof);
+      world.add(group);
+      const open = buildings.get(b.id)?.open || (selected === b.id && view === "side" ? 1 : 0);
+      buildings.set(b.id, { group, parts, open, box: b, y });
+      pickBox(b.id, b.x + b.w / 2, y, b.y + b.h / 2, b.w, parts.height, b.h, 2);
+    }
+    for (const yard of site.yards) pickBox(yard.id, yard.x + yard.w / 2, levelOf(areas.get(yard.id)), yard.y + yard.h / 2, yard.w, 0.4, yard.h, 1);
+    for (const a of site.areas) if (a.id != null) pickBox(a.id, a.x + a.w / 2, levelOf(a) - 0.3, a.y + a.h / 2, a.w, 0.3, a.h, 0);
+
+    ring = new T.Group();
+    world.add(ring);
+    scene.add(world);
+    makeLabels(areas);
+    drawRing();
+    renderer.shadowMap.needsUpdate = true;
+  }
+
+  /// Two buildings of one row must not wear the same colour: where the hashed
+  /// hues land close, the later one is turned part of the way round.
+  function neighbourHues(list) {
+    const out = new Map();
+    const sorted = list.slice().sort((a, b) => Math.round(a.y + a.h - b.y - b.h) || a.x - b.x);
+    let previous = null;
+    for (const b of sorted) {
+      let hue = hueOf(b.id);
+      if (previous !== null && Math.abs(hue - previous) < 30) hue = 105 + ((hue - 105 + 75) % 210);
+      out.set(b.id, hue);
+      previous = hue;
+    }
+    return out;
+  }
+
+  function drawRing() {
+    if (!ring) return;
+    ring.children.forEach((c) => c.geometry.dispose());
+    ring.clear();
+    if (selected == null) return;
+    const site = data.site;
+    const box = buildings.get(selected)?.box || site.areas.find((a) => a.id === selected);
+    if (!box) return;
+    const isArea = !buildings.has(selected);
+    const y = isArea ? levelOf(box) + 0.16 : buildings.get(selected).y + 0.04;
+    const m = isArea ? 0 : 0.28, t = 0.13;
+    const material = new T.MeshBasicMaterial({ color: pal.mark.clone().convertLinearToSRGB() });
+    const x = box.x - m, z = box.y - m, w = box.w + m * 2, d = box.h + m * 2;
+    for (const [cx, cz, sw, sd] of [[x + w / 2, z, w + t, t], [x + w / 2, z + d, w + t, t], [x, z + d / 2, t, d], [x + w, z + d / 2, t, d]]) {
+      const bar = new T.Mesh(new T.BoxGeometry(sw, 0.05, sd), material);
+      bar.position.set(cx, y, cz);
+      ring.add(bar);
+    }
+  }
+
+  // -------------------------------------------------------------------- labels
+
+  function makeLabels(areas) {
+    const keep = new Map();
+    for (const item of data.labels) {
+      const key = `${item.type}:${item.id}`;
+      let tag = tags.get(key);
+      if (!tag) {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.addEventListener("click", () => onSelect(tag.id));
+        const show = (on) => { hovered = on ? key : hovered === key ? null : hovered; request(); };
+        el.addEventListener("pointerenter", () => show(true));
+        el.addEventListener("pointerleave", () => show(false));
+        el.addEventListener("focus", () => show(true));
+        el.addEventListener("blur", () => show(false));
+        labels.appendChild(el);
+        tag = { el, id: item.id };
+      }
+      tags.delete(key);
+      tag.type = item.type;
+      tag.rank = item.rank;
+      tag.el.className = `site-label ${item.type}${selected === item.id ? " on" : ""}`;
+      if (tag.el.textContent !== item.text) {
+        tag.el.textContent = item.text;
+        tag.size = null;
+      }
+      tag.el.setAttribute("aria-label", item.aria);
+      tag.el.title = item.aria;
+      if (item.type === "building") {
+        const b = buildings.get(item.id);
+        if (!b) continue;
+        tag.roof = { x: b.box.x + b.box.w / 2, y: b.y + b.parts.top, z: b.box.y + b.box.h / 2 };
+        tag.plan = { x: b.box.x + b.box.w / 2, y: b.y, z: b.box.y };
+      } else {
+        const a = areas.get(item.id);
+        tag.corner = { x: a.x + 0.35, y: levelOf(a), z: a.y + 0.35 };
+        tag.near = { x: a.x + a.w - 0.5, y: levelOf(a), z: a.y + a.h - 0.4 };
+      }
+      keep.set(key, tag);
+    }
+    for (const tag of tags.values()) tag.el.remove();
+    tags = keep;
+  }
+
+  const point = new T.Vector3();
+  function screen(p) {
+    point.set(p.x, p.y, p.z).project(camera);
+    return { x: ((point.x + 1) / 2) * width, y: ((1 - point.y) / 2) * height, behind: point.z > 1 };
+  }
+
+  function layLabels() {
+    const items = [];
+    for (const [key, tag] of tags) {
+      tag.size ||= { w: tag.el.offsetWidth, h: tag.el.offsetHeight };
+      const { w, h } = tag.size;
+      let at;
+      if (tag.type === "area") {
+        // In the band kept for it at the north-west corner of the floor plan;
+        // from the side that corner is behind the buildings, so the label
+        // lies at the near corner instead.
+        const north = screen(tag.corner), south = screen(tag.near);
+        at = {
+          x: (north.x + w / 2) * (1 - side) + (south.x - w / 2) * side,
+          y: (north.y + h) * (1 - side) + (south.y - 2) * side,
+        };
+      } else {
+        // Over the roof from the side; on the north wall of the floor plan.
+        // An open building has no roof to stand on: the label moves to the
+        // back wall, out of the way of the floor.
+        const b = buildings.get(tag.id), eased = b.open;
+        const roof = screen({
+          x: tag.roof.x,
+          y: tag.roof.y + (b.y + b.parts.height * 0.4 - tag.roof.y) * eased,
+          z: tag.roof.z + (b.box.y - tag.roof.z) * eased,
+        });
+        const plan = screen(tag.plan);
+        at = { x: roof.x * side + plan.x * (1 - side), y: (roof.y - 4) * side + (plan.y + h * 0.4) * (1 - side) };
+      }
+      const rank = key === hovered ? [9] : [tag.rank[0], tag.id === selected ? 1 : 0, tag.rank[1], tag.type === "area" ? 1 : 0, tag.rank[2]];
+      items.push({ key, x: at.x, y: at.y, w, h, rank });
+    }
+    const placed = placeLabels(items, { width, height });
+    for (const [key, tag] of tags) {
+      const box = placed.get(key);
+      tag.el.classList.toggle("lost", !box);
+      if (box) tag.el.style.transform = `translate(${Math.round(box.left)}px, ${Math.round(box.top)}px)`;
+    }
+  }
+
+  // -------------------------------------------------------------------- camera
+
+  const tan = (fov) => Math.tan((fov * Math.PI) / 360);
+
+  /// Put the camera where `cam` says: `span` world units fill the canvas's
+  /// height at the target, whatever the lens.
+  function aim(c = cam) {
+    const distance = c.span / (2 * tan(c.fov));
+    camera.fov = c.fov;
+    camera.aspect = width / height;
+    camera.near = Math.max(1, distance * 0.4);
+    camera.far = distance * 2.5 + 200;
+    camera.position.set(
+      c.tx + distance * Math.sin(c.pol) * Math.sin(c.az),
+      distance * Math.cos(c.pol),
+      c.tz + distance * Math.sin(c.pol) * Math.cos(c.az),
+    );
+    camera.up.set(0, 1, 0);
+    camera.lookAt(c.tx, 0, c.tz);
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+  }
+
+  /// The camera that shows the box `x0..x1, z0..z1` (up to `top`) in `kind`.
+  function frame(kind, x0, z0, x1, z1, top) {
+    const c = { ...VIEWS[kind], tx: (x0 + x1) / 2, tz: (z0 + z1) / 2, span: Math.max(z1 - z0, ((x1 - x0) * height) / width, 6) };
+    const margin = { x: 0.97, y: 0.95 };
+    for (let i = 0; i < 14; i++) {
+      aim(c);
+      let left = 1e9, right = -1e9, low = 1e9, high = -1e9;
+      for (const x of [x0, x1]) for (const z of [z0, z1]) for (const y of [0, top]) {
+        point.set(x, y, z).project(camera);
+        left = Math.min(left, point.x); right = Math.max(right, point.x);
+        low = Math.min(low, point.y); high = Math.max(high, point.y);
+      }
+      c.span *= Math.max((right - left) / 2 / margin.x, (high - low) / 2 / margin.y);
+      // Bring the drawn box to the middle of the canvas.
+      const dx = (((left + right) / 2) * c.span * (width / height)) / 2;
+      const dz = (((low + high) / 2) * c.span) / 2 / Math.max(0.4, Math.cos(c.pol));
+      c.tx += dx * Math.cos(c.az) - dz * Math.sin(c.az);
+      c.tz += -dx * Math.sin(c.az) - dz * Math.cos(c.az);
+    }
+    return c;
+  }
+
+  function frameSite(kind) {
+    const { site } = data;
+    const main = site.nodes.get("main");
+    return frame(kind, 0, 0, site.width, main ? main.y + 0.6 : site.height, kind === "side" ? 2.5 : 0.2);
+  }
+
+  function frameOf(kind, id) {
+    const b = buildings.get(id);
+    if (b) {
+      const { x, y, w, h } = b.box;
+      const pad = 3.4;
+      return frame(kind, x - pad, y - pad, x + w + pad, y + h + pad, kind === "side" ? b.parts.top : 0.2);
+    }
+    const a = data.site.areas.find((area) => area.id === id);
+    return a ? frame(kind, a.x, a.y, a.x + a.w, a.y + a.h, kind === "side" ? 2 : 0.2) : frameSite(kind);
+  }
+
+  function travel(to, sideTo = view === "side" ? 1 : 0) {
+    if (STILL()) {
+      cam = to;
+      side = sideTo;
+      tween = null;
+      renderer.shadowMap.needsUpdate = true;
+    } else {
+      tween = { from: { ...cam }, to, side: [side, sideTo], at: null };
+    }
+    request();
+  }
+
+  // ------------------------------------------------------------------- drawing
+
+  function request() {
+    if (!raf && world) raf = requestAnimationFrame(tick);
+  }
+
+  let last = 0;
+  function tick(now) {
+    raf = 0;
+    const dt = Math.min(0.05, last ? (now - last) / 1000 : 0.016);
+    last = now;
+    let again = false;
+    if (tween) {
+      tween.at ??= now;
+      const t = Math.min(1, (now - tween.at) / TRAVEL_MS);
+      const e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+      const mix = (a, b) => a + (b - a) * e;
+      for (const k of ["tx", "tz", "span", "pol", "az", "fov"]) cam[k] = mix(tween.from[k], tween.to[k]);
+      if (side !== tween.side[1]) renderer.shadowMap.needsUpdate = true;
+      side = mix(tween.side[0], tween.side[1]);
+      if (t >= 1) tween = null;
+      else again = true;
+    }
+    for (const [id, b] of buildings) {
+      const goal = selected === id && view === "side" ? 1 : 0;
+      if (b.open !== goal) {
+        b.open = STILL() ? goal : Math.max(0, Math.min(1, b.open + Math.sign(goal - b.open) * dt * 2.6));
+        renderer.shadowMap.needsUpdate = true;
+        again = again || b.open !== goal;
+      }
+      pose(b);
+    }
+    draw();
+    if (again) request();
+    else last = 0;
+  }
+
+  /// The roof lifts away as the camera goes overhead, and off the open
+  /// building; the open one's walls come down so the floor shows.
+  function pose(b) {
+    const eased = b.open * b.open * (3 - 2 * b.open);
+    b.parts.roof.visible = side > 0.35 && eased < 0.97;
+    b.parts.roof.position.y = (1 - side) * 2.5 + eased * 2.5;
+    b.parts.walls.scale.y = 1 - 0.68 * eased;
+  }
+
+  function draw() {
+    aim();
+    renderer.render(scene, camera);
+    layLabels();
+  }
+
+  // --------------------------------------------------------------------- input
+
+  const plane = new T.Plane(new T.Vector3(0, 1, 0), 0);
+  function ray(x, y) {
+    raycaster.setFromCamera({ x: (x / width) * 2 - 1, y: 1 - (y / height) * 2 }, camera);
+    return raycaster.ray;
+  }
+  function onGround(x, y) {
+    const hit = new T.Vector3();
+    return ray(x, y).intersectPlane(plane, hit) ? hit : null;
+  }
+  function pickAt(x, y) {
+    ray(x, y);
+    const hits = raycaster.intersectObjects(picks, false);
+    hits.sort((a, b) => b.object.userData.priority - a.object.userData.priority || a.distance - b.distance);
+    return hits.length ? hits[0].object.userData.id : null;
+  }
+
+  function held(c) {
+    const { site } = data;
+    c.tx = Math.max(0, Math.min(site.width, c.tx));
+    c.tz = Math.max(0, Math.min(site.height + 2, c.tz));
+    return c;
+  }
+
+  function pan(from, to) {
+    aim();
+    const a = onGround(from.x, from.y), b = onGround(to.x, to.y);
+    if (!a || !b) return;
+    cam.tx += a.x - b.x;
+    cam.tz += a.z - b.z;
+    held(cam);
+  }
+
+  function zoom(factor, at) {
+    if (!data) return;
+    tween = null;
+    side = view === "side" ? 1 : 0;
+    moved = true;
+    const widest = frameSite(view).span * 1.25;
+    const span = Math.max(7, Math.min(widest, cam.span / factor));
+    const before = at && (aim(), onGround(at.x, at.y));
+    const share = span / cam.span;
+    cam.span = span;
+    // What was under the pointer stays under it.
+    if (before) {
+      cam.tx = before.x + (cam.tx - before.x) * share;
+      cam.tz = before.z + (cam.tz - before.z) * share;
+      held(cam);
+    }
+    request();
+  }
+
+  function orbit(dx, dy) {
+    cam.az -= dx * 0.006;
+    cam.pol = Math.max(0.35, Math.min(1.3, cam.pol - dy * 0.005));
+  }
+
+  const pointers = new Map();
+  let travelled = 0, pinch = 0;
+  const local = (e) => {
+    const box = canvas.getBoundingClientRect();
+    return { x: e.clientX - box.left, y: e.clientY - box.top };
+  };
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  canvas.addEventListener("pointerdown", (e) => {
+    pointers.set(e.pointerId, { ...local(e), pan: e.button !== 0 || e.shiftKey });
+    canvas.setPointerCapture(e.pointerId);
+    travelled = 0;
+    pinch = 0;
+    tween = null;
+    side = view === "side" ? 1 : 0;
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    const here = local(e);
+    const was = pointers.get(e.pointerId);
+    if (!was) {
+      const id = pickAt(here.x, here.y);
+      const key = id == null ? null : `${buildings.has(id) ? "building" : "area"}:${id}`;
+      canvas.style.cursor = id == null ? "" : "pointer";
+      if (key !== hovered) { hovered = key; request(); }
+      return;
+    }
+    travelled += Math.abs(here.x - was.x) + Math.abs(here.y - was.y);
+    pointers.set(e.pointerId, { ...here, pan: was.pan });
+    if (travelled < 4) return;
+    moved = true;
+    canvas.classList.add("drag");
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const spread = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch) zoom(spread / pinch, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+      pinch = spread;
+      pan(was, here);
+    } else if (view === "above" || was.pan) {
+      pan(was, here);
+    } else {
+      orbit(here.x - was.x, here.y - was.y);
+    }
+    request();
+  });
+  const release = (e) => {
+    if (!pointers.delete(e.pointerId)) return;
+    pinch = 0;
+    canvas.classList.remove("drag");
+    if (e.type === "pointerup" && travelled < 4) {
+      const here = local(e);
+      onSelect(pickAt(here.x, here.y));
+    }
+  };
+  canvas.addEventListener("pointerup", release);
+  canvas.addEventListener("pointercancel", release);
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    zoom(Math.exp(-e.deltaY * 0.0015), local(e));
+  }, { passive: false });
+  canvas.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: [-40, 0], ArrowRight: [40, 0], ArrowUp: [0, -40], ArrowDown: [0, 40] }[e.key];
+    if (step) {
+      if (view === "side" && e.shiftKey) orbit(step[0], step[1]);
+      else pan({ x: width / 2 + step[0], y: height / 2 + step[1] }, { x: width / 2, y: height / 2 });
+      moved = true;
+      request();
+    } else if (e.key === "+" || e.key === "=") zoom(1.25);
+    else if (e.key === "-") zoom(0.8);
+    else if (e.key === "0") api.fit();
+    else if (e.key === "Escape") onSelect(null);
+    else return;
+    e.preventDefault();
+  });
+
+  function resize() {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h || (w === width && h === height)) return;
+    width = w;
+    height = h;
+    renderer.setSize(w, h, false);
+    // A view nobody has moved keeps the whole site in it.
+    if (data && !moved) cam = selected == null ? frameSite(view) : frameOf(view, selected);
+    request();
+  }
+  new ResizeObserver(resize).observe(canvas);
+  document.fonts?.ready.then(() => { tags.forEach((tag) => { tag.size = null; }); request(); });
+
+  // ----------------------------------------------------------------------- api
+
+  let signature = "";
+  const api = {
+    /// New facts. The model is only rebuilt when something it is made of
+    /// changed; a run starting just relabels it.
+    setData(next) {
+      const sig = JSON.stringify([next.site.areas, next.site.buildings, next.site.yards, [...next.kinds]]);
+      const first = !data;
+      data = next;
+      resize();
+      if (sig !== signature) {
+        signature = sig;
+        rebuild();
+        if (first) {
+          side = view === "side" ? 1 : 0;
+          cam = selected == null ? frameSite(view) : frameOf(view, selected);
+        }
+      } else {
+        makeLabels(new Map(data.site.areas.map((a) => [a.id, a])));
+      }
+      request();
+    },
+    setView(next, { animate = true } = {}) {
+      if (next === view) return;
+      view = next;
+      if (!data) return;
+      moved = false;
+      const to = selected == null ? frameSite(view) : frameOf(view, selected);
+      if (animate) travel(to);
+      else { cam = to; side = view === "side" ? 1 : 0; renderer.shadowMap.needsUpdate = true; request(); }
+    },
+    /// Select a scope (or nothing) and, when asked, bring the camera to it.
+    select(id, { focus = false } = {}) {
+      const changed = id !== selected;
+      selected = id;
+      if (!data) return;
+      for (const tag of tags.values()) tag.el.classList.toggle("on", tag.id === id);
+      drawRing();
+      if (focus && changed) {
+        moved = false;
+        travel(id == null ? frameSite(view) : frameOf(view, id));
+      } else request();
+    },
+    zoom,
+    fit() {
+      if (!data) return;
+      moved = false;
+      travel(frameSite(view));
+    },
+    repaint() {
+      if (!data) return;
+      rebuild();
+      request();
+    },
+    stop() {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    },
+    start: request,
+    /// For measuring: what one frame costs.
+    stats(frames = 30) {
+      const gl = renderer.getContext();
+      const pixel = new Uint8Array(4);
+      renderer.info.autoReset = true;
+      const from = performance.now();
+      for (let i = 0; i < frames; i++) {
+        renderer.render(scene, camera);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      }
+      const ms = (performance.now() - from) / frames;
+      return { frameMs: Math.round(ms * 100) / 100, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles };
+    },
+  };
+  return api;
+}

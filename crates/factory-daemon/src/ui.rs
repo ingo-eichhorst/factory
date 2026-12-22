@@ -332,14 +332,19 @@ const ASSETS: &[(&str, &str, &str)] = &[
         include_str!("../../../ui/js/site.js"),
     ),
     (
-        "js/site-focus.js",
+        "js/site-model.js",
         "text/javascript; charset=utf-8",
-        include_str!("../../../ui/js/site-focus.js"),
+        include_str!("../../../ui/js/site-model.js"),
     ),
     (
-        "js/site-render.js",
+        "js/site-kinds.js",
         "text/javascript; charset=utf-8",
-        include_str!("../../../ui/js/site-render.js"),
+        include_str!("../../../ui/js/site-kinds.js"),
+    ),
+    (
+        "js/site-scene.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/site-scene.js"),
     ),
     (
         "js/infrastructure.js",

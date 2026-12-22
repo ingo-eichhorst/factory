@@ -30,22 +30,11 @@
   color-scheme: dark;
   --term-bg: #0D1316; --term-fg: #B9CAD1; --term-dim: #6C8189; --term-line: #1D272B;
   --on-signal: #08131C;
-  /* A window with its light on. Not one of the three state colours: how far up
-     a hall is lit says how much of it is working, and what kind of work that
-     is belongs to the beacon -- a lit floor drawn in `--idle` would be a light
-     nobody can see is on. */
-  --lit: #FFC98A;
   --shadow: 0 16px 44px rgba(0,0,0,.55);
-  /* The site plan's own palette. Both renderers read these through
-     `getComputedStyle`, never a literal, so a theme switch repaints a scene
-     already on screen instead of needing a reload. */
-  --ground: #0A0E11; --ground2: #141B1F; --plate: #1C2429; --paint: #D9A445;
-  --roof: #2B363D; --roof2: #3A4750; --wallA: #232D33; --wallB: #1A2227;
   /* The six decision levels, L1 through L6 -- one colour each, read by the
      header's level row. `--lvl5` through `--lvl1` are the five Factory has
      built; L6 stays disabled and its colour unused so far. Not
-     `--ly1`..`--ly6` -- the site plan's floor treemap already claims those
-     names below, for an unrelated ramp of lightness levels. */
+     `--ly1`..`--ly6`, which are an unrelated ramp below. */
   --lvl1: #5FA8DC; --lvl2: #57BDBD; --lvl3: #3EB183;
   --lvl4: #D9A445; --lvl5: #B98AD0; --lvl6: #D97158;
 }
@@ -63,12 +52,7 @@
   color-scheme: light;
   --term-bg: #0D1316; --term-fg: #B9CAD1; --term-dim: #6C8189; --term-line: #1D272B;
   --on-signal: #FFFFFF;
-  /* Warm still, but it has to carry on a pale wall rather than glow on a dark
-     one, so it is the same light two stops down. */
-  --lit: #B5762A;
   --shadow: 0 16px 44px rgba(16,22,25,.22);
-  --ground: #CBD3D8; --ground2: #D8E0E4; --plate: #E7ECEE; --paint: #9C6806;
-  --roof: #B9C3C9; --roof2: #9FACB3; --wallA: #CED8DC; --wallB: #B7C3C8;
   --lvl1: #12557E; --lvl2: #0E7A7A; --lvl3: #1B7A55;
   --lvl4: #9C6806; --lvl5: #6B3F94; --lvl6: #9E3A2B;
 }
@@ -427,7 +411,7 @@ summary::-webkit-details-marker { display: none; }
 summary::before { content: "▸"; display: inline-block; width: 10px; margin-right: 6px; color: var(--faint); }
 details[open] > summary::before { content: "▾"; }
 .disc > summary::before, .dep-finding > summary::before, .qa-node > summary::before { flex: 0 0 10px; margin-right: 0; }
-details.know-options > summary::before, details.slegend-box > summary::before { content: none; }
+details.know-options > summary::before { content: none; }
 /* A folded block: one quiet line, what it holds under it. */
 .disc { min-width: 0; }
 .disc > summary {
@@ -1132,81 +1116,62 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 @media (max-width: 520px) { .act-event { white-space: normal; } .act-time { white-space: normal; } }
 
 /* ------------------------------------------------------------- site plan
-   Two canvases over one stage, only one shown at a time -- Plan is a flat
-   2D isometric draw, Render is the lit three.js scene. Both read the hall
-   colours above through CSS custom properties, never a literal, so a theme
-   switch repaints whichever one is on screen. */
+   One 3D model on a table (`#413`): the toolbar above it, the panel beside
+   it. The model's own colours are `--site-*`, read by `site-scene.js` once per
+   theme: the light theme is daylight, the dark one evening. Amber and red are
+   not among them -- on this page they mean trouble and nothing else. */
+:root,
+:root[data-theme="foundry-dark"] {
+  --site-evening: 1;
+  --site-table: #0d1215; --site-ground: #1d262c; --site-area1: #232e35; --site-area2: #2a363e; --site-area3: #313e47;
+  --site-kerb: #4d5a63; --site-road: #0e1316; --site-line: #6f7f89; --site-drive: #3a454d; --site-yard: #36424a;
+  --site-wall: #a9b4bb; --site-stone: #828f97; --site-door: #1c252b; --site-pane: #384b59; --site-glass: #52748a;
+  --site-lit: #f1ead6; --site-deck: #5f5a50; --site-paper: #c6ccce; --site-edge: #070a0c; --site-mark: #8cc4e9;
+  --site-sky: #b4c2e0; --site-bounce: #3b3d42; --site-sun: #cfd9ff;
+  --site-sun-strength: .55; --site-sky-strength: .72; --site-edge-strength: .55;
+  --site-saturation: .28; --site-accent: .52; --site-floor: .34;
+}
+:root[data-theme="foundry-light"] {
+  --site-evening: 0;
+  --site-table: #c9d0d4; --site-ground: #e2e3de; --site-area1: #cfd5cd; --site-area2: #bcc5bc; --site-area3: #adb7ad;
+  --site-kerb: #f7f7f3; --site-road: #6f787f; --site-line: #eef0ec; --site-drive: #a3a9ab; --site-yard: #e9e7df;
+  --site-wall: #f1f0ea; --site-stone: #cbcac3; --site-door: #46525a; --site-pane: #7593a8; --site-glass: #9cc0d4;
+  --site-lit: #fdf9ea; --site-deck: #b5ab9a; --site-paper: #fbfaf6; --site-edge: #273238; --site-mark: #12557e;
+  --site-sky: #fbfcff; --site-bounce: #c0c0bc; --site-sun: #fffaf0;
+  --site-sun-strength: .42; --site-sky-strength: .68; --site-edge-strength: .36;
+  --site-saturation: .27; --site-accent: .53; --site-floor: .76;
+}
 .site-wrap { display: flex; gap: 12px; align-items: flex-start; }
 .stage {
-  position: relative; flex: 1; min-width: 0; min-height: 460px; height: 64vh; max-height: 720px;
-  background: var(--ground2); border: 1px solid var(--line); border-radius: var(--r-1); overflow: hidden;
+  position: relative; flex: 1; min-width: 0; height: max(460px, calc(100vh - var(--chrome-h, 120px) - 140px)); max-height: 860px;
+  background: var(--site-table); border: 1px solid var(--line); border-radius: var(--r-1); overflow: hidden;
 }
 .stage canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
-.stage canvas.drag { cursor: grabbing; }
-.stage canvas.off { display: none !important; }
-.hud { position: absolute; pointer-events: none; }
-.hud.bl { bottom: 10px; left: 10px; pointer-events: auto; }
+.stage canvas.drag { cursor: grabbing !important; }
 .site-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); }
 .site-tools .sp { flex: 1; }
-.site-layers { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .site-loading {
-  position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; padding: var(--sp-4);
-  text-align: center; color: var(--muted); font-size: var(--fs-3); background: var(--ground2);
+  position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; padding: var(--sp-4);
+  text-align: center; color: var(--muted); font-size: var(--fs-3); background: var(--panel-2);
 }
-.slegend-box > summary {
-  cursor: pointer; display: inline-block; padding: 5px 9px; background: var(--panel); border: 1px solid var(--line);
-  border-radius: var(--r-1); font: 500 var(--fs-1)/1 var(--sans); color: var(--muted); list-style: none;
+/* The labels are real buttons over the canvas: sharp, focusable, named. The
+   layer itself takes no pointer, so dragging works everywhere between them. */
+.site-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.site-label {
+  position: absolute; left: 0; top: 0; pointer-events: auto; white-space: nowrap; cursor: pointer;
+  font: 600 var(--fs-1)/1.2 var(--sans); color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--r-1); padding: 3px 7px;
 }
-.slegend-box .slegend { position: absolute; bottom: calc(100% + 6px); left: 0; width: max-content; max-width: min(320px, 70vw); }
-.hud.br { bottom: 10px; right: 10px; display: flex; gap: 6px; align-items: flex-end; pointer-events: auto; }
-.render-only { display: none !important; }
-.stage.rm3 .render-only { display: flex !important; }
-.hbtn {
-  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); padding: 5px 9px;
-  font: 500 var(--fs-1)/1 var(--sans); color: var(--ink-2); display: flex; align-items: center; gap: 6px; cursor: pointer;
-}
-.hbtn:hover { border-color: var(--signal); color: var(--signal); }
-.hbtn.on { background: var(--signal-wash); border-color: var(--signal); color: var(--ink); }
-.hbtn.sq { width: 28px; height: 28px; justify-content: center; padding: 0; font: 500 var(--fs-4)/1 var(--mono); }
-.hbtn:disabled { opacity: .4; cursor: default; }
-.zoomlv {
-  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); padding: 5px 9px;
-  font: 500 var(--fs-1)/1 var(--mono); color: var(--muted);
-}
-.tip {
-  position: absolute; pointer-events: none; background: var(--ink); color: var(--panel); border-radius: var(--r-1);
-  padding: 6px 9px; font: 500 var(--fs-1)/1.45 var(--sans); max-width: 230px; opacity: 0; transition: opacity .1s; z-index: 5;
-}
-.tip .k { font: 400 var(--fs-1)/1.4 var(--mono); opacity: .72; display: block; }
-.slegend {
-  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); padding: 6px 9px;
-  display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-1); color: var(--muted);
-}
-.slegend .row { display: flex; align-items: flex-start; gap: 7px; max-width: 38ch; }
-.slegend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex: 0 0 auto; margin-top: 2px; }
-/* A hall says two things at once -- how much repository it is, and how much
-   work is in it -- so the legend is two groups rather than one list of
-   colours. The size swatches are drawn as a building, not a colour: nothing
-   about a hall's size is carried by hue. */
-.slegend .grp {
-  font: 600 var(--fs-1)/1.4 var(--sans);
-  color: var(--faint); margin-top: 4px;
-}
-.slegend .grp:first-child { margin-top: 0; }
-.slegend .sw.sz { background: var(--wallA); border: 1px solid var(--muted); height: 12px; margin-top: 1px; }
-.slegend .sw.lt { background: var(--lit); }
-.slegend .sw.sz.sm { height: 6px; margin-top: 4px; }
-.tod { display: flex; flex-direction: column; gap: 5px; align-items: flex-end; }
-.todr { display: flex; border: 1px solid var(--line); border-radius: var(--r-1); overflow: hidden; background: var(--panel); }
-.todr button { padding: 5px 9px; font: 500 var(--fs-1)/1 var(--mono); color: var(--muted); background: transparent; border: 0; cursor: pointer; }
-.todr button + button { border-left: 1px solid var(--line); }
-.todr button.on { background: var(--signal); color: var(--on-signal); }
-.chint {
-  font: 400 var(--fs-1)/1.5 var(--mono); color: var(--faint); background: var(--panel); border: 1px solid var(--line);
-  border-radius: var(--r-1); padding: 4px 7px; text-align: right;
-}
+.site-label.area { background: color-mix(in srgb, var(--panel) 72%, transparent); border-color: transparent; color: var(--ink-2); font-size: var(--fs-2); }
+.site-label:hover, .site-label.on { border-color: var(--signal); color: var(--ink); }
+.site-label.on { background: var(--panel); box-shadow: 0 0 0 1px var(--signal); }
+/* A label there is no room for stays reachable by keyboard and shows itself
+   when it has the focus. */
+.site-label.lost { opacity: 0; pointer-events: none; }
+.site-label.lost:focus-visible { opacity: 1; }
+.site-text { flex: 1; min-width: 0; }
 /* The inspector rail: the same vocabulary as the Roster -- a click on a
-   hall is a second door into the same facts, not a different data model. */
+   building is a second door into the same facts, not a different data model. */
 .rail { flex: 0 0 300px; max-width: 340px; display: flex; flex-direction: column; gap: 10px; }
 .rail .scope, .rail .agent { font-size: var(--fs-2); }
 /* The roster's columns do not fit a side panel: here a line wraps, so a note
@@ -1214,25 +1179,31 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .rail .agent > .line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--sp-3); row-gap: 2px; }
 /* The panel scrolls with the drawing rather than growing past it, and a long
    title wraps to two lines, never cut off mid-word (#403). */
-.site-wrap > .rail { max-height: max(460px, min(64vh, 720px)); overflow-y: auto; }
+.site-wrap > .rail { max-height: max(460px, calc(100vh - var(--chrome-h, 120px) - 140px)); overflow-y: auto; }
 .site-wrap .scope { flex: 0 0 auto; }
+.site-wrap button.job { width: 100%; background: none; border: 0; text-align: left; color: inherit; font: inherit; }
 .site-wrap .job .jt {
   flex: 1 1 120px; min-width: 0; overflow: hidden; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
 }
 .site-wrap .scope > .head { flex-wrap: wrap; overflow-wrap: anywhere; }
 .rail .empty { padding: 14px; }
-/* In a column flex container, `align-items: flex-start` on .site-wrap governs
-   the cross axis -- width, now -- so without an explicit stretch here .stage
-   shrinks to the width of its content. Its only children are two absolutely
-   positioned canvases, which contribute none, so it silently computes to 0px:
-   no canvas, no HUD, no error, nothing a person could tell from an empty
-   instance. Stretching it is the fix, not a resize of anything inside it. */
-@media (max-width: 980px) {
+.rail .about > summary { cursor: pointer; color: var(--muted); }
+/* In a column flex container `align-items: flex-start` governs the width, so
+   without an explicit stretch the stage, whose children are all absolute,
+   silently computes to 0px. */
+@media (max-width: 1180px) {
   .site-wrap { flex-direction: column; }
-  .stage { align-self: stretch; }
+  .stage { align-self: stretch; flex: 0 0 auto; height: max(380px, 62vh); }
   .rail { flex: 1 1 auto; max-width: none; }
-  .site-wrap > .rail { max-height: none; align-self: stretch; }
+  .site-wrap > .rail, .site-text { max-height: none; align-self: stretch; }
+}
+/* A phone is taller than the site is: the stage takes the site's shape, and
+   the labels get small enough to leave the buildings visible. */
+@media (max-width: 600px) {
+  .stage { height: max(300px, 92vw); }
+  .site-label { font-size: var(--fs-1); padding: 1px 4px; }
+  .site-label.area { font-size: var(--fs-1); }
 }
 
 /* --------------------------------------------------------------- dashboard */
@@ -1609,15 +1580,9 @@ main:has(#view-workflows:not([hidden])) { padding-bottom: var(--sp-2); }
   .workflow-empty { padding: var(--sp-6) var(--sp-4); }
 }
 @media (max-width: 600px) { .workflow-toolbar { flex-wrap: wrap; } }
-/* ===== site plan: hall floor =====
-   A dedicated ramp for the floor treemap's tiles, read by both site
-   renderers the same way they already read `--wallA` and friends. It is
-   separate from `--wallA`/`--roof2`/`--paint` and the rest of the hall's own
-   greys on purpose: those sit close enough in lightness to each other and to
-   the ground around them that a treemap painted from them reads as one slab.
-   It is also separate from `--run`/`--idle`/`--wait`/`--fault`: those four
-   already mean something specific about a run, and a directory tile
-   borrowing one would read as a claim about work rather than about size. */
+/* ===== the ordinal ramp =====
+   Six colours of equal weight for telling areas of the knowledge graph apart,
+   separate from the state colours, which mean something about a run. */
 :root,
 :root[data-theme="foundry-dark"] {
   --ly1: #6E7CD8; --ly2: #896ED8; --ly3: #B16ED8;

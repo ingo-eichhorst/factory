@@ -114,6 +114,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("assignments.rs", L4),
     ("resume.rs", L4),
     ("site.rs", Wiring), // the site page: composes the roster and runs with a repository walk
+    ("worksite.rs", L4), // the site plan's L4 reads: open runs, who asked, what their worktrees changed (#413)
     // L5 Improvement
     ("bench/", L5),
     ("l5_service.rs", L5),
@@ -241,7 +242,6 @@ const PAGE_BASELINE: &[(&str, &str, usize)] = &[
     ("scope_views.rs", "reach", 6),
     ("signposts.rs", "people", 1),
     ("signposts.rs", "services", 1),
-    ("site.rs", "reach", 3),
     ("supplied.rs", "providers", 3),
 ];
 const ABOVE_BASELINE: &[(&str, usize)] = &[

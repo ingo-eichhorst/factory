@@ -124,9 +124,20 @@ impl Engine {
                 }
                 Ok(Payload::Renamed { rename })
             }
-            Request::TaskCreate(new) => Ok(Payload::Task {
-                task: self.l4_service().create(new).await?,
-            }),
+            Request::TaskCreate(new) => {
+                let task = self.l4_service().create(new).await?;
+                // Which scope wanted the work (`#413`): the site plan's answer
+                // for a run nobody asked for by name. A person's task records
+                // nothing.
+                if matches!(caller, crate::access::Caller::Agent { .. }) {
+                    let asked = crate::operations::Asked::new(caller, None);
+                    let words = format!("created {}", asked.words());
+                    self.l4_service()
+                        .entry(&task.id, asked.entry(crate::worksite::CREATED_BY_KIND, words, serde_json::json!({})))
+                        .await;
+                }
+                Ok(Payload::Task { task })
+            }
             Request::TaskGet { id } => Ok(Payload::Task {
                 task: self.l4_service().require(&id).await?,
             }),
