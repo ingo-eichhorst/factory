@@ -69,9 +69,9 @@ const KANBAN_COLUMNS = [
   { key: "closed", label: "Closed" },
 ];
 
-/// A list longer than this shows the newest ones and "Show all (n)" (#403):
-/// a Closed column of hundreds of cards is never put in the page unasked.
-const PAGE = 20;
+/// A column shows this many and offers the rest (#415): a Closed column of
+/// hundreds of cards is never put in the page unasked.
+const PAGE = 10;
 const shownAll = new Set();
 let filter = "";
 
@@ -92,8 +92,10 @@ const ago = (iso) => timeText(iso, { relative: true });
 function nowLine(t, column) {
   const s = standing(t);
   if (column === "blocked") {
-    if (s) return { tone: "fault", html: fold(s.detail ? `${s.text}: ${s.detail}` : s.text, 2, `card:${t.id}`) };
-    return { tone: "wait", html: t.error ? fold(t.error, 2, `card:${t.id}`) : `Waiting for an answer · ${ago(t.updated_at)}` };
+    // One line on the card; the whole text is in its title and in the task.
+    const why = s ? (s.detail ? `${s.text}: ${s.detail}` : s.text) : t.error;
+    if (why) return { tone: s ? "fault" : "wait", html: esc(why), title: why };
+    return { tone: "wait", html: `Waiting for an answer · ${ago(t.updated_at)}` };
   }
   if (column === "active") {
     const verb = t.status === "dispatching" ? "Starting" : t.status === "verifying" ? "Verifying" : "Running";
@@ -122,18 +124,19 @@ function nowLine(t, column) {
 function taskCard(t, column) {
   const relation = relationLabel(t, state.tasks);
   const where = [t.scope, t.agent, relation].filter(Boolean).join(" · ");
+  const links = [t.scope && scopeLink(t.scope), t.agent && agentLink(t.scope, t.agent), relation && esc(relation)].filter(Boolean).join(" · ");
   const now = nowLine(t, column);
   return `
     <div class="kbc" data-id="${esc(t.id)}" tabindex="0" role="button">
       <div class="title" title="${esc(t.title)}">${esc(t.title)}</div>
-      <div class="kbc-meta" title="${esc(where)}">${esc(where)}</div>
+      <div class="kbc-meta" title="${esc(where)}">${links}</div>
       <div class="kbc-now${now.tone ? ` t-${now.tone}` : ""}"${now.title ? ` title="${esc(now.title)}"` : ""}>${now.html}</div>
     </div>`;
 }
 
 function moreButton(key, total) {
   if (total <= PAGE || shownAll.has(key)) return "";
-  return `<button type="button" class="kb-more" data-more="${key}">Show all (${total})</button>`;
+  return `<button type="button" class="kb-more" data-more="${key}">Show ${total - PAGE} more</button>`;
 }
 
 const capped = (key, list) => (shownAll.has(key) ? list : list.slice(0, PAGE));
@@ -166,8 +169,9 @@ function renderBoard(rows) {
   }
   board.scrollLeft = left;
   for (const el of board.querySelectorAll(".kbc")) {
-    el.onclick = () => openTask(el.dataset.id);
-    el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openTask(el.dataset.id); } };
+    // A link on the card goes where it says, not to the task.
+    el.onclick = (e) => { if (!e.target.closest("a")) openTask(el.dataset.id); };
+    el.onkeydown = (e) => { if (!e.target.closest("a") && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openTask(el.dataset.id); } };
   }
   for (const b of board.querySelectorAll("[data-more]")) b.onclick = () => { shownAll.add(b.dataset.more); renderTasks(); };
   watchBoardEdges(board);
@@ -545,7 +549,7 @@ export function renderModal() {
   setHtml($("m-usage"), r ? `<h3 class="m-h">Usage</h3>${usageHtml(r.usage, usageEntry)}${total ? `<div class="sub">${esc(total)}</div>` : ""}` : "");
   setHtml($("m-details"), detailsHtml(t, r));
 
-  const shown = journalAll.has(`runs:${t.id}`) ? state.runs : state.runs.slice(0, PAGE);
+  const shown = journalAll.has(`runs:${t.id}`) ? state.runs : state.runs.slice(0, 20);
   setHtml($("m-runs"), state.runs.length ? shown.map(run => {
     const secs = run.ended_at
       ? shortSpan(Math.round((new Date(run.ended_at) - new Date(run.started_at)) / 1000))

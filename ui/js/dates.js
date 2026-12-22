@@ -83,7 +83,7 @@ export const dateTabs = pageTabs(["due", "all"], "Important dates");
 const dateOverlay = pageDetail("date", "Important date", ([id], pane, view) => {
   if (state.dates === undefined) { refreshDates(); return; }
   const entry = state.dates?.entries.find(e => e.observation.id === id);
-  view.head(esc(entry?.observation.name || id), entry ? `${stat(dateTone(entry), stateText(entry))} ${when(entry)}` : "");
+  view.head(esc(entry?.observation.name || id), entry ? `${stat(dateTone(entry), stateText(entry))}${entry.observation.expires_at ? ` ${when(entry)}` : ""}` : "");
   setHtml(pane, entry ? dateBody(entry) : `<p class="empty">${state.dates ? "No date of this name is known for this selection." : "Important dates are not available right now."}</p>`);
 });
 

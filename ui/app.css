@@ -330,7 +330,7 @@ fieldset.ik-part legend { font: 500 var(--fs-1)/1 var(--mono); color: var(--ink-
   overflow-wrap: anywhere;
 }
 .kbc-meta { color: var(--muted); font-size: var(--fs-1); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.kbc-now { color: var(--ink-2); font-size: var(--fs-1); line-height: 1.45; overflow-wrap: anywhere; }
+.kbc-now { color: var(--ink-2); font-size: var(--fs-1); line-height: 1.45; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .kbc-now::first-letter { text-transform: uppercase; }
 .kbc-now.t-fault { color: var(--st-failed); }
 .kbc-now.t-wait { color: var(--st-blocked); }
@@ -3132,3 +3132,7 @@ td.mono, .ops-sched td.mono { font: 400 var(--fs-1)/1.5 var(--mono); white-space
 .scn-findings .scn-light { display: inline-block; margin-right: var(--sp-1); }
 .dep-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2) var(--sp-3); padding: var(--sp-2) 0; border-bottom: 1px solid var(--line-soft); }
 .dep-row-what { overflow-wrap: anywhere; }
+
+/* Many names, short each: in columns, not one long list (#415). */
+.infra-unassigned .infra-agents { columns: 220px; }
+.infra-unassigned .infra-scope { break-inside: avoid; }
