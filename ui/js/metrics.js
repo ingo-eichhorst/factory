@@ -11,7 +11,7 @@
 
 import { $, api, esc, state } from "./core.js";
 import { routeHref } from "./scopes.js";
-import { layerLink, onMore, paged, setHtml, timeText } from "./ui.js";
+import { fold, layerLink, onMore, paged, setHtml, timeText } from "./ui.js";
 import { pageDetail } from "./detail.js";
 import {
   betterLabel,
@@ -28,6 +28,7 @@ import {
   metricsUrl,
   shapeRows,
   sourceCell,
+  sourceText,
   statusLabel,
 } from "./metrics-model.js";
 
@@ -73,15 +74,20 @@ function chip(cls, label) {
   return `<span class="badge s-${esc(cls)}">${esc(label)}</span>`;
 }
 
-function sourceHtml(source) {
-  const cell = sourceCell(source);
-  const target = dependencyTarget(source);
+/// Where the number is measured, then the file or service that hands it over.
+/// `full` is the overlay: the path, address or technical note is written out
+/// there and only a tooltip in the list.
+function sourceHtml(row, full = false) {
+  const cell = sourceCell(row.source);
+  const text = sourceText(row);
+  const target = dependencyTarget(row.source);
   const label = target
     ? `<a href="${esc(routeHref(target.scope, "dependencies"))}" data-dep-scope="${esc(target.scope)}" data-dep-service="${esc(target.service)}">${esc(cell.label)}</a>`
     : esc(cell.label);
-  // Only a refusal is worth a line of its own; an address or a path is not.
-  const why = cell.bad && cell.detail ? `<div class="sub">${esc(cell.detail)}</div>` : "";
-  return `<div class="${cell.bad ? "bad" : ""}" title="${esc(cell.detail || "")}">${label}</div>${why}`;
+  const detail = text.how || cell.detail || "";
+  const why = detail && (cell.bad || full) ? `<div class="sub">${esc(detail)}</div>` : "";
+  const via = text.via ? `<div class="${cell.bad ? "bad" : text.from ? "sub" : ""}" title="${esc(detail)}">${text.from ? "via " : ""}${label}</div>` : "";
+  return `${text.from ? `<div title="${esc(detail)}">${esc(text.from)}</div>` : ""}${via}${why}`;
 }
 
 /// Who reads the metric: their verdicts here, the list over the page.
@@ -113,7 +119,8 @@ export function consumerList(row) {
   return `<ul class="metric-used">${items}</ul>`;
 }
 
-/// One metric over the page: its figure, source and every reader.
+/// One metric over the page: its figure, what it measures, where it
+/// comes from and every reader.
 const metricOverlay = pageDetail("metric", "Metric", ([id], pane, view) => {
   if (!answer && !failure) { void loadMetrics(); return; }
   const row = shapeRows(answer).find((r) => r.id === id);
@@ -124,7 +131,8 @@ const metricOverlay = pageDetail("metric", "Metric", ([id], pane, view) => {
   }
   setHtml(pane, `<p><span class="metric-figure${row.value === null ? " none" : ""}">${esc(formatValue(row.value, row.unit))}</span>${row.value === null && row.reason ? ` <span class="sub">${esc(row.reason)}</span>` : ""}</p>
     ${freshnessHtml(row)}
-    <h3 class="m-h">Source</h3>${sourceHtml(row.source)}
+    ${row.description ? `<h3 class="m-h">What it measures</h3><p>${esc(row.description)}</p>` : ""}
+    <h3 class="m-h">Where it comes from</h3>${sourceHtml(row, true)}
     <h3 class="m-h">Used by</h3>${consumerList(row)}`);
   wireServiceLinks(pane);
 });
@@ -153,10 +161,10 @@ function rowHtml(row) {
   const why = row.value === null && row.reason && row.reason !== row.source?.reason ? row.reason : "";
   const better = row.better ? `<span class="metric-better" title="${esc(betterLabel(row.better))}">${row.better === "higher" ? "↑" : "↓"}</span>` : "";
   return `<tr>
-    <td class="metric-name">${layerLink(["metric", row.id], row.title)}</td>
+    <td class="metric-name">${layerLink(["metric", row.id], row.title)}${row.description ? `<div class="sub">${fold(row.description, 3, `metric:${row.id}`)}</div>` : ""}</td>
     <td class="metric-value"><span class="metric-figure${row.value === null ? " none" : ""}">${esc(value)}</span> ${better}${why ? `<div class="sub">${esc(why)}</div>` : ""}</td>
     <td>${freshnessHtml(row)}</td>
-    <td class="metric-source">${sourceHtml(row.source)}</td>
+    <td class="metric-source">${sourceHtml(row)}</td>
     <td class="metric-consumers">${consumersHtml(row)}</td>
   </tr>`;
 }

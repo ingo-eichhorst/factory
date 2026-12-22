@@ -621,6 +621,7 @@ mod tests {
                 title: Some("Demo X".into()),
                 unit: Some("ratio".into()),
                 better: Some("higher".into()),
+                ..Default::default()
             }],
         });
         let config = Config {

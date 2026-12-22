@@ -85,6 +85,11 @@ pub struct RawDeclared {
     /// would risk exactly the false wrong-direction (or false not-wrong)
     /// Goals finding this field exists to prevent.
     pub better: Option<String>,
+    /// What the number counts. Optional: absent or blank reads as none.
+    pub description: Option<String>,
+    /// The system, tool or record the number is read from, before the
+    /// source's document carries it. Optional, like `description`.
+    pub origin: Option<String>,
 }
 
 /// One scope's identity plus its raw declaration, handed in fresh by the
@@ -186,6 +191,8 @@ pub struct DeclaredMetric {
     pub title: String,
     pub unit: Unit,
     pub better: Better,
+    pub description: Option<String>,
+    pub origin: Option<String>,
 }
 
 /// One source that passed [`validate`]: a slug id, the scope that declared
@@ -196,6 +203,11 @@ pub struct ValidSource {
     pub scope: ScopeNode,
     pub location: Location,
     pub declared: BTreeMap<String, DeclaredMetric>,
+}
+
+/// An optional text as its author meant it: trimmed, and blank is none.
+fn written(text: &Option<String>) -> Option<String> {
+    text.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string)
 }
 
 /// Where a [`ValidSource`]'s document comes from.
@@ -428,6 +440,8 @@ pub fn validate(root: &Path, configuration: &Configuration) -> Catalogue {
                     title: title.to_string(),
                     unit,
                     better,
+                    description: written(&d.description),
+                    origin: written(&d.origin),
                 },
             );
         }
@@ -1101,6 +1115,7 @@ mod tests {
                     title: Some(title.to_string()),
                     unit: Some(unit.to_string()),
                     better: Some(better.to_string()),
+                    ..Default::default()
                 })
                 .collect(),
             ..Default::default()
@@ -1339,6 +1354,7 @@ mod tests {
                         title: Some("X".to_string()),
                         unit: Some("count".to_string()),
                         better: None,
+                        ..Default::default()
                     }],
                     ..Default::default()
                 }),
@@ -1367,6 +1383,7 @@ mod tests {
                         title: None,
                         unit: Some("count".to_string()),
                         better: Some("higher".to_string()),
+                        ..Default::default()
                     }],
                     ..Default::default()
                 }),
@@ -1395,6 +1412,7 @@ mod tests {
                         title: Some("X".to_string()),
                         unit: None,
                         better: Some("higher".to_string()),
+                        ..Default::default()
                     }],
                     ..Default::default()
                 }),
@@ -1424,6 +1442,7 @@ mod tests {
                         title: Some("X".to_string()),
                         unit: Some("count".to_string()),
                         better: Some("higher".to_string()),
+                        ..Default::default()
                     }],
                     ..Default::default()
                 }),
@@ -1611,6 +1630,8 @@ mod tests {
                     title: title.to_string(),
                     unit: *unit,
                     better: Better::Higher,
+                    description: None,
+                    origin: None,
                 },
             );
         }
@@ -1916,6 +1937,7 @@ mod tests {
                 title: Some("X".to_string()),
                 unit: Some("count".to_string()),
                 better: Some("lower".to_string()),
+                ..Default::default()
             }],
             services,
             ..Default::default()

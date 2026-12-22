@@ -19,6 +19,7 @@ import {
   filterRows,
   countLine,
   consumerSummary,
+  sourceText,
 } from "../js/metrics-model.js";
 
 // A `GET /api/metrics?scope=finance` answer, shaped the way the daemon
@@ -166,7 +167,7 @@ test("statusCounts tallies a row's verdicts", () => {
 // ------------------------------------------------------------------ source
 
 test("sourceCell names built-in, file and service sources, and a refused one as bad", () => {
-  assert.equal(sourceCell({ kind: "built_in" }).label, "built-in");
+  assert.equal(sourceCell({ kind: "built_in" }).label, "Factory's own records");
   const file = sourceCell({ kind: "file", source: "finance", scope: "finance", path: "data/finance/metrics.json" });
   assert.equal(file.label, "file · finance");
   assert.equal(file.detail, "data/finance/metrics.json");
@@ -179,6 +180,24 @@ test("sourceCell names built-in, file and service sources, and a refused one as 
   assert.match(refused.label, /fava/);
   assert.equal(refused.detail, "no loopback endpoint");
   assert.equal(sourceCell({ kind: "unresolved", source: "nobody", reason: "no scope declares" }).label, "unresolved");
+});
+
+test("sourceText puts the declared origin first and the file or service second", () => {
+  const file = { kind: "file", source: "shop", scope: "shop", path: "/inst/shop/metrics.json" };
+  assert.deepEqual(sourceText({ source: file, origin: "OSV database, over Cargo.lock" }), { from: "OSV database, over Cargo.lock", via: "file · shop", how: "" });
+  assert.deepEqual(sourceText({ source: file, origin: "" }), { from: "", via: "file · shop", how: "" }, "no origin declared: the carrier, as before");
+  assert.deepEqual(sourceText({ source: { kind: "built_in" }, origin: "each run's status" }), { from: "Factory's own records", via: "", how: "each run's status" });
+  const refused = { kind: "unresolved", source: "shop", scope: "shop", service: "fava", reason: "no loopback endpoint" };
+  assert.equal(sourceText({ source: refused, origin: "the books" }).from, "", "a refused source is named as refused, not by its origin");
+});
+
+test("a row carries its description and origin, and the filter reads both", () => {
+  const answer = { ...ANSWER, registry: [{ ...ANSWER.registry[0], description: "Counts postings with no invoice.", source: "The ledger" }, ANSWER.registry[1]] };
+  const rows = shapeRows(answer);
+  assert.equal(rows[0].description, "Counts postings with no invoice.");
+  assert.equal(rows[0].origin, "The ledger");
+  assert.equal(rows[1].description, "");
+  assert.deepEqual(filterRows(rows, "no invoice ledger").map((r) => r.id), ["reported.finance.bookings_without_beleg"]);
 });
 
 test("a service source -- answered or refused -- links to its declaring scope's Dependencies row", () => {

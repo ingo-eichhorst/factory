@@ -2631,8 +2631,20 @@ scope:
       file: ../data/finance/metrics.json  # relative to this scope's own directory
     declare:
       - { id: beleg_coverage, title: Beleg coverage, unit: ratio, better: higher }
-      - { id: unresolved_transactions, title: Unresolved transactions, unit: count, better: lower }
+      - id: unresolved_transactions
+        title: Unresolved transactions
+        unit: count
+        better: lower
+        description: Bank transactions the import could not assign to an account. # optional
+        origin: The N26 export, matched against rules.yaml                        # optional
 ```
+
+`description` says what the number counts and what it leaves out, `origin`
+where it is measured before the source's document carries it. The Metrics tab
+shows both beside the value, the file or service only second; without them it
+names just the file or service. Neither is ever required, and a missing or
+blank one is no finding. In the registry (`factory metrics --json`,
+`GET /api/metrics`) they are the entry's `description` and `source`.
 
 Each declared metric reads as `reported.<source.id>.<declare[].id>` —
 `reported.finance.beleg_coverage` above. `factory metrics`/`GET

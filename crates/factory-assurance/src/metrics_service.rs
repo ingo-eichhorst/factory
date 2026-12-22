@@ -762,7 +762,9 @@ impl<'a, P: Ports> Service<'a, P> {
             let mut def_view: MetricDefView = def.into();
             // `#278`: `resolve`'s own `reported_def` is a generic
             // placeholder (it has no access to the declaration); overlay
-            // the scope's own declared title, unit and direction here, the
+            // the scope's own declared title, unit, direction, description
+            // and origin here -- the last two empty when it declares none,
+            // since the placeholder's say nothing about this metric -- the
             // one place that declaration is actually in scope -- this is
             // also how the dashboard tile glyph (`ui/js/dashboard-tiles-
             // model.js`'s `betterGlyph`) ends up reading the real
@@ -778,6 +780,8 @@ impl<'a, P: Ports> Service<'a, P> {
                     def_view.title = declared.title.clone();
                     def_view.unit = declared.unit;
                     def_view.better = declared.better;
+                    def_view.description = declared.description.clone().unwrap_or_default();
+                    def_view.source = declared.origin.clone().unwrap_or_default();
                 }
             }
             registry.push(def_view);

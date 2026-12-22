@@ -1065,12 +1065,14 @@ mod tests {
                             title: Some("A".into()),
                             unit: Some("count".into()),
                             better: Some("higher".into()),
+                            ..Default::default()
                         },
                         crate::reported::RawDeclared {
                             id: Some("b".into()),
                             title: Some("B".into()),
                             unit: Some("count".into()),
                             better: Some("higher".into()),
+                            ..Default::default()
                         },
                     ],
                     ..Default::default()

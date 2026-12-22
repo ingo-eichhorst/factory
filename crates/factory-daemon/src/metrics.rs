@@ -229,6 +229,8 @@ pub(crate) fn reported_configuration(
                                     title: declared.title.clone(),
                                     unit: declared.unit.clone(),
                                     better: declared.better.clone(),
+                                    description: declared.description.clone(),
+                                    origin: declared.origin.clone(),
                                 })
                                 .collect(),
                             // `#333`: the scope's own declared services, so a
@@ -1399,6 +1401,8 @@ mod tests {
                 title: Some("Beleg coverage".into()),
                 unit: Some("ratio".into()),
                 better: Some("higher".into()),
+                description: Some(" Share of bookings with a Beleg.\n".into()),
+                origin: Some("  ".into()),
             }],
         });
         let config = Config {
@@ -1451,6 +1455,16 @@ mod tests {
             Some(0.0),
             "and so is absent from open_controls, same as the Policy tab"
         );
+
+        // The registry entry says what the scope wrote about its metric; a
+        // blank text is none, and the generic placeholder never shows.
+        let id = MetricId::new("reported.finance.beleg_coverage").unwrap();
+        let listed = engine
+            .metrics_for(std::slice::from_ref(&id), Utc::now(), Some("finance"), None)
+            .await
+            .unwrap();
+        assert_eq!(listed.registry[0].description, "Share of bookings with a Beleg.");
+        assert_eq!(listed.registry[0].source, "", "a blank origin is none");
 
         // Consistent with what the Policy tab itself shows for the same fixture.
         let report = engine.policy_report(Some("finance")).await.unwrap();
