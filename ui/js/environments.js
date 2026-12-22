@@ -12,7 +12,8 @@
 //! import; this file only puts their answers on screen.
 
 import { $, api, esc, state } from "./core.js";
-import { shortId, timeText } from "./ui.js";
+import { layerLink, onMore, pageTabs, paged, scopeLink, shortId, timeText } from "./ui.js";
+import { pageDetail } from "./detail.js";
 import { formatTime } from "./ui-model.js";
 import { disclose, stat } from "./infra-model.js";
 import { dateBadges, loadDateBadges } from "./dates.js";
@@ -66,12 +67,6 @@ export async function loadReleaseDetail(scope, commit, deployment = null) {
   if (!report?.releases?.some(release => release.scope === scope && release.commit === commit)) return;
   const selectedScope = state.scope;
   const key = `${scope}/${commit}/${deployment || ""}`;
-  if (releaseDetail?.key === key) {
-    releaseAsked++;
-    releaseDetail = null;
-    renderEnvironments();
-    return;
-  }
   const mine = ++releaseAsked;
   releaseDetail = { key, scope: selectedScope, loading: true };
   renderEnvironments();
@@ -138,7 +133,7 @@ function releaseSbomsHTML(detail) {
   return `<h4>Matching build SBOMs</h4><ul>${links}</ul>`;
 }
 
-function releaseDetailHTML() {
+export function releaseDetailHTML() {
   if (!releaseDetail || releaseDetail.scope !== state.scope) return "";
   let body;
   if (releaseDetail.loading) body = `<p role="status">Loading release evidence…</p>`;
@@ -147,12 +142,7 @@ function releaseDetailHTML() {
     const detail = releaseDetail.detail;
     body = `<p>${esc(detail.release.scope)} · ${esc(releaseText(detail.release))}</p>${releaseChangesHTML(detail.changes)}${releaseBuildHTML(detail)}${releaseSbomsHTML(detail)}`;
   }
-  return `<section class="bk-section"><h3>Release evidence</h3><button type="button" class="btn" data-release-close>Close release evidence</button>${body}</section>`;
-}
-
-/// A whole section as one line until asked for.
-function folded(key, title, body) {
-  return disclose(key, title, body, { cls: "bk-section sys-fold" });
+  return body;
 }
 
 function effectivenessHTML(report) {
@@ -166,8 +156,7 @@ function effectivenessHTML(report) {
     return `<h4>${esc(card.name)}</h4><div class="bk-scroll"><table><thead><tr><th>Period (UTC)</th><th>Deploys/week</th><th>Lead time p50</th><th>Change failures</th><th>Restore p50</th><th>Coverage</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }).join("");
   if (!sections) return "";
-  return folded("sys-effectiveness", "Release effectiveness over time",
-    `<p class="sub">Nonoverlapping weekly cohorts; a final shorter period is normalised to deployments/week. Failure attribution uses the recorded one-hour horizon and stops at the next deployment, including a running one. Missing observations remain missing.</p>${sections}`);
+  return `<section class="bk-section"><p class="sub">Nonoverlapping weekly cohorts; a final shorter period is normalised to deployments/week. Failure attribution uses the recorded one-hour horizon and stops at the next deployment, including a running one. Missing observations remain missing.</p>${sections}</section>`;
 }
 
 export async function recoverEnvironment(environment, reason) {
@@ -316,8 +305,8 @@ function recoveriesHTML(report) {
       <td class="mono">${esc(action.expected_commit?.slice(0, 10) || MISSING)}</td>
       <td><a href="${href}">Workflow, approval and journal</a></td></tr>`;
   }).join("");
-  return folded("sys-recoveries", `Recovery actions <span class="sub">restarts and repairs, not deployments · ${report.recoveries.length}</span>`,
-    `<div class="bk-scroll"><table><thead><tr><th>Environment</th><th>Outcome</th><th>Reason</th><th>Requested</th><th>Expected installed release</th><th>Evidence</th></tr></thead><tbody>${rows}</tbody></table></div>`);
+  return `<section class="bk-section"><h3>Recovery actions <span class="sub">restarts and repairs, not deployments · ${report.recoveries.length}</span></h3>
+    <div class="bk-scroll"><table><thead><tr><th>Environment</th><th>Outcome</th><th>Reason</th><th>Requested</th><th>Expected installed release</th><th>Evidence</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
 function scriptRecoveryHTML(report) {
@@ -342,17 +331,15 @@ function scriptRecoveryHTML(report) {
       <td>LAN: ${esc(observation(finish?.local_http))}<br>Required routes: ${esc(observation(finish?.network_routes))}
         <div class="sub">${esc(finish?.detail || "")}</div></td><td class="mono">${esc(action.expected_commit?.slice(0, 10) || MISSING)}</td></tr>`;
   }).join("");
-  return folded("sys-journal", `Standalone recovery journal <span class="sub">${journal.actions.length}</span>`,
-    `<p class="sub">Operator/script receipts, not Factory runs or deployments. Script route probes are not declared health samples or SLA evidence. Installed commit is reported release metadata.</p>
-    <div class="bk-scroll"><table><thead><tr><th>Environment</th><th>Receipt outcome</th><th>Action</th><th>Actor/source</th><th>Script observations</th><th>Installed metadata</th></tr></thead><tbody>${rows}</tbody></table></div>`)
-    + journal.findings.map(finding => `<p class="bk-warn">${esc(finding)}</p>`).join("");
+  return `<section class="bk-section"><h3>Standalone recovery journal <span class="sub">${journal.actions.length}</span></h3>
+    <p class="sub">Operator/script receipts, not Factory runs or deployments. Script route probes are not declared health samples or SLA evidence. Installed commit is reported release metadata.</p>
+    <div class="bk-scroll"><table><thead><tr><th>Environment</th><th>Receipt outcome</th><th>Action</th><th>Actor/source</th><th>Script observations</th><th>Installed metadata</th></tr></thead><tbody>${rows}</tbody></table></div>
+    ${journal.findings.map(finding => `<p class="bk-warn">${esc(finding)}</p>`).join("")}</section>`;
 }
 
-function samplesHTML() {
+export function samplesHTML() {
   const detail = sampleDetail;
   if (!detail || detail.scope !== state.scope) return "";
-  const heading = `Health samples: ${detail.selection.environment} / ${detail.selection.check}`;
-  const close = `<button type="button" class="btn" data-samples-close>Close samples</button>`;
   let body;
   if (detail.loading) body = `<p role="status">Loading stored samples…</p>`;
   else if (detail.error) body = `<p class="bk-bad" role="status">${esc(detail.error)}</p>`;
@@ -370,7 +357,7 @@ function samplesHTML() {
       <div class="bk-scroll"><table><thead><tr><th>Time</th><th>Answer</th><th>Latency</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table></div>${older}`;
     if (!detail.page.samples.length) body = `<p>No stored samples in this window.</p>`;
   }
-  return `<section class="bk-section sys-sample-detail"><h3>${esc(heading)}</h3>${close}${body}</section>`;
+  return `<div class="sys-sample-detail">${body}</div>`;
 }
 
 function strip(check, card) {
@@ -405,15 +392,17 @@ function checks(card, now) {
     </div>`).join("")}</div>`;
 }
 
-function incidents(card, now) {
+function incidentList(card, now) {
+  if (!card.incidents.length) return `<p class="sub">No incident in the SLO window.</p>`;
+  return `<ul class="sys-incidents">${card.incidents.map(i =>
+    `<li class="${i.ended_at ? "" : "bk-bad"}">${esc(incidentText(i, now))}</li>`).join("")}</ul>`;
+}
+
+function incidents(card) {
   if (!card.incidents.length) return "";
-  const rows = card.incidents.slice(0, 5).map(i =>
-    `<li class="${i.ended_at ? "" : "bk-bad"}">${esc(incidentText(i, now))}</li>`).join("");
-  const more = card.incidents.length > 5 ? `<li class="sub">and ${card.incidents.length - 5} earlier</li>` : "";
   const open = card.incidents.filter(i => !i.ended_at).length;
-  return disclose(`sys-incidents:${card.scope}/${card.name}`,
-    `Incidents <span class="sub">${card.incidents.length} in the SLO window${open ? ` · <span class="bk-bad">${open} open</span>` : ""}</span>`,
-    `<ul>${rows}${more}</ul>`, { cls: "sys-incidents" });
+  const label = `${card.incidents.length} incident${card.incidents.length === 1 ? "" : "s"}${open ? `, ${open} open` : ""}`;
+  return `<p>${layerLink(["incidents", card.name], label, { cls: open ? "bk-bad" : "" })}</p>`;
 }
 
 function card(c, now) {
@@ -432,7 +421,7 @@ function card(c, now) {
       ${dateBadges({ scope: c.scope, environment: c.name })}
       <span class="tag">${esc(tierLabel(c.tier))}</span>
       ${c.promotes_to ? `<span class="sub">promotes to ${esc(c.promotes_to)}</span>` : ""}
-      <span class="sub">${esc(c.scope)}</span>
+      <span class="sub">${scopeLink(c.scope)}</span>
       ${link}
     </header>
     <p class="sys-status">${stat(tone, statusText(c, now), statusLabel(c.status))}</p>
@@ -449,7 +438,7 @@ function card(c, now) {
       ${fact("Last check", c.last_check ? fmtAgo(now, c.last_check) : MISSING)}
     </dl>
     ${checks(c, now)}
-    ${incidents(c, now)}
+    ${incidents(c)}
     ${disclose(`sys-dora:${c.scope}/${c.name}`, "Delivery metrics (DORA)", `<dl class="infra-facts sys-dora" aria-label="DORA keys">
       ${doraRows(c.dora).map(r => fact(r.label, r.value)).join("")}
     </dl>`)}
@@ -462,7 +451,8 @@ function deployments(report) {
     return `<section class="bk-section"><h3>Deployments</h3><div class="empty">No deployment recorded yet.
       <code>factory deploy start</code> and <code>factory deploy finish</code> record one.</div></section>`;
   }
-  const body = rows.map((r, at) => `<tr class="${r.standsOut ? "sys-failed" : ""}">
+  const { rows: shown, more } = paged("deployments", rows);
+  const body = shown.map((r, at) => `<tr class="${r.standsOut ? "sys-failed" : ""}">
       <td class="bk-nowrap">${esc(r.environment)}</td>
       <td><div class="mono">${esc(r.release)}</div>${r.previous ? `<div class="sub mono">was ${esc(r.previous)}</div>` : ""}
         <button type="button" class="link-btn" data-release-scope="${esc(r.scope)}" data-release-commit="${esc(r.commit)}" data-release-deployment="${esc(r.id)}">Changes and evidence</button></td>
@@ -476,7 +466,7 @@ function deployments(report) {
     <div class="bk-scroll"><table>
       <thead><tr><th>Environment</th><th>Release</th><th>Status</th><th>Duration</th><th>Who</th><th>Started</th><th>Verification</th></tr></thead>
       <tbody>${body}</tbody>
-    </table></div></section>`;
+    </table></div>${more}</section>`;
 }
 
 const publishingMirrors = new Set();
@@ -532,10 +522,11 @@ function mirrorApprovalModal(id) {
 function releases(report) {
   const rows = releaseRows(report);
   if (!rows.length) return "";
-  const body = rows.map((r, index) => `<tr>
+  const { rows: shown, more } = paged("releases", rows);
+  const body = shown.map((r, index) => `<tr>
       <td class="mono">${shortId(r.fullCommit)}${r.dirty ? ` <span class="tag warn">dirty</span>` : ""}</td>
       <td>${r.name ? esc(r.name) : `<span class="infra-missing">${MISSING}</span>`}</td>
-      <td>${esc(r.scope)}</td>
+      <td>${scopeLink(r.scope)}</td>
       <td class="bk-nowrap">${timeText(report.releases[index].first_seen)}</td>
       <td>${r.runningOn.length ? r.runningOn.map(e => `<span class="tag sys-badge" data-tone="ok">${esc(e)}</span>`).join(" ") : `<span class="sub">not running anywhere</span>`}</td>
       <td class="bk-nowrap">${r.deployments}${r.failed ? ` <span class="bk-bad">(${r.failed} failed)</span>` : ""}</td>
@@ -547,7 +538,7 @@ function releases(report) {
     <div class="bk-scroll"><table>
       <thead><tr><th>Commit</th><th>Version</th><th>Scope</th><th>First seen</th><th>Running on</th><th>Deployments</th><th>Change failures (28d)</th><th>Evidence</th><th>Promote</th></tr></thead>
       <tbody>${body}</tbody>
-    </table></div></section>`;
+    </table></div>${more}</section>`;
 }
 
 function empty() {
@@ -561,6 +552,52 @@ function empty() {
 }
 
 // ------------------------------------------------------------------ the view
+
+export const environmentTabs = pageTabs(["environments", "deployments", "releases", "effectiveness", "recovery"], "Operations");
+
+/// The evidence behind one deployment or release, over the page.
+const releaseOverlay = pageDetail("delivery", "Release evidence", async ([scope, commit, deployment], pane, view) => {
+  const key = `${scope}/${commit}/${deployment || ""}`;
+  if (!state.environments) {
+    await loadEnvironments();
+    renderEnvironments();
+    return;
+  }
+  view.head(esc(commit.slice(0, 10)), scopeLink(scope));
+  if (pane.dataset.key !== key) {
+    pane.dataset.key = key;
+    releaseDetail = null;
+    await loadReleaseDetail(scope, commit, deployment || null);
+  }
+  pane.innerHTML = releaseDetail?.key === key ? releaseDetailHTML() : `<p class="empty">No release of this commit is recorded here.</p>`;
+});
+
+/// One environment's trouble: its incidents, or a check's stored samples.
+const healthOverlay = pageDetail("incidents", "Health", async ([environment, check, start], pane, view) => {
+  if (!state.environments) {
+    await loadEnvironments();
+    renderEnvironments();
+    return;
+  }
+  const found = state.environments.environments.find(card => card.name === environment);
+  view.head(esc(environment), esc(check ? `check ${check} · health samples` : "incidents in the SLO window"));
+  if (!found) {
+    pane.innerHTML = `<p class="empty">No environment of this name is here.</p>`;
+    return;
+  }
+  pane.onclick = handle;
+  if (!check) {
+    pane.innerHTML = incidentList(found, state.environments.generated_at);
+    return;
+  }
+  const key = `${environment}/${check}/${start || ""}`;
+  if (pane.dataset.key !== key) {
+    pane.dataset.key = key;
+    sampleDetail = null;
+    await loadEnvironmentSamples(environment, check, start || null);
+  }
+  pane.innerHTML = samplesHTML();
+});
 
 export function renderEnvironments() {
   const unavailable = $("environments-unavailable");
@@ -586,31 +623,54 @@ export function renderEnvironments() {
     ? `<div class="sys-cards">${report.environments.map(c => card(c, now)).join("")}</div>`
     : empty();
   const mirrorMessage = mirrorNotice?.scope === state.scope ? `<p role="status">${esc(mirrorNotice.message)}</p>` : "";
-  page.innerHTML = [promotionNoticeHTML(), mirrorMessage, cards, samplesHTML(), recoveriesHTML(report), scriptRecoveryHTML(report), releaseDetailHTML(), effectivenessHTML(report), deployments(report), releases(report)].join("");
+  const panes = {
+    environments: cards,
+    deployments: deployments(report),
+    releases: releases(report),
+    effectiveness: effectivenessHTML(report),
+    recovery: recoveriesHTML(report) + scriptRecoveryHTML(report),
+  };
+  page.innerHTML = [promotionNoticeHTML(), mirrorMessage, `<div id="sys-tabs"></div>`,
+    ...Object.entries(panes).map(([id, html]) => `<div id="sys-pane-${id}">${html}</div>`)].join("");
+  const pane = (id) => page.querySelector?.(`#sys-pane-${id}`);
+  const down = report.environments.filter(c => statusTone(c.status) === "bad").length;
+  const tab = (id, label, more = {}) => (panes[id] ? [{ id, label, ...more, els: [pane(id)] }] : []);
+  environmentTabs.apply(page.querySelector?.("#sys-tabs"), [
+    ...tab("environments", "Environments", { count: down || undefined, dot: down > 0 }),
+    ...tab("deployments", "Deployments", { dot: report.environments.some(c => c.running) }),
+    ...tab("releases", "Releases"),
+    ...tab("effectiveness", "Effectiveness"),
+    ...tab("recovery", "Recovery"),
+  ]);
+  releaseOverlay.render();
+  healthOverlay.render();
+}
+
+/// The buttons the page draws, and the overlay's "Older samples".
+function handle(event) {
+  const actions = [
+    ["[data-environment-promote]", button => { void promoteEnvironment(button.dataset.environmentPromote, button.dataset.deployment); }],
+    ["[data-environment-recover]", button => recoveryModal(button.dataset.environmentRecover)],
+    ["[data-deployment-publish]", button => mirrorApprovalModal(button.dataset.deploymentPublish)],
+    ["[data-samples-environment]", button => healthOverlay.show(button.dataset.samplesEnvironment, button.dataset.check, button.dataset.start || null)],
+    ["[data-samples-older]", () => {
+      if (sampleDetail?.page?.next_before) void loadEnvironmentSamples(sampleDetail.selection.environment, sampleDetail.selection.check, null, sampleDetail.page.next_before);
+    }],
+    ["[data-release-commit]", button => releaseOverlay.show(button.dataset.releaseScope, button.dataset.releaseCommit, button.dataset.releaseDeployment || null)],
+  ];
+  for (const [selector, action] of actions) {
+    const button = event.target.closest?.(selector);
+    if (!button || button.disabled) continue;
+    action(button);
+    return;
+  }
 }
 
 export function wireEnvironments() {
   const refresh = $("environments-refresh");
   if (refresh) refresh.onclick = () => { void refreshEnvironments(); };
   const page = $("environments");
-  const actions = [
-    ["[data-environment-promote]", button => { void promoteEnvironment(button.dataset.environmentPromote, button.dataset.deployment); }],
-    ["[data-environment-recover]", button => recoveryModal(button.dataset.environmentRecover)],
-    ["[data-deployment-publish]", button => mirrorApprovalModal(button.dataset.deploymentPublish)],
-    ["[data-samples-environment]", button => { void loadEnvironmentSamples(button.dataset.samplesEnvironment, button.dataset.check, button.dataset.start || null); }],
-    ["[data-samples-older]", () => {
-      if (sampleDetail?.page?.next_before) void loadEnvironmentSamples(sampleDetail.selection.environment, sampleDetail.selection.check, null, sampleDetail.page.next_before);
-    }],
-    ["[data-samples-close]", () => { sampleAsked++; sampleDetail = null; renderEnvironments(); }],
-    ["[data-release-commit]", button => { void loadReleaseDetail(button.dataset.releaseScope, button.dataset.releaseCommit, button.dataset.releaseDeployment || null); }],
-    ["[data-release-close]", () => { releaseAsked++; releaseDetail = null; renderEnvironments(); }],
-  ];
-  if (page) page.onclick = event => {
-    for (const [selector, action] of actions) {
-      const button = event.target.closest?.(selector);
-      if (!button || button.disabled) continue;
-      action(button);
-      return;
-    }
-  };
+  if (!page) return;
+  page.onclick = handle;
+  if (page.addEventListener) onMore(page, renderEnvironments);
 }

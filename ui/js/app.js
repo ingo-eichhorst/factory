@@ -34,7 +34,7 @@ import { refreshBackup, renderBackup, wireBackup } from "./backup.js";
 import { isBackupEvent } from "./backup-model.js";
 import { refreshMac, renderMac, wireMac } from "./mac.js";
 import { refreshDates, wireDates, loadDateBadges } from "./dates.js";
-import { refreshEnvironments, wireEnvironments } from "./environments.js";
+import { environmentTabs, refreshEnvironments, wireEnvironments } from "./environments.js";
 import { isEnvironmentsEvent } from "./environments-model.js";
 import { loadPolicy, policyRoute, reloadPolicy, wirePolicy } from "./policy.js";
 import { goalsTabs, loadGoals, reloadGoals, wireGoals } from "./goals.js";
@@ -167,7 +167,7 @@ const VIEWS = {
   // in. Polled -- a health check's answer arrives as a sample, not an event
   // -- and refetched on `deployment_updated` and
   // `environment_status_changed` (`onEvent` below).
-  environments: { onShow: startEnvironments, onHide: stopAgentPoll },
+  environments: { onShow: startEnvironments, onHide: stopAgentPoll, tail: environmentTabs.tail() },
   doctor: { onShow: startDoctor, onHide: stopAgentPoll },
   // Polled like Infrastructure -- the destination is a disk that can be
   // unplugged, which fires no event -- and refetched on every `backup_*`

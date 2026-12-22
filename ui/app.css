@@ -2088,11 +2088,8 @@ button.linklike:hover { color: var(--signal); }
 .bk-warn { color: var(--wait); }
 .bk-bad { color: var(--fault); font-weight: 600; }
 /* A section that is one line until asked for. */
-.disc.sys-fold { padding: var(--sp-2) var(--sp-4); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); }
-.disc.sys-fold > summary { color: var(--ink); font-weight: 600; }
-.disc.sys-fold > summary .sub { font-weight: 400; }
-.disc.sys-fold .disc-body { padding-left: 0; }
-.disc.sys-fold h4 { margin: var(--sp-3) 0 var(--sp-1); font: 600 var(--fs-2)/1.3 var(--sans); }
+.sys-sample-detail .bk-scroll, .d-pane .bk-scroll { max-width: 100%; overflow-x: auto; }
+.d-pane h4 { margin: var(--sp-3) 0 var(--sp-1); font: 600 var(--fs-2)/1.3 var(--sans); }
 .bk-none { color: var(--muted); }
 .bk-warnings { margin: 0; list-style: none; display: grid; gap: var(--sp-2); font-size: var(--fs-2); }
 .bk-warnings li { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: var(--sp-3); align-items: baseline; }
