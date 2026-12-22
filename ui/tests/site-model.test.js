@@ -1,8 +1,9 @@
+import { largeSite } from "./fixtures/site-large.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  buildTree, layoutSite, modelScopes, huesOf, route, lanePath, joinAttention, placeLabels, sizeOf, nodeOf, ROAD, DRIVE, HEAD, greenery, stageAspect, STAGES,
+  buildTree, layoutSite, modelScopes, huesOf, route, lanePath, joinAttention, placeLabels, sizeOf, nodeOf, ROAD, DRIVE, HEAD, greenery, stageAspect, STAGES, levelOf, siteCamera, projector, layoutLabels,
 } from "../js/site-model.js";
 import { demoSite } from "./fixtures/site-demo.js";
 
@@ -260,4 +261,58 @@ test("a stage takes the nearest of a few shapes, and the site is laid out to it"
   const scopes = demoScopes(demoSite("quiet"));
   const wide = layoutSite(scopes, { aspect: STAGES[2] }), tall = layoutSite(scopes, { aspect: STAGES[0] });
   assert.ok(wide.width / wide.height > tall.width / tall.height);
+});
+
+test("buildings cover a good share of the picture, whatever the tree", () => {
+  const shares = TREES.map((scopes) => {
+    const site = layoutSite(scopes, { aspect: STAGES[1] });
+    // The stage the site is drawn on: its shape, holding the site and the road out.
+    const fit = Math.max(site.width / STAGES[1], site.height + 1.8);
+    return site.buildings.reduce((n, b) => n + b.w * b.h, 0) / (STAGES[1] * fit * fit);
+  }).sort((a, b) => a - b);
+  assert.ok(shares[shares.length >> 1] >= 0.33, `median ${shares[shares.length >> 1]}`);
+});
+
+test("every building and yard keeps its name, from above and from the side", () => {
+  const d = largeSite(Date.parse("2026-12-22T12:00:00Z"));
+  const figures = new Map(d.site.scopes.map((s) => [s.name, s]));
+  const scopes = d.agents.scopes.map((s) => ({
+    name: s.name, path: s.path, own: s.agents.some((a) => a.declared), size: sizeOf(figures.get(s.name).shape),
+  }));
+  const working = new Set(d.site.runs.map((r) => r.scope));
+  const trouble = new Set(d.operations.attention.map((r) => r.scope));
+  // The stage the page gives the drawing in a 1440x900 and a 1053x800 window.
+  for (const [width, height] of [[886, 663], [811, 563]]) {
+    const site = layoutSite(scopes, { aspect: stageAspect(width / height) });
+    assert.equal(site.buildings.length, 11);
+    assert.equal(site.yards.length, 2);
+    // No text is measured here: a generous width per character stands in.
+    const size = (text) => ({ w: text.length * 6.3 + 16, h: 19 });
+    const places = new Map();
+    const labels = [];
+    const add = (type, box, text) => {
+      const key = `${type}:${box.id}`, id = box.id;
+      const area = type === "a" ? box : site.areas.find((a) => a.id === id);
+      places.set(key, { type, id, box, y: levelOf(area || { depth: 2 }), height: type === "b" ? 2.5 : 0.5 });
+      const why = trouble.has(id) && type !== "a" ? " · waits for you, 40 min" : working.has(id) && type === "b" ? " · working" : "";
+      labels.push({ key, type, rank: [type !== "a" && trouble.has(id) ? 1 : 0, working.has(id) ? 1 : 0, box.w * box.h], ...size(text + why), narrow: size(id) });
+    };
+    for (const b of site.buildings) add("b", b, b.id);
+    for (const y of site.yards) add("y", y, `${y.id} · yard`);
+    for (const a of site.areas) if (a.id != null) add("a", a, a.id);
+    for (const view of ["above", "side"]) {
+      const camera = siteCamera(site, view, width, height);
+      const placed = layoutLabels({
+        site, labels, place: (key) => places.get(key), at: projector(camera, width, height),
+        side: view === "side" ? 1 : 0, width, height,
+      });
+      const lost = labels.filter((l) => l.type !== "a" && !placed.has(l.key)).map((l) => l.key);
+      assert.deepEqual(lost, [], `${view} at ${width}x${height}`);
+      const boxes = [...placed.values()];
+      for (const a of boxes) for (const b of boxes) {
+        if (a === b) continue;
+        assert.ok(a.left + a.w <= b.left || b.left + b.w <= a.left || a.top + a.h <= b.top || b.top + b.h <= a.top);
+      }
+    }
+  }
 });

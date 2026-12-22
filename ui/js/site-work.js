@@ -26,10 +26,12 @@ const WORDS = {
 export function ageText(secs) {
   if (!Number.isFinite(secs)) return "—";
   const s = Math.max(0, secs);
-  if (s < 90) return `${Math.round(s)} s`;
-  if (s < 5400) return `${Math.round(s / 60)} min`;
-  if (s < 36 * 3600) return `${Math.round(s / 3600)} h`;
-  return `${Math.round(s / 86400)} d`;
+  // A number and its unit never break apart.
+  const spelled = (n, unit) => `${Math.round(n)}\u00a0${unit}`;
+  if (s < 90) return spelled(s, "s");
+  if (s < 5400) return spelled(s / 60, "min");
+  if (s < 36 * 3600) return spelled(s / 3600, "h");
+  return spelled(s / 86400, "d");
 }
 
 export const toneOf = (row) => (WAITING.has(row.kind) ? "warn" : "fault");
@@ -182,6 +184,8 @@ export function readyAgents(scope, runs) {
 // ------------------------------------------------------------------ the floor
 
 const CRATES = 6;
+/// The strip along a room's back wall that stays bare, for its name.
+export const NAME_STRIP = 0.7;
 
 /// Everything inside one building or yard, in its own coordinates (`x` east,
 /// `z` south, origin at its centre). Work goes left to right: goods in, the
@@ -223,7 +227,8 @@ export function floorPlan({ inner, yard = false, areas, areasKnown = true, runs,
     const room = one.room && rooms.find((r) => r.name === one.room);
     const key = one.place === "gate" ? "gate" : desk ? `desk:${desk.agent}` : room ? `room:${room.name}` : "front";
     const base = one.place === "gate" ? plan.gate : desk ? { x: desk.x, z: desk.z + 0.3 }
-      : room ? { x: room.x + room.w / 2, z: room.z + room.d / 2 } : plan.front;
+      // Far enough from the back wall that its desk leaves the name's strip free.
+      : room ? { x: room.x + room.w / 2, z: Math.min(room.z + room.d - 0.3, Math.max(room.z + room.d / 2, room.z + NAME_STRIP + 0.68)) } : plan.front;
     const list = inPlace.get(key) || [];
     list.push(one);
     inPlace.set(key, list);
@@ -267,8 +272,8 @@ export function floorPlan({ inner, yard = false, areas, areasKnown = true, runs,
   // The red bay sits at the front of goods out.
   for (let i = 0; i < Math.min(3, failed); i++) plan.failed.push({ x: x1 - side / 2, z: z1 - 0.35 - i * 0.45 });
 
-  for (const room of rooms) plan.notes.push({ type: "room", x: room.x + 0.1, z: room.z + 0.1, w: room.w, text: room.name });
-  if (!yard && !areasKnown) plan.notes.push({ type: "room", x: rect.x + 0.1, z: rect.z + 0.1, w: rect.w, text: "folders not read" });
+  for (const room of rooms) plan.notes.push({ type: "room", x: room.x + 0.1, z: room.z + 0.1, w: room.w, d: room.d, text: room.name });
+  if (!yard && !areasKnown) plan.notes.push({ type: "room", x: rect.x + 0.1, z: rect.z + 0.1, w: rect.w, d: rect.d, text: "folders not read" });
   const under = (pile) => Math.max(...pile.map((p) => p.z)) + 0.3;
   if (waiting.crates.length) plan.notes.push({ type: "goods", x: x0 + side / 2, z: under(plan.crates), text: `${waiting.crates.length} to start` });
   if (done) plan.notes.push({ type: "goods", x: x1 - side / 2, z: under(plan.parcels), text: `${done} done` });
@@ -365,9 +370,9 @@ function place(van, now, still, queued, space) {
   const back = van.backLength / SPEED;
   const t = age % (trip + back + DWELL * 2);
   if (t < trip) return { path: van.out, s: t * SPEED, moving: true };
-  if (t < trip + DWELL) return { path: van.out, s: end, moving: true };
+  if (t < trip + DWELL) return { path: van.out, s: end, moving: true, halted: true };
   if (t < trip + DWELL + back) return { path: van.back, s: (t - trip - DWELL) * SPEED, moving: true };
-  return { path: van.back, s: van.backLength, moving: true };
+  return { path: van.back, s: van.backLength, moving: true, halted: true };
 }
 
 /// Every van's pose, no two on top of each other: those parked at one door
@@ -389,14 +394,17 @@ export function poses(vans, now, still = false, scale = 1) {
     const spot = place(van, now, still, queued, space);
     if (!spot) continue;
     let s = spot.s, p = pointAt(spot.path, s);
-    // Parked vans keep their distance whatever way they face, round a corner
-    // too; driving ones only from those going their way.
-    const inTheWay = (q) => Math.hypot(q.x - p.x, q.y - p.y) < space * 0.9 && (!spot.moving || q.dx * p.dx + q.dy * p.dy > 0.5);
+    // Vans keep their distance whatever way they face -- round a corner, or
+    // halted nose to nose from two sides. Only two driving past each other in
+    // opposite lanes may come close.
+    const halted = !spot.moving || spot.halted;
+    const inTheWay = (q) => Math.hypot(q.x - p.x, q.y - p.y) < space * 0.95 &&
+      (halted || q.halted || q.dx * p.dx + q.dy * p.dy > -0.5);
     for (let i = 0; i < 60 && s > 0 && placed.some(inTheWay); i++) {
       s -= 0.2;
       p = pointAt(spot.path, s);
     }
-    placed.push(p);
+    placed.push({ ...p, halted });
     out.push({ van, ...p, moving: spot.moving });
   }
   return out;

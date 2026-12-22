@@ -10,22 +10,15 @@
 //! use; a browser without WebGL gets `null` from `createScene` and the page
 //! says why.
 
-import { ROAD, DRIVE, HEAD, placeLabels, greenery } from "./site-model.js";
+import {
+  ROAD, DRIVE, greenery, levelOf, VIEWS, frameCamera, siteCamera, layoutLabels,
+} from "./site-model.js";
 import { Batch, building } from "./site-kinds.js";
 import { floorPlan, poses } from "./site-work.js";
 import { floorGroup, vanGroup, frameGroup, sizeFrame, plants } from "./site-inside.js";
 
 const STILL = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 const TRAVEL_MS = 750;
-/// The two cameras. From above is straight down through a long lens, which is
-/// all but a floor plan; from the side is low, off the south-west, so that two
-/// faces of every building show and the site's depth fills the height.
-const VIEWS = {
-  above: { pol: 0.0015, az: 0, fov: 14 },
-  side: { pol: 1.03, az: -0.65, fov: 24 },
-  // A place opened from the side is looked into from higher up, about 42°.
-  open: { pol: 0.84, az: -0.3, fov: 24 },
-};
 /// Screen widths, in pixels: the frames of trouble and selection, and the
 /// least a van is long.
 const FRAME_PX = 2.5;
@@ -130,8 +123,6 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
 
   /// The ground, the areas on it, their kerbs, the streets and the gates, as
   /// one batch: it never moves. Each level of nesting lies a step higher.
-  const levelOf = (area) => 0.02 + area.depth * 0.07;
-
   function ground(site) {
     const batch = new Batch(T);
     const flat = (x, z, w, d, y, color, options) => batch.box(x, y - 0.3, z, w, 0.3, d, color, options);
@@ -475,11 +466,14 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
   }
 
   /// Room names, who is where and what waits, for floors that are big enough
-  /// on screen to be read and can be seen into. In the selected building every
-  /// room is named; who is there steps aside for the names.
+  /// on screen to be read and can be seen into. Agents are placed first, then
+  /// the room names, then the counts. In the open place every agent and every
+  /// room is named: a name that is in the way takes another corner.
   function layNotes() {
-    const taken = [];
-    const free = (box) => !taken.some((t) => box.left < t.right && t.left < box.right && box.top < t.bottom && t.top < box.bottom);
+    const taken = [...pinned];
+    const overlap = (box) => taken.reduce((n, t) => n +
+      Math.max(0, Math.min(box.right, t.right) - Math.max(box.left, t.left)) *
+      Math.max(0, Math.min(box.bottom, t.bottom) - Math.max(box.top, t.top)), 0);
     const order = [...floors].sort(([a], [b]) => (b === selected ? 1 : 0) - (a === selected ? 1 : 0));
     for (const [key, floor] of order) {
       const place = placeOf(key);
@@ -489,29 +483,43 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
       const seen = type !== "b" || side < 0.3 || buildings.get(id).open > 0.6;
       const big = seen ? screen(box.x + box.w, y, box.y + box.h / 2).x - screen(box.x, y, box.y + box.h / 2).x : 0;
       const cx = box.x + box.w / 2, cz = box.y + box.h / 2;
-      const rank = { room: 0, who: 1, goods: 2 };
+      const at = (x, z) => screen(cx + x, y + 0.2, cz + z);
+      const rank = { who: 0, room: 1, goods: 2 };
       for (const note of floor.notes.slice().sort((a, b) => rank[a.type] - rank[b.type])) {
         const room = note.type === "room" ? (note.w / box.w) * big : 0;
         // Elsewhere, a room too narrow for a few letters says nothing.
         const show = seen && (open || (big >= (note.type === "room" ? 230 : 150) && (note.type !== "room" || room >= 40)));
         note.el.hidden = !show;
         if (!show) continue;
-        const at = screen(cx + note.x, y + 0.2, cz + note.z + (note.type === "who" ? 0.35 : 0));
-        const max = Math.max(34, Math.round(room - 4));
-        if (note.type === "room") note.el.style.maxWidth = `${max}px`;
-        const w = note.type === "room" ? Math.min(note.el.scrollWidth || max, max) : note.el.offsetWidth;
-        const h = note.el.offsetHeight;
-        const left = note.type === "room" ? at.x + 2 : at.x - w / 2;
-        // Who and what waits may move down or up to stay clear.
-        const tries = note.type === "room" ? [1] : [1, h + 3, -h - 8, 2 * h + 5, -2 * h - 10];
-        const spot = tries.map((dy) => ({ left, right: left + w, top: at.y + dy, bottom: at.y + dy + h })).find(free);
-        if (!spot && !(open && note.type === "room")) {
-          note.el.hidden = true;
-          continue;
+        if (note.type === "room") note.el.style.maxWidth = `${Math.max(34, Math.round(room - 4))}px`;
+        const w = note.el.offsetWidth, h = note.el.offsetHeight;
+        const spot = (left, top) => ({ left, top, right: left + w, bottom: top + h });
+        let spots;
+        if (note.type === "room") {
+          // Centred on the bare strip along the back wall, from one end of it
+          // or the middle: the wall runs slantwise from the side. The front
+          // corners are the doorway's.
+          const x0 = note.x - 0.06, x1 = note.x + note.w - 0.14, back = note.z + 0.04, front = note.z + note.d - 0.4;
+          const unit = Math.max(1, at(x0 + 1, back).x - at(x0, back).x);
+          const inset = Math.min((w / 2 + 2) / unit, (x1 - x0) / 2);
+          spots = [[x0 + inset, back], [x1 - inset, back], [(x0 + x1) / 2, back], [x0 + inset, front], [x1 - inset, front]]
+            .map(([x, z]) => at(x, z)).map((p) => spot(p.x - w / 2, p.y - h / 2));
+        } else {
+          const p = at(note.x, note.z + (note.type === "who" ? 0.35 : 0));
+          spots = [1, h + 3, -h - 8, 2 * h + 5, -2 * h - 10].map((dy) => spot(p.x - w / 2, p.y + dy));
         }
-        const top = spot ? spot.top : at.y + 1;
-        taken.push({ left, right: left + w, top, bottom: top + h });
-        note.el.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+        let best = spots.find((s) => !overlap(s));
+        if (!best) {
+          // Nothing free: an agent and a room of the open place are named all
+          // the same, where they cover the least.
+          if (!open || note.type === "goods") {
+            note.el.hidden = true;
+            continue;
+          }
+          best = spots.reduce((a, b) => (overlap(b) < overlap(a) ? b : a));
+        }
+        taken.push(best);
+        note.el.style.transform = `translate(${Math.round(best.left)}px, ${Math.round(best.top)}px)`;
       }
     }
   }
@@ -580,17 +588,19 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
       tags.delete(key);
       const place = placeOf(key);
       if (!place) { tag.el.remove(); continue; }
-      tag.place = place;
+      tag.type = item.type;
       tag.rank = item.rank;
       tag.el.className = `site-label ${item.type}${selected === key ? " on" : ""}${item.tone ? ` ${item.tone}` : ""}`;
       const text = width < 500 ? item.short : item.text;
-      if (tag.el.textContent !== text) {
+      if (tag.text !== text || tag.short !== item.short) {
+        tag.text = text;
+        tag.short = item.short;
         tag.el.textContent = text;
-        tag.size = null;
+        tag.size = tag.bare = null;
       }
       if (tag.tone !== item.tone) {
         tag.tone = item.tone;
-        tag.size = null;
+        tag.size = tag.bare = null;
       }
       tag.el.setAttribute("aria-label", item.aria);
       tag.el.title = item.aria;
@@ -606,54 +616,42 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
     return { x: ((point.x + 1) / 2) * width, y: ((1 - point.y) / 2) * height };
   }
 
-  /// Where a label points. From above: an area's north-west corner, the north
-  /// wall of a building. From the side: an area's own gate on its front edge,
-  /// the body of a building -- never the tip of a tower or chimney.
-  function anchor(tag, w, h) {
-    const { type, id, box, y, height: tall } = tag.place;
-    const mix = (a, b) => ({ x: a.x * (1 - side) + b.x * side, y: a.y * (1 - side) + b.y * side });
-    if (type === "a") {
-      // In the area's own band at its north edge, where nothing stands.
-      const at = screen(box.x + 0.25, y, box.y + HEAD / 2);
-      return { x: at.x + w / 2, y: at.y + h / 2 };
-    }
-    const cx = box.x + box.w / 2;
-    const north = screen(cx, y, box.y);
-    // An open building has no roof to stand on: the label moves to the back.
-    // A yard is open already, and its label stands behind what is in it.
-    const eased = type === "b" ? buildings.get(id).open : type === "y" ? 1 : 0;
-    const low = type === "b" ? buildings.get(id).low : 0;
-    const body = screen(cx, y + tall * (1 - 0.6 * eased) * (1 - 0.85 * low) + 0.25, box.y + box.h / 2 - (box.h / 2) * eased);
-    return mix({ x: north.x, y: north.y + h * 0.4 }, body);
+  /// What a label names, with how far that place is open or stepped down.
+  function standing(key) {
+    const place = placeOf(key);
+    if (!place || place.type !== "b") return place;
+    const b = buildings.get(place.id);
+    return { ...place, open: b.open, low: b.low };
   }
 
-  const MARK = 16;            // the height of the diamond over a problem's label
+  function measure(tag, text) {
+    const shown = tag.el.textContent;
+    tag.el.textContent = text;
+    const size = { w: tag.el.offsetWidth, h: tag.el.offsetHeight };
+    tag.el.textContent = shown;
+    return size;
+  }
+
+  let pinned = [];   // where the places' labels are, which notes keep clear of
+
   function layLabels() {
-    const narrow = width < 500;
-    const items = [];
+    const labels = [];
     for (const [key, tag] of tags) {
-      tag.size ||= { w: tag.el.offsetWidth, h: tag.el.offsetHeight };
-      const { w, h } = tag.size;
-      const [trouble, work, size] = tag.rank;
-      // A phone has room for what matters and the areas' names, no more.
-      if (narrow && tag.place.type !== "a" && !trouble && !work && key !== selected && key !== hovered) continue;
-      const area = tag.place.type === "a";
-      // A place outside the picture has no label pinned to the edge.
-      const { box, y } = tag.place;
-      const centre = screen(box.x + box.w / 2, y, box.y + box.h / 2);
-      if (!area && (centre.x < 0 || centre.x > width || centre.y < 0 || centre.y > height)) continue;
-      const at = anchor(tag, w, h);
-      // Area names go first: their band is theirs. Then trouble, and the rest.
-      const rank = key === hovered ? [9] : [area ? 1 : 0, trouble, key === selected ? 1 : 0, work, size];
-      // Room above a problem's label for the diamond that stands on it.
-      items.push({ key, x: at.x, y: at.y, w, h: trouble && !area ? h + MARK : h, rank, insist: !area && trouble > 0, fixed: area });
+      tag.size ||= measure(tag, tag.text);
+      tag.bare ||= measure(tag, tag.short);
+      labels.push({ key, type: tag.type, rank: tag.rank, ...tag.size, narrow: tag.bare });
     }
-    const placed = placeLabels(items, { width, height });
+    const placed = layoutLabels({
+      site: data.site, labels, place: standing, at: screen, side, width, height, selected, hovered,
+    });
+    pinned = [...placed.values()].map((b) => ({ left: b.left, top: b.top, right: b.left + b.w, bottom: b.top + b.h }));
     for (const [key, tag] of tags) {
       const box = placed.get(key);
       tag.el.classList.toggle("lost", !box);
-      const mark = tag.rank[0] && tag.place.type !== "a" ? MARK : 0;
-      if (box) tag.el.style.transform = `translate(${Math.round(box.left)}px, ${Math.round(box.top + mark)}px)`;
+      if (!box) continue;
+      const text = box.narrow ? tag.short : tag.text;
+      if (tag.el.textContent !== text) tag.el.textContent = text;
+      tag.el.style.transform = `translate(${Math.round(box.left)}px, ${Math.round(box.top + box.mark)}px)`;
     }
   }
 
@@ -680,44 +678,20 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
     camera.updateMatrixWorld();
   }
 
-  /// The camera that shows the box `x0..x1, z0..z1` (up to `top`) in `kind`.
-  function frame(kind, x0, z0, x1, z1, top, margin = { x: 0.98, y: 0.95 }) {
-    const c = { ...VIEWS[kind], tx: (x0 + x1) / 2, tz: (z0 + z1) / 2, span: Math.max(z1 - z0, ((x1 - x0) * height) / width, 6) };
-    for (let i = 0; i < 14; i++) {
-      aim(c);
-      let left = 1e9, right = -1e9, low = 1e9, high = -1e9;
-      for (const x of [x0, x1]) for (const z of [z0, z1]) for (const y of [0, top]) {
-        point.set(x, y, z).project(camera);
-        left = Math.min(left, point.x); right = Math.max(right, point.x);
-        low = Math.min(low, point.y); high = Math.max(high, point.y);
-      }
-      c.span *= Math.max((right - left) / 2 / margin.x, (high - low) / 2 / margin.y);
-      // Bring the drawn box to the middle of the canvas.
-      const dx = (((left + right) / 2) * c.span * (width / height)) / 2;
-      const dz = (((low + high) / 2) * c.span) / 2 / Math.max(0.4, Math.cos(c.pol));
-      c.tx += dx * Math.cos(c.az) - dz * Math.sin(c.az);
-      c.tz += -dx * Math.sin(c.az) - dz * Math.cos(c.az);
-    }
-    return c;
-  }
+  const frameSite = (kind) => siteCamera(data.site, kind, width, height);
 
-  function frameSite(kind) {
-    const { site } = data;
-    const main = site.nodes.get("main");
-    // From the side the road out may run off the picture: it goes on anyway.
-    return frame(kind, 0, 0, site.width, kind === "above" && main ? main.y + 0.6 : site.height, kind === "side" ? 2.5 : 0.2);
-  }
-
-  /// A selected building takes under half the canvas, so that its street and
-  /// neighbours stay in view; an area fills it.
+  /// From above a selected building takes under half the canvas, so that its
+  /// street and neighbours stay in view. From the side it is opened and looked
+  /// into: it fills most of the picture, framed by its lowered walls, not by a
+  /// chimney. An area fills the canvas either way.
   function frameOf(kind, key) {
     const place = placeOf(key);
     if (!place) return frameSite(kind);
     const { x, y, w, h } = place.box;
-    // Framed by its walls: a chimney or a tower would push it far away.
-    const top = kind === "side" ? place.height : 0.2;
-    const margin = place.type === "a" ? undefined : { x: 0.56, y: 0.56 };
-    return frame(kind === "side" && place.type !== "a" ? "open" : kind, x, y, x + w, y + h, top, margin);
+    const opened = kind === "side" && place.type !== "a";
+    const top = opened ? 1.4 : kind === "side" ? place.height : 0.2;
+    const margin = place.type === "a" ? undefined : opened ? { x: 0.74, y: 0.74 } : { x: 0.56, y: 0.56 };
+    return frameCamera(opened ? "open" : kind, { x0: x, z0: y, x1: x + w, z1: y + h, top }, width, height, margin);
   }
 
   function travel(to, sideTo = view === "side" ? 1 : 0) {
@@ -960,7 +934,7 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
     request();
   }
   new ResizeObserver(resize).observe(canvas);
-  document.fonts?.ready.then(() => { tags.forEach((tag) => { tag.size = null; }); request(); });
+  document.fonts?.ready.then(() => { tags.forEach((tag) => { tag.size = tag.bare = null; }); request(); });
 
   // ----------------------------------------------------------------------- api
 

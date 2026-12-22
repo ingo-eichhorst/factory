@@ -15,15 +15,15 @@
 // ------------------------------------------------------------------- measures
 
 /// Road widths. A road carries one lane each way; a driveway is one lane.
-export const ROAD = 1.3;
+export const ROAD = 1.2;
 export const DRIVE = 0.8;
-const PAD = 0.55;       // area edge to what is inside it
+const PAD = 0.4;        // area edge to what is inside it
 /// The band at the north edge of an area where its name lies, and nothing else.
-export const HEAD = 1.9;
-const GAP = 0.6;        // between neighbours in a row, and between rows
-export const SETBACK = 0.55;  // from a front door to the kerb
+export const HEAD = 1.7;
+const GAP = 0.45;       // between neighbours in a row, and between rows
+export const SETBACK = 0.45;  // from a front door to the kerb
 const EXIT = 1.8;       // the road outside the main gate
-export const YARD = { w: 8.4, d: 6.4 };
+export const YARD = { w: 9.6, d: 7.2 };
 
 /// A building's footprint and height from the shape the daemon serves. Both
 /// grow with the repository, as `building.rs` decides; the floor is raised so
@@ -33,7 +33,7 @@ export function sizeOf(shape) {
   const tenths = shape && shape.width_tenths ? shape.width_tenths : 40;
   const floors = shape && shape.floors ? shape.floors : 2;
   // Buildings are what the picture is about: large against streets and gaps.
-  const w = 6.2 + 0.82 * (tenths / 10);
+  const w = 7.8 + 1.05 * (tenths / 10);
   return { w: round(w), d: round(w * 0.76), floors };
 }
 
@@ -192,22 +192,28 @@ function pack(node, aspect, memo, extra = 0) {
   return best;
 }
 
-/// Rows of buildings, yard and inner areas, each row on its own street.
-/// `extra` is what stands below the packed rectangle (the road out), and
-/// `aspect` is asked of the two together.
+/// Rows of buildings, yard and inner areas, each row on its own street, and
+/// beside them a column of the largest things, stacked, each on one of those
+/// streets. `extra` is what stands below the packed rectangle (the road out),
+/// and `aspect` is asked of the two together.
+///
+/// The area's buildings are the same size whatever the arrangement, so the
+/// best one is the one that is drawn largest on a stage of that shape: they
+/// then cover the largest share of the picture.
 function packItems(items, aspect, extra = 0) {
   // Deepest first: the rows then pack tightly, and the big buildings stand at
   // the back, where they hide nothing from the side.
-  items.sort((a, b) => b.d - a.d || b.w - a.w || compare(a.node.id || "", b.node.id || ""));
+  const deep = (a, b) => b.d - a.d || b.w - a.w || compare(a.node.id || "", b.node.id || "");
+  items.sort(deep);
 
   const spine = PAD + ROAD / 2;
   const x0 = PAD + ROAD + GAP;
   let best = null;
-  // Rows alone, or with the one or two deepest things standing beside them at
-  // the east end, as tall as several rows: without that, one large inner area
-  // leaves an empty field beside itself.
-  for (let tall = 0; tall <= Math.min(2, items.length - 1); tall++) {
-    const beside = items.slice(0, tall), rest = items.slice(tall);
+  const large = items.slice().sort((a, b) => b.w * b.d - a.w * a.d || compare(a.node.id || "", b.node.id || "")).slice(0, 3);
+  for (const beside of subsets(large)) {
+    const rest = items.filter((item) => !beside.includes(item));
+    if (!rest.length) continue;
+    const column = beside.slice().sort(deep);
     const widest = Math.max(...rest.map((i) => i.w));
     const total = rest.reduce((sum, i) => sum + i.w + GAP, -GAP);
     const widths = new Set([widest]);
@@ -216,19 +222,29 @@ function packItems(items, aspect, extra = 0) {
       running += item.w + GAP;
       widths.add(Math.max(widest, running));
     }
-    for (let n = 1; n <= 8; n++) widths.add(Math.max(widest, total / n));
+    for (let n = 1; n <= 8; n++) for (const more of [1, 1.15]) widths.add(Math.max(widest, (total / n) * more));
+    // Deep first packs tightly in depth, wide first in length.
+    const orders = [rest, rest.slice().sort((a, b) => b.w - a.w || deep(a, b))];
     for (const limit of [...widths].sort((a, b) => a - b)) {
-      const packed = arrange(rows(rest, limit), beside, x0);
-      // Rows that reach the spine read better than a column beside them, so
-      // the column has to earn its place.
-      // What counts is how large the site is drawn on a stage of this shape:
-      // the smaller of the two fits.
-      const fit = Math.max(packed.w / aspect, packed.h + extra);
-      packed.score = fit * Math.sqrt(packed.w * (packed.h + extra)) * (1 + 0.02 * tall);
-      if (!best || packed.score < best.score - 1e-9) best = packed;
+      for (const order of orders) {
+        const list = rows(order, limit);
+        // Deepest rows at the back.
+        list.sort((a, b) => b.depth - a.depth);
+        const packed = arrange(list, column, x0);
+        if (!packed) continue;
+        const fit = Math.max(packed.w / aspect, packed.h + extra);
+        // Between two drawn alike, the smaller ground.
+        packed.score = fit * fit + 0.02 * packed.w * (packed.h + extra);
+        if (!best || packed.score < best.score - 1e-9) best = packed;
+      }
     }
   }
   return { ...best, spine };
+}
+
+/// Every choice of some of `list`, none included.
+function subsets(list) {
+  return list.reduce((all, item) => all.concat(all.map((some) => [...some, item])), [[]]);
 }
 
 /// First fit: a small building fills the gap an earlier row left.
@@ -244,36 +260,44 @@ function rows(items, limit) {
   return out;
 }
 
-/// Coordinates for rows, and for the things standing beside them. Those share
-/// the last row's street, so their fronts line up with its; when they are
-/// deeper than all the rows together, the rows spread out to the same depth.
-function arrange(list, beside, x0) {
+/// Coordinates for rows, and for the column beside them. Each thing in the
+/// column stands on the street of a row, which runs on to reach it, and may
+/// reach up past the rows above it: their streets end before the column. When
+/// the column is deeper than the rows, the rows spread out to hold it. `null`
+/// when there are fewer rows than things to stand beside them.
+function arrange(list, column, x0) {
+  if (column.length > list.length) return null;
   const rowStep = SETBACK + ROAD + GAP;
-  const stacked = list.reduce((sum, row) => sum + row.depth, 0) + rowStep * (list.length - 1);
-  const height = Math.max(stacked, ...beside.map((i) => i.d));
-  const slack = (height - stacked) / list.length;
   const wide = Math.max(...list.map((r) => r.width));
-  let y = PAD + HEAD;
-  const placed = list.map((row) => {
-    y += slack;
-    const bottom = y + row.depth;
+  const east = x0 + wide + GAP;
+  let y = PAD + HEAD;            // the next row's back edge
+  let clear = PAD + HEAD;        // the column's next free back edge
+  let next = 0, width = 0;
+  const placed = list.map((row, i) => {
+    let bottom = y + row.depth;
+    const item = column[next];
+    // It takes this street if the rows have come far enough down for it, or
+    // if only as many rows are left as there are things waiting.
+    const takes = item && (bottom >= clear + item.d || list.length - i <= column.length - next);
+    if (takes) bottom = Math.max(bottom, clear + item.d);
     const street = bottom + SETBACK + ROAD / 2;
     let x = x0;
-    const at = row.items.map((item) => {
-      const p = { item, x, y: bottom - item.d };
-      x += item.w + GAP;
+    const at = row.items.map((one) => {
+      const p = { item: one, x, y: bottom - one.d };
+      x += one.w + GAP;
       return p;
     });
+    if (takes) {
+      at.push({ item, x: east, y: bottom - item.d });
+      width = Math.max(width, item.w);
+      clear = bottom + rowStep;
+      next++;
+    }
     y = bottom + rowStep;
     return { at, bottom, street };
   });
-  let x = x0 + wide + GAP;
-  const last = placed[placed.length - 1];
-  for (const item of beside) {
-    last.at.push({ item, x, y: last.bottom - item.d });
-    x += item.w + GAP;
-  }
-  return { w: x - GAP + PAD, h: last.street + ROAD / 2 + PAD, rows: placed };
+  const right = column.length ? east + width : x0 + wide;
+  return { w: right + PAD, h: placed[placed.length - 1].street + ROAD / 2 + PAD, rows: placed };
 }
 
 /// The whole site: areas, buildings, yards and the street graph.
@@ -339,7 +363,8 @@ export function layoutSite(scopes, { aspect = STAGES[1] } = {}) {
 // ------------------------------------------------------------------- greenery
 
 const PLANT = 0.55;     // a tree's crown, and the room it keeps around it
-const PLANTS = 420;
+const PLANTS = 200;
+const GROVE = 5;        // trees stand in loose groups this large, with open ground between
 
 /// A number in [0, 1) that is always the same for the same place.
 const chance = (x, y, salt) => (hash(`${salt}:${Math.round(x * 10)}:${Math.round(y * 10)}`) % 1000) / 1000;
@@ -371,7 +396,9 @@ export function greenery(site) {
   for (let gy = 0.7; gy < site.height - 0.4; gy += 1.25) {
     for (let gx = 0.7; gx < site.width - 0.4; gx += 1.25) {
       const x = round(gx + (chance(gx, gy, "x") - 0.5) * 0.5), y = round(gy + (chance(gx, gy, "y") - 0.5) * 0.5);
-      if (chance(gx, gy, "any") > 0.62 || !free(x, y)) continue;
+      // Whether this patch of ground is a grove at all, then this place in it.
+      if (chance(Math.floor(gx / GROVE), Math.floor(gy / GROVE), "grove") > 0.22) continue;
+      if (chance(gx, gy, "any") > 0.4 || !free(x, y)) continue;
       const kind = chance(gx, gy, "kind") < 0.22 ? "bush" : chance(gx, gy, "kind") < 0.6 ? "pine" : "tree";
       out.push({ x, y, kind, size: round(0.75 + chance(gx, gy, "size") * 0.5) });
     }
@@ -384,7 +411,8 @@ export function greenery(site) {
     const y = round(a.y + ROAD / 2 + 0.42);
     for (let x = Math.min(a.x, b.x) + 1; x < Math.max(a.x, b.x) - 0.6; x += 0.8) {
       const clear = !taken.some((o) => x > o.x0 && x < o.x1 && y > o.y0 + PLANT - 0.2 && y < o.y1 - PLANT + 0.2);
-      if (clear) out.push({ x: round(x), y, kind: "hedge", size: 1 });
+      // Hedges come in stretches too.
+      if (clear && chance(Math.floor(x / 4), y, "hedge") < 0.5) out.push({ x: round(x), y, kind: "hedge", size: 1 });
     }
   }
   return out.slice(0, PLANTS);
@@ -490,15 +518,147 @@ export function joinAttention(site, rows) {
   return { at, within, elsewhere };
 }
 
+// --------------------------------------------------------------------- camera
+
+/// The two cameras. From above is straight down through a long lens, which is
+/// all but a floor plan; from the side is low, off the south-west, so that two
+/// faces of every building show and the site's depth fills the height.
+export const VIEWS = {
+  above: { pol: 0.0015, az: 0, fov: 14 },
+  side: { pol: 1.03, az: -0.65, fov: 24 },
+  // A place opened from the side is looked into from higher up, about 42°.
+  open: { pol: 0.84, az: -0.3, fov: 24 },
+};
+
+const halfTan = (fov) => Math.tan((fov * Math.PI) / 360);
+
+/// Where a point of the plan (`y` up) falls on a canvas seen by camera `c`:
+/// `span` world units fill its height at the target `(tx, tz)`. The same
+/// pinhole the drawing's camera is, so that framing and labels can be worked
+/// out, and tested, without it.
+export function projector(c, width, height) {
+  const distance = c.span / (2 * halfTan(c.fov));
+  const back = [Math.sin(c.pol) * Math.sin(c.az), Math.cos(c.pol), Math.sin(c.pol) * Math.cos(c.az)];
+  const eye = [c.tx + distance * back[0], distance * back[1], c.tz + distance * back[2]];
+  const flat = Math.hypot(back[0], back[2]) || 1;
+  const right = [back[2] / flat, 0, -back[0] / flat];
+  const up = [
+    back[1] * right[2] - back[2] * right[1], back[2] * right[0] - back[0] * right[2], back[0] * right[1] - back[1] * right[0],
+  ];
+  const f = 1 / halfTan(c.fov), aspect = width / height;
+  return (x, y, z) => {
+    const d = [x - eye[0], y - eye[1], z - eye[2]];
+    const away = -(d[0] * back[0] + d[1] * back[1] + d[2] * back[2]);
+    const nx = ((d[0] * right[0] + d[2] * right[2]) * f) / (away * aspect);
+    const ny = ((d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) * f) / away;
+    return { x: ((nx + 1) / 2) * width, y: ((1 - ny) / 2) * height, nx, ny };
+  };
+}
+
+/// The camera that shows the box `x0..x1, z0..z1` (up to `top`) in the view
+/// `kind`, filling `margin` of the canvas in whichever way is tighter.
+export function frameCamera(kind, { x0, z0, x1, z1, top }, width, height, margin = { x: 0.98, y: 0.95 }) {
+  const c = { ...VIEWS[kind], tx: (x0 + x1) / 2, tz: (z0 + z1) / 2, span: Math.max(z1 - z0, ((x1 - x0) * height) / width, 6) };
+  for (let i = 0; i < 16; i++) {
+    const at = projector(c, width, height);
+    let left = 1e9, right = -1e9, low = 1e9, high = -1e9;
+    for (const x of [x0, x1]) for (const z of [z0, z1]) for (const y of [0, top]) {
+      const p = at(x, y, z);
+      left = Math.min(left, p.nx); right = Math.max(right, p.nx);
+      low = Math.min(low, p.ny); high = Math.max(high, p.ny);
+    }
+    c.span *= Math.max((right - left) / 2 / margin.x, (high - low) / 2 / margin.y);
+    // Bring the drawn box to the middle of the canvas.
+    const dx = (((left + right) / 2) * c.span * (width / height)) / 2;
+    const dz = (((low + high) / 2) * c.span) / 2 / Math.max(0.4, Math.cos(c.pol));
+    c.tx += dx * Math.cos(c.az) - dz * Math.sin(c.az);
+    c.tz += -dx * Math.sin(c.az) - dz * Math.cos(c.az);
+  }
+  return c;
+}
+
+/// The whole site in a view. From above the road out of the gate is in the
+/// picture; from the side it may run off it, since it goes on anyway.
+export function siteCamera(site, kind, width, height) {
+  const main = site.nodes.get("main");
+  const z1 = kind === "above" && main ? main.y + 0.6 : site.height;
+  return frameCamera(kind, { x0: 0, z0: 0, x1: site.width, z1, top: kind === "side" ? 2.5 : 0.2 }, width, height);
+}
+
 // --------------------------------------------------------------------- labels
+
+export const levelOf = (area) => 0.02 + area.depth * 0.07;
+
+/// The diamond over the label of a place in trouble, in pixels.
+export const MARK = 16;
+
+/// Where every label goes. `labels` are `{key, type, rank: [trouble, work,
+/// size], w, h, narrow}` (`narrow` the size with the name alone), `side` how
+/// far the camera has tipped over (0 above, 1 side), `place(key)` the box,
+/// ground level and height a label names. Returns key -> box, with `narrow`
+/// set where only the name fits and `mark` the room kept above it.
+///
+/// Trouble first, then work, then every other building and yard, then the
+/// areas' names: a building is never left without its name for an area's.
+export function layoutLabels({ site, labels, place, at, side, width, height, selected = null, hovered = null }) {
+  const items = [];
+  const small = width < 500;
+  const mix = (a, b) => ({ x: a.x * (1 - side) + b.x * side, y: a.y * (1 - side) + b.y * side });
+  for (const label of labels) {
+    const where = place(label.key);
+    if (!where) continue;
+    const { key, w, h } = label;
+    const [trouble, work, size] = label.rank;
+    const { box, y, type, id } = where;
+    if (type === "a") {
+      // Its own band at the north edge, where nothing stands; from the side
+      // the near edge by its gate comes first, which the buildings do not hide.
+      const band = at(box.x + 0.25, y, box.y + HEAD / 2);
+      const north = { x: band.x + w / 2, y: band.y + h / 2 };
+      const gate = site.nodes.get(`gate:${id}`);
+      const near = [gate.x + ROAD / 2 + 0.3, box.x + box.w / 2].map((x) => {
+        const p = at(x, y, box.y + box.h - 0.3);
+        return { x: p.x + w / 2, y: p.y + h / 2 };
+      });
+      const spots = side > 0.5 ? [...near, north] : [north, ...near];
+      const reach = Math.max(w, at(box.x + box.w, y, box.y).x - at(box.x, y, box.y).x);
+      items.push({ key, ...spots[0], spots, reach, w, h, rank: [0, trouble, work, size], fixed: true });
+      continue;
+    }
+    if (small && !trouble && !work && key !== selected && key !== hovered) continue;
+    // A place outside the picture has no label pinned to its edge.
+    const centre = at(box.x + box.w / 2, y, box.y + box.h / 2);
+    if (centre.x < 0 || centre.x > width || centre.y < 0 || centre.y > height) continue;
+    const cx = box.x + box.w / 2;
+    const north = at(cx, y, box.y);
+    // An open building has no roof to stand on: the label moves to the back.
+    // A yard is open already, and its label stands behind what is in it.
+    const eased = type === "b" ? where.open || 0 : 1;
+    const tall = where.height * (1 - 0.6 * eased) * (1 - 0.85 * (where.low || 0));
+    const body = at(cx, y + tall + 0.25, box.y + box.h / 2 - (box.h / 2) * eased);
+    const point = mix({ x: north.x, y: north.y + h * 0.4 }, body);
+    const mark = trouble ? MARK : 0;
+    items.push({
+      key, ...point, w, h: h + mark, mark, insist: true,
+      narrow: label.narrow && { w: label.narrow.w, h: label.narrow.h + mark },
+      rank: key === hovered ? [9] : [1, trouble, work, key === selected ? 1 : 0, size],
+    });
+  }
+  const placed = placeLabels(items, { width, height });
+  for (const item of items) {
+    const box = placed.get(item.key);
+    if (box) box.mark = item.mark || 0;
+  }
+  return placed;
+}
 
 /// Which labels can be shown together. Each item is `{key, x, y, w, h, rank}`
 /// with `(x, y)` the point it names, in screen pixels; the label sits centred
-/// just above it, or failing that one label-height higher. `rank` is compared
-/// part by part, higher first -- trouble, then work, then size. What does not
-/// fit is left out; zooming in makes room. An item that `insist`s -- a
-/// problem -- is also tried further off and to either side before it is; one
-/// that is `fixed` -- an area's name, in its own band -- only slides along it.
+/// just above it, or failing that a step higher or lower. `rank` is compared
+/// part by part, higher first. What does not fit is left out; zooming in makes
+/// room. An item that `insist`s -- a place -- is also tried further off and to
+/// either side, then in its `narrow` form, before it is; one that is `fixed`
+/// -- an area's name -- only slides along its `spots`.
 export function placeLabels(items, view) {
   const order = items.slice().sort((a, b) => {
     for (let i = 0; i < Math.max(a.rank.length, b.rank.length); i++) {
@@ -509,23 +669,37 @@ export function placeLabels(items, view) {
   });
   const taken = [];
   const placed = new Map();
-  for (const item of order) {
-    const step = item.h + 4;
-    const near = item.fixed ? [[0, 0], [item.w * 0.6, 0], [item.w * 1.2, 0]] : [[0, 0], [0, step], [0, -(item.h + 6)]];
-    // Never far from its place: a label that drifts names the wrong one.
-    const far = item.insist ? [[0, 2 * step]].concat(
-      [0, 1, -1].flatMap((n) => [[item.w / 2 + 6, n * step], [-item.w / 2 - 6, n * step], [item.w + 6, n * step], [-item.w - 6, n * step]])) : [];
-    for (const [aside, lift] of near.concat(far)) {
-      // A problem near the edge is slid into the picture, not dropped.
-      const at = item.x - item.w / 2 + aside;
-      const left = item.insist && item.x >= 0 && item.x <= view.width ? Math.max(0, Math.min(view.width - item.w, at)) : at;
-      const box = { left, top: item.y - item.h - lift, w: item.w, h: item.h };
+  const attempt = (item, spot, { w, h }, offsets, narrow) => {
+    for (const [aside, lift] of offsets) {
+      // One near the edge is slid into the picture, not dropped.
+      const at = spot.x - w / 2 + aside, above = spot.y - h - lift;
+      const slide = item.insist && spot.x >= 0 && spot.x <= view.width;
+      const left = slide ? Math.max(0, Math.min(view.width - w, at)) : at;
+      const top = slide ? Math.max(0, Math.min(view.height - h, above)) : above;
+      const box = { left, top, w, h };
       if (box.left < 0 || box.top < 0 || box.left + box.w > view.width || box.top + box.h > view.height) continue;
-      if (taken.some((t) => overlaps(t, box, 3))) continue;
+      if (taken.some((t) => overlaps(t, box, 2))) continue;
+      if (narrow) box.narrow = true;
       taken.push(box);
       placed.set(item.key, box);
-      break;
+      return true;
     }
+    return false;
+  };
+  for (const item of order) {
+    const forms = item.insist && item.narrow ? [item, item.narrow] : [item];
+    forms.some((form, i) => (item.spots || [item]).some((spot) => {
+      const { w, h } = form, step = h + 3;
+      let offsets = [[0, 0], [0, step], [0, -(h + 6)]];
+      // An area's name slides along its edge, as far as the area reaches.
+      if (item.fixed) offsets = [0, 0.6, 1.2, 2.4, 3.6].map((n) => [w * n, 0]).filter(([x]) => !x || x + w <= (item.reach || Infinity));
+      // Never far from its place: a label that drifts names the wrong one.
+      if (item.insist) {
+        offsets = offsets.concat([[0, 2 * step], [0, -(h + 6) - step]],
+          [0, 1, -1].flatMap((n) => [[w / 2 + 4, n * step], [-w / 2 - 4, n * step], [w + 4, n * step], [-w - 4, n * step]]));
+      }
+      return attempt(item, spot, form, offsets, i > 0);
+    }));
   }
   return placed;
 }

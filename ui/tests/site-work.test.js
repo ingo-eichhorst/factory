@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { layoutSite, modelScopes, nodeOf } from "../js/site-model.js";
 import {
   toneOf, troubleLine, waitingOf, quietWaiting, finishedToday, roomList, roomFor, cutRooms, occupants, floorPlan,
-  vansOf, poses, pointAt, endOf, sentence, vanText, MAX_ROOMS, SPEED, VAN, ageText, workingAt, agentState,
+  vansOf, poses, pointAt, endOf, sentence, vanText, MAX_ROOMS, SPEED, VAN, ageText, workingAt, agentState, NAME_STRIP,
 } from "../js/site-work.js";
 import { inboxItems } from "../js/operations-model.js";
 import { demoSite } from "./fixtures/site-demo.js";
@@ -22,7 +22,7 @@ test("waiting on a person is amber, broken is red", () => {
   assert.equal(toneOf(rows.find((r) => r.kind === "blocked")), "warn");
   assert.equal(toneOf(rows.find((r) => r.kind === "failed_exhausted")), "fault");
   assert.equal(toneOf(rows.find((r) => r.kind === "harness_unhealthy")), "fault");
-  assert.equal(troubleLine(rows.filter((r) => r.scope === "ledger")), "waits for you, 2 h");
+  assert.equal(troubleLine(rows.filter((r) => r.scope === "ledger")), "waits for you, 2\u00a0h");
 });
 
 test("41 pending of which 2 are due are two crates and two quiet lines", () => {
@@ -178,7 +178,7 @@ test("the site in a sentence", () => {
 });
 
 test("ages are whole units, spelled", () => {
-  assert.deepEqual([40, 17 * 60, 5.2 * 3600, 3 * 86400, undefined].map(ageText), ["40 s", "17 min", "5 h", "3 d", "—"]);
+  assert.deepEqual([40, 17 * 60, 5.2 * 3600, 3 * 86400, undefined].map(ageText), ["40\u00a0s", "17\u00a0min", "5\u00a0h", "3\u00a0d", "—"]);
 });
 
 test("who is working comes from the site's runs alone", () => {
@@ -201,4 +201,37 @@ test("a van halts on the street, short of the door", () => {
   const door = site.nodes.get("door:storefront");
   const at = pointAt(van.out, endOf(van));
   assert.ok(Math.hypot(at.x - door.x, at.y - door.y) > VAN * 0.4);
+});
+
+test("vans of one place keep a gap, halted from two sides and at the screen's minimum size", () => {
+  const d = demoSite("busy");
+  const site = layout(d);
+  const from = ["core", "ledger", "brand", null, "uptime", "storefront"];
+  const runs = from.map((requested_by, i) => ({
+    run_id: `r${i}`, scope: "storefront", agent: "a", status: i % 2 ? "blocked" : "running", requested_by,
+    started_at: new Date(NOW - 600000 - i * 1000).toISOString(),
+  }));
+  const vans = vansOf(site, runs, NOW, new Map());
+  for (const scale of [1, 2.2]) {
+    for (let t = 0; t < 40; t += 0.5) {
+      const list = poses(vans, NOW + t * 1000, false, scale);
+      const halted = list.filter((p) => p.van.state === "waiting");
+      for (const a of halted) {
+        for (const b of halted) {
+          if (a !== b) assert.ok(Math.hypot(a.x - b.x, a.y - b.y) >= VAN * scale * 0.9, `${a.van.run.run_id} ${b.van.run.run_id} at ${scale}`);
+        }
+      }
+    }
+    const still = poses(vans, NOW, true, scale);
+    for (const a of still) for (const b of still) if (a !== b) assert.ok(Math.hypot(a.x - b.x, a.y - b.y) >= VAN * scale * 0.9);
+  }
+});
+
+test("a room's name has a bare strip: no figure's desk reaches into it", () => {
+  const d = demoSite("busy");
+  const plan = floorPlan({ inner: INNER, areas: areasOf(d, "core"), runs: d.site.runs.filter((r) => r.scope === "core"), scope: scopeOf(d, "core"), waiting: nothing, done: 0, failed: 0 });
+  for (const f of plan.figures.filter((f) => f.key?.startsWith("room:"))) {
+    const room = plan.rooms.find((r) => `room:${r.name}` === f.key);
+    if (room.d >= 1.7) assert.ok(f.z - 0.68 >= room.z + NAME_STRIP - 1e-9);
+  }
 });

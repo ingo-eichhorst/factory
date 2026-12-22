@@ -4,7 +4,7 @@
 //! buildings are made of.
 
 import { Batch } from "./site-kinds.js";
-import { furnitureFor } from "./site-work.js";
+import { furnitureFor, NAME_STRIP } from "./site-work.js";
 
 const FLOOR_Y = 0.08;
 const LOW = 0.2;          // a room's wall: high enough to read, low enough to see over
@@ -36,18 +36,20 @@ function piece(batch, kind, x, z, pal) {
   }
 }
 
-/// Two or three pieces a room, by its size: along the back wall, and in a
-/// second row where the room is deep and narrow.
+/// Two or three pieces a room, by its size, clear of the strip along its back
+/// wall where the name lies; in a second row where the room is deep and narrow.
 function furniture(batch, room, pal) {
   const kind = furnitureFor(room.name);
   const across = Math.floor((room.w - 0.25) / 0.95);
-  const deep = Math.floor((room.d - 0.3) / 0.85);
+  // A desk reaches 0.22 behind its middle and its chair 0.47 in front.
+  const first = NAME_STRIP + 0.25;
+  const deep = Math.floor((room.d - first - 0.55) / 0.85) + 1;
   if (across < 1 || deep < 1) return;
   const want = room.w * room.d > 7 ? 3 : 2;
   const cols = Math.min(want, across);
   for (let i = 0; i < Math.min(want, across * deep); i++) {
     const row = Math.floor(i / cols);
-    piece(batch, kind, room.x + 0.12 + (((i % cols) + 0.5) * (room.w - 0.24)) / cols, room.z + 0.5 + row * 0.85, pal);
+    piece(batch, kind, room.x + 0.12 + (((i % cols) + 0.5) * (room.w - 0.24)) / cols, room.z + first + row * 0.85, pal);
   }
 }
 
