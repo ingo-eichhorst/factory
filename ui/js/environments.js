@@ -12,7 +12,7 @@
 //! import; this file only puts their answers on screen.
 
 import { $, api, esc, state } from "./core.js";
-import { layerLink, onMore, pageTabs, paged, scopeLink, shortId, timeText } from "./ui.js";
+import { applyFilters, filterField, layerLink, onMore, pageTabs, paged, scopeLink, timeText } from "./ui.js";
 import { pageDetail } from "./detail.js";
 import { formatTime } from "./ui-model.js";
 import { disclose, stat } from "./infra-model.js";
@@ -439,9 +439,7 @@ function card(c, now) {
     </dl>
     ${checks(c, now)}
     ${incidents(c)}
-    ${disclose(`sys-dora:${c.scope}/${c.name}`, "Delivery metrics (DORA)", `<dl class="infra-facts sys-dora" aria-label="DORA keys">
-      ${doraRows(c.dora).map(r => fact(r.label, r.value)).join("")}
-    </dl>`)}
+    <p>${layerLink(["delivery", c.name], "Delivery metrics (DORA)")}</p>
   </article>`;
 }
 
@@ -452,10 +450,9 @@ function deployments(report) {
       <code>factory deploy start</code> and <code>factory deploy finish</code> record one.</div></section>`;
   }
   const { rows: shown, more } = paged("deployments", rows);
-  const body = shown.map((r, at) => `<tr class="${r.standsOut ? "sys-failed" : ""}">
+  const body = rows.map((r, at) => `<tr class="${r.standsOut ? "sys-failed" : ""}${at < shown.length ? "" : " over"}">
       <td class="bk-nowrap">${esc(r.environment)}</td>
-      <td><div class="mono">${esc(r.release)}</div>${r.previous ? `<div class="sub mono">was ${esc(r.previous)}</div>` : ""}
-        <button type="button" class="link-btn" data-release-scope="${esc(r.scope)}" data-release-commit="${esc(r.commit)}" data-release-deployment="${esc(r.id)}">Changes and evidence</button></td>
+      <td><button type="button" class="link-btn mono" data-release-scope="${esc(r.scope)}" data-release-commit="${esc(r.commit)}" data-release-deployment="${esc(r.id)}" title="changes and evidence">${esc(r.release)}</button>${r.previous ? `<div class="sub mono">was ${esc(r.previous)}</div>` : ""}</td>
       <td><span class="tag sys-badge" data-tone="${r.tone}">${esc(r.status)}</span>${deploymentMirrorHTML(report.deployment_mirrors?.[r.id])}</td>
       <td class="bk-nowrap">${esc(r.duration)}</td>
       <td>${esc(r.who)}</td>
@@ -463,7 +460,7 @@ function deployments(report) {
       <td class="bk-${r.verification.level}">${esc(r.verification.text)}${r.reason ? `<div class="sub">${esc(r.reason)}</div>` : ""}</td>
     </tr>`).join("");
   return `<section class="bk-section"><h3>Deployments <span class="sub">running first, then newest</span></h3>
-    <div class="bk-scroll"><table>
+    ${filterField("deployments", rows.length)}<div class="bk-scroll"><table>
       <thead><tr><th>Environment</th><th>Release</th><th>Status</th><th>Duration</th><th>Who</th><th>Started</th><th>Verification</th></tr></thead>
       <tbody>${body}</tbody>
     </table></div>${more}</section>`;
@@ -523,20 +520,19 @@ function releases(report) {
   const rows = releaseRows(report);
   if (!rows.length) return "";
   const { rows: shown, more } = paged("releases", rows);
-  const body = shown.map((r, index) => `<tr>
-      <td class="mono">${shortId(r.fullCommit)}${r.dirty ? ` <span class="tag warn">dirty</span>` : ""}</td>
+  const body = rows.map((r, index) => `<tr${index < shown.length ? "" : ' class="over"'}>
+      <td class="mono"><button type="button" class="link-btn" data-release-scope="${esc(r.scope)}" data-release-commit="${esc(r.fullCommit)}" title="changes and evidence">${esc(r.fullCommit.slice(0, 10))}</button>${r.dirty ? ` <span class="tag warn">dirty</span>` : ""}</td>
       <td>${r.name ? esc(r.name) : `<span class="infra-missing">${MISSING}</span>`}</td>
       <td>${scopeLink(r.scope)}</td>
       <td class="bk-nowrap">${timeText(report.releases[index].first_seen)}</td>
       <td>${r.runningOn.length ? r.runningOn.map(e => `<span class="tag sys-badge" data-tone="ok">${esc(e)}</span>`).join(" ") : `<span class="sub">not running anywhere</span>`}</td>
       <td class="bk-nowrap">${r.deployments}${r.failed ? ` <span class="bk-bad">(${r.failed} failed)</span>` : ""}</td>
       <td>${esc(r.effectiveness)}</td>
-      <td><button type="button" class="link-btn" data-release-scope="${esc(r.scope)}" data-release-commit="${esc(r.fullCommit)}">Changes and evidence</button></td>
       <td>${promotionChoices(report, report.releases[index]).map(promotionButton).join(" ")}</td>
     </tr>`).join("");
   return `<section class="bk-section"><h3>Releases <span class="sub">newest first</span></h3>
-    <div class="bk-scroll"><table>
-      <thead><tr><th>Commit</th><th>Version</th><th>Scope</th><th>First seen</th><th>Running on</th><th>Deployments</th><th>Change failures (28d)</th><th>Evidence</th><th>Promote</th></tr></thead>
+    ${filterField("releases", rows.length)}<div class="bk-scroll"><table>
+      <thead><tr><th>Commit</th><th>Version</th><th>Scope</th><th>First seen</th><th>Running on</th><th>Deployments</th><th>Change failures (28d)</th><th>Promote</th></tr></thead>
       <tbody>${body}</tbody>
     </table></div>${more}</section>`;
 }
@@ -556,7 +552,7 @@ function empty() {
 export const environmentTabs = pageTabs(["environments", "deployments", "releases", "effectiveness", "recovery"], "Operations");
 
 /// The evidence behind one deployment or release, over the page.
-const releaseOverlay = pageDetail("delivery", "Release evidence", async ([scope, commit, deployment], pane, view) => {
+const releaseOverlay = pageDetail("release", "Release evidence", async ([scope, commit, deployment], pane, view) => {
   const key = `${scope}/${commit}/${deployment || ""}`;
   if (!state.environments) {
     await loadEnvironments();
@@ -570,6 +566,20 @@ const releaseOverlay = pageDetail("delivery", "Release evidence", async ([scope,
     await loadReleaseDetail(scope, commit, deployment || null);
   }
   pane.innerHTML = releaseDetail?.key === key ? releaseDetailHTML() : `<p class="empty">No release of this commit is recorded here.</p>`;
+});
+
+/// One environment's four delivery keys.
+pageDetail("delivery", "Delivery metrics", async ([environment], pane, view) => {
+  if (!state.environments) {
+    await loadEnvironments();
+    renderEnvironments();
+    return;
+  }
+  const found = state.environments.environments.find(card => card.name === environment);
+  view.head(esc(environment), "DORA keys");
+  pane.innerHTML = found
+    ? `<dl class="infra-facts sys-dora" aria-label="DORA keys">${doraRows(found.dora).map(r => fact(r.label, r.value)).join("")}</dl>`
+    : `<p class="empty">No environment of this name is here.</p>`;
 });
 
 /// One environment's trouble: its incidents, or a check's stored samples.
@@ -642,6 +652,7 @@ export function renderEnvironments() {
     ...tab("effectiveness", "Effectiveness"),
     ...tab("recovery", "Recovery"),
   ]);
+  applyFilters(page);
   releaseOverlay.render();
   healthOverlay.render();
 }

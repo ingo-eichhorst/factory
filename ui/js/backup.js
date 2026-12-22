@@ -15,7 +15,7 @@
 
 import { $, api, esc, state } from "./core.js";
 import { closeModal, dropModal, scrim } from "./modal.js";
-import { onMore, pageTabs, paged, scopeLink, timeText } from "./ui.js";
+import { applyFilters, filterField, onMore, pageTabs, paged, scopeLink, timeText } from "./ui.js";
 import { formatTime } from "./ui-model.js";
 import { disclose, stat } from "./infra-model.js";
 import {
@@ -174,11 +174,11 @@ function history(report) {
   }
   const can = actions(report);
   const { rows: shown, more } = paged("backup-snapshots", rows);
-  const body = shown.map(s => {
+  const body = rows.map((s, at) => {
     const v = verifiedCell(s.verified);
     const verify = rowVerifyState(s);
     const disabled = !can.run || !verify.enabled;
-    return `<tr>
+    return `<tr${at < shown.length ? "" : ' class="over"'}>
       <td><div class="title bk-nowrap">${timeText(s.at)}</div><div class="sub mono bk-name">${esc(s.name)}
         ${s.encrypted ? `<span class="tag bk-enc" title="encrypted">encrypted</span>` : ""}</div></td>
       <td class="bk-nowrap">${esc(fmtBytes(s.size_bytes))}</td>
@@ -189,7 +189,7 @@ function history(report) {
     </tr>`;
   }).join("");
   return `<section class="bk-section"><h3>History <span class="sub">newest first · ${rows.length} in the destination</span></h3>
-    <div class="bk-scroll"><table>
+    ${filterField("backup-snapshots", rows.length)}<div class="bk-scroll"><table>
       <thead><tr><th>Taken</th><th>Size</th><th>Files</th><th>Verified</th><th>Kept by</th><th></th></tr></thead>
       <tbody>${body}</tbody>
     </table></div>${more}</section>`;
@@ -249,6 +249,7 @@ export function renderBackup() {
     ...tab("code", "Code"),
     ...tab("saved", "What is saved"),
   ]);
+  applyFilters(page);
   for (const b of page.querySelectorAll("[data-verify]")) {
     b.onclick = () => confirmVerify(b.dataset.verify);
   }

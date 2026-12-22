@@ -129,7 +129,7 @@ export function foldHtml(text, lines, key, open, format = esc) {
 /// `…/suggestion/<id>` (#415).
 export const LAYERS = [
   "task", "agent", "suggestion", "objective", "kr", "skill", "policy", "scenario", "metric", "knowledge", "bench", "dataset",
-  "evidence", "incidents", "role", "date", "delivery", "node", "wfrun",
+  "evidence", "incidents", "role", "date", "delivery", "node", "wfrun", "release",
 ];
 
 const TASK_TABS = ["terminal", "journal", "runs", "details"];

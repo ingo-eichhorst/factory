@@ -243,7 +243,7 @@ test("the page draws cards in the report's order, the timeline and the catalogue
   assert.ok(!el.environments.hidden);
   const order = ["review13", "staging", "production"].map(n => html.indexOf(`id="sys-${n}"`));
   assert.ok(order.every(i => i >= 0) && order[0] < order[1] && order[1] < order[2], "promotion order");
-  for (const words of ["Deployments", "Releases", "Deploying", "overspent by 50%", "Not declared in any scope", "rolled back", "Lead time p50"]) {
+  for (const words of ["Deployments", "Releases", "Deploying", "overspent by 50%", "Not declared in any scope", "rolled back", "Delivery metrics"]) {
     assert.ok(html.includes(words), words);
   }
   assert.equal((html.match(/class="sys-slot"/g) || []).length, 3);
