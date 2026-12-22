@@ -26,6 +26,8 @@ import { $, api, esc, state } from "./core.js";
 import { inScope, routeHref, scopeLabel } from "./scopes.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { openTask } from "./tasks.js";
+import { fold, menu, onMenu, timeText } from "./ui.js";
+import { formatTime } from "./ui-model.js";
 import { describeWorkflowOrigin } from "./workflows.js";
 import {
   MULTIPLES,
@@ -43,6 +45,7 @@ import {
   basisText,
   blockedWorkflowNodes,
   bulkOffers,
+  capGroups,
   bulkPreview,
   capacityText,
   cfdGeometry,
@@ -51,6 +54,7 @@ import {
   figureText,
   flowBars,
   fmtAge,
+  groupByReason,
   kindLabel,
   multipleGeometry,
   readSeen,
@@ -77,6 +81,11 @@ let asked = 0;
 let windowKey = "7d";    // "7d" | "30d"
 let showScatter = false;
 let showCfd = false;
+
+// A long list shows its first `LIST_LIMIT` rows until asked for the rest.
+export const LIST_LIMIT = 20;
+let allAttention = false;
+let allSchedules = false;
 
 // "Since you last looked": what this browser remembered when the tab was
 // last left, read once as the tab is shown so every live refresh while it
@@ -151,7 +160,7 @@ export function renderOperations() {
   const failed = $("ops-error");
   if (failed) { failed.textContent = reportError || ""; failed.hidden = !reportError; }
   const stamp = $("ops-generated");
-  if (stamp) stamp.textContent = report ? `as of ${utcStamp(report.generated_at)}` : "";
+  if (stamp) stamp.innerHTML = report ? `as of ${timeText(report.generated_at)}` : "";
   if (!report) {
     host.innerHTML = reportError ? "" : `<div class="empty">loading…</div>`;
     return;
@@ -182,20 +191,68 @@ function sinceStripHtml() {
   const finishedRuns = (report.health && report.health.current.finished_runs) || [];
   const d = sinceLastLooked(seenBaseline, attentionRows(report, elapsed()), finishedRuns, report.health && report.health.current.window.from);
   if (d.first) {
-    return `<p class="ops-since">First look from this browser — from the next visit this line says what changed since.</p>`;
+    return `<p class="ops-since">First look from this browser — changes are noted from the next visit.</p>`;
   }
   const part = (n, one, many) => `<b>${n}</b> ${n === 1 ? one : many}`;
   return `<p class="ops-since" title="Kept per scope selection, in this browser only; another browser or a private window starts fresh.">
-    Since you last looked (${esc(utcStamp(d.at))}): ${part(d.fresh, "new exception", "new exceptions")},
+    Since you last looked (${timeText(d.at)}): ${part(d.fresh, "new exception", "new exceptions")},
     ${part(d.resolved, "resolved", "resolved")}, ${part(d.finished, "run finished", "runs finished")}${d.beyondWindow ? ` <span class="sub">(finished counts only reach back ${esc(windowKey)})</span>` : ""}.</p>`;
 }
 
 // ----------------------------------------------------------- needs attention
 
+/// A card's explanation behind a `?` beside its heading (#403): read on
+/// hover or keyboard focus, out of the way otherwise. Also the Dashboard's.
+export function hint(text) {
+  return `<span class="hint" tabindex="0" role="note" aria-label="${esc(text)}">?<span class="hint-pop" aria-hidden="true">${esc(text)}</span></span>`;
+}
+
+/// The one row an exception is, on the Inbox and here (#403): a title line,
+/// the reason folded to two lines, its age and what can be done about it.
+/// `title`, `label`, `scope` and `reason` are text; the rest is markup.
+export function itemRow({ cls, attrs = "", tone, title, label, flag = "", scope, reason, foldKey, extra = "", age, ageTitle, acts = "" }) {
+  return `<div class="item ${cls}" ${attrs}>
+    <span class="it-dot" style="background:var(--${esc(tone)})"></span>
+    <div class="it-t">
+      <div class="it-head"><b>${esc(title)}</b>${label ? ` — ${esc(label)}` : ""}${flag}${scope ? ` <span class="it-scope">${esc(scope)}</span>` : ""}</div>
+      ${reason ? `<div class="it-reason">${fold(reason, 2, foldKey)}</div>` : ""}${extra}
+    </div>
+    <span class="it-age"${ageTitle ? ` title="${esc(ageTitle)}"` : ""}>${esc(age)}</span>
+    ${acts ? `<div class="it-acts">${acts}</div>` : ""}
+  </div>`;
+}
+
+/// Rows that share a cause under one heading with their count; `row(item,
+/// grouped)` draws each, without the label and reason the heading says once.
+export function groupedRows(groups, row) {
+  return groups.map((g) => {
+    if (g.total === 1) return row(g.items[0], false);
+    const first = g.items[0];
+    return `<div class="item-group">
+      <div class="group-head">
+        <span class="it-dot" style="background:var(--${esc(first.tone)})"></span>
+        <div class="it-t"><div class="it-head"><b>${g.total} × ${esc(first.label)}</b> <span class="it-scope">same reason</span></div>
+          <div class="it-reason">${fold(first.reason, 2, `group:${g.key}`)}</div></div>
+      </div>
+      ${g.items.map((item) => row(item, true)).join("")}
+    </div>`;
+  }).join("");
+}
+
+export function showAllButton(n, id) {
+  return n > LIST_LIMIT ? `<button type="button" class="btn show-all" id="${id}">Show all (${n})</button>` : "";
+}
+
+/// The rarer actions, and cancel (which is scrap), sit in the row's menu.
+const RARE = ["cancel", "skip_next", "pause_schedule"];
+
 function actionButtons(row, actions) {
-  return actions
-    .map((a) => `<button type="button" class="btn ops-act${a === "cancel" ? " danger" : ""}" data-act="${esc(a)}" data-key="${esc(row.key)}">${esc(actionLabel(a))}</button>`)
+  const buttons = actions.filter((a) => !RARE.includes(a))
+    .map((a) => `<button type="button" class="btn ops-act" data-act="${esc(a)}" data-key="${esc(row.key)}">${esc(actionLabel(a))}</button>`)
     .join("");
+  const hidden = menu(actions.filter((a) => RARE.includes(a))
+    .map((a) => ({ label: actionLabel(a), action: a, danger: a === "cancel", data: { key: row.key } })));
+  return buttons + hidden;
 }
 
 /// Where a row leads when it is clicked: its run in the task modal, or for
@@ -207,29 +264,33 @@ function rowTarget(r) {
   return "";
 }
 
-function attentionRowHtml(r) {
+function attentionRowHtml(r, grouped) {
   const target = rowTarget(r);
   const who = r.title || r.agent || "";
   // A suspicion is a guess from a screen read or a quiet journal, and the
   // rule is it may be shown, never asserted -- so it is words beside the
   // kind, never a status badge, and never the status colour of `blocked`.
   const flag = r.suspicion
-    ? `<span class="ops-suspect" title="A screen read or a long silence — not a status the agent reported.">suspicion, not a status</span>`
-    : r.observation ? `<span class="ops-suspect">observation</span>` : "";
+    ? ` <span class="ops-suspect" title="A screen read or a long silence — not a status the agent reported.">suspicion, not a status</span>`
+    : r.observation ? ` <span class="ops-suspect">observation</span>` : "";
   const open = target === "task"
     ? `data-task="${esc(r.task_id)}"${r.run_id ? ` data-run="${esc(r.run_id)}"` : ""}`
     : target ? `data-href="${esc(target)}"` : "";
-  return `<div class="ops-row" data-key="${esc(r.key)}" ${open} tabindex="0" role="button" aria-label="${esc(`${r.label}: ${who}`)}">
-    <span class="it-dot" style="background:var(--${r.tone})"></span>
-    <div class="ops-main">
-      <div class="ops-head"><span class="ops-kind k-${esc(r.severity)}">${esc(r.label)}</span>${flag}
-        <b>${esc(who)}</b>${r.scope ? `<span class="sub">${esc(r.scope)}</span>` : ""}</div>
-      <div class="ops-reason">${esc(r.reason)}</div>
-      ${r.alsoLabels.length ? `<div class="sub">also ${esc(r.alsoLabels.join(", "))}${(r.also || []).includes("suspected_stuck") ? ` <span class="ops-suspect">(may be stuck is a suspicion, not a status)</span>` : ""}</div>` : ""}
-    </div>
-    <span class="it-age" title="since ${esc(utcStamp(r.since))}">${esc(fmtAge(r.age))}</span>
-    ${r.actions && r.actions.length ? `<div class="ops-acts">${actionButtons(r, r.actions)}</div>` : ""}
-  </div>`;
+  return itemRow({
+    cls: "ops-row",
+    attrs: `data-key="${esc(r.key)}" ${open} tabindex="0" aria-label="${esc(`${r.label}: ${who}`)}"`,
+    tone: r.tone,
+    title: who,
+    label: grouped ? "" : r.label,
+    flag,
+    scope: r.scope,
+    reason: grouped ? "" : r.reason,
+    foldKey: `ops:${r.key}`,
+    extra: r.alsoLabels.length ? `<div class="it-scope">also ${esc(r.alsoLabels.join(", "))}${(r.also || []).includes("suspected_stuck") ? ` <span class="ops-suspect">(may be stuck is a suspicion, not a status)</span>` : ""}</div>` : "",
+    age: fmtAge(r.age),
+    ageTitle: `since ${r.since}`,
+    acts: r.actions && r.actions.length ? actionButtons(r, r.actions) : "",
+  });
 }
 
 function attentionHtml(rows) {
@@ -241,13 +302,14 @@ function attentionHtml(rows) {
   if (!rows.length) {
     const seen = seenBaseline && seenBaseline.last_exception_at;
     body = `<div class="empty ops-calm">Nothing needs you.${seen
-      ? ` <span class="sub">The last exception this browser saw began ${esc(utcStamp(seen))}.</span>`
+      ? ` <span class="sub">The last exception this browser saw began ${timeText(seen)}.</span>`
       : ""}</div>`;
   } else {
-    body = `<div class="ops-list">${rows.map(attentionRowHtml).join("")}</div>`;
+    const groups = capGroups(groupByReason(rows), allAttention ? rows.length : LIST_LIMIT);
+    body = `<div class="item-list">${groupedRows(groups, attentionRowHtml)}</div>${allAttention ? "" : showAllButton(rows.length, "ops-all")}`;
   }
   return `<section class="dcard ops-card">
-    <h3>Needs attention<span class="r">${rows.length} · by severity, then age</span></h3>
+    <h3>Needs attention<span class="r">${rows.length}</span></h3>
     ${bulk ? `<div class="row-btns ops-bulkrow">${bulk}</div>` : ""}
     ${body}
   </section>`;
@@ -272,8 +334,7 @@ function flowHtml() {
   const bars = flowBars(report.flow);
   const occ = routeHref(state.scope, "occupancy");
   if (!bars.length) {
-    return `<section class="dcard ops-card"><h3>Flow now<span class="r">nothing in flight, queued or retrying</span></h3>
-      <div class="empty">The line is idle.</div></section>`;
+    return `<section class="dcard ops-card ops-idle"><h3>Flow now<span class="r">The line is idle.</span></h3></section>`;
   }
   const legend = STAGES.map((s) => `<span><i class="st-${s}"></i>${esc(s)}</span>`).join("");
   const rows = bars.map((f) => `<div class="ops-flow">
@@ -295,17 +356,12 @@ function flowHtml() {
   // into one scope figure, so there is no single ceiling to draw a
   // percentage against even where a limit exists.
   const capacityNote = bars.some((f) => f.sessions_max !== undefined && f.sessions_max !== null)
-    ? `Sessions counts a run still dispatching or already holding one; an approval hold with no session yet does not
-      use one. An agent's own <code>max_sessions</code> is enforced but not summed into a scope figure, so a scope
-      with only agent caps still shows no percentage here.`
-    : `Capacity is unknown here: no scope in view declares a scope-wide <code>max_sessions</code>, so no utilisation is drawn.`;
+    ? "Sessions counts a run still dispatching or already holding one; an approval hold with no session yet does not use one. An agent's own max_sessions is enforced but not summed into a scope figure, so a scope with only agent caps still shows no percentage here."
+    : "Capacity is unknown here: no scope in view declares a scope-wide max_sessions, so no utilisation is drawn.";
   return `<section class="dcard ops-card">
-    <h3>Flow now<span class="r">work in flight by state, per scope · waits over ${esc(windowKey)}</span></h3>
+    <h3>Flow now${hint(`${capacityNote} A retrying task is failing with retries left — it is counted here and only reaches Needs attention once they run out. * A wait marked so leaves out runs from before queue waits were recorded.`)}<span class="r">waits over ${esc(windowKey)}</span></h3>
     <div class="chleg">${legend}</div>
     ${rows}
-    <p class="dnote">${capacityNote} A retrying task
-      is failing with retries left — it is counted here and only reaches Needs attention once they run out.
-      * a wait marked so leaves out runs from before queue waits were recorded.</p>
     ${table}
   </section>`;
 }
@@ -348,11 +404,10 @@ function agingHtml() {
   const all = groups.flatMap((g) => g.items);
   const table = tableBlock("Aging WIP as a table", ["Task", "Scope", "Stage", "Age", "Pace", "Judged"],
     all.map((it) => [esc(it.title), esc(it.scope), esc(it.stage), esc(fmtAge(it.age_s + since)), esc(it.pace ? PACE_LABELS[it.pace] : "—"), esc(basisText(it.basis))]));
+  if (!groups.length) return `<section class="dcard ops-card ops-idle"><h3>Aging WIP<span class="r">Nothing is in progress.</span></h3></section>`;
   return `<section class="dcard ops-card">
-    <h3>Aging WIP<span class="r">age of work still in progress against past cycle times · log scale</span></h3>
-    ${groups.length ? `<div class="chleg">${legend}</div>${groups.map((g) => agingChartHtml(g, since)).join("")}` : `<div class="empty">Nothing is in progress.</div>`}
-    ${groups.length ? `<p class="dnote">Dashed lines are the scope's p50, p70, p85 and p95 cycle times. A dot's colour is judged against
-      its own task's history when it has five finished runs, else its scope's — hover a dot to see which. Click one to open its run.</p>` : ""}
+    <h3>Aging WIP${hint("Age of work still in progress against past cycle times, on a log scale. Dashed lines are the scope's p50, p70, p85 and p95 cycle times. A dot's colour is judged against its own task's history when it has five finished runs, else its scope's — hover a dot to see which. Click one to open its run.")}</h3>
+    <div class="chleg">${legend}</div>${groups.map((g) => agingChartHtml(g, since)).join("")}
     ${table}
   </section>`;
 }
@@ -368,7 +423,7 @@ function multipleHtml(m, cur, prev) {
   const arrow = { up: "▲", down: "▼", flat: "→", none: "" }[t.dir];
   return `<div class="ops-mult">
     <div class="k">${esc(m.title)}</div>
-    <div class="v">${esc(figureText(cur[m.fig], m.fmt))}<span class="d ${t.tone}">${arrow ? `${arrow} ` : ""}prev ${esc(figureText(prev[m.fig], m.fmt))}</span></div>
+    <div class="v">${esc(figureText(cur[m.fig], m.fmt))}<span class="d t-${t.tone}">${arrow ? `${arrow} ` : ""}prev ${esc(figureText(prev[m.fig], m.fmt))}</span></div>
     ${g.empty ? `<div class="ops-mult-empty">nothing finished</div>` : `<svg viewBox="0 0 100 44" preserveAspectRatio="none" role="img"
       aria-label="${esc(`${m.title} per day, this window against the one before`)}">${pts(g.previous, "ghost")}${pts(g.current, "cur")}</svg>`}
   </div>`;
@@ -380,7 +435,7 @@ function tileHtml(tl, cur, prev) {
   const reason = cur[tl.fig] && cur[tl.fig].reason;
   return `<div class="ops-mult"${reason ? ` title="${esc(reason)}"` : ""}>
     <div class="k">${esc(tl.title)}</div>
-    <div class="v">${esc(figureText(cur[tl.fig], tl.fmt))}<span class="d ${t.tone}">${arrow ? `${arrow} ` : ""}prev ${esc(figureText(prev[tl.fig], tl.fmt))}</span></div>
+    <div class="v">${esc(figureText(cur[tl.fig], tl.fmt))}<span class="d t-${t.tone}">${arrow ? `${arrow} ` : ""}prev ${esc(figureText(prev[tl.fig], tl.fmt))}</span></div>
     ${reason ? `<div class="ops-mult-empty">${esc(reason)}</div>` : ""}
   </div>`;
 }
@@ -394,12 +449,12 @@ function scatterHtml(cur) {
   const lineLabels = g.lines.map((l) => `<span class="ops-plabel" style="top:${l.labelY.toFixed(1)}px">${esc(l.name)} ${esc(fmtAge(l.v))}</span>`).join("");
   const title = (d) => {
     const t = state.tasks.get(d.task_id);
-    return `${t ? t.title : d.task_id.slice(0, 8)} · ${fmtAge(d.cycle_s)} · ended ${utcStamp(d.ended_at)}`;
+    return `${t ? t.title : d.task_id.slice(0, 8)} · ${fmtAge(d.cycle_s)} · ended ${formatTime(d.ended_at)}`;
   };
   const dots = g.dots.map((d) => `<button type="button" class="ops-dot sm" style="left:${d.cx.toFixed(2)}%;top:${d.cy.toFixed(1)}px"
       data-task="${esc(d.task_id)}" data-run="${esc(d.run_id)}" title="${esc(title(d))}" aria-label="${esc(title(d))}"></button>`).join("");
   const table = tableBlock("Scatter as a table", ["Task", "Ended", "Cycle time"],
-    g.dots.map((d) => { const t = state.tasks.get(d.task_id); return [esc(t ? t.title : d.task_id.slice(0, 8)), esc(utcStamp(d.ended_at)), esc(fmtAge(d.cycle_s))]; }));
+    g.dots.map((d) => { const t = state.tasks.get(d.task_id); return [esc(t ? t.title : d.task_id.slice(0, 8)), timeText(d.ended_at), esc(fmtAge(d.cycle_s))]; }));
   return `<div class="ops-plot-row">
       <div class="ops-yaxis">${yLabels}</div>
       <div class="ops-plot" style="height:200px">
@@ -408,8 +463,7 @@ function scatterHtml(cur) {
       </div>
     </div>
     <div class="ops-xaxis"><span style="left:0;transform:none">${esc(dayLabel(cur.window.from))}</span><span style="left:100%;transform:translateX(-100%)">now</span></div>
-    <p class="dnote">One dot per run that ended done, by when it ended and how long it took; dashed lines at the window's p50 and p85.
-      ${cur.finished_runs.length >= 2000 ? "Only the newest 2000 finished runs are drawn." : ""}</p>
+    <p class="dnote">One dot per finished run; dashed lines at p50 and p85.${cur.finished_runs.length >= 2000 ? " Only the newest 2000 are drawn." : ""}</p>
     ${table}`;
 }
 
@@ -419,26 +473,24 @@ function cfdHtml(cur) {
   const bands = g.bands.map((b) => `<polygon points="${b.points}" class="cfd-${b.id}"><title>${esc(b.label)}</title></polygon>`).join("");
   const legend = g.bands.map((b) => `<span><i class="cfd-${b.id}"></i>${esc(b.label)}</span>`).join("");
   const table = tableBlock("Cumulative flow as a table", ["Step ending", "Finished (cum.)", "In progress", "Waiting"],
-    g.stacks.map((s) => [esc(utcStamp(s.to)), String(s.done), String(s.progress - s.done), String(s.waiting - s.progress)]));
+    g.stacks.map((s) => [timeText(s.to), String(s.done), String(s.progress - s.done), String(s.waiting - s.progress)]));
   return `<div class="chleg">${legend}</div>
     <div class="ops-plot-row"><div class="ops-yaxis"><span style="top:6px">${g.max}</span><span style="top:174px">0</span></div>
       <div class="ops-plot" style="height:180px"><svg viewBox="0 0 100 180" preserveAspectRatio="none" role="img"
         aria-label="Cumulative flow: finished, in progress and waiting at the end of each day of the window">${bands}</svg></div></div>
     <div class="ops-xaxis"><span style="left:0;transform:none">${esc(dayLabel(cur.window.from))}</span><span style="left:100%;transform:translateX(-100%)">now</span></div>
-    <p class="dnote">Finished counts from the window's start. Waiting is the runs that were queued and not yet started at each day's
-      end, and at the last point, now, the queue itself — tasks due and not yet dispatched.</p>
+    <p class="dnote">Finished counts from the window's start.${hint("Waiting is the runs that were queued and not yet started at each day's end, and at the last point, now, the queue itself — tasks due and not yet dispatched.")}</p>
     ${table}`;
 }
 
 function healthHtml() {
   const seg = `<span class="seg" id="ops-window">${["7d", "30d"].map((w) => `<button type="button" data-w="${w}" class="${w === windowKey ? "on" : ""}">${w}</button>`).join("")}</span>`;
-  const head = `<h3>Process health<span class="r">${esc(windowKey)} against the ${esc(windowKey)} before it</span>${seg}</h3>`;
   const cur = report.health.current;
   const prev = report.health.previous;
-  const since = report.recorded_since
-    ? `<p class="dnote">Queue waits and fail kinds are recorded from ${esc(utcStamp(report.recorded_since))} on; a figure over a window reaching
-        back before that says so rather than reading the missing runs as zeros.</p>`
-    : `<p class="dnote">No run records queue waits or fail kinds yet; those figures read "unknown", never zero.</p>`;
+  const recorded = report.recorded_since
+    ? `Queue waits and fail kinds are recorded from ${formatTime(report.recorded_since)} on; a figure over a window reaching back before that says so rather than reading the missing runs as zeros.`
+    : `No run records queue waits or fail kinds yet; those figures read "unknown", never zero.`;
+  const head = `<h3>Process health${hint(recorded)}<span class="r">vs the ${esc(windowKey)} before</span>${seg}</h3>`;
   const kinds = failKindRows(cur);
   const kindHtml = kinds.length
     ? kinds.map((k) => `<div class="stn"><span class="nm">${esc(k.label)}</span><span class="track"><i style="width:${k.w.toFixed(1)}%;background:var(--fault)"></i></span><span class="c">${k.n}</span></div>`).join("")
@@ -455,7 +507,6 @@ function healthHtml() {
     ${kindHtml}
     <details class="ops-more" id="ops-scatter"${showScatter ? " open" : ""}><summary>Cycle-time scatter</summary>${showScatter ? scatterHtml(cur) : ""}</details>
     <details class="ops-more" id="ops-cfd"${showCfd ? " open" : ""}><summary>Cumulative flow</summary>${showCfd ? cfdHtml(cur) : ""}</details>
-    ${since}
   </section>`;
 }
 
@@ -464,26 +515,27 @@ function healthHtml() {
 function schedulesHtml() {
   const rows = scheduleRows(report.schedules);
   const nodes = blockedWorkflowNodes([...state.tasks.values()], inScope);
+  const shown = allSchedules ? rows : rows.slice(0, LIST_LIMIT);
   const body = rows.length ? `<div class="ops-tscroll"><table class="ops-sched">
       <thead><tr><th>Task</th><th>State</th><th>Schedule</th><th>Next</th><th>Last start</th><th></th></tr></thead>
-      <tbody>${rows.map((r) => {
+      <tbody>${shown.map((r) => {
         const row = { ...r, key: `sched|${r.task_id}` };
         const late = r.last_late_s !== undefined && r.last_late_s !== null ? `${fmtAge(r.last_late_s)} after its slot` : "—";
         return `<tr>
           <td><a href="#" class="ops-open" data-task="${esc(r.task_id)}">${esc(r.title)}</a><div class="sub">${esc(r.scope)}</div></td>
           <td><span class="ops-state st-${esc(r.state)}">${esc(r.state)}</span>${r.skipped ? `<div class="sub">${r.skipped} slot${r.skipped === 1 ? "" : "s"} passed over</div>` : ""}${r.retrying ? `<div class="sub">a retry fires first</div>` : ""}</td>
           <td>${esc(r.schedule)}<div class="sub">${esc(r.zone)}</div></td>
-          <td class="mono">${esc(r.next)}</td>
+          <td class="mono">${timeText(r.next_run_at)}</td>
           <td class="sub">${esc(late)}</td>
           <td><div class="ops-acts">${actionButtons(row, scheduleActions(r))}</div></td>
         </tr>`;
-      }).join("")}</tbody></table></div>`
+      }).join("")}</tbody></table></div>${allSchedules ? "" : showAllButton(rows.length, "ops-all-sched")}`
     : `<div class="empty">No scheduled tasks${state.scope === null ? "" : ` in ${esc(scopeLabel())}`}.</div>`;
   const wf = nodes.length ? `<div class="stngrp">Blocked workflow nodes · holding back their run</div>
     ${nodes.map((t) => { const o = describeWorkflowOrigin(t.workflow_origin); return `<div class="ops-wf"><a href="#" class="ops-open" data-task="${esc(t.id)}">${esc(t.title)}</a>
       <span class="sub">${esc(t.scope)} · <a href="${esc(o.href)}">${esc(o.label)}</a></span></div>`; }).join("")}` : "";
   return `<section class="dcard ops-card">
-    <h3>Schedules<span class="r">late, missed and paused first · times in UTC, the cron's own zone beneath</span></h3>
+    <h3>Schedules${hint("Late, missed and paused first. Times are yours; the cron's own zone is beneath each schedule.")}</h3>
     ${body}
     ${wf}
   </section>`;
@@ -514,6 +566,9 @@ function restoreFocus(host, focus) {
 
 // ------------------------------------------------------------------ wiring
 
+/// The rows the last render wired, for a choice made in one of their menus.
+let menuRows = new Map();
+
 /// The slot a row's schedule is next due -- what "skip next" names, so the
 /// daemon can refuse it if the schedule moved on. The report's schedule row
 /// first, as that is what the page drew; the task list otherwise.
@@ -543,6 +598,11 @@ function wire(host, rows) {
       if (row) openActionDialog(b.dataset.act, row);
     };
   }
+  menuRows = byKey;
+  const all = $("ops-all");
+  if (all) all.onclick = () => { allAttention = true; renderOperations(); };
+  const sched = $("ops-all-sched");
+  if (sched) sched.onclick = () => { allSchedules = true; renderOperations(); };
   for (const b of host.querySelectorAll(".ops-bulk")) {
     b.onclick = () => openBulkDialog(bulkPreview(rows, b.dataset.bulk));
   }
@@ -683,6 +743,11 @@ function openBulkDialog(preview) {
 }
 
 export function wireOperations() {
+  const host = $("ops");
+  if (host) onMenu(host, (action, data) => {
+    const row = menuRows.get(data.key);
+    if (row) openActionDialog(action, row);
+  });
   const refresh = $("ops-refresh");
   if (refresh) refresh.onclick = () => loadOperations();
   // Leaving the page is also leaving the tab.

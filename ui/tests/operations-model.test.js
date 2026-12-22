@@ -44,6 +44,9 @@ import {
   spreadLabels,
   trend,
   utcStamp,
+  capGroups,
+  groupByReason,
+  reasonKey,
 } from "../js/operations-model.js";
 
 // A real `GET /api/operations?window=7d` answer, captured from a throwaway
@@ -348,4 +351,17 @@ test("a harness that does not start has its own label and journal lines (#131)",
   });
   assert.equal(rows[0].label, "harness does not start");
   assert.equal(rows[0].key, "harness_unhealthy|codex|2026-09-25T12:00:00Z");
+});
+
+test("one cause is grouped, and a heading never claims fewer than there are (#403)", () => {
+  assert.equal(reasonKey("attempt 1 failed: limit, resets 5pm"), reasonKey("attempt 3 failed:  limit, resets 11:30 pm"));
+  assert.notEqual(reasonKey("command exited 1"), reasonKey("command exited 2"), "a different exit code is a different failure");
+  const row = (reason, more) => ({ kind: "failed_exhausted", label: "failed", reason, ...more });
+  const groups = groupByReason([
+    row("attempt 1 failed: rate limit"), row("boom"), row("attempt 2 failed: rate limit"),
+    row("rate limit", { options: ["a"] }), row(""), row(""),
+  ]);
+  assert.deepEqual(groups.map((g) => g.items.length), [2, 1, 1, 1, 1], "a question of its own, or no reason, stays alone");
+  assert.deepEqual(capGroups(groups, 3).map((g) => [g.items.length, g.total]), [[2, 2], [1, 1]]);
+  assert.deepEqual(capGroups(groups, 1).map((g) => [g.items.length, g.total]), [[1, 2]]);
 });
