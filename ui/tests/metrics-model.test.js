@@ -18,6 +18,7 @@ import {
   dependencyTarget,
   filterRows,
   countLine,
+  consumerSummary,
 } from "../js/metrics-model.js";
 
 // A `GET /api/metrics?scope=finance` answer, shaped the way the daemon
@@ -206,4 +207,10 @@ test("countLine counts metrics", () => {
   assert.equal(countLine([]), "0 metrics");
   assert.equal(countLine([{}]), "1 metric");
   assert.equal(countLine([{}, {}]), "2 metrics");
+});
+
+test("consumerSummary names the worst verdicts first (#403)", () => {
+  const summary = consumerSummary([{ status: "met" }, { status: "not_met" }, { status: "met" }]);
+  assert.deepEqual(summary, [{ status: "not_met", text: "1 not met" }, { status: "met", text: "2 met" }]);
+  assert.deepEqual(consumerSummary([]), []);
 });

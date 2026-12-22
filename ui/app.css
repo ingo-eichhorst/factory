@@ -535,10 +535,30 @@ section > .dep-heading { margin-inline: 14px; }
 /* A service row a link asked for (#333's Metrics tab, "service · fava"). */
 #dependencies-services tr.focus { background: var(--signal-wash); }
 /* L5 Metrics (#333): one consumer per line under "Used by". */
-.metric-consumer { margin: 2px 0; white-space: nowrap; }
+/* The value is what the eye should land on; who reads it is folded (#403). */
+.metrics-table { table-layout: fixed; }
+.metrics-table th:nth-child(1) { width: 24%; }
+.metrics-table th:nth-child(2) { width: 17%; }
+.metrics-table th:nth-child(3) { width: 12%; }
+.metrics-table th:nth-child(4) { width: 14%; }
+.metrics-table td { overflow-wrap: anywhere; vertical-align: top; }
+.metrics-table .metric-figure { font: 600 var(--fs-5)/1.2 var(--sans); color: var(--ink); font-variant-numeric: tabular-nums; }
+.metrics-table .metric-figure.none { font-size: var(--fs-3); color: var(--muted); }
+.metric-better { color: var(--muted); font-size: var(--fs-2); }
+.metric-fresh { color: var(--muted); }
+.metric-used summary { cursor: pointer; }
+.metric-used summary .badge { margin-right: 2px; }
+.metric-used ul { list-style: none; margin: var(--sp-2) 0 0; padding: 0; }
+.metric-used li { display: flex; gap: var(--sp-2); align-items: baseline; margin: var(--sp-1) 0; overflow-wrap: anywhere; }
 #metrics-rows .bad { color: var(--fault); }
 #metrics-rows a { color: var(--signal-ink); font-weight: 500; text-decoration: none; }
 #metrics-rows a:hover { color: var(--signal); text-decoration: underline; }
+/* A phone stacks each metric: name, figure, then the rest. */
+@media (max-width: 640px) {
+  .metrics-table thead { position: absolute; left: -9999px; }
+  .metrics-table tr { display: block; padding: var(--sp-2) 0; border-bottom: 1px solid var(--line-soft); }
+  .metrics-table td { display: block; border: 0; padding: 2px var(--sp-3); }
+}
 .dep-documents { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
 section > .dep-documents { padding: 0 14px var(--sp-3); }
 .dep-doc { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--signal); border-radius: var(--r-1); padding: 11px 12px; display: grid; gap: 5px; font-size: var(--fs-2); }
