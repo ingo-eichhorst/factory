@@ -429,7 +429,8 @@ export function joinAttention(site, rows) {
 /// with `(x, y)` the point it names, in screen pixels; the label sits centred
 /// just above it, or failing that one label-height higher. `rank` is compared
 /// part by part, higher first -- trouble, then work, then size. What does not
-/// fit is left out; zooming in makes room.
+/// fit is left out; zooming in makes room. An item that `insist`s -- a
+/// problem -- is also tried further off and to either side before it is.
 export function placeLabels(items, view) {
   const order = items.slice().sort((a, b) => {
     for (let i = 0; i < Math.max(a.rank.length, b.rank.length); i++) {
@@ -441,8 +442,15 @@ export function placeLabels(items, view) {
   const taken = [];
   const placed = new Map();
   for (const item of order) {
-    for (const lift of [0, item.h + 2, -(item.h + 6)]) {
-      const box = { left: item.x - item.w / 2, top: item.y - item.h - lift, w: item.w, h: item.h };
+    const step = item.h + 4;
+    const near = [[0, 0], [0, step], [0, -(item.h + 6)]];
+    const far = item.insist ? [2, -2, 3, -3, 4].map((n) => [0, n * step]).concat(
+      [0, 1, -1, 2].flatMap((n) => [[item.w / 2 + 6, n * step], [-item.w / 2 - 6, n * step]])) : [];
+    for (const [aside, lift] of near.concat(far)) {
+      // A problem near the edge is slid into the picture, not dropped.
+      const at = item.x - item.w / 2 + aside;
+      const left = item.insist && item.x >= 0 && item.x <= view.width ? Math.max(0, Math.min(view.width - item.w, at)) : at;
+      const box = { left, top: item.y - item.h - lift, w: item.w, h: item.h };
       if (box.left < 0 || box.top < 0 || box.left + box.w > view.width || box.top + box.h > view.height) continue;
       if (taken.some((t) => overlaps(t, box, 3))) continue;
       taken.push(box);

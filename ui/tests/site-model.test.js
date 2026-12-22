@@ -228,3 +228,13 @@ test("no street runs on past its last door or gate", () => {
     }
   }
 });
+
+test("a problem's label is moved rather than dropped, and never for a place out of view", () => {
+  const view = { width: 300, height: 200 };
+  const item = (key, x, rank, insist) => ({ key, x, y: 100, w: 90, h: 20, rank, insist });
+  const crowd = [0, 1, 2, 3, 4].map((i) => item(`p${i}`, 150, [2], true));
+  const placed = placeLabels([...crowd, item("quiet", 150, [0], false), item("away", 400, [1], true), item("edge", 290, [3], true)], view);
+  assert.ok(crowd.every((c) => placed.has(c.key)));
+  assert.ok(!placed.has("away"));
+  assert.ok(placed.get("edge").left + 90 <= view.width);
+});

@@ -6,8 +6,6 @@
 
 const ROOT = "/demo/meadowbrook";
 const NOW = Date.parse("2030-03-04T14:00:00Z");
-const ago = (minutes) => new Date(NOW - minutes * 60000).toISOString();
-const ahead = (minutes) => ago(-minutes);
 
 // name, folder under the root, files, width_tenths, floors, kind, extras
 const SCOPES = [
@@ -65,6 +63,8 @@ const RUNS = [
   ["run-2", "storefront", "builder", "New checkout page", "running", "agent", "brand", 12, ["web", "styles"]],
   ["run-3", "datalake", "curator", "Nightly import", "running", "schedule", null, 51, ["data"]],
   ["run-4", "handbook", "writer", "Update the onboarding chapter", "verifying", "agent", "handbook", 22, ["docs"]],
+  // A second pair of hands in the same folder as run-1.
+  ["run-6", "core", "reviewer", "Review the index change", "running", "agent", "engineering", 8, ["src"]],
 ];
 const TROUBLE_RUNS = [
   ["run-5", "ledger", "bookkeeper", "Close the quarter", "blocked", "manual", null, 131, ["data"]],
@@ -72,7 +72,9 @@ const TROUBLE_RUNS = [
 
 export const STATES = ["quiet", "busy", "trouble"];
 
-export function demoSite(state = "quiet") {
+export function demoSite(state = "quiet", now = NOW) {
+  const ago = (minutes) => new Date(now - minutes * 60000).toISOString();
+  const ahead = (minutes) => ago(-minutes);
   const runs = state === "quiet" ? [] : state === "busy" ? RUNS : [...RUNS, ...TROUBLE_RUNS];
   const trouble = state === "trouble";
   const tasks = [];
@@ -92,6 +94,11 @@ export function demoSite(state = "quiet") {
   for (let i = 0; i < 12; i++) task("meadowbrook", `Idea ${i + 1}`, "pending");
   const runTask = new Map(runs.map((r) => [r[0], task(r[1], r[3], r[4] === "blocked" ? "blocked" : "running")]));
   const stuck = trouble ? task("pipeline", "Publish the release notes", "failed", { error: "attempt 3 failed: run_timeout" }) : null;
+  const yardStuck = trouble ? task("meadowbrook", "Rotate the backups", "failed", { error: "attempt 3 failed: session_gone" }) : null;
+  // Finished today.
+  for (const [scope, title, minutes] of [["core", "Fix the parser", 55], ["core", "Trim the logs", 190], ["handbook", "Spell check", 75], ["meadowbrook", "Morning triage", 240]]) {
+    task(scope, title, "done", { updated_at: ago(minutes) });
+  }
 
   const agents = {
     scopes: SCOPES.map(([name, folder]) => ({
@@ -105,7 +112,8 @@ export function demoSite(state = "quiet") {
         deletable: false, active: [],
       }, ...(AGENTS[name] || []).map((agent) => {
         const failed = trouble && name === "telemetry";
-        const standing = agent === "foreman" || failed;
+        // Two standing agents: one in the root's yard, one in a building.
+        const standing = agent === "foreman" || name === "telemetry";
         return {
           name: agent, adapter: "claude-code", description: "", source: "builtin",
           lifetime: standing ? "permanent" : "task", role: "worker", sandbox: "none", autostart: standing,
@@ -151,6 +159,7 @@ export function demoSite(state = "quiet") {
   });
   const attention = trouble
     ? [
+        exception("failed_exhausted", "meadowbrook", 300, { task_id: yardStuck, title: "Rotate the backups", reason: "attempt 3 failed: session_gone", actions: ["run_again"] }),
         exception("failed_exhausted", "pipeline", 241, { task_id: stuck, title: "Publish the release notes", reason: "attempt 3 failed: run_timeout", actions: ["run_again"] }),
         exception("blocked", "ledger", 122, { run_id: "run-5", task_id: runTask.get("run-5"), title: "Close the quarter", reason: "Which exchange rate should the statements use?", actions: ["answer", "cancel"] }),
         exception("harness_unhealthy", "telemetry", 17, { agent: "watcher", reason: "the harness did not start" }),
@@ -158,14 +167,14 @@ export function demoSite(state = "quiet") {
     : [];
 
   return {
-    now: new Date(NOW).toISOString(),
+    now: new Date(now).toISOString(),
     // The shapes the layout takes, by scope name.
     shapes: Object.fromEntries(SCOPES.map(([name, , , width, floors]) => [name, { width_tenths: width, floors }])),
     status: { instance: "Meadowbrook (demo)", root: ROOT, scopes: SCOPES.map((s) => s[0]), version: "demo" },
     agents,
     site,
     operations: {
-      generated_at: new Date(NOW).toISOString(), attention, flow: [],
+      generated_at: new Date(now).toISOString(), attention, flow: [],
       aging: { items: [], lines: [] }, health: null, schedules: [],
     },
     tasks,

@@ -2,8 +2,8 @@
 //! from above with the roofs off, or from the side with them on. It draws what
 //! `site.js` hands it and reads nothing itself.
 //!
-//! Frames are drawn only while something is moving: the camera, a roof, or a
-//! drag. Labels are real buttons laid over the canvas, so their text is sharp
+//! Frames are drawn only while something is moving: the camera, a roof, a
+//! drag, or a van. Labels are real buttons laid over the canvas, so their text is sharp
 //! and the keyboard and a screen reader reach every building and area.
 //!
 //! three.js is vendored (`ui/vendor/three.min.js`, r128) and loaded on first
@@ -12,6 +12,8 @@
 
 import { ROAD, DRIVE, placeLabels } from "./site-model.js";
 import { Batch, building } from "./site-kinds.js";
+import { floorPlan, poses } from "./site-work.js";
+import { floorGroup, vanGroup, markerGroup } from "./site-inside.js";
 
 const STILL = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 const TRAVEL_MS = 750;
@@ -42,12 +44,12 @@ function readPalette(T) {
   const number = (name) => Number.parseFloat(text(name));
   const pal = { evening: text("evening") === "1" };
   for (const name of ["table", "ground", "area1", "area2", "area3", "kerb", "road", "line", "drive", "yard",
-    "wall", "stone", "door", "pane", "glass", "zinc", "slate", "timber", "copper", "lit", "deck", "deckfloor", "paper", "edge", "mark", "sky", "bounce", "sun"]) pal[name] = colour(name);
+    "wall", "stone", "door", "pane", "glass", "zinc", "slate", "timber", "copper", "lit", "deck", "deckfloor", "paper", "edge", "mark", "warn", "fault", "busy", "sky", "bounce", "sun"]) pal[name] = colour(name);
   for (const name of ["saturation", "accent", "floor", "sun-strength", "sky-strength", "edge-strength"]) pal[name] = number(name);
   return pal;
 }
 
-export async function createScene({ canvas, labels, onSelect }) {
+export async function createScene({ canvas, labels, onSelect, onVan }) {
   let T, renderer;
   try {
     T = await loadThree();
@@ -80,11 +82,16 @@ export async function createScene({ canvas, labels, onSelect }) {
   let world = null, ring = null;
   let buildings = new Map();    // id -> { group, parts, open, box }
   let picks = [];               // meshes a click can name
-  let tags = new Map();         // label key -> { el, anchor, rank, id, size }
+  let tags = new Map();         // label key -> { el, place, rank, size }
+  let floors = new Map();       // place key -> { group, plan, notes }
+  let markers = new Map();      // place key -> marker group
+  const vans = new Map();       // run id -> { group, sig, el, crate }
   let view = "above", side = 0; // `side`: 0 from above, 1 from the side
   let cam = { tx: 0, tz: 0, span: 30, ...VIEWS.above };
   let tween = null, raf = 0, selected = null, hovered = null;
   let width = 1, height = 1, moved = false;
+  let running = true;           // false while the page is off screen
+  let drawn = 0;                // frames so far, for `stats`
 
   // ------------------------------------------------------------------ building
 
@@ -210,12 +217,6 @@ export async function createScene({ canvas, labels, onSelect }) {
         for (let i = 1; i < 4; i++) batch.box(x, y, yard.y + 0.1 + (i * (yard.h - 0.2)) / 3, 0.12, 0.42, 0.12, pal.stone);
       }
       batch.box(yard.x + yard.w / 2, y + 0.3, yard.y + 0.1, yard.w - 0.2, 0.05, 0.05, pal.stone, { edges: false });
-      // Two benches, so that an empty yard reads as a place and not a gap.
-      for (const s of [-1, 1]) {
-        const bx = yard.x + yard.w / 2 + s * yard.w * 0.22, bz = yard.y + yard.h * 0.34;
-        batch.box(bx, y, bz, 1.3, 0.2, 0.42, pal.deck);
-        batch.box(bx, y + 0.2, bz - 0.18, 1.3, 0.22, 0.07, pal.deck);
-      }
     }
     const group = batch.build(materials, { cast: true });
     const table = new T.Mesh(new T.PlaneGeometry(2000, 2000), new T.MeshStandardMaterial({ color: pal.table, roughness: 1 }));
@@ -282,12 +283,225 @@ export async function createScene({ canvas, labels, onSelect }) {
     for (const yard of site.yards) pickBox(`y:${yard.id}`, yard.x + yard.w / 2, levelOf(areas.get(yard.id)), yard.y + yard.h / 2, yard.w, 0.4, yard.h, 1);
     for (const a of site.areas) if (a.id != null) pickBox(`a:${a.id}`, a.x + a.w / 2, levelOf(a) - 0.3, a.y + a.h / 2, a.w, 0.3, a.h, 0);
 
+    for (const floor of floors.values()) floor.notes.forEach((note) => note.el.remove());
+    floors = new Map();
+    markers = new Map();
+    // The vans and their buttons outlive a rebuild; their meshes do not.
+    for (const van of vans.values()) van.sig = null;
     ring = new T.Group();
     world.add(ring);
     scene.add(world);
+    furnish(true);
     makeLabels();
     drawRing();
     renderer.shadowMap.needsUpdate = true;
+  }
+
+  // ---------------------------------------------------------- what is going on
+
+  const drop = (group) => {
+    group.traverse((o) => o.geometry?.dispose());
+    group.userData.material?.dispose();
+    group.parent?.remove(group);
+  };
+
+  /// The colour of the area a point of the plan lies in decides how high it is.
+  function levelAt(x, z) {
+    let level = 0.02;
+    for (const a of data.site.areas) {
+      if (x >= a.x && x <= a.x + a.w && z >= a.y && z <= a.y + a.h) level = Math.max(level, levelOf(a));
+    }
+    return level;
+  }
+
+  /// Floors, markers and vans, from the newest facts. A floor is drawn again
+  /// only when its own plan changed.
+  function furnish(fresh = false) {
+    const look = (hue) => ({
+      accent: new T.Color().setHSL((hue ?? 216) / 360, pal.saturation, pal.accent).convertSRGBToLinear(),
+      warn: pal.warn, fault: pal.fault,
+    });
+    const next = new Map();
+    for (const [key, input] of data.floors) {
+      const place = placeOf(key);
+      if (!place) continue;
+      const { box, type, id } = place;
+      const b = buildings.get(id);
+      const inner = type === "b" ? b.parts.inner : { x0: -box.w / 2 + 0.3, x1: box.w / 2 - 0.3, z0: -box.h / 2 + 0.3, z1: box.h / 2 - 0.2 };
+      const plan = floorPlan({ ...input, inner });
+      const sig = JSON.stringify(plan, (k, v) => (k === "run" ? v.run_id : v));
+      let floor = floors.get(key);
+      if (fresh || !floor || floor.sig !== sig) {
+        if (floor) drop(floor.group);
+        for (const note of floor?.notes || []) note.el.remove();
+        const group = floorGroup(T, plan, pal, materials, look(data.hues.get(id)));
+        group.position.set(box.x + box.w / 2, place.y + (type === "y" ? 0 : 0.02), box.y + box.h / 2);
+        world.add(group);
+        const notes = plan.notes.map((note) => {
+          const el = document.createElement("span");
+          el.className = `site-note ${note.type}`;
+          el.textContent = note.text;
+          el.setAttribute("aria-hidden", "true");
+          el.hidden = true;
+          labels.appendChild(el);
+          return { ...note, el };
+        });
+        floor = { group, sig, notes, key };
+      }
+      next.set(key, floor);
+    }
+    for (const [key, floor] of floors) {
+      if (next.has(key)) continue;
+      drop(floor.group);
+      floor.notes.forEach((note) => note.el.remove());
+    }
+    floors = next;
+
+    markers.forEach(drop);
+    markers = new Map();
+    for (const [key, tone] of data.trouble) {
+      const place = placeOf(key);
+      if (!place) continue;
+      const { box } = place;
+      const group = markerGroup(T, { box, top: place.type === "a" ? 0.3 : place.height + 0.4 }, pal[tone]);
+      group.position.set(box.x + box.w / 2, place.y, box.y + box.h / 2);
+      world.add(group);
+      markers.set(key, group);
+    }
+    for (const item of data.labels) {
+      if (item.tone !== "busy") continue;
+      const place = placeOf(item.key);
+      if (!place) continue;
+      const { box } = place;
+      const group = markerGroup(T, { box }, pal.busy, { beacon: false });
+      group.position.set(box.x + box.w / 2, place.y, box.y + box.h / 2);
+      world.add(group);
+      markers.set(item.key, group);
+    }
+
+    const open = new Set(data.vans.map((v) => v.run.run_id));
+    for (const [id, van] of vans) if (!open.has(id)) removeVan(id, van);
+    for (const van of data.vans) {
+      const id = van.run.run_id;
+      const scope = van.run.scope;
+      const parcel = van.state === "leaving" ? (van.failed ? "failed" : "done") : null;
+      const sig = `${data.hues.get(scope)}|${van.state === "waiting"}|${parcel}|${van.self}`;
+      let entry = vans.get(id);
+      if (!entry) {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.className = "site-van";
+        el.appendChild(document.createElement("span"));
+        el.addEventListener("click", () => onVan(entry.van.run));
+        labels.appendChild(el);
+        entry = { el };
+        vans.set(id, entry);
+      }
+      entry.van = van;
+      entry.el.setAttribute("aria-label", van.text);
+      entry.el.firstChild.textContent = van.text;
+      entry.el.classList.toggle("waiting", van.state === "waiting");
+      if (entry.sig !== sig) {
+        if (entry.group) drop(entry.group);
+        entry.sig = sig;
+        entry.group = vanGroup(T, pal, materials, look(data.hues.get(scope)), {
+          color: look(data.hues.get(scope)).accent, waiting: van.state === "waiting", parcel, self: van.self,
+        });
+        world.add(entry.group);
+        // A failed run leaves a red crate at the door.
+        if (van.failed) {
+          const door = data.site.nodes.get(`door:${scope}`) || van.out[van.out.length - 1];
+          const crate = new Batch(T);
+          crate.box(door.x + 0.55, levelAt(door.x, door.y), door.y + 0.25, 0.38, 0.36, 0.38, pal.fault);
+          const mesh = crate.build(materials, { cast: false });
+          entry.group.userData.crate = mesh;
+          world.add(mesh);
+        }
+      }
+    }
+  }
+
+  function removeVan(id, entry) {
+    if (entry.group) {
+      if (entry.group.userData.crate) drop(entry.group.userData.crate);
+      drop(entry.group);
+    }
+    entry.el.remove();
+    vans.delete(id);
+  }
+
+  /// Put the vans where they are now. Says whether any of them is driving.
+  function drive() {
+    const still = STILL();
+    const now = Date.now();
+    const list = poses(data.vans, now, still);
+    const here = new Set();
+    let moving = false;
+    for (const pose of list) {
+      const entry = vans.get(pose.van.run.run_id);
+      if (!entry?.group) continue;
+      here.add(pose.van.run.run_id);
+      moving ||= pose.moving;
+      entry.group.visible = true;
+      entry.group.position.set(pose.x, levelAt(pose.x, pose.y) + 0.02, pose.y);
+      entry.group.rotation.y = -Math.atan2(pose.dy, pose.dx);
+      entry.x = pose.x;
+      entry.z = pose.y;
+    }
+    for (const [id, entry] of vans) {
+      if (here.has(id)) continue;
+      // Its trip back is over (or is not driven): only a red crate stays.
+      if (entry.group) entry.group.visible = false;
+      entry.x = null;
+    }
+    return moving && running && !document.hidden;
+  }
+
+  function layVans() {
+    for (const entry of vans.values()) {
+      entry.el.hidden = entry.x == null;
+      if (entry.x == null) continue;
+      const at = screen(entry.x, levelAt(entry.x, entry.z) + 0.35, entry.z);
+      const x = Math.round(at.x - 12), y = Math.round(at.y - 12);
+      entry.el.style.transform = `translate(${x}px, ${y}px)`;
+      // The words open towards the middle of the drawing.
+      entry.el.classList.toggle("left", at.x > width * 0.6);
+      entry.el.classList.toggle("below", at.y < 60);
+    }
+  }
+
+  /// Room names, who is where and what waits, for floors that are big enough
+  /// on screen to be read and can be seen into.
+  function layNotes() {
+    // Who is where goes first; a name that would cover another stays away.
+    const taken = [];
+    for (const [key, floor] of floors) {
+      const place = placeOf(key);
+      if (!place) continue;
+      const { box, y, type, id } = place;
+      const seen = type !== "b" || side < 0.3 || buildings.get(id).open > 0.6;
+      const big = seen ? screen(box.x + box.w, y, box.y + box.h / 2).x - screen(box.x, y, box.y + box.h / 2).x : 0;
+      const cx = box.x + box.w / 2, cz = box.y + box.h / 2;
+      const rank = { who: 0, goods: 1, room: 2 };
+      for (const note of floor.notes.slice().sort((a, b) => rank[a.type] - rank[b.type])) {
+        // A room too narrow for a few letters says nothing rather than "a…".
+        const room = note.type === "room" ? (note.w / box.w) * big : 0;
+        const show = big >= (note.type === "room" ? 230 : 150) && (note.type !== "room" || room >= 40);
+        note.el.hidden = !show;
+        if (!show) continue;
+        const at = screen(cx + note.x, y + 0.2, cz + note.z + (note.type === "who" ? 0.25 : 0));
+        if (note.type === "room") note.el.style.maxWidth = `${Math.round(room - 6)}px`;
+        const w = note.type === "room" ? Math.min(note.el.scrollWidth || room, room - 6) : note.el.offsetWidth;
+        const h = note.el.offsetHeight;
+        const left = note.type === "room" ? at.x + 2 : at.x - w / 2, top = at.y + 1;
+        if (taken.some((t) => left < t.right && t.left < left + w && top < t.bottom && t.top < top + h)) {
+          note.el.hidden = true;
+          continue;
+        }
+        taken.push({ left, top, right: left + w, bottom: top + h });
+        note.el.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+      }
+    }
   }
 
   /// What a selection key (`b:` building, `y:` yard, `a:` area) stands on.
@@ -313,7 +527,7 @@ export async function createScene({ canvas, labels, onSelect }) {
     const { box } = place;
     const y = place.type === "a" ? place.y + 0.16 : place.y + 0.04;
     const m = place.type === "a" ? 0 : 0.28, t = 0.13;
-    const material = new T.MeshBasicMaterial({ color: pal.mark.clone().convertLinearToSRGB() });
+    const material = new T.MeshBasicMaterial({ color: pal.mark.clone() });
     const x = box.x - m, z = box.y - m, w = box.w + m * 2, d = box.h + m * 2;
     for (const [cx, cz, sw, sd] of [[x + w / 2, z, w + t, t], [x + w / 2, z + d, w + t, t], [x, z + d / 2, t, d], [x + w, z + d / 2, t, d]]) {
       const bar = new T.Mesh(new T.BoxGeometry(sw, 0.05, sd), material);
@@ -333,7 +547,7 @@ export async function createScene({ canvas, labels, onSelect }) {
         const el = document.createElement("button");
         el.type = "button";
         el.addEventListener("click", () => onSelect(key));
-        const show = (on) => { hovered = on ? key : hovered === key ? null : hovered; request(); };
+        const show = (on) => { hovered = on ? key : hovered === key ? null : hovered; stale = true; request(); };
         el.addEventListener("pointerenter", () => show(true));
         el.addEventListener("pointerleave", () => show(false));
         el.addEventListener("focus", () => show(true));
@@ -346,9 +560,13 @@ export async function createScene({ canvas, labels, onSelect }) {
       if (!place) { tag.el.remove(); continue; }
       tag.place = place;
       tag.rank = item.rank;
-      tag.el.className = `site-label ${item.type}${selected === key ? " on" : ""}`;
+      tag.el.className = `site-label ${item.type}${selected === key ? " on" : ""}${item.tone ? ` ${item.tone}` : ""}`;
       if (tag.el.textContent !== item.text) {
         tag.el.textContent = item.text;
+        tag.size = null;
+      }
+      if (tag.tone !== item.tone) {
+        tag.tone = item.tone;
         tag.size = null;
       }
       tag.el.setAttribute("aria-label", item.aria);
@@ -379,7 +597,8 @@ export async function createScene({ canvas, labels, onSelect }) {
     const cx = box.x + box.w / 2;
     const north = screen(cx, y, box.y);
     // An open building has no roof to stand on: the label moves to the back.
-    const eased = type === "b" ? buildings.get(id).open : 0;
+    // A yard is open already, and its label stands behind what is in it.
+    const eased = type === "b" ? buildings.get(id).open : type === "y" ? 1 : 0;
     const body = screen(cx, y + tall * (1 - 0.6 * eased) + 0.25, box.y + box.h / 2 - (box.h / 2) * eased);
     return mix({ x: north.x, y: north.y + h * 0.4 }, body);
   }
@@ -395,7 +614,7 @@ export async function createScene({ canvas, labels, onSelect }) {
       if (narrow && tag.place.type !== "a" && !trouble && !work && key !== selected && key !== hovered) continue;
       const at = anchor(tag, w, h);
       const rank = key === hovered ? [9] : [trouble, key === selected ? 1 : 0, work, tag.place.type === "a" ? 1 : 0, size];
-      items.push({ key, x: at.x, y: at.y, w, h, rank });
+      items.push({ key, x: at.x, y: at.y, w, h, rank, insist: trouble > 0 });
     }
     const placed = placeLabels(items, { width, height });
     for (const [key, tag] of tags) {
@@ -461,8 +680,9 @@ export async function createScene({ canvas, labels, onSelect }) {
     const place = placeOf(key);
     if (!place) return frameSite(kind);
     const { x, y, w, h } = place.box;
-    const top = kind === "side" ? place.top : 0.2;
-    const margin = place.type === "a" ? undefined : { x: 0.52, y: 0.52 };
+    // Framed by its walls: a chimney or a tower would push it far away.
+    const top = kind === "side" ? place.height : 0.2;
+    const margin = place.type === "a" ? undefined : { x: 0.56, y: 0.56 };
     return frame(kind, x, y, x + w, y + h, top, margin);
   }
 
@@ -481,8 +701,9 @@ export async function createScene({ canvas, labels, onSelect }) {
   // ------------------------------------------------------------------- drawing
 
   function request() {
-    if (!raf && world) raf = requestAnimationFrame(tick);
+    if (!raf && world && running) raf = requestAnimationFrame(tick);
   }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) request(); });
 
   let last = 0;
   function tick(now) {
@@ -510,10 +731,22 @@ export async function createScene({ canvas, labels, onSelect }) {
       }
       pose(b);
     }
-    draw();
-    if (again) request();
+    for (const [key, floor] of floors) {
+      const b = key[0] === "b" && buildings.get(key.slice(2));
+      // Under a roof there is nothing to draw.
+      floor.group.visible = !b || side < 0.35 || b.open > 0.02;
+    }
+    for (const marker of markers.values()) marker.userData.beacon?.scale.setScalar(Math.max(0.75, Math.min(2.4, cam.span / 30)));
+    const driving = data && drive();
+    // While only vans move, the labels stay where they are.
+    const eye = `${cam.tx},${cam.tz},${cam.span},${cam.pol},${cam.az},${width},${height},${side}`;
+    draw(!driving || eye !== lastEye || again || stale);
+    lastEye = eye;
+    stale = false;
+    if (again || driving) request();
     else last = 0;
   }
+  let lastEye = "", stale = true;
 
   /// The roof lifts away as the camera goes overhead, and off the open
   /// building; the open one's walls come down so the floor shows.
@@ -524,10 +757,15 @@ export async function createScene({ canvas, labels, onSelect }) {
     b.parts.walls.scale.y = 1 - 0.68 * eased;
   }
 
-  function draw() {
+  function draw(relabel = true) {
+    drawn++;
     aim();
     renderer.render(scene, camera);
-    layLabels();
+    if (relabel) {
+      layLabels();
+      layNotes();
+    }
+    layVans();
   }
 
   // --------------------------------------------------------------------- input
@@ -609,7 +847,7 @@ export async function createScene({ canvas, labels, onSelect }) {
     if (!was) {
       const key = pickAt(here.x, here.y);
       canvas.style.cursor = key == null ? "" : "pointer";
-      if (key !== hovered) { hovered = key; request(); }
+      if (key !== hovered) { hovered = key; stale = true; request(); }
       return;
     }
     travelled += Math.abs(here.x - was.x) + Math.abs(here.y - was.y);
@@ -692,8 +930,10 @@ export async function createScene({ canvas, labels, onSelect }) {
           cam = selected == null ? frameSite(view) : frameOf(view, selected);
         }
       } else {
+        furnish();
         makeLabels();
       }
+      stale = true;
       request();
     },
     setView(next, { animate = true } = {}) {
@@ -712,6 +952,7 @@ export async function createScene({ canvas, labels, onSelect }) {
       if (!data) return;
       for (const [key, tag] of tags) tag.el.classList.toggle("on", key === id);
       drawRing();
+      stale = true;
       if (focus && changed) {
         moved = false;
         travel(id == null ? frameSite(view) : frameOf(view, id));
@@ -729,11 +970,17 @@ export async function createScene({ canvas, labels, onSelect }) {
       request();
     },
     stop() {
+      running = false;
       cancelAnimationFrame(raf);
       raf = 0;
     },
-    start: request,
-    /// For measuring: what one frame costs.
+    start() {
+      running = true;
+      stale = true;
+      request();
+    },
+    /// For measuring: what one frame costs, how many were drawn, and where the
+    /// camera is.
     stats(frames = 30) {
       const gl = renderer.getContext();
       const pixel = new Uint8Array(4);
@@ -744,7 +991,10 @@ export async function createScene({ canvas, labels, onSelect }) {
         gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
       }
       const ms = (performance.now() - from) / frames;
-      return { frameMs: Math.round(ms * 100) / 100, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles };
+      return {
+        frameMs: Math.round(ms * 100) / 100, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles,
+        drawn, view, selected, camera: { ...cam },
+      };
     },
   };
   return api;
