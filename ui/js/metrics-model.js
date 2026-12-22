@@ -43,6 +43,8 @@ export function shapeRows(answer) {
     return {
       id: row.id,
       title: def.title || row.id,
+      description: def.description || "",
+      origin: def.source || "",
       unit: def.unit || "",
       better: def.better || "",
       value: typeof value.value === "number" ? value.value : null,
@@ -140,7 +142,7 @@ export function consumerSummary(consumers) {
 export function sourceCell(source) {
   switch (source?.kind) {
     case "built_in":
-      return { label: "built-in", detail: "computed from what Factory records", service: null };
+      return { label: "Factory's own records", detail: "computed from what Factory records", service: null };
     case "file":
       return { label: `file · ${source.source}`, detail: source.path, service: null, scope: source.scope };
     case "service":
@@ -163,6 +165,17 @@ export function sourceCell(source) {
   }
 }
 
+/// What the source cell says. `from` is where the number is measured: the
+/// scope's own `origin`, or Factory itself. `via` is the file or service that
+/// hands it over, second when the origin is known and first when it is not.
+/// `how` is the registry's technical note on a built-in metric.
+export function sourceText(row) {
+  const cell = sourceCell(row.source);
+  if (row.source?.kind === "built_in") return { from: cell.label, via: "", how: row.origin || cell.detail };
+  if (!row.origin || cell.bad) return { from: "", via: cell.label, how: "" };
+  return { from: row.origin, via: cell.label, how: "" };
+}
+
 /// Where a service source's link goes: its declaring scope's L2
 /// Dependencies tab, Services segment, that service's row.
 export function dependencyTarget(source) {
@@ -171,7 +184,7 @@ export function dependencyTarget(source) {
   return { scope: cell.scope, service: cell.service };
 }
 
-/// Rows whose id, title, source or a consumer mention every word of `query`.
+/// Rows whose id, title, description, source or a consumer mention every word of `query`.
 export function filterRows(rows, query) {
   const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return rows;
@@ -180,6 +193,8 @@ export function filterRows(rows, query) {
     const hay = [
       row.id,
       row.title,
+      row.description,
+      row.origin,
       cell.label,
       cell.detail,
       ...row.consumers.map((c) => consumerName(c)),

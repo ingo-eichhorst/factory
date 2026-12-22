@@ -492,6 +492,8 @@ mod tests {
                 title: "Bookings without Beleg".into(),
                 unit: metrics::Unit::Count,
                 better: metrics::Better::Lower,
+                description: None,
+                origin: None,
             },
         );
         let mut sources = BTreeMap::new();

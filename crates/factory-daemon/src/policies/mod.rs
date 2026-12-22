@@ -541,6 +541,7 @@ mod tests {
                 title: Some("Beleg coverage".into()),
                 unit: Some("ratio".into()),
                 better: Some("higher".into()),
+                ..Default::default()
             }],
         });
         let config = Config {
@@ -662,6 +663,7 @@ mod tests {
                 title: Some("Beleg coverage".into()),
                 unit: Some("ratio".into()),
                 better: Some("higher".into()),
+                ..Default::default()
             }],
         });
         let sibling = scope_at("sibling-id", "sibling", "sibling", "");

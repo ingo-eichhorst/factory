@@ -60,6 +60,28 @@ test("loadMetrics asks for the selected scope's listing and draws one row per me
   }
 });
 
+test("a row says what it measures and where the number comes from, escaped", async () => {
+  const elements = fakeDom();
+  globalThis.fetch = answer({
+    kind: "metrics",
+    values: [{ id: "reported.shop.vulns", value: 3, as_of: "2026-12-22T09:00:00Z" }],
+    registry: [{ id: "reported.shop.vulns", title: "Known vulnerabilities", description: "Counts <advisories> once.", source: "OSV database", unit: "count", better: "lower" }],
+    rows: [{ id: "reported.shop.vulns", source: { kind: "file", source: "shop", scope: "shop", path: "/inst/shop/metrics.json" }, freshness: "fresh", consumers: [] }],
+  });
+  try {
+    state.scope = "shop";
+    await loadMetrics();
+    const html = elements["metrics-rows"].innerHTML;
+    assert.match(html, /Counts &lt;advisories&gt; once\./);
+    assert.match(html, /OSV database<\/div>.*via file · shop/s, "the origin first, the file that carries it second");
+    assert.match(html, /title="\/inst\/shop\/metrics\.json"/);
+  } finally {
+    delete globalThis.fetch;
+    delete globalThis.document;
+    state.scope = null;
+  }
+});
+
 test("with every scope selected and no root scope, nothing is asked and the note says to select one", async () => {
   const elements = fakeDom();
   let asked = false;

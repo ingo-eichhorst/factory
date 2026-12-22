@@ -569,10 +569,10 @@ section > .dep-heading { margin-inline: 14px; }
 /* L5 Metrics (#333): one consumer per line under "Used by". */
 /* The value is what the eye should land on; who reads it is folded (#403). */
 .metrics-table { table-layout: fixed; }
-.metrics-table th:nth-child(1) { width: 24%; }
-.metrics-table th:nth-child(2) { width: 17%; }
-.metrics-table th:nth-child(3) { width: 12%; }
-.metrics-table th:nth-child(4) { width: 14%; }
+.metrics-table th:nth-child(1) { width: 38%; }
+.metrics-table th:nth-child(2) { width: 13%; }
+.metrics-table th:nth-child(3) { width: 10%; }
+.metrics-table th:nth-child(4) { width: 25%; }
 .metrics-table td { overflow-wrap: anywhere; vertical-align: top; }
 .metrics-table .metric-figure { font: 600 var(--fs-5)/1.2 var(--sans); color: var(--ink); font-variant-numeric: tabular-nums; }
 .metrics-table .metric-figure.none { font-size: var(--fs-3); color: var(--muted); }

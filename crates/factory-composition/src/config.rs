@@ -1835,6 +1835,15 @@ pub struct ScopeMetricsDeclared {
     /// (`UnknownBetter`), not a guess.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub better: Option<String>,
+    /// What the number counts and what is left out, for the reader of the
+    /// Metrics tab. Never required, never a finding when it is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Where the number comes from before the source's document carries it:
+    /// the system, tool or record it is read from, e.g. "OSV database, over
+    /// the lockfiles on origin/main". Shown as the metric's source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
 }
 
 impl Scope {
