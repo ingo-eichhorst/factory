@@ -570,9 +570,10 @@ test("the Benchmarks view renders configuration cards before the 'what a score w
   assert.ok(cards < needs, "cards must come before the checklist, per the issue's own order");
 });
 
-test("a configuration card's field disclosure is open by default", () => {
+test("a configuration card's fields and agents start folded (#415)", () => {
   const html = configCard(CONFIGS[0]);
-  assert.match(html, /<details class="bench-details" open /);
+  assert.doesNotMatch(html, /<details class="bench-details[^"]*" open/);
+  assert.match(html, /Every field, recorded or not/);
 });
 
 // -------------------------------------------------------- readable finding headings (finding 11)
