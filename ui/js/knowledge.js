@@ -13,6 +13,8 @@
 //! own doc comment, and `ui/tests/improvement.test.js`, which exercises them
 //! with no DOM at all.
 
+import { pageDetail } from "./detail.js";
+import { closeModal } from "./modal.js";
 import { $, api, esc, state } from "./core.js";
 import { writeHash } from "./scopes.js";
 import {
@@ -34,7 +36,7 @@ import {
   knowledgeSearchUrl,
   visibleLabels,
 } from "./knowledge-graph.js";
-import { pageHelp } from "./ui.js";
+import { pageHelp, applyFilters, filterField, layerLink, onMore, pageTabs, paged, setHtml } from "./ui.js";
 
 // Plain text, escaped where it is put into the page's help below.
 const INDEX_NOTE = (root) =>
@@ -54,6 +56,8 @@ const SCOPE_NOTE =
 /// The id of the page, `tag:<name>`, document path or gap target shown in
 /// the inspector, or `null` for none.
 let selected = null;
+/// Whether the reader chose `selected`, rather than the page's own default.
+let picked = false;
 /// The node the pointer or keyboard focus is currently over, for the
 /// neighbour-highlight -- separate from `selected`, which persists.
 let hovered = null;
@@ -78,8 +82,6 @@ let search = "";
 let asked = null;
 const view = { scale: 1, tx: 0, ty: 0 };
 let dragging = null;
-const PAGE_SIZE = 20;
-let showAllPages = false;
 let wired = false;
 
 // ----------------------------------------------------------------- hash tail
@@ -91,18 +93,32 @@ let wired = false;
 // flags at all -- every toggle keeps its default, and the whole tail is the
 // selection instead.
 
+/// The page's sections; the search stays above them (#415).
+export const knowledgeTabs = pageTabs(["graph", "pages", "tags", "documents", "gaps", "findings"], "Knowledge");
+
+/// `at/…` is what the graph has selected. A bare node is how a page, tag,
+/// document or gap was linked to before details opened over the page, so such
+/// a link still opens it.
 export function knowledgeTail() {
-  return [encodeToolbarFlags(toolbar), ...nodeTail(selected)];
+  const node = picked ? nodeTail(selected) : [];
+  return [encodeToolbarFlags(toolbar), ...(node.length ? ["at", ...node] : [])];
 }
 
 export function readKnowledgeTail(segments) {
-  const [first, ...rest] = segments || [];
-  const decoded = decodeToolbarFlags(first);
+  let rest = segments || [];
+  const decoded = decodeToolbarFlags(rest[0]);
   if (decoded) {
     Object.assign(toolbar, decoded);
-    selected = readNodeTail(rest);
-  } else {
-    selected = readNodeTail(segments);
+    rest = rest.slice(1);
+  }
+  const inGraph = rest[0] === "at";
+  const node = readNodeTail(inGraph ? rest.slice(1) : rest);
+  if (inGraph) {
+    selected = node;
+    picked = !!node;
+  } else if (node) {
+    selected = node;
+    queueMicrotask(() => knowledgeOverlay.show(node));
   }
   renderKnowledge();
 }
@@ -542,29 +558,64 @@ function renderGapInspector(target, data) {
     <ul class="know-linklist">${pointedAtByList(gap ? gap.from : [], data)}</ul>`;
 }
 
+/// What is known about one node, as markup; its `data-goto` buttons lead on.
+function nodeHtml(id, data) {
+  const page = (data.pages || []).find((p) => p.id === id);
+  const tag = id.startsWith("tag:") ? (data.tags || []).find((t) => `tag:${t.name}` === id) : null;
+  const doc = (data.documents || []).find((d) => d.id === id);
+  if (page) return renderPageInspector(page, data);
+  if (tag) return renderTagInspector(tag, data);
+  if (doc) return renderDocumentInspector(doc, data);
+  return renderGapInspector(id, data); // whatever is left is a gap
+}
+
 function renderInspector(data) {
   const el = $("knowledge-inspector");
   if (!el) return;
   if (!selected) {
-    el.innerHTML = `<p class="sub">Select a page, tag, document or gap in the graph, or a row in the tables below, to inspect it.</p>`;
+    el.innerHTML = `<p class="sub">Select a page, tag, document or gap in the graph to inspect it.</p>`;
     return;
   }
-  const page = (data.pages || []).find((p) => p.id === selected);
-  const tag = selected.startsWith("tag:") ? (data.tags || []).find((t) => `tag:${t.name}` === selected) : null;
-  const doc = (data.documents || []).find((d) => d.id === selected);
-  if (page) el.innerHTML = renderPageInspector(page, data);
-  else if (tag) el.innerHTML = renderTagInspector(tag, data);
-  else if (doc) el.innerHTML = renderDocumentInspector(doc, data);
-  else el.innerHTML = renderGapInspector(selected, data); // whatever is left is a gap
+  el.innerHTML = nodeHtml(selected, data);
   for (const b of el.querySelectorAll("[data-goto]")) b.onclick = () => selectNode(b.dataset.goto);
 }
 
 function selectNode(id) {
   if (id === selected) return;
   selected = id;
+  picked = true;
   renderKnowledge();
   writeHash();
 }
+
+const nodeLink = (id, label) => layerLink(["knowledge", id], label);
+
+/// A page, tag, document or gap over the page.
+const knowledgeOverlay = pageDetail("knowledge", "Knowledge", async ([id], pane, view) => {
+  if (!state.knowledge && !state.knowledgeError) await loadKnowledge();
+  const data = state.knowledge;
+  if (!data?.present || !knownId(data, id)) {
+    view.head(esc(id), "");
+    setHtml(pane, `<p class="empty">${data ? "Nothing of this name is in the knowledge base." : esc(state.knowledgeError || "loading…")}</p>`);
+    return;
+  }
+  const page = (data.pages || []).find((p) => p.id === id);
+  view.head(esc(page ? page.title : id.replace(/^tag:/, "#")), "");
+  const actions = view.el.querySelector("#m-actions");
+  if (actions) {
+    setHtml(actions, `<button type="button" class="btn" data-in-graph>Show in graph</button>`);
+    actions.onclick = (e) => {
+      if (!e.target.closest("[data-in-graph]")) return;
+      closeModal();
+      knowledgeTabs.open("graph");
+      selected = null;
+      selectNode(id);
+    };
+  }
+  // The box's head already names it.
+  setHtml(pane, nodeHtml(id, data).replace(/<h3>[\s\S]*?<\/h3>/, ""));
+  for (const b of pane.querySelectorAll?.("[data-goto]") || []) b.onclick = () => knowledgeOverlay.show(b.dataset.goto);
+});
 
 // ------------------------------------------------------------ provider search
 
@@ -593,11 +644,10 @@ function renderResults() {
   }
   el.innerHTML = `${head}<ol class="know-hits">${asked.hits
     .map(
-      (h) => `<li>${goto(h.page)}${esc(h.title)}</button> <code>${esc(h.page)}</code>
+      (h) => `<li>${nodeLink(h.page, h.title)} <code>${esc(h.page)}</code>
         <div class="sub">${esc(h.why)}</div></li>`,
     )
     .join("")}</ol>`;
-  for (const b of el.querySelectorAll("[data-goto]")) b.onclick = () => selectNode(b.dataset.goto);
 }
 
 async function ask(text) {
@@ -644,9 +694,9 @@ function wireAsk() {
 
 // -------------------------------------------------------- gaps, findings, tables
 
-function pageRow(p) {
-  return `<tr>
-    <td><div class="title" title="${esc(p.id)}">${goto(p.id)}${esc(p.title)}</button></div>${p.area ? `<div class="sub">${esc(p.area)}</div>` : ""}</td>
+function pageRow(p, over = false) {
+  return `<tr${over ? ' class="over"' : ""}>
+    <td><div class="title" title="${esc(p.id)}">${nodeLink(p.id, p.title)}</div>${p.area ? `<div class="sub">${esc(p.area)}</div>` : ""}</td>
     <td>${esc(p.status || "—")}</td>
     <td>${(p.backlinks || []).length}</td>
     <td>${(p.links || []).length}</td>
@@ -656,14 +706,14 @@ function pageRow(p) {
 
 function tagRow(t) {
   return `<tr>
-    <td>${goto(`tag:${t.name}`)}#${esc(t.name)}</button></td>
+    <td>${nodeLink(`tag:${t.name}`, `#${t.name}`)}</td>
     <td>${(t.pages || []).length}</td>
   </tr>`;
 }
 
 function documentRow(d) {
   return `<tr>
-    <td>${goto(d.id)}<code>${esc(d.id)}</code></button></td>
+    <td>${nodeLink(d.id, d.id)}</td>
     <td>${esc(d.ext || "—")}</td>
     <td>${esc(formatBytes(d.bytes))}</td>
     <td>${(d.referenced_by || []).length}</td>
@@ -672,8 +722,8 @@ function documentRow(d) {
 
 function gapRow(g) {
   return `<tr>
-    <td>${goto(g.target)}<code>${esc(g.target)}</code></button></td>
-    <td>${(g.from || []).length} — ${(g.from || []).map(esc).join(", ")}</td>
+    <td>${nodeLink(g.target, g.target)}</td>
+    <td>${(g.from || []).length} — ${(g.from || []).map((id) => nodeLink(id, id)).join(", ")}</td>
   </tr>`;
 }
 
@@ -715,7 +765,7 @@ function renderFindings(findings) {
       ([kind, rows]) => `
     <div class="know-finding-group">
       <h4>${esc(findingLabel(kind))}</h4>
-      <ul>${rows.map((r) => `<li><code>${esc(r.note)}</code> — ${esc(r.detail)}</li>`).join("")}</ul>
+      <ul>${rows.map((r) => `<li>${nodeLink(r.note, r.note)} — ${esc(r.detail)}</li>`).join("")}</ul>
     </div>`,
     )
     .join("");
@@ -728,6 +778,14 @@ function renderFindings(findings) {
 /// `documents/` for everything else.
 function defaultUploadTarget(name) {
   return name.toLowerCase().endsWith(".md") ? name : `documents/${name}`;
+}
+
+let moreWired = false;
+function onMoreOnce() {
+  const view = $("view-knowledge");
+  if (moreWired || !view?.addEventListener) return;
+  moreWired = true;
+  onMore(view, renderKnowledge);
 }
 
 function wireUpload() {
@@ -765,6 +823,7 @@ function wireUpload() {
 /// already wires at boot). Wired lazily, the first time this view actually
 /// renders, so app.js never has to know these elements exist.
 function wireToolbarOnce() {
+  onMoreOnce();
   if (wired) return;
   wired = true;
 
@@ -871,56 +930,60 @@ export function renderKnowledge() {
 
   const pages = present ? data.pages || [] : [];
   const pagesBody = $("knowledge-pages");
-  const all = $("knowledge-pages-all");
-  if (all) {
-    all.hidden = showAllPages || pages.length <= PAGE_SIZE;
-    all.textContent = `Show all (${pages.length})`;
-    all.onclick = () => {
-      showAllPages = true;
-      renderKnowledge();
-    };
-  }
-  if (pagesBody) {
-    pagesBody.innerHTML = pages.slice(0, showAllPages ? pages.length : PAGE_SIZE).map(pageRow).join("");
-    for (const b of pagesBody.querySelectorAll("[data-goto]")) b.onclick = () => selectNode(b.dataset.goto);
-  }
+  const { rows: shownPages, more } = paged("knowledge-pages", pages);
+  const moreSlot = $("knowledge-pages-more");
+  if (moreSlot) moreSlot.innerHTML = more;
+  filterSlot("knowledge-pages-filter", "knowledge-pages", pages.length);
+  if (pagesBody) pagesBody.innerHTML = pages.map((p, n) => pageRow(p, n >= shownPages.length)).join("");
   const noPages = $("knowledge-no-pages");
   if (noPages) noPages.hidden = !present || pages.length !== 0;
 
   const tags = present ? data.tags || [] : [];
   const tagsBody = $("knowledge-tags");
-  if (tagsBody) {
-    tagsBody.innerHTML = tags.map(tagRow).join("");
-    for (const b of tagsBody.querySelectorAll("[data-goto]")) b.onclick = () => selectNode(b.dataset.goto);
-  }
+  filterSlot("knowledge-tags-filter", "knowledge-tags", tags.length);
+  if (tagsBody) tagsBody.innerHTML = tags.map(tagRow).join("");
   const noTags = $("knowledge-no-tags");
   if (noTags) noTags.hidden = !present || tags.length !== 0;
 
   const documents = present ? data.documents || [] : [];
   const documentsBody = $("knowledge-documents");
-  if (documentsBody) {
-    documentsBody.innerHTML = documents.map(documentRow).join("");
-    for (const b of documentsBody.querySelectorAll("[data-goto]")) b.onclick = () => selectNode(b.dataset.goto);
-  }
+  filterSlot("knowledge-documents-filter", "knowledge-documents", documents.length);
+  if (documentsBody) documentsBody.innerHTML = documents.map(documentRow).join("");
   const noDocuments = $("knowledge-no-documents");
   if (noDocuments) noDocuments.hidden = !present || documents.length !== 0;
 
   const gaps = present ? data.gaps || [] : [];
   const gapsBody = $("knowledge-gaps");
-  if (gapsBody) {
-    gapsBody.innerHTML = gaps.map(gapRow).join("");
-    for (const b of gapsBody.querySelectorAll("[data-goto]")) b.onclick = () => selectNode(b.dataset.goto);
-  }
+  filterSlot("knowledge-gaps-filter", "knowledge-gaps", gaps.length);
+  if (gapsBody) gapsBody.innerHTML = gaps.map(gapRow).join("");
   const noGaps = $("knowledge-no-gaps");
   if (noGaps) noGaps.hidden = !present || gaps.length !== 0;
 
-  for (const [id, list] of [["tags", tags], ["documents", documents], ["gaps", gaps], ["findings", present ? data.findings || [] : []]]) {
-    const el = $(`knowledge-${id}-count`);
-    if (el) el.textContent = String(list.length);
-  }
   renderFindings(present ? data.findings : []);
   const noFindings = $("knowledge-no-findings");
   if (noFindings) noFindings.hidden = !present || (data.findings || []).length !== 0;
+
+  const faults = present ? (data.findings || []).length : 0;
+  applyFilters($("view-knowledge"));
+  knowledgeTabs.apply($("knowledge-tabs"), present ? [
+    { id: "graph", label: "Graph", els: [$("knowledge-shell")] },
+    { id: "pages", label: "Pages", count: pages.length, els: [$("knowledge-pane-pages")] },
+    { id: "tags", label: "Tags", count: tags.length, els: [$("knowledge-pane-tags")] },
+    { id: "documents", label: "Documents", count: documents.length, els: [$("knowledge-pane-documents")] },
+    { id: "gaps", label: "Gaps", count: gaps.length, els: [$("knowledge-pane-gaps")] },
+    { id: "findings", label: "Findings", count: faults, dot: faults > 0, els: [$("knowledge-pane-findings")] },
+  ] : []);
+  knowledgeOverlay.render();
+}
+
+/// The filter field of a long table, redrawn only when its row count changes
+/// so that typing in it is never interrupted.
+function filterSlot(slot, key, n) {
+  const el = $(slot);
+  if (el && el.dataset?.rows !== String(n)) {
+    if (el.dataset) el.dataset.rows = String(n);
+    el.innerHTML = filterField(key, n);
+  }
 }
 
 /// The page with the most backlinks, or `null` when there are none to choose

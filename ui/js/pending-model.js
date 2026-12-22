@@ -8,6 +8,8 @@
 //! pile the dashboard used to call "Queued" is four different things, and
 //! this splits them. Pure: no DOM, no state, the clock passed in.
 
+import { formatTime } from "./ui-model.js";
+
 /// Due and not dispatched -- exactly what Operations' `flow.queue_depth`
 /// counts (`factory-core/src/operations.rs`): pending, scheduled, the
 /// schedule not paused, its slot already here, and not already claimed by a
@@ -67,7 +69,7 @@ export function notStartedNote(t, tasks) {
     return `${waitingLabel(t, tasks)}. Starts automatically when released. Running early requires \`factory task run ${t.id} --override-wait --reason "…"\`, recorded in the journal.`;
   }
   if (t.slot_wait) {
-    return `Waiting for a slot: ${t.slot_wait.agent} already has \`max_sessions\` in use, since ${t.slot_wait.since}. It starts as soon as one opens.`;
+    return `Waiting for a slot: ${t.slot_wait.agent} already has \`max_sessions\` in use, since ${formatTime(t.slot_wait.since)}. It starts as soon as one opens.`;
   }
   if (!t.schedule) {
     return `Created, not dispatched. Nothing starts this task on its own — press Run, or \`factory task run ${t.id}\`.`;

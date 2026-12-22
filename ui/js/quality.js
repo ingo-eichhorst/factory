@@ -30,6 +30,7 @@
 //! No radar chart, no aggregate score -- the issue's guardrails, kept by
 //! having nothing here that could draw one: bars, cells and small grids.
 
+import { pageTabs } from "./ui.js";
 import { $, api, esc, state } from "./core.js";
 import { refLinks } from "./policy-model.js";
 import {
@@ -69,6 +70,8 @@ import {
 
 /// Answers can arrive out of order when the rail moves quickly; only the
 /// newest request is allowed to draw -- the same guard `goals.js` uses.
+export const qualityTabs = pageTabs(["attributes", "findings"], "Quality");
+
 let asked = 0;
 
 /// The last answer's `.report`, and the error that replaced it. Module
@@ -191,6 +194,11 @@ export function renderQuality() {
   // a config naming a profile with no file, is exactly why a report can
   // come back with no scopes -- the empty state must not hide the reason.
   renderFindings(report ? report.findings : []);
+  const faults = report?.findings?.length || 0;
+  qualityTabs.apply($("qa-tabs"), [
+    { id: "attributes", label: "Attributes", els: [$("qa-attributes")] },
+    { id: "findings", label: "Findings", count: faults, dot: faults > 0, els: [$("qa-findings-section")] },
+  ]);
 
   const empty = $("qa-empty");
   const body = $("qa-body");
@@ -707,7 +715,4 @@ function renderFindings(findings) {
       .join("");
   }
   if (none) none.hidden = groups.size !== 0 || !report;
-  // No findings, no heading over an empty box.
-  const section = $("qa-findings-section");
-  if (section) section.hidden = groups.size === 0;
 }

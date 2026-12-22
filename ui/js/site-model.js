@@ -134,7 +134,7 @@ const SHAPES = [1.45, 0.8, 1.1, 1.9, 2.8];
 
 /// The shapes the whole site is laid out for. A stage takes the nearest, so
 /// that resizing a window does not keep moving the buildings.
-export const STAGES = [0.9, 1.45, 2.1];
+export const STAGES = [0.9, 1.45, 1.9, 2.1];
 export const stageAspect = (aspect) => STAGES.reduce((a, b) =>
   (Math.abs(Math.log(b / aspect)) < Math.abs(Math.log(a / aspect)) ? b : a));
 

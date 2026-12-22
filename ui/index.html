@@ -108,6 +108,7 @@
       <button class="btn" id="dashCustomise">Customise</button>
       <button class="btn primary" id="newTaskFromDash">New task</button>
     </div>
+    <div id="dash-tabs"></div>
     <div class="dash" id="dash">loading…</div>
     <section id="dash-signposts" hidden></section>
   </div>
@@ -142,6 +143,7 @@
     <template data-help="inbox"><p>Work waiting for a person: runs blocked on a question, tasks out of retries,
       lost standing agents, reporting deadlines and proposed skill changes. Items that stopped for the same
       reason are grouped.</p></template>
+    <div id="inbox-tabs"></div>
     <section><div class="inbox-list" id="inbox">loading…</div></section>
     <section id="inbox-signposts" hidden></section>
   </div>
@@ -157,9 +159,10 @@
     <p class="env-note bad" id="budget-error" hidden></p>
     <p class="empty" id="budget-loading">loading…</p>
     <div id="budget-body" hidden>
+      <div id="budget-tabs"></div>
       <p class="env-note bad" id="budget-findings" hidden></p>
       <section class="budget-cards" id="budget-cards"></section>
-      <div class="budget-spend-head">
+      <div class="budget-spend-head" id="budget-spend-head">
         <h3>Selected spend (not a sum of caps)</h3>
         <label for="budget-group">Spend by</label><select id="budget-group"></select>
       </div>
@@ -185,15 +188,20 @@
       what is authored and what the data already says about it.</div>
 
     <div id="goals-body" hidden>
-      <div class="goal-header">
-        <div class="goal-vision" id="goal-vision"></div>
-        <div class="goal-mission" id="goal-mission"></div>
-        <div class="goal-values" id="goal-values"></div>
-        <div class="goal-cycle-row">
-          <label for="goal-cycle-select" style="margin:0">Cycle</label>
-          <select id="goal-cycle-select" aria-label="Cycle"></select>
-          <div class="goal-progress" id="goal-progress"></div>
+      <div class="goal-cycle-row">
+        <label for="goal-cycle-select" style="margin:0">Cycle</label>
+        <select id="goal-cycle-select" aria-label="Cycle"></select>
+        <div class="goal-progress" id="goal-progress"></div>
+      </div>
+      <div id="goals-tabs"></div>
+
+      <div id="goal-strategy">
+        <div class="goal-header">
+          <div class="goal-vision" id="goal-vision"></div>
+          <div class="goal-mission" id="goal-mission"></div>
+          <div class="goal-values" id="goal-values"></div>
         </div>
+        <div id="goal-northstar"></div>
       </div>
 
       <div class="seg" id="goal-view-seg" role="tablist" aria-label="Goals view">
@@ -203,6 +211,7 @@
         <button type="button" data-view="table">Table</button>
       </div>
 
+      <div id="goal-objectives">
       <div id="goal-view-map">
         <div class="goal-map" id="goal-map"></div>
       </div>
@@ -225,8 +234,9 @@
         </table>
       </section>
 
-      <section style="margin-top:14px" id="goal-findings-section">
-        <h3>Findings</h3>
+      </div>
+
+      <section id="goal-findings-section">
         <div id="goal-findings"></div>
         <div class="empty" id="goal-no-findings" hidden>No findings.</div>
       </section>
@@ -246,6 +256,8 @@
     <template data-help="quality"><p>Measured, never claimed: a scenario is met only when its response measure holds on fresh
       evidence. A blank cell is not declared — not a stated concern, never failing. There is no overall quality score.</p></template>
     <p class="env-note bad" id="qa-error" hidden></p>
+    <div id="qa-tabs"></div>
+    <div id="qa-attributes">
     <div class="empty" id="qa-empty" hidden>No quality profile is bound yet. Write one to
       <code class="id">.factory/quality/&lt;profile&gt;.yaml</code> and bind it with <code class="id">quality: [&lt;profile&gt;]</code>
       (<code class="id">examples/quality/</code> has two).
@@ -296,8 +308,9 @@
       </section>
     </div>
 
-    <section style="margin-top:14px" id="qa-findings-section">
-      <h3>Findings</h3>
+    </div>
+
+    <section id="qa-findings-section" class="tab-off">
       <div id="qa-findings"></div>
       <div class="empty" id="qa-no-findings" hidden>No findings.</div>
     </section>
@@ -312,6 +325,7 @@
       <button class="btn" id="policy-refresh">Refresh</button>
     </div>
     <p class="env-note bad" id="policy-error" hidden></p>
+    <div id="policy-tabs"></div>
 
     <div id="policy-list-view">
       <p class="sub pol-scope-note" id="policy-scope-note"></p>
@@ -322,12 +336,9 @@
         <thead><tr><th>Scope</th><th>Controls</th><th>Status</th></tr></thead>
         <tbody id="policy-list"></tbody>
       </table>
+    </div>
 
-      <details class="pol-more" id="policy-more" hidden>
-        <summary>More <span class="sub" id="policy-more-count"></span></summary>
-
-        <section>
-          <h3 class="pol-sub-head">Reporting clock</h3>
+    <section id="policy-deadlines" class="tab-off">
           <p class="sub pol-note">The CRA Art. 14 24-hour early warning and 72-hour notification, for every exploited
             dependency finding and confirmed security report. The 14-day vulnerability final report runs from evidenced
             corrective-measure availability, recorded with <code>factory policy attest --corrective-item</code>.
@@ -340,6 +351,8 @@
           <div class="empty" id="policy-no-clock" hidden>Nothing on the reporting clock over this subtree.</div>
         </section>
 
+        <div id="policy-coverage" class="tab-off">
+        <p class="empty" id="policy-covered" hidden>No scope here is missing a policy another one has.</p>
         <section id="policy-applicability-section" hidden>
           <h3 class="pol-sub-head">Scopes without a policy</h3>
           <p class="sub pol-note">Nothing is inherited: a scope without its own policy for a framework another scope here
@@ -350,7 +363,9 @@
           </table>
         </section>
 
-        <section>
+        </div>
+
+        <section id="policy-templates-section" class="tab-off">
           <h3 class="pol-sub-head">Templates</h3>
           <p class="sub pol-note">Lists of possible controls, with no evidence, in
             <code class="id">.factory/policies/templates/</code>. <code>factory policy template show &lt;name&gt; --scope S</code>
@@ -362,21 +377,18 @@
           <div class="empty" id="policy-no-templates" hidden>No templates on disk.</div>
         </section>
 
-        <section>
-          <h3 class="pol-sub-head">Findings</h3>
+        <section id="policy-findings-section" class="tab-off">
           <div id="policy-findings"></div>
           <div class="empty" id="policy-no-findings" hidden>No findings.</div>
         </section>
 
+        <div id="policy-enforcement" class="tab-off">
+        <div class="empty" id="policy-no-enforcement" hidden>No injected workflow step goes unrequired here.</div>
         <section id="policy-workflow-section" hidden>
-          <h3 class="pol-sub-head">Workflow enforcement</h3>
           <p class="sub pol-note">Injected workflow steps no policy above requires, and the workflows' own ordering gaps.</p>
           <div id="policy-workflow-enforcement"></div>
         </section>
-      </details>
-    </div>
-
-    <div id="policy-detail" hidden></div>
+        </div>
 
     <!-- In the markup, not the fetched answer, so it survives a failed fetch
          -- the sentence ADR 0004 asks this tab to say in so many words. -->
@@ -397,7 +409,7 @@
       line. The two are never mixed into one number.</p></template>
     <p class="env-note bad" id="scn-error" hidden></p>
 
-    <div class="scn-signposts" id="scn-signposts"></div>
+    <div id="scn-tabs"></div>
 
     <div class="seg" id="scn-mode">
       <button type="button" class="on" data-mode="board">Board</button>
@@ -406,28 +418,20 @@
 
     <div id="scn-board-wrap">
       <div class="scn-board" id="scn-board"></div>
-
-      <div class="scn-part">
-        <h3>Delta table</h3>
-        <div id="scn-delta"></div>
-      </div>
-
-      <div class="scn-part" id="scn-drivers"></div>
-
-      <div class="scn-part" id="scn-matrix"></div>
     </div>
 
     <div id="scn-workshop-wrap" hidden>
       <div id="scn-workshop"></div>
     </div>
 
-    <div class="scn-part">
-      <h3>Findings</h3>
-      <div id="scn-findings"></div>
-    </div>
+    <div id="scn-compare" class="tab-off"><div id="scn-delta"></div></div>
+    <div id="scn-drivers" class="tab-off"></div>
+    <div id="scn-matrix" class="tab-off"></div>
+    <div class="scn-signposts tab-off" id="scn-signposts"></div>
+    <div id="scn-findings" class="tab-off"></div>
   </div>
 
-  <div id="view-activity" hidden>
+<div id="view-activity" hidden>
     <div class="bar">
       <h2>Activity</h2>
       <span class="sub" id="activity-note" style="text-transform:none"></span>
@@ -466,6 +470,7 @@
       <button type="button" class="btn icon" id="site-zin" title="Zoom in" aria-label="Zoom in">+</button>
       <button type="button" class="btn" id="site-zfit">Fit site</button>
     </div>
+    <button type="button" class="site-say" id="site-say" aria-haspopup="true" aria-expanded="false" aria-controls="site-drawer"></button>
     <div class="site-strip" id="site-strip" role="status" aria-label="What needs attention"></div>
     <div class="site-wrap" id="site-wrap">
       <div class="stage" id="site-stage">
@@ -475,7 +480,11 @@
         <div class="site-loading" id="site-loading" role="status" hidden>Reading the footprint… the first time can take a while.</div>
       </div>
       <div class="site-text" id="site-text" hidden></div>
-      <aside class="rail" id="site-rail"></aside>
+      <aside class="site-drawer" id="site-drawer" aria-label="About the selected place" tabindex="-1" hidden>
+        <header><div id="site-head"></div><button type="button" class="x" id="site-close" aria-label="Close">&times;</button></header>
+        <div id="site-tabs"></div>
+        <div class="sd-body" id="site-rail"></div>
+      </aside>
     </div>
     <div class="empty" id="site-empty" hidden></div>
   </div>
@@ -507,10 +516,6 @@
       <span class="sub" id="workflow-revision"></span>
       <span class="sub warn" id="workflow-dirty" hidden>unsaved changes</span>
       <span class="sub" id="workflow-notice" hidden></span>
-      <div class="seg" id="workflow-mode" role="group" aria-label="Design or run view">
-        <button type="button" class="on" data-mode="design">Design</button>
-        <button type="button" data-mode="run">Run</button>
-      </div>
       <span class="sp"></span>
       <span class="sub" id="workflow-new-why" hidden></span>
       <button class="btn" id="workflow-new">New workflow</button>
@@ -519,6 +524,7 @@
       <button class="btn" id="workflow-cancel">Cancel run</button>
       <span id="workflow-more"></span>
     </div>
+    <div id="workflow-mode"></div>
     <div class="err" id="workflow-error" hidden></div>
     <div class="workflow-shell" id="workflow-shell">
       <aside class="workflow-list" aria-label="Workflow definitions">
@@ -573,7 +579,7 @@
             <div id="workflow-inputs"></div>
             <button type="button" class="btn" id="workflow-input-add">Add input</button>
           </div>
-          <div id="workflow-node-fields" hidden>
+          <div id="workflow-node-fields" data-live hidden>
             <h3>Task node</h3>
             <label>Title<input id="workflow-node-title" type="text"></label>
             <label>Instructions<textarea id="workflow-node-instructions" rows="7" aria-describedby="workflow-node-inputs"></textarea></label>
@@ -631,8 +637,9 @@
       <span class="sp"></span>
       <button class="btn" id="ops-refresh">Refresh</button>
     </div>
+    <div id="ops-tabs"></div>
     <p class="env-note bad" id="ops-error" hidden></p>
-    <div class="dash ops" id="ops">loading…</div>
+    <div class="ops" id="ops">loading…</div>
   </div>
 
   <div id="view-occupancy" hidden>
@@ -660,7 +667,13 @@
   </div>
 
   <div id="view-roster" hidden>
-    <div class="bar"><h2>Roster</h2></div>
+    <div class="bar">
+      <h2>Roster</h2>
+      <span class="sp"></span>
+      <input type="search" id="roster-filter" placeholder="Filter by name, scope, harness, role" aria-label="Filter agents" hidden>
+      <button type="button" class="btn" id="roster-new" hidden>New agent…</button>
+    </div>
+    <div id="roster-tabs"></div>
     <div class="agents" id="agents"></div>
   </div>
 
@@ -670,6 +683,7 @@
       <span class="sp"></span>
       <button class="btn" id="runtime-refresh">Refresh</button>
     </div>
+    <div id="runtime-tabs"></div>
     <div class="runtime-connections" id="agent-runtime"></div>
   </div>
 
@@ -689,6 +703,7 @@
       this instance and can reach the same socket, so an agent that leaves its token out cannot be told
       apart from you. A role keeps an agent that follows its instructions inside its job; it does not
       stop one that does not.</p></template>
+    <div id="roles-tabs"></div>
     <div class="roles" id="roles"></div>
   </div>
 
@@ -699,7 +714,8 @@
       <button class="btn" id="environment-refresh">Refresh</button>
     </div>
     <p class="env-note bad" id="sandboxes-error" hidden></p>
-    <div class="sb-list" id="sandboxes"></div>
+    <div id="sandboxes-tabs"></div>
+    <div id="sandboxes"></div>
     <div class="empty" id="noSandboxes" hidden>No agents declared yet.</div>
   </div>
 
@@ -718,28 +734,27 @@
     <!-- The declared catalogue (#244): the instance root's secrets:, each
          entry's presence, whether it resolves, its expiry and who names it.
          Edit changes metadata only (expires, renew, note). -->
-    <section>
-      <h3>Declared secrets</h3>
+    <div id="secrets-tabs"></div>
+    <section id="secrets-declared-section">
       <table class="stack">
         <thead><tr><th>Secret</th><th>Present</th><th>Resolves</th><th>Expiry</th><th>Renew</th><th>Used by</th><th></th></tr></thead>
         <tbody id="secrets-catalogue"></tbody>
       </table>
       <div class="empty" id="noCatalogue" hidden>No secrets declared. Add a <code>secrets:</code> block to the instance root's <code>.factory/config.yaml</code>.</div>
     </section>
-    <section id="secrets-undeclared-section" hidden>
-      <h3>Undeclared credentials</h3>
+    <section id="secrets-undeclared-section" class="tab-off">
+      <div class="empty" id="noUndeclared" hidden>No credential is written inline in a scope's config.</div>
       <p class="sub">OpenShell providers whose credential is still written inline in a scope's config. They work; move each into the catalogue and name it with <code>credential: { secret: &lt;name&gt; }</code>.</p>
       <table>
         <thead><tr><th>Scope</th><th>Agent</th><th>Provider</th><th>Source</th><th>State</th></tr></thead>
         <tbody id="secrets-undeclared"></tbody>
       </table>
     </section>
-    <section id="secrets-changes-section" hidden>
-      <h3>Changes</h3>
+    <section id="secrets-changes-section" class="tab-off">
+      <div class="empty" id="noSecretChanges" hidden>No metadata change recorded.</div>
       <ul id="secrets-changes"></ul>
     </section>
-    <section>
-      <h3>Well-known locations</h3>
+    <section id="secrets-locations-section" class="tab-off">
       <table class="stack">
         <thead><tr><th>Integration</th><th>Label</th><th>Path</th><th>Present</th></tr></thead>
         <tbody id="secrets"></tbody>
@@ -754,10 +769,6 @@
       <h2>Dependencies</h2>
       <span class="sub" id="dependencies-counts"></span>
       <span class="sp"></span>
-      <fieldset class="seg" id="dependencies-seg" aria-label="SBOM or services">
-        <button type="button" data-seg="sbom" class="on">SBOM</button>
-        <button type="button" data-seg="services">Services</button>
-      </fieldset>
       <button class="btn" id="dependencies-refresh">Refresh</button>
     </div>
     <p class="scope-line" id="dependencies-note"></p>
@@ -765,30 +776,35 @@
     <template data-help="dependencies"><p>Dependencies are scoped to one product. Status is derived from immutable scan attachments and authored VEX; it cannot be set here.</p></template>
     <p class="env-note bad" id="dependencies-error" hidden></p>
 
-    <div id="dependencies-pane-sbom">
-      <h3 class="dep-heading">Newest documents by lifecycle</h3>
-      <div class="dep-documents" id="dependencies-documents"></div>
-      <div class="empty" id="no-dependency-documents" hidden>No SBOM has been attached for this scope.</div>
+    <div id="dependencies-panes">
+      <div id="dependencies-tabs"></div>
 
-      <h3 class="dep-heading">Findings</h3>
-      <div class="dep-findings" id="dependencies-findings"></div>
-      <div class="empty" id="no-dependency-findings" hidden>No findings.</div>
-    </div>
+      <div id="dependencies-pane-documents">
+        <p class="sub">The newest document of each lifecycle.</p>
+        <div class="dep-documents" id="dependencies-documents"></div>
+        <div class="empty" id="no-dependency-documents" hidden>No SBOM has been attached for this scope.</div>
+      </div>
 
-    <div id="dependencies-pane-services" hidden>
-      <section>
+      <div id="dependencies-pane-findings" class="tab-off">
+        <div class="dep-findings" id="dependencies-findings"></div>
+        <div class="empty" id="no-dependency-findings" hidden>No findings.</div>
+      </div>
+
+      <section id="dependencies-pane-services" class="tab-off">
         <table>
           <thead><tr><th>Service</th><th>Transport</th><th>Endpoint / path</th><th>Access</th><th>Data</th><th>Credential location</th><th>Observed endpoint access</th></tr></thead>
           <tbody id="dependencies-services"></tbody>
         </table>
         <div class="empty" id="no-dependency-services" hidden>No services declared in this scope.</div>
-        <h3 class="dep-heading">Sandbox enforcement observations</h3>
-        <div class="dep-documents" id="dependencies-observations"></div>
       </section>
+
+      <div id="dependencies-pane-enforcement" class="tab-off">
+        <div class="dep-documents" id="dependencies-observations"></div>
+      </div>
     </div>
   </div>
 
-  <div id="view-benchmarks" hidden>
+<div id="view-benchmarks" hidden>
     <div class="bar">
       <h2>Benchmarks</h2>
       <span class="sub" id="benchmarks-count"></span>
@@ -796,11 +812,7 @@
       <button class="btn" id="benchmarks-refresh">Refresh</button>
     </div>
     <div class="bench-tools">
-      <div class="seg" id="bench-seg" role="group" aria-label="Datasets, runs or configurations">
-        <button type="button" data-seg="datasets" class="on">Datasets</button>
-        <button type="button" data-seg="runs">Runs</button>
-        <button type="button" data-seg="configurations">Configurations</button>
-      </div>
+      <div id="bench-seg"></div>
       <span class="sp"></span>
       <button class="btn primary" id="dataset-new">New dataset</button>
       <button class="btn primary" id="bench-new-run" hidden>New run…</button>
@@ -817,9 +829,37 @@
         <div class="empty" id="no-datasets" hidden>No datasets yet.</div>
       </section>
 
-      <section id="dataset-detail" hidden style="margin-top:12px">
+    </div>
+
+    <!-- ----------------------------------------------------------- runs -->
+    <div id="bench-pane-runs" hidden>
+      <p class="env-note bad" id="bench-runs-error" hidden></p>
+      <section>
+        <table>
+          <thead><tr><th>Dataset</th><th>Agents</th><th>Started</th><th>Status</th><th>Progress</th></tr></thead>
+          <tbody id="bench-run-rows"></tbody>
+        </table>
+        <div id="bench-runs-more"></div>
+        <div class="empty" id="no-bench-runs" hidden>No bench runs yet. Start one from a dataset.</div>
+      </section>
+
+    </div>
+
+    <!-- --------------------------------------------------- configurations -->
+    <div id="bench-pane-configurations" hidden>
+      <p class="env-note bad" id="benchmarks-error" hidden></p>
+      <div id="benchmarks-cards"></div>
+      <div class="empty" id="noBenchmarks" hidden>No agents declared yet.</div>
+      <details class="bench-need">
+        <summary>What a score would need</summary>
+        <ul id="benchmarks-needs"></ul>
+      </details>
+    </div>
+  </div>
+
+  <template id="tpl-dataset">
+      <section id="dataset-detail">
         <div class="bench-head">
-          <h3 id="dataset-detail-name"></h3>
           <span class="sub" id="dataset-detail-revision"></span>
           <span class="sp"></span>
           <button class="btn" id="dataset-add-case">Add case</button>
@@ -836,20 +876,10 @@
         </table>
         <div class="empty" id="no-cases" hidden>No cases yet.</div>
       </section>
-    </div>
+  </template>
 
-    <!-- ----------------------------------------------------------- runs -->
-    <div id="bench-pane-runs" hidden>
-      <p class="env-note bad" id="bench-runs-error" hidden></p>
-      <section>
-        <table>
-          <thead><tr><th>Dataset</th><th>Agents</th><th>Started</th><th>Status</th><th>Progress</th></tr></thead>
-          <tbody id="bench-run-rows"></tbody>
-        </table>
-        <div class="empty" id="no-bench-runs" hidden>No bench runs yet. Start one from a dataset.</div>
-      </section>
-
-      <section id="bench-run-detail" hidden style="margin-top:12px">
+  <template id="tpl-bench-run">
+      <section id="bench-run-detail">
         <div class="bench-head">
           <h3 id="bench-run-title"></h3>
           <span class="sub" id="bench-run-status"></span>
@@ -879,19 +909,7 @@
           aria-label="Scatter of resolve rate against mean wall-clock, one point per configuration. Cost is not recorded and cannot be plotted."></svg>
         <p class="sub" id="bench-scatter-caption" style="margin:0 14px 12px"></p>
       </section>
-    </div>
-
-    <!-- --------------------------------------------------- configurations -->
-    <div id="bench-pane-configurations" hidden>
-      <p class="env-note bad" id="benchmarks-error" hidden></p>
-      <div class="bench-cards" id="benchmarks-cards"></div>
-      <div class="empty" id="noBenchmarks" hidden>No agents declared yet.</div>
-      <details class="bench-need">
-        <summary>What a score would need</summary>
-        <ul id="benchmarks-needs"></ul>
-      </details>
-    </div>
-  </div>
+  </template>
 
   <div id="view-knowledge" hidden>
     <div class="bar">
@@ -909,6 +927,7 @@
       <button class="btn" type="button" id="knowledge-ask-clear" hidden>Clear</button>
     </form>
     <section class="know-results" id="knowledge-results" aria-live="polite" hidden></section>
+    <div id="knowledge-tabs"></div>
     <div class="know-shell" id="knowledge-shell">
       <section class="know-graph-wrap">
         <div class="know-toolbar" id="knowledge-toolbar">
@@ -943,58 +962,57 @@
       </section>
       <aside class="know-inspector" id="knowledge-inspector" aria-label="Selected item"></aside>
     </div>
-    <section class="know-pages">
-      <h3>Pages</h3>
+    <section class="know-pages tab-off" id="knowledge-pane-pages">
+      <div id="knowledge-pages-filter"></div>
       <div class="know-scroll"><table>
         <thead><tr>
           <th>Title</th><th>Status</th><th>Backlinks</th><th>Links</th><th>Tags</th>
         </tr></thead>
         <tbody id="knowledge-pages"></tbody>
       </table></div>
-      <button type="button" class="btn quiet" id="knowledge-pages-all" hidden></button>
+      <div id="knowledge-pages-more"></div>
       <div class="empty" id="knowledge-no-pages" hidden>No pages indexed.</div>
     </section>
-    <details class="know-more">
-      <summary>Tags <span class="sub" id="knowledge-tags-count"></span></summary>
+    <section class="know-more tab-off" id="knowledge-pane-tags">
+      <div id="knowledge-tags-filter"></div>
       <table>
         <thead><tr><th>Tag</th><th>Pages</th></tr></thead>
         <tbody id="knowledge-tags"></tbody>
       </table>
       <div class="empty" id="knowledge-no-tags" hidden>No tags.</div>
-    </details>
-    <details class="know-more">
-      <summary>Documents <span class="sub" id="knowledge-documents-count"></span></summary>
-      <div class="know-scroll"><table>
-        <thead><tr><th>Path</th><th>Type</th><th>Size</th><th>Referenced by</th></tr></thead>
-        <tbody id="knowledge-documents"></tbody>
-      </table></div>
-      <div class="empty" id="knowledge-no-documents" hidden>No documents.</div>
-    </details>
-    <details class="know-more">
-      <summary>Gaps <span class="sub" id="knowledge-gaps-count"></span></summary>
-      <table>
-        <thead><tr><th>Target</th><th>Pointed at by</th></tr></thead>
-        <tbody id="knowledge-gaps"></tbody>
-      </table>
-      <div class="empty" id="knowledge-no-gaps" hidden>No gaps — every link resolves.</div>
-    </details>
-    <details class="know-more">
-      <summary>Findings <span class="sub" id="knowledge-findings-count"></span></summary>
-      <div id="knowledge-findings"></div>
-      <div class="empty" id="knowledge-no-findings" hidden>No findings.</div>
-    </details>
-    <div class="know-add">
+    </section>
+    <section class="know-more tab-off" id="knowledge-pane-documents">
+  <div class="know-add">
       <input type="file" id="knowledge-upload" class="vh" multiple aria-label="Add documents to the knowledge vault">
       <label class="btn" for="knowledge-upload">Add documents…</label>
       <span class="sub">Files you choose are copied into the vault; nothing on this page edits or deletes one.</span>
       <div class="err" id="knowledge-upload-errors" hidden></div>
     </div>
+      <div id="knowledge-documents-filter"></div>
+      <div class="know-scroll"><table>
+        <thead><tr><th>Path</th><th>Type</th><th>Size</th><th>Referenced by</th></tr></thead>
+        <tbody id="knowledge-documents"></tbody>
+      </table></div>
+      <div class="empty" id="knowledge-no-documents" hidden>No documents.</div>
+    </section>
+    <section class="know-more tab-off" id="knowledge-pane-gaps">
+      <div id="knowledge-gaps-filter"></div>
+      <table>
+        <thead><tr><th>Target</th><th>Pointed at by</th></tr></thead>
+        <tbody id="knowledge-gaps"></tbody>
+      </table>
+      <div class="empty" id="knowledge-no-gaps" hidden>No gaps — every link resolves.</div>
+    </section>
+    <section class="know-more tab-off" id="knowledge-pane-findings">
+      <div id="knowledge-findings"></div>
+      <div class="empty" id="knowledge-no-findings" hidden>No findings.</div>
+    </section>
+
   </div>
 
   <div id="view-suggestions" hidden>
     <div class="bar">
       <h2>Suggestions</h2>
-      <span class="sub" id="suggestions-count"></span>
       <span class="sp"></span>
       <select id="suggestions-kind" aria-label="Filter by kind">
         <option value="">Any kind</option>
@@ -1005,17 +1023,10 @@
         <option value="entity">Entity</option>
         <option value="other">Other</option>
       </select>
-      <select id="suggestions-state" aria-label="Filter by state">
-        <option value="">Open and tasked</option>
-        <option value="open">Open</option>
-        <option value="tasked">Tasked</option>
-        <option value="dismissed">Dismissed</option>
-        <option value="done">Done</option>
-        <option value="all">All</option>
-      </select>
       <input type="search" id="suggestions-query" placeholder="Search target, summary, scope…" aria-label="Filter suggestions by text">
       <button class="btn" id="suggestions-refresh">Refresh</button>
     </div>
+    <div id="suggestions-tabs"></div>
     <p class="env-note bad" id="suggestions-error" hidden></p>
     <div class="empty" id="suggestions-empty" hidden>No suggestions. An agent files one with <code>factory task suggest</code> while a run is active.</div>
     <div id="suggestions-groups"></div>
@@ -1036,6 +1047,7 @@
         <thead><tr><th>Metric</th><th>Value</th><th>Freshness</th><th>Source</th><th>Used by</th></tr></thead>
         <tbody id="metrics-rows"></tbody>
       </table>
+      <div id="metrics-more"></div>
       <div class="empty" id="metrics-empty" hidden>Nothing in this scope reads a metric: no applicable control's <code>check: metric</code>, no bound quality measure, no key result, and no <code>scope.metrics</code> declaration.</div>
       <div id="metrics-findings"></div>
     </section>
@@ -1060,6 +1072,7 @@
       daemon: it was built before <code>/api/infrastructure</code> existed. Rebuild and restart the daemon to
       see the host, the daemon and the AI accounts here.</p>
     <p class="env-note bad" id="infrastructure-error" hidden></p>
+    <div id="infrastructure-tabs"></div>
     <div class="infra-stack" id="infrastructure" hidden></div>
   </div>
 
@@ -1097,12 +1110,14 @@
     <p class="env-note" id="doctor-unavailable" hidden>Doctor is not available on this daemon: it was built before
       <code>/api/doctor</code> existed. Rebuild and restart the daemon to inspect the installed release.</p>
     <p class="env-note bad" id="doctor-error" hidden></p>
+    <div id="doctor-tabs"></div>
     <div class="doctor-page" id="doctor" hidden></div>
   </div>
 
   <div id="view-dates" hidden>
     <div class="bar"><h2>Important dates</h2><span class="sp"></span><button class="btn" id="dates-refresh">Refresh</button></div>
     <template data-help="dates"><p>Expiry metadata only: no credential values, no automatic renewal. Observations refresh in the background; declarations are read live. Native policy and CRA clocks keep their own rules.</p></template>
+    <div id="dates-tabs"></div>
     <div class="bk-page" id="dates"></div>
   </div>
   <div id="view-backup" hidden>
@@ -1124,6 +1139,7 @@
     <p class="env-note" id="backup-unavailable" hidden>Backup is not available on this daemon: it was built before
       <code>/api/backup</code> existed. Rebuild and restart the daemon to see backups here.</p>
     <p class="env-note bad" id="backup-error" hidden></p>
+    <div id="backup-tabs"></div>
     <div class="bk-page" id="backup" hidden></div>
   </div>
   <div id="view-mac" hidden>

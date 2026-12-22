@@ -49,7 +49,7 @@ function readPalette(T) {
   return pal;
 }
 
-export async function createScene({ canvas, labels, onSelect, onVan }) {
+export async function createScene({ canvas, labels, onSelect, onLabel = onSelect, onVan, onAgent }) {
   let T, renderer;
   try {
     T = await loadThree();
@@ -93,6 +93,7 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
   let width = 1, height = 1, moved = false;
   let running = true;           // false while the page is off screen
   let drawn = 0;                // frames so far, for `stats`
+  let covered = 0;              // how much of the right edge the drawer is over
 
   // ------------------------------------------------------------------ building
 
@@ -234,12 +235,40 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
     return group;
   }
 
-  function pickBox(id, x, y, z, w, h, d, priority) {
+  function pickBox(id, x, y, z, w, h, d, priority, into = picks) {
     const mesh = new T.Mesh(new T.BoxGeometry(w, h, d), new T.MeshBasicMaterial({ visible: false }));
     mesh.position.set(x, y + h / 2, z);
     mesh.userData = { id, priority };
-    picks.push(mesh);
+    into.push(mesh);
     world.add(mesh);
+  }
+
+  const unpick = (floor) => floor?.picks?.forEach((mesh) => { mesh.geometry.dispose(); mesh.material.dispose(); mesh.parent?.remove(mesh); });
+
+  /// The note on a floor: its words, and each agent it names as a button.
+  function noteElement(note, scope) {
+    const el = document.createElement("span");
+    el.className = `site-note ${note.type}`;
+    if (!note.agents) {
+      el.textContent = note.text;
+      el.setAttribute("aria-hidden", "true");
+    } else {
+      note.agents.forEach((name, i) => {
+        if (i) el.append(", ");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = name;
+        button.setAttribute("aria-label", `${name}, agent in ${scope}`);
+        button.addEventListener("click", () => onAgent?.(scope, name));
+        el.appendChild(button);
+      });
+      // What follows the names, as "free" does.
+      const rest = note.text.slice(note.agents.join(", ").length);
+      if (rest) el.append(rest);
+    }
+    el.hidden = true;
+    labels.appendChild(el);
+    return el;
   }
 
   function rebuild() {
@@ -290,7 +319,7 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
     for (const yard of site.yards) pickBox(`y:${yard.id}`, yard.x + yard.w / 2, levelOf(areas.get(yard.id)), yard.y + yard.h / 2, yard.w, 0.4, yard.h, 1);
     for (const a of site.areas) if (a.id != null) pickBox(`a:${a.id}`, a.x + a.w / 2, levelOf(a) - 0.3, a.y + a.h / 2, a.w, 0.3, a.h, 0);
 
-    for (const floor of floors.values()) floor.notes.forEach((note) => note.el.remove());
+    for (const floor of floors.values()) { floor.notes.forEach((note) => note.el.remove()); unpick(floor); }
     floors = new Map();
     markers = new Map();
     // The vans and their buttons outlive a rebuild; their meshes do not.
@@ -340,19 +369,18 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
       if (fresh || !floor || floor.sig !== sig) {
         if (floor) drop(floor.group);
         for (const note of floor?.notes || []) note.el.remove();
+        unpick(floor);
         const group = floorGroup(T, plan, pal, materials, look(data.hues.get(id)));
         group.position.set(box.x + box.w / 2, place.y + (type === "y" ? 0 : 0.02), box.y + box.h / 2);
         world.add(group);
-        const notes = plan.notes.map((note) => {
-          const el = document.createElement("span");
-          el.className = `site-note ${note.type}`;
-          el.textContent = note.text;
-          el.setAttribute("aria-hidden", "true");
-          el.hidden = true;
-          labels.appendChild(el);
-          return { ...note, el };
-        });
-        floor = { group, sig, notes, key };
+        const notes = plan.notes.map((note) => ({ ...note, el: noteElement(note, id) }));
+        // Each figure can be pressed: it is the agent standing there.
+        const figures = [];
+        for (const f of plan.figures) {
+          const agent = f.agent ?? f.run?.agent;
+          pickBox(`f:${JSON.stringify([id, agent])}`, group.position.x + f.x, group.position.y, group.position.z + f.z, 0.5, 0.9, 0.5, 3, figures);
+        }
+        floor = { group, sig, notes, key, picks: figures };
       }
       next.set(key, floor);
     }
@@ -360,6 +388,7 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
       if (next.has(key)) continue;
       drop(floor.group);
       floor.notes.forEach((note) => note.el.remove());
+      unpick(floor);
     }
     floors = next;
 
@@ -576,7 +605,7 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
       if (!tag) {
         const el = document.createElement("button");
         el.type = "button";
-        el.addEventListener("click", () => onSelect(key));
+        el.addEventListener("click", () => onLabel(key));
         const show = (on) => { hovered = on ? key : hovered === key ? null : hovered; stale = true; request(); };
         el.addEventListener("pointerenter", () => show(true));
         el.addEventListener("pointerleave", () => show(false));
@@ -694,6 +723,19 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
     return frameCamera(opened ? "open" : kind, { x0: x, z0: y, x1: x + w, z1: y + h, top }, width, height, margin);
   }
 
+  /// The same camera with its target moved, so that the place stands in the
+  /// middle of what a drawer over the right edge leaves open (#415).
+  function beside(key, inset) {
+    const framing = () => (key == null ? frameSite(view) : frameOf(view, key));
+    if (!inset || inset >= width / 2) return framing();
+    const full = width;
+    width = full - inset;
+    const to = framing();
+    width = full;
+    const by = (inset / 2) * (to.span / height);
+    return { ...to, tx: to.tx + Math.cos(to.az) * by, tz: to.tz - Math.sin(to.az) * by };
+  }
+
   function travel(to, sideTo = view === "side" ? 1 : 0) {
     if (STILL()) {
       cam = to;
@@ -806,7 +848,9 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
   }
   function pickAt(x, y) {
     ray(x, y);
-    const hits = raycaster.intersectObjects(picks, false);
+    // Only the figures of a floor that is drawn can be hit.
+    const standing = [...floors.values()].filter((floor) => floor.group.visible).flatMap((floor) => floor.picks || []);
+    const hits = raycaster.intersectObjects([...picks, ...standing], false);
     hits.sort((a, b) => b.object.userData.priority - a.object.userData.priority || a.distance - b.distance);
     return hits.length ? hits[0].object.userData.id : null;
   }
@@ -899,7 +943,9 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
     canvas.classList.remove("drag");
     if (e.type === "pointerup" && travelled < 4) {
       const here = local(e);
-      onSelect(pickAt(here.x, here.y));
+      const key = pickAt(here.x, here.y);
+      if (key?.startsWith("f:")) onAgent?.(...JSON.parse(key.slice(2)));
+      else onSelect(key);
     }
   };
   canvas.addEventListener("pointerup", release);
@@ -971,8 +1017,9 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
       else { cam = to; side = view === "side" ? 1 : 0; renderer.shadowMap.needsUpdate = true; request(); }
     },
     /// Select a scope (or nothing) and, when asked, bring the camera to it.
-    select(id, { focus = false } = {}) {
-      const changed = id !== selected;
+    select(id, { focus = false, inset = 0 } = {}) {
+      // A drawer opening or closing over the same place moves it too.
+      const changed = id !== selected || inset !== covered;
       selected = id;
       if (!data) return;
       for (const [key, tag] of tags) tag.el.classList.toggle("on", key === id);
@@ -980,14 +1027,15 @@ export async function createScene({ canvas, labels, onSelect, onVan }) {
       stale = true;
       if (focus && changed) {
         moved = false;
-        travel(id == null ? frameSite(view) : frameOf(view, id));
+        covered = inset;
+        travel(beside(id, inset));
       } else request();
     },
     zoom,
     fit() {
       if (!data) return;
       moved = false;
-      travel(frameSite(view));
+      travel(beside(null, covered));
     },
     repaint() {
       if (!data) return;

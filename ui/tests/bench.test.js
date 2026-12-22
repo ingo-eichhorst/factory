@@ -27,15 +27,10 @@ const app = readFileSync(new URL("../js/app.js", import.meta.url), "utf8");
 
 // --------------------------------------------------------------- the segments
 
-test("the Benchmarks bar has a Datasets/Runs/Configurations segmented control, in that order", () => {
-  const seg = /<div class="seg" id="bench-seg"[^>]*>([\s\S]*?)<\/div>/.exec(page);
-  assert.ok(seg, "bench-seg control must exist");
-  const datasets = seg[1].indexOf('data-seg="datasets"');
-  const runs = seg[1].indexOf('data-seg="runs"');
-  const configurations = seg[1].indexOf('data-seg="configurations"');
-  assert.ok(datasets >= 0 && runs >= 0 && configurations >= 0);
-  assert.ok(datasets < runs && runs < configurations, "segments must read Datasets, Runs, Configurations");
-  assert.match(seg[1], /data-seg="datasets"\s+class="on"/, "Datasets is the default segment");
+test("the Benchmarks page has Datasets, Runs and Configurations tabs, in that order", () => {
+  assert.match(page, /<div id="bench-seg"><\/div>/);
+  const view = readFileSync(new URL("../js/benchmarks.js", import.meta.url), "utf8");
+  assert.match(view, /id: "datasets"[^\]]*id: "runs"[^\]]*id: "configurations"/);
 });
 
 test("each segment's pane exists, and only the default segment starts visible", () => {

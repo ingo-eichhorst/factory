@@ -40,6 +40,15 @@ export function formatRelative(iso, now = new Date()) {
   return secs >= 0 ? `${span} ago` : `in ${span}`;
 }
 
+/// "24 Nov", with the year when it is not this one -- a period's edge, where
+/// the hour says nothing (#415).
+export function formatDay(iso, now = new Date()) {
+  const d = parse(iso);
+  if (!d) return NONE;
+  const year = d.getFullYear() === now.getFullYear() ? "" : ` ${d.getFullYear()}`;
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}${year}`;
+}
+
 /// A `<time>` with the exact stamp, as it arrived, in its tooltip.
 export function timeHtml(iso, { relative = false } = {}, now = new Date()) {
   if (!parse(iso)) return NONE;
@@ -108,16 +117,158 @@ export function menuHtml(items, { label = "More actions" } = {}) {
 /// `text` as markup whose blank lines take no room while the fold is closed:
 /// a clamp that ends on one would show a lone "…". Only hidden, never removed,
 /// so the opened text is the original to the character (#403).
-function withoutGaps(text) {
+function withoutGaps(text, format) {
   const parts = String(text ?? "").split(/(^(?:[ \t]*\r?\n)+|(?<=\n)(?:[ \t]*\r?\n)+|\s+$)/);
-  return parts.map((part, i) => (i % 2 ? `<span class="fold-gap">${esc(part)}</span>` : esc(part))).join("");
+  return parts.map((part, i) => (i % 2 ? `<span class="fold-gap">${esc(part)}</span>` : format(part))).join("");
 }
 
 /// A clamped block and its "Show more" button, hidden until `ui.js` has seen
 /// that the text really overflows. An `open` one is drawn open.
-export function foldHtml(text, lines, key, open) {
+export function foldHtml(text, lines, key, open, format = esc) {
   const n = Math.max(1, Math.floor(Number(lines) || 2));
   return `<div class="fold${open ? " open" : ""}" data-fold-key="${esc(key)}">`
-    + `<div class="fold-text" style="--fold:${n}">${withoutGaps(text)}</div>`
+    + `<div class="fold-text" style="--fold:${n}">${withoutGaps(text, format)}</div>`
     + `<button type="button" class="fold-btn" aria-expanded="${open ? "true" : "false"}"${open ? "" : " hidden"}>${open ? "Show less" : "Show more"}</button></div>`;
+}
+
+// ---------------------------------------------------------------- addresses
+
+/// The kinds of thing that open over any page, each an address of its own:
+/// `…/task/<id>[/<run>][/<tab>]`, `…/agent/<scope>/<name>[/<tab>[/<n>]]`,
+/// `…/suggestion/<id>` (#415).
+export const LAYERS = [
+  "task", "agent", "suggestion", "objective", "kr", "skill", "policy", "scenario", "metric", "knowledge", "bench", "dataset", "config",
+  "evidence", "incidents", "role", "date", "delivery", "node", "wfrun", "release",
+];
+
+const TASK_TABS = ["terminal", "journal", "runs", "details"];
+
+/// A task layer's segments read back. A run id is never a tab name.
+export function readTaskLayer([id, ...rest] = []) {
+  const tab = TASK_TABS.includes(rest.at(-1)) ? rest.pop() : "overview";
+  return { id, run: rest[0] || null, tab };
+}
+
+export function taskLayer(id, run, tab) {
+  return ["task", id, ...(run ? [run] : []), ...(tab && tab !== "overview" ? [tab] : [])];
+}
+
+/// An agent is its scope and its name, whatever characters they hold; `tab`
+/// and the instance number only say what is looked at.
+export function readAgentLayer([scope, name, tab, instance] = []) {
+  return { scope, name, tab: tab || "now", instance: Number(instance) || null };
+}
+
+export function agentLayer(scope, name, tab, instance) {
+  const at = tab && tab !== "now" ? [tab, ...(instance ? [String(instance)] : [])] : [];
+  return ["agent", scope, name, ...at];
+}
+
+// --------------------------------------------------------- GitHub references
+
+/// `owner/repo` of a git remote that is on github.com, else `null`. Only those
+/// two are ever taken from the address: whatever credentials it carries stay
+/// behind.
+export function githubRepo(remote) {
+  const m = /^(?:https?:\/\/|ssh:\/\/|git:\/\/)?(?:[^/@\s]+(?::[^/@\s]*)?@)?(?:www\.)?github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(String(remote || "").trim());
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+/// scope name -> `owner/repo`, from the code list `/api/backup` serves.
+export function reposOf(code) {
+  const out = new Map();
+  for (const row of code || []) {
+    const repo = githubRepo(row.remote_url);
+    if (repo) for (const scope of row.scopes || []) out.set(scope, repo);
+  }
+  return out;
+}
+
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/// What in a text may be a GitHub reference: a full address, `owner/repo#12`,
+/// or `#12` with `PR`, `issue` or a scope's name in front.
+function refPattern(scopeNames) {
+  const names = [...(scopeNames || [])].sort((a, b) => b.length - a.length).map(escapeRe).join("|");
+  const scope = names ? `(?:(?<![\\w/.-])(?<scope>${names})[ \\t]+)?` : "";
+  return new RegExp(
+    "(?<url>https?://(?:www\\.)?github\\.com/[\\w.-]+/[\\w.-]+(?:/[^\\s<>\"'`)\\]]*)?)"
+    + "|(?<![\\w/.#-])(?<full>[A-Za-z\\d][\\w-]*/[\\w.-]+)#(?<fn>\\d+)(?![\\w-])"
+    + `|${scope}(?:\\b(?:PR|pull request|issue)[ \\t]+)?(?<![\\w&/#])#(?<n>\\d{1,7})(?![\\w-])`,
+    "gi",
+  );
+}
+
+/// `text` cut into plain stretches and references. A reference has the address
+/// it opens; one whose repository is not known yet has `pending`, and one
+/// whose scope has no github.com repository is left as text. `notRefs` are the
+/// `scope/agent` instance names that look like `owner/repo#2` and are not.
+export function splitRefs(text, { scope, repos, scopeNames, notRefs } = {}) {
+  const source = String(text ?? "");
+  const out = [];
+  let last = 0;
+  for (const m of source.matchAll(refPattern(scopeNames))) {
+    const g = m.groups;
+    let token = m[0], href = null, pending = null;
+    if (g.url) {
+      token = g.url.replace(/[.,;:!?]+$/, "");
+      href = token;
+    } else if (g.full) {
+      if (notRefs?.has(g.full)) continue;
+      href = `https://github.com/${g.full}/issues/${g.fn}`;
+    } else {
+      const named = g.scope && [...(scopeNames || [])].find((s) => s.toLowerCase() === g.scope.toLowerCase());
+      const owner = named || scope;
+      if (!owner) continue;
+      if (!repos) pending = { scope: owner, number: g.n };
+      else if (repos.has(owner)) href = `https://github.com/${repos.get(owner)}/issues/${g.n}`;
+      else continue;
+    }
+    if (m.index > last) out.push({ text: source.slice(last, m.index) });
+    out.push({ text: token, href, pending, ref: true });
+    last = m.index + token.length;
+  }
+  if (last < source.length) out.push({ text: source.slice(last) });
+  return out;
+}
+
+export function refAnchor(href, text) {
+  return `<a class="gh" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`;
+}
+
+/// The markup of one piece of `splitRefs`.
+export function refPartHtml(part) {
+  if (part.href) return refAnchor(part.href, part.text);
+  if (part.pending) return `<span class="gh-pending" data-scope="${esc(part.pending.scope)}" data-n="${esc(part.pending.number)}">${esc(part.text)}</span>`;
+  return esc(part.text);
+}
+
+// --------------------------------------------------------------------- tabs
+
+/// The tab a URL names, or the first one: the default.
+export function pickTab(tabs, wanted) {
+  return tabs.some((t) => t.id === wanted) ? wanted : tabs[0]?.id;
+}
+
+/// The row of tabs: `{ id, label, count, dot }`, a count where one is known and
+/// a dot where something in it needs attention.
+export function tabsHtml(tabs, current, label) {
+  return `<div class="ptabs" role="tablist" aria-label="${esc(label || "Sections")}">${tabs.map((t) => {
+    const on = t.id === current;
+    const count = t.count === undefined || t.count === null ? "" : ` <span class="pt-n">${esc(t.count)}</span>`;
+    const dot = t.dot ? `<span class="pt-dot pt-${esc(t.dot === true ? "warn" : t.dot)}" aria-label="needs attention" role="img"></span>` : "";
+    // A tab with nothing in it today stays, but stands back (#415).
+    const none = t.count === 0 || t.count === "0" ? ` class="pt-none"` : "";
+    return `<button type="button" role="tab"${none} id="pt-${esc(t.id)}" data-tab="${esc(t.id)}" aria-selected="${on}" tabindex="${on ? 0 : -1}">${esc(t.label)}${count}${dot}</button>`;
+  }).join("")}</div>`;
+}
+
+// -------------------------------------------------------------------- lists
+
+/// How many rows a list opens with, and how many more each press adds.
+export const MORE = 20;
+
+export function moreHtml(key, shown, total, step = MORE) {
+  const rest = total - shown;
+  return rest > 0 ? `<button type="button" class="btn show-all" data-more-rows="${esc(key)}" data-step="${step}">Show ${Math.min(step, rest)} more <span class="pt-n">of ${total}</span></button>` : "";
 }

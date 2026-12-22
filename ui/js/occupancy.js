@@ -12,7 +12,7 @@
 import { $, esc, api, state, shortSpan } from "./core.js";
 import { inScope, scopeLabel } from "./scopes.js";
 import { openTask } from "./tasks.js";
-import { pageHelp, relPath } from "./ui.js";
+import { pageHelp, relPath, agentLink, scopeLink } from "./ui.js";
 import {
   rowStyle, laneStyle, blockOffset, sessionsOf, concurrency, blockedStretches, blockedNote, waitingShare,
   visibleGroups, stateClass, lifetimeBadge, uptimeBands, uptimeNote, uptimeMarks, standingUtil, slotsLabel,
@@ -297,7 +297,7 @@ export function renderOccupancy() {
   const answered = Math.max(1, (Math.min(new Date(occ.now).getTime(), new Date(occ.to).getTime()) - asked) / 1000);
   const when = (ms) => new Date(ms).toLocaleString();
 
-  const renderRow = (r) => {
+  const renderRow = (r, sc) => {
     const parts = [];
 
     // A standing agent's sessions, one lane each, at the top of the row: the
@@ -422,11 +422,11 @@ export function renderOccupancy() {
     const label = badge
       ? `<span class="occ-lab std${r.blocks.length || sessionsOf(r).length ? "" : " free"}"
           title="${esc(r.agent)} — ${esc(r.adapter || "no adapter")}, ${esc(r.lifetime)}, ${esc(r.role)}, ${esc(r.state)} now">
-          <i class="occ-dot ${stateClass(r)}" aria-label="${esc(r.state)}"></i><b>${esc(r.agent)}</b><span class="occ-badge ${esc(r.lifetime)}" title="${esc(badge.title)}"><span class="long">${esc(badge.text)}</span><span class="short">${esc(badge.short)}</span></span>
+          <i class="occ-dot ${stateClass(r)}" aria-label="${esc(r.state)}"></i><b>${agentLink(sc.name, r.agent)}</b><span class="occ-badge ${esc(r.lifetime)}" title="${esc(badge.title)}"><span class="long">${esc(badge.text)}</span><span class="short">${esc(badge.short)}</span></span>
         </span>`
       : `<span class="occ-lab${r.blocks.length ? "" : " free"}"
           title="${esc(r.agent)} — ${esc(r.adapter || "no adapter")}, ${esc(r.lifetime)}, ${esc(r.role)}">
-          <b>${esc(r.agent)}</b> <span class="h">${esc(r.adapter && r.adapter !== r.agent ? r.adapter : r.lifetime)}</span>
+          <b>${agentLink(sc.name, r.agent)}</b> <span class="h">${esc(r.adapter && r.adapter !== r.agent ? r.adapter : r.lifetime)}</span>
         </span>`;
 
     return `<div class="occ-row${badge ? " std" : ""}"${rowStyle(r)}>
@@ -444,17 +444,21 @@ export function renderOccupancy() {
     const busy = task.filter((r) => !isQuiet(r));
     const quiet = task.filter(isQuiet);
     const open = shownIdle.has(sc.name);
-    const idle = quiet.length
-      ? `<button type="button" class="occ-idle" data-idle="${esc(sc.name)}" aria-expanded="${open}">${quiet.length} idle agent${quiet.length === 1 ? "" : "s"}</button>`
-        + (open ? quiet.map(renderRow).join("") : "")
-      : "";
+    const button = `<button type="button" class="occ-idle" data-idle="${esc(sc.name)}" aria-expanded="${open}">${quiet.length} idle agent${quiet.length === 1 ? "" : "s"}</button>`;
+    const idle = quiet.length ? button + (open ? quiet.map((r) => renderRow(r, sc)).join("") : "") : "";
     // A scope with standing agents says which rows are which; one without
     // looks the way it always did.
     const rows = (standing.length
-      ? `<div class="occ-sub">standing</div>${standing.map(renderRow).join("")}`
-        + (busy.length ? `<div class="occ-sub">task agents</div>${busy.map(renderRow).join("")}` : "")
-      : busy.map(renderRow).join("")) + idle;
-    return `<div class="occ-grp" title="${relPath(sc.path)}">${esc(sc.name)}</div>
+      ? `<div class="occ-sub">standing</div>${standing.map((r) => renderRow(r, sc)).join("")}`
+        + (busy.length ? `<div class="occ-sub">task agents</div>${busy.map((r) => renderRow(r, sc)).join("")}` : "")
+      : busy.map((r) => renderRow(r, sc)).join("")) + idle;
+    // Nothing in the window: the scope is one line that opens (#415).
+    const still = !standing.length && !busy.length && quiet.length;
+    if (still) {
+      return `<div class="occ-grp occ-still" title="${relPath(sc.path)}">${scopeLink(sc.name)} ${button}</div>
+      ${open ? quiet.map((r) => renderRow(r, sc)).join("") : ""}`;
+    }
+    return `<div class="occ-grp" title="${relPath(sc.path)}">${scopeLink(sc.name)}</div>
       ${rows || `<div class="occ-row"><span class="occ-lab free">no agents</span><span class="occ-track"></span><span class="occ-util"></span></div>`}`;
   }).join("");
 

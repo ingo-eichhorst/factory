@@ -17,7 +17,8 @@
 import { $, api, esc, state } from "./core.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { openTask } from "./tasks.js";
-import { menu, onMenu, shortId } from "./ui.js";
+import { menu, onMenu, shortId, scopeLink, timeText } from "./ui.js";
+import { formatTime } from "./ui-model.js";
 import {
   ACTION_LABELS,
   COLUMNS,
@@ -72,8 +73,8 @@ let boardError = null;
 let asked = 0;
 let visible = false;
 
-/// A column longer than this shows the first ones and "Show all (n)" (#403).
-const PAGE = 20;
+/// A column shows this many and offers the rest (#415).
+const PAGE = 10;
 const shownAll = new Set();
 
 /// The reporting clock (`#157`/`#170` phase 2), read alongside the board
@@ -164,7 +165,7 @@ function clockDeadlinesHtml(card) {
   return item.deadlines
     .map(
       (d) =>
-        `<span class="badge s-${esc(d.state)}" title="${esc(d.text)} · due ${esc(d.dueAt)}">${esc(d.label)}: ${esc(d.stateLabel)}</span>`,
+        `<span class="badge s-${esc(d.state)}" title="${esc(d.text)} · due ${esc(formatTime(d.dueAt))}">${esc(d.label)}: ${esc(d.stateLabel)}</span>`,
     )
     .join("") + (item.awaitingMeasure ? `<span class="badge s-stale">final report: awaiting measure evidence</span>` : "");
 }
@@ -195,7 +196,7 @@ export function intakeCard(card, axes = board ? board.axes : []) {
   return `
     <div class="kbc ik-card${badge ? " ik-fast-lane" : ""}" data-id="${esc(card.id)}" tabindex="0" role="button">
       <div class="title" title="${esc(card.title)}">${esc(card.title)}</div>
-      <div class="kbc-meta">${esc(card.scope)} · from ${esc(card.requester)} · ${esc(sourceText(card.source))} · <span title="waiting since ${esc(card.received_at)}">${esc(fmtAge(card.age_seconds))}</span></div>
+      <div class="kbc-meta">${scopeLink(card.scope)} · from ${esc(card.requester)} · ${esc(sourceText(card.source))} · <span title="waiting since ${esc(card.received_at)}">${esc(fmtAge(card.age_seconds))}</span></div>
       ${badge ? `<div class="ik-chips">${badge}${deadlines}</div>` : ""}
       ${chips(card)}${marks}
       ${extra.map(line => `<div class="kbc-now clamp2" title="${esc(line)}">${esc(line)}</div>`).join("")}
@@ -219,13 +220,14 @@ export function renderIntake() {
       <div class="kbcol${items.length ? "" : " empty-col"}" data-col="ik-${c.key}">
         <div class="kbcol-head" title="${esc(c.hint)}"><span class="kb-dot"></span><span>${esc(c.label)}</span><span class="kbcol-count">${items.length}</span></div>
         <div class="kbcol-body">${items.length ? shown.map(c => intakeCard(c, board.axes)).join("") : `<div class="kbcol-empty">Nothing here</div>`}${
-          shown.length < items.length ? `<button type="button" class="kb-more" data-more="${c.key}">Show all (${items.length})</button>` : ""}</div>
+          shown.length < items.length ? `<button type="button" class="kb-more" data-more="${c.key}">Show ${items.length - shown.length} more</button>` : ""}</div>
       </div>`;
   }).join("")}</div>`;
   for (const el of host.querySelectorAll(".ik-card")) {
     const open = () => openItem(el.dataset.id);
-    el.onclick = open;
-    el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } };
+    // A link on the card goes where it says, not to the item.
+    el.onclick = (e) => { if (!e.target.closest("a")) open(); };
+    el.onkeydown = (e) => { if (!e.target.closest("a") && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(); } };
   }
   for (const b of host.querySelectorAll("[data-more]")) b.onclick = () => { shownAll.add(b.dataset.more); renderIntake(); };
 }
@@ -296,10 +298,10 @@ function securityBlock(card) {
   const flag = securityFlag(card);
   if (!flag) return "";
   const decided = flag.decided_by && flag.decided_at
-    ? `<br><span class="sub">decided by ${esc(flag.decided_by)} at ${esc(flag.decided_at)}${flag.evidence ? `: ${esc(flag.evidence)}` : ""}</span>`
+    ? `<br><span class="sub">decided by ${esc(flag.decided_by)} at ${timeText(flag.decided_at)}${flag.evidence ? `: ${esc(flag.evidence)}` : ""}</span>`
     : "";
   return `<p>${securityBadge(card)} ${flag.reason ? esc(flag.reason) : `<span class="sub">no reason given</span>`}
-    <br><span class="sub">flagged by ${esc(flag.flagged_by)} at ${esc(flag.flagged_at)}</span>${decided}</p>
+    <br><span class="sub">flagged by ${esc(flag.flagged_by)} at ${timeText(flag.flagged_at)}</span>${decided}</p>
     ${clockDeadlinesBlock(card)}`;
 }
 
@@ -311,12 +313,12 @@ function clockDeadlinesBlock(card) {
   if (!clock) return "";
   const item = reportDeadlines(clockIdx, card, nowFromClock(clock));
   if (!item) return "";
-  return `<label>CRA Art. 14 reporting clock <span class="sub">${item.awaitingMeasure ? "final report: awaiting corrective-measure evidence" : `corrective measure available ${esc(item.correctiveMeasure.available_at)}; evidence: ${esc(item.correctiveMeasure.evidence)}`}</span></label>
+  return `<label>CRA Art. 14 reporting clock <span class="sub">${item.awaitingMeasure ? "final report: awaiting corrective-measure evidence" : `corrective measure available ${timeText(item.correctiveMeasure.available_at)}; evidence: ${esc(item.correctiveMeasure.evidence)}`}</span></label>
     <ul class="sub">${item.deadlines
       .map(
         (d) => {
-          const submission = d.submission ? `<br>submitted by ${esc(d.submission.by)} at ${esc(d.submission.at)}` : "";
-          return `<li><span class="badge s-${esc(d.state)}">${esc(d.stateLabel)}</span> ${esc(d.label)}, due ${esc(d.dueAt)} — ${esc(d.text)}
+          const submission = d.submission ? `<br>submitted by ${esc(d.submission.by)} at ${timeText(d.submission.at)}` : "";
+          return `<li><span class="badge s-${esc(d.state)}">${esc(d.stateLabel)}</span> ${esc(d.label)}, due ${timeText(d.dueAt)} — ${esc(d.text)}
             ${submission}</li>`;
         },
       )

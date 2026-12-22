@@ -22,9 +22,12 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/app.css                 every style
     ui/js/core.js              DOM helpers, client state, the HTTP call, the socket
     ui/js/{ui,ui-model}.js     what every view shares (#403): pageHelp, confirm/prompt dialogs, toast, the … menu,
-                               time/number/id/path text and folded long text; the model is the pure half
+                               time/number/id/path text and folded long text; page tabs, links, paged and
+                               filtered lists (#415); the model is the pure half, the layer kinds among it
+    ui/js/detail.js            overlays (#415): what opens over a page, its address and Back; every page with
+                               more than one box uses `pageTabs`, and every tab names what it hides
     ui/js/app.js               the wiring: which page shows, what an event means
-    ui/js/{tasks,task-form,agents,occupancy,terminal,modal}.js   one per view
+    ui/js/{tasks,task-form,agents,occupancy,terminal,modal}.js   one per view (modal: the overlay box itself)
     ui/js/agents-model.js      the roster's standing-instance count, − / + and Start/Stop rules (#329) and Rename (#351), pure
     ui/js/schedule.js          a task's schedule between the wire and the form, pure
     ui/js/occupancy-model.js   the occupancy chart's window: live or fixed, zoom, pan, ticks, pure

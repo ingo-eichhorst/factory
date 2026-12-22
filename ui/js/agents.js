@@ -1,27 +1,34 @@
-//! The roster: every scope, the agents it declares, what each one is doing, and
-//! the buttons that start, stop and type at them -- per standing instance
-//! (#330): its own Terminal, Connect and Stop / Start, and a word in the page
-//! before stopping one that somebody would lose something by.
+//! The roster and the agent: one line per agent with what it is doing and one
+//! button, and behind its name the agent itself in the detail overlay (#415)
+//! -- now, its tasks, its setup and, for a standing one, its terminal. All the
+//! actions live there, per standing instance (#330): its own Terminal, Connect
+//! and Stop / Start, and a word before stopping one that somebody would lose
+//! something by.
 
-import { $, esc, api, state, since } from "./core.js";
-import { inScope, scopeLabel } from "./scopes.js";
+import { $, esc, api, state, since, statusBadge } from "./core.js";
+import { inScope, scopeLabel, writeHash } from "./scopes.js";
 import { readinessTag } from "./sandboxes.js";
 import { dateBadges } from "./dates.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { terminalBlock, wireTerminal, setTerminal } from "./terminal.js";
-import { openTask } from "./tasks.js";
+import { openDetail, registerDetail, showLayer } from "./detail.js";
 import { openCreate } from "./task-form.js";
 import { agentConfigurePayload, agentDeletePayload } from "./agent-config.js";
 import {
-  canRename, canStart, connectLines, findInstance, instanceActions, instanceDetail, instanceSummary, instancesOf,
-  isLive, liveIds, primaryAction, renameNotice, renamePayload, rowState, scalePayload, startInstancePayload, stopPrompt,
+  canRename, canStart, isSpare, connectLines, findInstance, instanceActions, instanceDetail, instanceSummary, instancesOf,
+  isLive, liveIds, primaryAction, renameNotice, renamePayload, rosterRows, rosterTab, ROSTER_TABS, rowState, scalePayload,
+  startInstancePayload, stopPrompt,
 } from "./agents-model.js";
+import { agentLayer, readAgentLayer, tabsHtml } from "./ui-model.js";
 // The roster and the wiring open each other: the wiring builds the rail at
 // boot, and this is the other place /api/agents is refetched, which is the
 // only thing the rail's tree is made of. A cycle ES modules handle, because
 // nothing here runs until a page is shown.
 import { rebuildRail } from "./app.js";
-import { confirmDialog, menu, onMenu, relPath, toast } from "./ui.js";
+import {
+  agentLink, closeList, confirmDialog, findDeclared, menu, onMenu, onMore, paged, scopeLink, setHtml, taskLink,
+  timeText, toast,
+} from "./ui.js";
 import { stat } from "./infra-model.js";
 
 /// Which instances have their Connect panel open, by id; kept across the
@@ -50,6 +57,7 @@ export async function loadAgents() {
     // the roster underneath it.
     rebuildRail();
     renderAgents();
+    renderAgent();
   } catch (e) {
     $("agents").innerHTML = `<div class="err">${esc(e.message)}</div>`;
   }
@@ -63,178 +71,412 @@ export function rolesFor(scope) {
   return (state.scopeRoles && state.scopeRoles[scope]) || state.roles || [];
 }
 
-export function agentTags(a) {
+// ------------------------------------------------------------------ roster
+
+let tab = "up";
+let filter = "";
+
+/// Which tab the URL names; the first one is not written.
+export function rosterTail() { return tab === ROSTER_TABS[0].id ? [] : [tab]; }
+
+export function readRosterTail([name], again) {
+  tab = rosterTab(name);
+  if (again) renderAgents();
+}
+
+function warnTags(a) {
   const tags = [];
-  // The role is the row's own column; only that somebody gave it is said here,
-  // because the config says otherwise.
-  if (a.assigned_role) tags.push(`<span class="tag" title="given with factory agent role, not declared in the config">given</span>`);
-  if (a.lifetime === "permanent") tags.push(`<span class="tag">permanent</span>`);
-  else if (a.lifetime === "temporary") tags.push(`<span class="tag">temporary</span>`);
-  if (a.is_default) tags.push(`<span class="tag">default</span>`);
-  // The form on this page sets a sandbox, so this page has to show it, or an
-  // agent declaring one is indistinguishable from an agent declaring none.
-  // `warn` for a declaration nothing enforces (docker, srt), worth a second
-  // look; `ok` for openshell, which dispatch enforces (#218). L2's Sandboxes
-  // tab says the same thing at greater length.
-  if (a.sandbox && a.sandbox !== "none") {
-    tags.push(`<span class="tag ${a.sandbox === "openshell" ? "ok" : "warn"}">${esc(a.sandbox)}</span>`);
+  const only = instancesOf(a).length === 1 ? instancesOf(a)[0] : null;
+  if (only?.attended) tags.push(seenTag(only));
+  if (instancesOf(a).some((i) => i.surplus)) tags.push(`<span class="tag warn" title="Above the count: stopped once nobody is using it">draining</span>`);
+  if (a.sandbox && a.sandbox !== "none" && a.sandbox !== "openshell") tags.push(`<span class="tag warn" title="declared, not enforced">${esc(a.sandbox)}</span>`);
+  const ready = readinessTag(a).trim();
+  if (ready && a.readiness?.state !== "ready") tags.push(ready);
+  return tags.join(" ");
+}
+
+/// What it is doing now, in one line: its run, its sessions, or how many of
+/// its instances are up.
+function doingHtml(a) {
+  const standing = a.lifetime !== "task";
+  if (a.active.length) {
+    const job = a.active.find((w) => w.status === "blocked") || a.active[0];
+    const more = a.active.length > 1 ? ` <span class="sub">+${a.active.length - 1}</span>` : "";
+    return `${taskLink(job.task_id, job.run_id, { label: job.task_title, scope: a.scope })} <span class="sub">${since(job.started_at)}</span>${more}`;
   }
-  // Whether that sandbox could be made now (#234); the Sandboxes tab
-  // names what is missing and the command that supplies it.
-  tags.push(readinessTag(a).trim());
-  if (a.source && a.source !== "builtin" && a.source !== "missing") tags.push(`<span class="tag plug">plugin</span>`);
-  if (!a.declared) tags.push(`<span class="tag" title="the bare harness: nothing in the config declares it">undeclared</span>`);
-  return tags.filter(Boolean).join(" ");
+  const summary = instanceSummary(a);
+  // The state already says how many are up; only what is missing is added.
+  if (summary?.several) return summary.up < summary.wanted ? `<span class="sub">${summary.wanted - summary.up} of ${summary.wanted} not up</span>` : "";
+  const only = standing ? instancesOf(a)[0] : null;
+  if (only) return `<span class="sub">${esc(instanceDetail(only))}</span>`;
+  return standing && isLive(a) ? `<span class="sub">up and waiting${a.started_at ? " · " + since(a.started_at) : ""}</span>` : "";
+}
+
+/// The one button that fits, for the row and for the head of the overlay.
+function primaryButton(scope, a) {
+  const only = a.lifetime !== "task" && !instanceSummary(a)?.several ? instancesOf(a)[0] : null;
+  const primary = primaryAction(a);
+  if (primary === "term") return `<button class="btn" data-act="term" data-id="${esc(only ? only.id : a.id || "")}">Terminal</button>`;
+  if (primary === "start") {
+    return only
+      ? `<button class="btn" data-act="start" data-scope="${esc(scope)}" data-name="${esc(a.name)}" data-instance="${esc(String(only.instance))}">Start</button>`
+      : `<button class="btn" data-act="start" data-scope="${esc(scope)}" data-name="${esc(a.name)}" ${canStart(a) ? "" : "disabled"}>Start</button>`;
+  }
+  // The agent's own name, which is what a task resolves: its harness would be
+  // a different agent, or the bare adapter, once they differ.
+  return `<button class="btn" data-act="task" data-scope="${esc(scope)}" data-agent="${esc(a.name)}">Start task…</button>`;
+}
+
+function agentRow(a) {
+  const status = rowState(a);
+  const summary = instanceSummary(a);
+  return `<tr class="row" data-open="${esc(JSON.stringify(agentLayer(a.scope, a.name)))}">
+    <td class="ag-state">${summary?.several ? stat(summary.up ? "ok" : "none", `${summary.up} up`) : stat(status.tone, status.word)}</td>
+    <td class="ag-name">${agentLink(a.scope, a.name)} ${warnTags(a)}</td>
+    <td class="ag-scope">${scopeLink(a.scope)}</td>
+    <td class="ag-role${a.role === "worker" ? " quiet" : ""}">${esc(a.role || "worker")}</td>
+    <td class="ag-doing"><div>${doingHtml(a)}</div></td>
+    <td class="ag-acts">${primaryButton(a.scope, a)}</td>
+  </tr>`;
+}
+
+function agentTable(rows) {
+  return `<section><table class="agent-rows">
+    <thead><tr><th>State</th><th>Agent</th><th>Scope</th><th class="ag-role">Role</th><th>Doing</th><th></th></tr></thead>
+    <tbody>${rows.map(agentRow).join("")}</tbody></table></section>`;
 }
 
 export function renderAgents() {
-  // Filtered down to nothing is a fact about the selection. An instance with
-  // no locally configured scopes is a different thing to say, and says it.
-  const nothing = state.scope
-    ? `No agents in ${esc(scopeLabel())}.`
-    : "This instance has no configured scopes.";
-  $("agents").innerHTML = state.scopes.filter(s => inScope(s.name)).map(s => {
-    const rows = s.agents.map(a => {
-      const standing = a.lifetime !== "task";
-      const live = a.state === "ready" || a.state === "starting";
-      // A standing agent may keep several standing sessions (#329). With one,
-      // the row's actions are that instance's; with several, the menu's Start
-      // brings up whichever are down and Stop takes every live one down, and
-      // each instance has its own line with its own buttons (#330).
-      const summary = instanceSummary(a);
-      const several = Boolean(summary && summary.several);
-      const instances = standing ? instancesOf(a) : [];
-      const only = !several ? instances[0] : null;
-      const stopping = liveIds(a);
-      const primary = primaryAction(a);
-
-      const button = primary === "term"
-        ? `<button class="btn" data-act="term" data-id="${esc(only ? only.id : a.id || "")}">Terminal</button>`
-        : primary === "start"
-          ? (only
-            ? `<button class="btn" data-act="start" data-scope="${esc(s.name)}" data-name="${esc(a.name)}" data-instance="${esc(String(only.instance))}">Start</button>`
-            : `<button class="btn" data-act="start" data-scope="${esc(s.name)}" data-name="${esc(a.name)}" ${canStart(a) ? "" : "disabled"}>Start</button>`)
-          // The agent's own name, which is what a task resolves: its harness
-          // would be a different agent, or the bare adapter, once they differ.
-          : `<button class="btn" data-act="task" data-scope="${esc(s.name)}" data-agent="${esc(a.name)}">Start task…</button>`;
-
-      // Everything else a row can do, the rare and the destructive last.
-      const items = [];
-      if (primary !== "task") items.push({ label: "Start task…", action: "task", data: { scope: s.name, agent: a.name } });
-      if (only) items.push(...instanceItems(s.name, a, only, primary));
-      else if (standing) {
-        items.push({ label: "Start", action: "start", data: { scope: s.name, name: a.name }, disabled: !canStart(a) });
-        items.push({ label: "Stop", action: "stop", data: { ids: stopping.join(" ") }, disabled: !stopping.length });
-        if (!several) items.push({ label: "Terminal", action: "term", data: { id: a.id || "" }, disabled: !live });
-      }
-      if (canRename(a, state.scope, s.name)) {
-        items.push({ label: "Rename…", action: "rename", data: { scope: s.name, name: a.name } });
-        items.push({ label: "Delete", action: "delete", data: { scope: s.name, name: a.name }, danger: true });
-      }
-
-      // The count, and − / + where the declaration is this scope's own to
-      // rewrite: the scale goes into its config, like Delete does.
-      const scaler = summary && (several || a.deletable)
-        ? `<span class="scaler" title="Standing sessions kept up: instances in the scope's config">
-             <span class="sub">${esc(summary.label)}</span>
-             ${a.deletable ? `
-               <button class="btn" data-act="scale" data-by="-1" data-scope="${esc(s.name)}" data-name="${esc(a.name)}" data-wanted="${summary.wanted}" ${summary.wanted > 1 ? "" : "disabled"} title="One fewer" aria-label="One instance fewer">−</button>
-               <button class="btn" data-act="scale" data-by="1" data-scope="${esc(s.name)}" data-name="${esc(a.name)}" data-wanted="${summary.wanted}" title="One more" aria-label="One instance more">+</button>` : ""}
-           </span>`
-        : "";
-
-      const rolePicker = standing && a.id
-        ? `<select class="rolepick" data-act="role" data-id="${esc(a.id)}" title="What this agent is allowed to do" aria-label="Role of ${esc(a.name)}">
-             ${rolesFor(s.name).map(r => `
-               <option value="${esc(r.name)}" ${r.name === a.role ? "selected" : ""}
-                       title="${esc(r.describe)}">${esc(r.name)}</option>`).join("")}
-             ${a.assigned_role ? `<option value="">use the config's</option>` : ""}
-           </select>`
-        : `<span class="ag-role${a.role === "worker" ? " quiet" : ""}">${esc(a.role || "worker")}</span>`;
-
-      // What it is doing: the runs it holds, or what its one standing session
-      // says. Several instances each say their own on their own line.
-      const doing = a.active.length
-        ? a.active.map(w => `
-            <button type="button" class="job" data-task="${esc(w.task_id)}" data-run="${esc(w.run_id)}"
-              title="${esc(`${w.status} · attempt ${w.attempt} · ${w.trigger} · ${w.runtime}${w.session ? " " + w.session : ""} · ${since(w.started_at)}`)}">
-              <span class="jt">${esc(w.task_title)}</span> <span class="sub">${since(w.started_at)}</span>
-            </button>`).join("")
-        : only
-          ? `<span class="sub">${esc(instanceDetail(only))}</span>`
-          : standing && live && !instances.length
-            ? `<span class="sub">up and waiting${a.started_at ? " · " + since(a.started_at) : ""}</span>`
-            : "";
-
-      const instanceLines = several
-        ? `<div class="instances">${instances.map(i => `
-            <div class="instance">
-              <div class="line">
-                <span class="sub" title="${esc(i.id)}">#${esc(String(i.instance))}</span>
-                ${instanceState(i)}
-                ${i.surplus ? `<span class="tag warn" title="Above the count: stopped once nobody is using it">draining</span>` : ""}
-                ${seenTag(i)}
-                <span class="sub ag-doing">${esc(instanceDetail(i))}</span>
-                ${instanceButtons(s.name, a, i)}
-              </div>
-              ${i.error ? `<div class="err">${esc(i.error)}</div>` : ""}
-              ${instanceExtras(i)}
-            </div>`).join("")}</div>`
-        : "";
-
-      // The row's Stop over more than one instance waits here.
-      const rowConfirm = confirming && several && confirming.ids.length > 1 && confirming.key === stopping.join(" ")
-        ? confirmBlock(confirming) : "";
-      const status = rowState(a);
-
-      return `<div class="agent">
-        <div class="line">
-          ${several ? `<span class="stat" data-tone="none"><i></i>${esc(String(summary.up))} up</span>` : stat(status.tone, status.word)}
-          <span class="ag-name"><span class="nm" title="${esc(a.description)}">${esc(a.name)}</span>
-            ${a.adapter !== a.name ? `<span class="sub">${esc(a.adapter)}</span>` : ""}
-            ${only && only.attended ? seenTag(only) : ""}
-            ${agentTags(a)} ${dateBadges({ scope: s.name, agent: a.name })}</span>
-          ${rolePicker}
-          <span class="ag-doing">${doing}${scaler}</span>
-          <span class="ag-acts">${button}${menu(items, { label: `More actions for ${a.name}` })}</span>
-        </div>
-        ${a.error && !several ? `<div class="err">${esc(a.error)}</div>` : ""}
-        ${only ? instanceExtras(only) : ""}
-        ${rowConfirm}
-        ${instanceLines}
-      </div>`;
-    }).join("");
-
-    const path = relPath(s.path);
-    return `<div class="scope">
-      <div class="head" title="${esc(`tasks default to ${s.default_agent} on ${s.runtime}, kept in ${s.task_store} · scope id ${s.id}`)}">
-        <h3>${esc(s.name)}</h3>
-        ${path === "." ? `<span class="sub">instance root</span>` : `<span class="sub">${path}</span>`}
-        <span class="sp"></span>
-        ${state.scope === s.name ? `<button class="btn primary" data-act="configure" data-scope="${esc(s.name)}">New agent…</button>` : ""}
-      </div>
-      ${renamedBlock(s.name)}
-      ${rows || `<div class="empty">No agents declared.</div>`}
-    </div>`;
-  }).join("") || `<div class="empty">${nothing}</div>`;
-
-  for (const el of $("agents").querySelectorAll("[data-act]")) {
-    if (el.tagName === "SELECT") el.onchange = (e) => { e.stopPropagation(); agentAction(el); };
-    else el.onclick = (e) => { e.stopPropagation(); agentAction(el); };
-  }
-  for (const job of $("agents").querySelectorAll(".job")) {
-    job.onclick = () => openTask(job.dataset.task, job.dataset.run);
-  }
-  wireMenu($("agents"));
+  if (state.tab !== "roster") return;
+  const scopes = state.scopes.filter((s) => inScope(s.name));
+  const all = rosterRows(scopes, "all");
+  const counts = Object.fromEntries(ROSTER_TABS.map((t) => [t.id, rosterRows(scopes, t.id).filter((a) => !isSpare(a)).length]));
+  const failing = all.some((a) => ["bad"].includes(rowState(a).tone));
+  setHtml($("roster-tabs"), tabsHtml(ROSTER_TABS.map((t) => ({ ...t, count: counts[t.id], dot: t.id === "all" && failing ? "bad" : false })), tab, "Roster"));
+  const found = rosterRows(scopes, tab, filter);
+  // A search finds anything; otherwise the undeclared defaults wait at the end.
+  const spare = filter ? [] : found.filter(isSpare);
+  const rows = found.filter((a) => !spare.includes(a));
+  const search = $("roster-filter");
+  if (search) search.hidden = !filter && counts[tab] <= 20;
+  const create = $("roster-new");
+  if (create) create.hidden = !state.scope;
+  const list = paged(`roster:${tab}`, rows);
+  const nothing = filter ? `No agent matches “${esc(filter.trim())}”.`
+    : !all.length ? (state.scope ? `No agents in ${esc(scopeLabel())}.` : "This instance has no configured scopes.")
+      : tab === "up" ? "No agent is up or working." : "No agents here.";
+  setHtml($("agents"), [...renamed.keys()].filter(inScope).map(renamedBlock).join("")
+    + (rows.length ? agentTable(list.rows) + list.more : `<div class="empty">${nothing}</div>`)
+    + (spare.length ? `<button type="button" class="kb-more spare-toggle" aria-expanded="${spareOpen}" data-spare>${spare.length} undeclared default agent${spare.length === 1 ? "" : "s"}</button>${spareOpen ? agentTable(spare) : ""}` : ""));
 }
 
-/// Menu choices go to the same handler the buttons do. Added once: the roster's
-/// element outlives every re-render of what is in it.
-let menuWired = null;
-function wireMenu(root) {
-  if (menuWired === root || !root?.addEventListener) return;
-  menuWired = root;
-  onMenu(root, (action, data) => agentAction({ dataset: { ...data, act: action } }));
+export function wireRoster() {
+  const host = $("view-roster");
+  $("roster-tabs").onclick = (e) => {
+    const button = e.target.closest("[data-tab]");
+    if (!button) return;
+    tab = button.dataset.tab;
+    writeHash();
+    renderAgents();
+  };
+  $("roster-filter").oninput = (e) => { filter = e.target.value; closeList(`roster:${tab}`); renderAgents(); };
+  $("roster-new").onclick = () => openAgentCreate(state.scope);
+  onMore(host, renderAgents);
+  host.addEventListener("click", (e) => {
+    if (e.target.closest("[data-spare]")) { spareOpen = !spareOpen; return renderAgents(); }
+    return actOn(e) || openRow(e);
+  });
+}
+
+/// A click on a `[data-act]` button; `true` when there was one.
+function actOn(e) {
+  const el = e.target.closest("button[data-act]");
+  if (!el) return false;
+  agentAction(el);
+  return true;
+}
+
+/// A row opens what it is about, wherever no link or button of its own was hit.
+function openRow(e) {
+  const row = e.target.closest("tr[data-open]");
+  if (row && !e.target.closest("a, button, input, select, label")) showLayer(JSON.parse(row.dataset.open));
+}
+
+// --------------------------------------------------------------- the agent
+
+/// Whether the undeclared defaults are shown.
+let spareOpen = false;
+
+/// The overlay while an agent is in it: whose, and what is looked at.
+let open = null;
+/// The harness model by `scope/agent`, from the benchmark configurations --
+/// the one answer that names it. `null` until read.
+let models = null;
+
+const PANE = { now: "Now", tasks: "Tasks", setup: "Setup", terminal: "Terminal" };
+
+function openAgentLayer(args) {
+  const at = readAgentLayer(args);
+  const a = findDeclared(at.scope, at.name);
+  const panes = (a ? (a.lifetime === "task" ? ["now", "tasks", "setup"] : ["now", "tasks", "setup", "terminal"]) : ["now"])
+    .map((id) => ({ id, label: PANE[id] }));
+  const view = openDetail({
+    init: () => { open = { ...at, view: null, pointed: "", timer: null }; },
+    kind: "agent", what: "Agent", panes, tab: at.tab,
+    args: () => agentLayer(open.scope, open.name, open.view?.tab || open.tab, open.view?.tab === "terminal" ? open.instance : null).slice(1),
+    onTab: () => renderAgent(),
+  });
+  open.view = view;
+  const here = open;
+  view.el.addEventListener?.("click", (e) => actOn(e) || openRow(e));
+  view.el.addEventListener?.("change", (e) => {
+    const picker = e.target.closest("select[data-act]");
+    if (!picker) return;
+    picker.blur();
+    agentAction(picker);
+  });
+  onMenu(view.el, (action, data) => agentAction({ dataset: { ...data, act: action } }));
+  onMore(view.el, () => renderAgent());
+  renderAgent();
+  // Ages move and a session can die with no event to say so.
+  here.timer = setInterval(() => {
+    if (open !== here || !here.view.el.isConnected) return clearInterval(here.timer);
+    loadAgents();
+  }, 10000);
+  if (!models) loadModels();
+}
+
+async function loadModels() {
+  try {
+    const answer = await api("/api/benchmarks");
+    models = new Map((answer.configurations || []).flatMap((c) => c.agents.map((a) => [`${a.scope}/${a.agent}`, c.model || null])));
+    renderAgent();
+  } catch { /* the row says unknown */ }
+}
+
+registerDetail("agent", {
+  open: openAgentLayer,
+  apply: (args) => {
+    const at = readAgentLayer(args);
+    if (!open?.view.el.isConnected || at.scope !== open.scope || at.name !== open.name) return false;
+    if (at.instance) open.instance = at.instance;
+    open.view.show(at.tab);
+    renderAgent();
+    return true;
+  },
+});
+
+/// Everything the agent overlay says, from the roster's newest answer. Parts
+/// that did not change are left as they stand.
+export function renderAgent() {
+  if (!open || state.layer?.kind !== "agent" || !open.view.el.isConnected) return;
+  const { view, scope, name } = open;
+  const a = findDeclared(scope, name);
+  if (!a) {
+    view.head(esc(name), `${scopeLink(scope)}`);
+    setHtml($("m-actions"), "");
+    setHtml(view.pane("now"), `<p class="empty">No agent by this name is declared in ${esc(scope)} any more.</p>`);
+    view.show("now");
+    return;
+  }
+  const status = rowState(a);
+  const standing = a.lifetime !== "task";
+  const instances = standing ? instancesOf(a) : [];
+  const several = Boolean(instanceSummary(a)?.several);
+  const only = !several ? instances[0] : null;
+  // Several instances are said as the roster says them: how many are up.
+  const many = instanceSummary(a);
+  view.head(`${esc(a.name)} ${many?.several ? stat(many.up ? "ok" : "none", `${many.up} up`) : stat(status.tone, status.word)}`,
+    `${scopeLink(scope)} · ${esc(a.adapter)} · ${standing ? esc(a.lifetime) : "starts with its tasks"}`);
+
+  const primary = primaryAction(a);
+  const items = [];
+  if (only) items.push(...instanceItems(scope, a, only, primary).filter((i) => i.action !== "term"));
+  else if (standing) {
+    items.push({ label: "Start", action: "start", data: { scope, name }, disabled: !canStart(a) });
+    items.push({ label: "Stop", action: "stop", data: { ids: liveIds(a).join(" ") }, disabled: !liveIds(a).length });
+  }
+  // The overlay names whose it is, so no scope has to be picked first (#415).
+  if (canRename(a, scope, scope)) {
+    items.push({ label: "Rename…", action: "rename", data: { scope, name } });
+    items.push({ label: "Delete", action: "delete", data: { scope, name }, danger: true });
+  }
+  setHtml($("m-actions"), `${primary === "task" ? "" : `<button class="btn" data-act="task" data-scope="${esc(scope)}" data-agent="${esc(name)}">Start task…</button>`}
+    ${primaryButton(scope, a)}${menu(items, { label: `More actions for ${a.name}` })}`);
+
+  const tasks = [...state.tasks.values()].filter((t) => t.scope === scope && t.agent === name)
+    .sort((x, y) => String(y.last_run_at || y.updated_at).localeCompare(String(x.last_run_at || x.updated_at)));
+  const tabs = view.pane("terminal") ? ["now", "tasks", "setup", "terminal"] : ["now", "tasks", "setup"];
+  view.tabs(tabs.map((id) => ({
+    id, label: PANE[id], count: id === "tasks" ? tasks.length : undefined,
+    dot: id === "now" && (a.error || a.active.some((w) => w.status === "blocked")) ? (a.error ? "bad" : "warn") : false,
+  })));
+
+  setHtml(view.pane("now"), nowHtml(scope, a, instances, several, tasks));
+  setHtml(view.pane("tasks"), tasksHtml(tasks));
+  setHtml(view.pane("setup"), setupHtml(scope, a, standing, instances));
+  if (view.tab === "terminal") renderAgentTerminal(scope, a, instances);
+}
+
+const facts = (rows) => `<dl class="d-facts">${rows.filter((r) => r && r[1] !== "").map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>`;
+
+function nowHtml(scope, a, instances, several, tasks) {
+  const only = !several ? instances[0] : null;
+  const working = a.active.map((w) => `<li>${statusBadge(w.status)} <span class="d-name">${taskLink(w.task_id, w.run_id, { label: w.task_title, scope })}</span>
+    <span class="sub">${esc(w.trigger)} · since ${timeText(w.started_at)}</span></li>`).join("");
+  const blocked = tasks.filter((t) => t.status === "blocked" && !a.active.some((w) => w.task_id === t.id));
+  const waits = blocked.slice(0, 5).map((t) => `<li>${statusBadge(t.status)} <span class="d-name">${taskLink(t)}</span></li>`).join("");
+  const pending = tasks.filter((t) => t.status === "pending").length;
+  const rows = [];
+  if (only) rows.push(["Session", esc(instanceDetail(only)) || esc(only.state || "unknown")]);
+  else if (!instances.length && isLive(a)) rows.push(["Session", `up and waiting${a.started_at ? " · " + since(a.started_at) : ""}`]);
+  if (pending) rows.push(["Queued", `${pending} task${pending === 1 ? "" : "s"} not started`]);
+  const lines = several ? `<h3 class="m-h">Instances</h3>${scalerHtml(scope, a)}<div class="instances">${instances.map((i) => `
+    <div class="instance">
+      <div class="line">
+        <span class="sub" title="${esc(i.id)}">#${esc(String(i.instance))}</span>
+        ${instanceState(i)}
+        ${i.surplus ? `<span class="tag warn" title="Above the count: stopped once nobody is using it">draining</span>` : ""}
+        ${seenTag(i)}
+        <span class="sub ag-doing">${esc(instanceDetail(i))}</span>
+        ${instanceButtons(scope, a, i)}
+      </div>
+      ${i.error ? `<div class="err">${esc(i.error)}</div>` : ""}
+      ${instanceExtras(i)}
+    </div>`).join("")}</div>` : "";
+  // A Stop over more than one instance waits here.
+  const rowConfirm = confirming && several && confirming.ids.length > 1 && confirming.key === liveIds(a).join(" ")
+    ? confirmBlock(confirming) : "";
+  return `${a.error && !several ? `<div class="err">${esc(a.error)}</div>` : ""}
+    ${only ? instanceExtras(only) : ""}${rowConfirm}
+    <h3 class="m-h">Working on</h3>${working ? `<ul class="d-list">${working}</ul>` : `<p class="sub">Nothing right now.</p>`}
+    ${waits ? `<h3 class="m-h">Waiting for you</h3><ul class="d-list">${waits}</ul>` : ""}
+    ${rows.length ? facts(rows) : ""}${lines}`;
+}
+
+function tasksHtml(tasks) {
+  if (!tasks.length) return `<p class="empty">${state.tasksLoading ? "Loading tasks…" : "No tasks for this agent yet."}</p>`;
+  const list = paged(`agent:${open.scope}/${open.name}`, tasks);
+  return `<ul class="d-list">${list.rows.map((t) => `<li>${statusBadge(t.status)} <span class="d-name">${taskLink(t)}</span>
+    <span class="sub">${t.last_run_at ? timeText(t.last_run_at, { relative: true }) : "never run"}</span></li>`).join("")}</ul>${list.more}`;
+}
+
+/// The count, and − / + where the declaration is this scope's own to rewrite:
+/// the scale goes into its config, like Delete does.
+function scalerHtml(scope, a, labelled = true) {
+  const summary = instanceSummary(a);
+  if (!summary || !(summary.several || a.deletable)) return "";
+  return `<span class="scaler" title="Standing sessions kept up: instances in the scope's config">
+    <span class="sub">${esc(labelled ? summary.label : summary.label.replace(/^instances /, ""))}</span>
+    ${a.deletable ? `
+      <button class="btn" data-act="scale" data-by="-1" data-scope="${esc(scope)}" data-name="${esc(a.name)}" data-wanted="${summary.wanted}" ${summary.wanted > 1 ? "" : "disabled"} title="One fewer" aria-label="One instance fewer">−</button>
+      <button class="btn" data-act="scale" data-by="1" data-scope="${esc(scope)}" data-name="${esc(a.name)}" data-wanted="${summary.wanted}" title="One more" aria-label="One instance more">+</button>` : ""}
+  </span>`;
+}
+
+function setupHtml(scope, a, standing, instances) {
+  const model = models?.get(`${scope}/${a.name}`);
+  const role = standing && a.id
+    ? `<select class="rolepick" data-act="role" data-id="${esc(a.id)}" title="What this agent is allowed to do" aria-label="Role of ${esc(a.name)}">
+        ${rolesFor(scope).map((r) => `<option value="${esc(r.name)}" ${r.name === a.role ? "selected" : ""} title="${esc(r.describe)}">${esc(r.name)}</option>`).join("")}
+        ${a.assigned_role ? `<option value="">use the config's</option>` : ""}
+      </select>`
+    : esc(a.role || "worker");
+  const connect = instances.filter(isLive).flatMap((i) => connectLines(i)).map((l) => `
+    <div class="attach"><span class="sub">${esc(l.label)}</span><code>${esc(l.command)}</code>
+      <button class="btn" data-act="copy" data-copy="${esc(l.command)}">Copy</button></div>`).join("");
+  const badges = dateBadges({ scope, agent: a.name });
+  return `${facts([
+    ["Scope", scopeLink(scope)],
+    ["Harness", esc(a.adapter)],
+    ["Model", !models ? `<span class="sub">unknown</span>` : model ? esc(model) : `<span class="sub">not set in the declaration</span>`],
+    ["Role", role],
+    ["Lifetime", standing ? `${esc(a.lifetime)}${a.autostart ? " · starts with the daemon" : ""}` : "task"],
+    ["Instances", standing ? scalerHtml(scope, a, false) : ""],
+    ["Sandbox", a.sandbox && a.sandbox !== "none" ? `${esc(a.sandbox)} ${readinessTag(a)}` : "none"],
+    ["Notes", agentNotes(a)],
+    ["Important dates", badges],
+  ])}
+    ${connect ? `<h3 class="m-h">Connect</h3>${connect}` : ""}
+    ${renamedBlock(scope)}
+    ${a.description ? `<p class="m-note">${esc(a.description)}</p>` : ""}`;
+}
+
+/// What else is worth knowing about the declaration.
+function agentNotes(a) {
+  const notes = [];
+  if (a.assigned_role) notes.push(`<span title="given with factory agent role, not declared in the config">role given by hand</span>`);
+  if (a.is_default) notes.push("the scope's default");
+  if (a.source && a.source !== "builtin" && a.source !== "missing") notes.push("plugin");
+  if (!a.declared) notes.push(`<span title="the bare harness: nothing in the config declares it">undeclared</span>`);
+  return notes.join(" · ");
+}
+
+/// The terminal of one instance, built once so that an update leaves the
+/// stream and what is on it alone.
+function renderAgentTerminal(scope, a, instances) {
+  const pane = open.view.pane("terminal");
+  const instance = instances.find((i) => i.instance === open.instance) || instances.find(isLive) || instances[0];
+  const id = instance?.id || a.id;
+  if (!$("t-term")) {
+    pane.innerHTML = `<div class="a-bar"><div id="a-instances"></div>
+      <button class="btn" id="a-stop">Stop</button><button class="btn" id="a-restart">Restart</button></div>
+      <div class="err" id="a-err"></div><div id="a-confirm"></div>
+      ${terminalBlock("Terminal")}`;
+    wireTerminal();
+    wireTerminalButtons();
+  }
+  if (instance) open.instance = instance.instance;
+  setHtml($("a-instances"), instances.length > 1 ? `<div class="seg" role="group" aria-label="Instance">${instances.map((i) =>
+    `<button type="button" data-act="term" data-id="${esc(i.id)}" class="${i.id === id ? "on" : ""}" aria-pressed="${i.id === id}">#${esc(String(i.instance))}</button>`).join("")}</div>` : "");
+  const live = instance ? isLive(instance) : isLive(a);
+  $("a-stop").disabled = !live;
+  const at = `${id}:${live}`;
+  if (at === open.pointed) return;
+  open.pointed = at;
+  if (id && live) setTerminal("agent", id, true);
+  else setTerminal("agent", null, false, "Not up, so there is no terminal. Start it to watch it.");
+}
+
+function wireTerminalButtons() {
+  const current = () => findInstance(state.scopes, `${state.term?.id || ""}`) || null;
+  const stop = async (id) => {
+    await api("/api/agents/stop", { method: "POST", body: JSON.stringify({ id }) });
+    loadAgents();
+  };
+  const fail = (e) => { $("a-err").textContent = e.message; };
+  $("a-stop").onclick = async () => {
+    const id = state.term?.id;
+    if (!id) return;
+    try {
+      const prompt = await stopCost([id]);
+      if (!prompt) return await stop(id);
+      $("a-confirm").innerHTML = confirmBlock({ prompt });
+      $("a-confirm").onclick = (e) => {
+        const act = e.target.closest("button[data-act]")?.dataset.act;
+        if (!act) return;
+        // This confirmation is the pane's own; the roster's is not waiting.
+        e.stopPropagation();
+        $("a-confirm").innerHTML = "";
+        if (act === "stop-confirm") stop(id).catch(fail);
+      };
+    } catch (e) { fail(e); }
+  };
+  // This instance only: stopped and brought back by its own number.
+  $("a-restart").onclick = async () => {
+    const found = current();
+    if (!found) return;
+    const id = found.instance.id;
+    try {
+      await api("/api/agents/stop", { method: "POST", body: JSON.stringify({ id }) });
+      await api("/api/agents/start", {
+        method: "POST",
+        body: JSON.stringify(startInstancePayload(found.scope, found.agent.name, found.instance.instance)),
+      });
+      loadAgents();
+      setTerminal("agent", id, true);
+    } catch (e) { fail(e); }
+  };
 }
 
 export async function agentAction(el) {
@@ -255,7 +497,12 @@ export async function agentAction(el) {
       const prompt = await stopCost(ids);
       if (prompt) {
         confirming = { key: el.dataset.ids, ids, prompt };
+        // Asked where the agent is: the roster's Stop opens it first.
+        const found = findInstance(state.scopes, ids[0]);
+        if (found && state.layer?.kind !== "agent") showLayer(agentLayer(found.scope, found.agent.name));
+        else open?.view.show("now");
         renderAgents();
+        renderAgent();
         return;
       }
       await stopAll(ids);
@@ -267,6 +514,7 @@ export async function agentAction(el) {
     } else if (act === "stop-cancel") {
       confirming = null;
       renderAgents();
+      renderAgent();
       return;
     } else if (act === "connect") {
       const id = el.dataset.id;
@@ -280,6 +528,7 @@ export async function agentAction(el) {
         if (first) await navigator.clipboard?.writeText(first.command).catch(() => {});
       }
       renderAgents();
+      renderAgent();
       return;
     } else if (act === "scale") {
       const payload = scalePayload(el.dataset.scope, el.dataset.name, Number(el.dataset.by), Number(el.dataset.wanted));
@@ -304,6 +553,7 @@ export async function agentAction(el) {
     } else if (act === "rename-dismiss") {
       renamed.delete(el.dataset.scope);
       renderAgents();
+      renderAgent();
       return;
     } else if (act === "delete") {
       const payload = agentDeletePayload(el.dataset.scope, el.dataset.name);
@@ -318,6 +568,8 @@ export async function agentAction(el) {
         method: "DELETE",
         body: JSON.stringify(payload),
       });
+      // What the overlay showed is gone.
+      if (state.layer?.kind === "agent") closeModal();
     } else if (act === "copy") {
       await navigator.clipboard.writeText(el.dataset.copy).catch(() => {});
       const was = el.textContent; el.textContent = "Copied"; setTimeout(() => { el.textContent = was; }, 1200);
@@ -425,7 +677,8 @@ function renamedBlock(scope) {
 /// Rename one declaration (#351): the current name, the new one, and the
 /// daemon's answer in place if it refuses -- a duplicate, a run in flight.
 export function openRename(scope, name) {
-  if (!scope || state.scope !== scope) return;
+  const fromAgent = state.layer?.kind === "agent" && readAgentLayer(state.layer.args()).scope === scope;
+  if (!scope || (state.scope !== scope && !fromAgent)) return;
   dropModal();
   scrim(`
     <header><div><h2>Rename agent</h2><code class="id">${esc(scope)}</code></div>
@@ -445,12 +698,12 @@ export function openRename(scope, name) {
     </div>`);
   $("rn-close").onclick = closeModal;
   $("rn-cancel").onclick = closeModal;
-  $("rn-save").onclick = () => renameAgent(scope, name);
-  $("rn-name").onkeydown = (e) => { if (e.key === "Enter") renameAgent(scope, name); };
+  $("rn-save").onclick = () => renameAgent(scope, name, fromAgent);
+  $("rn-name").onkeydown = (e) => { if (e.key === "Enter") renameAgent(scope, name, fromAgent); };
   $("rn-name").select();
 }
 
-async function renameAgent(scope, name) {
+async function renameAgent(scope, name, reopen) {
   const button = $("rn-save");
   $("rn-err").textContent = "";
   try {
@@ -462,6 +715,8 @@ async function renameAgent(scope, name) {
     if (notice) renamed.set(scope, notice);
     closeModal();
     await loadAgents();
+    // Back to the agent, under its new name, with what the rename said.
+    if (reopen) showLayer(agentLayer(scope, payload.to, "setup"));
   } catch (e) {
     button.disabled = false;
     $("rn-err").textContent = e.message;
@@ -563,70 +818,8 @@ async function createAgent(scope) {
   }
 }
 
-/// One instance's terminal (#330): the live web terminal for that instance's
-/// session alone, with its own Stop and Restart and the commands to attach
-/// from a shell. Stop asks first, like the roster's.
-export async function openAgent(id) {
-  dropModal();
+/// One instance's terminal (#330): the agent's overlay, on that instance.
+export function openAgent(id) {
   const found = findInstance(state.scopes, id);
-  const instance = found ? found.instance : null;
-  const several = Boolean(found && instanceSummary(found.agent)?.several);
-  const title = found ? `${found.agent.name}${several ? ` #${instance.instance}` : ""}` : id;
-  scrim(`
-    <header>
-      <div><h2>${esc(title)}</h2>
-           <code class="id">${esc(id)}</code></div>
-      <button class="x" id="a-close">&times;</button>
-    </header>
-    <div class="body">
-      <div class="row-btns">
-        <button class="btn" id="a-stop">Stop</button>
-        <button class="btn" id="a-restart">Restart</button>
-      </div>
-      <div class="err" id="a-err"></div>
-      <div id="a-confirm"></div>
-      ${instance ? connectLines(instance).map(l => `
-        <div class="attach"><span class="sub">${esc(l.label)}</span><code>${esc(l.command)}</code>
-          <button class="btn" data-copy="${esc(l.command)}">Copy</button></div>`).join("") : ""}
-      ${terminalBlock("Terminal")}
-    </div>`);
-  $("a-close").onclick = closeModal;
-  for (const button of document.querySelectorAll(".modal [data-copy]")) {
-    button.onclick = () => navigator.clipboard?.writeText(button.dataset.copy).catch(() => {});
-  }
-  const stop = async () => {
-    await api("/api/agents/stop", { method: "POST", body: JSON.stringify({ id }) });
-    closeModal();
-    loadAgents();
-  };
-  $("a-stop").onclick = async () => {
-    try {
-      const prompt = await stopCost([id]);
-      if (!prompt) return await stop();
-      $("a-confirm").innerHTML = confirmBlock({ prompt });
-      $("a-confirm").querySelector('[data-act="stop-confirm"]').onclick = () => stop().catch(e => { $("a-err").textContent = e.message; });
-      $("a-confirm").querySelector('[data-act="stop-cancel"]').onclick = () => { $("a-confirm").innerHTML = ""; };
-    } catch (e) { $("a-err").textContent = e.message; }
-  };
-  // This instance only: stopped and brought back by its own number.
-  $("a-restart").onclick = async () => {
-    if (!found) return;
-    try {
-      await api("/api/agents/stop", { method: "POST", body: JSON.stringify({ id }) });
-      await api("/api/agents/start", {
-        method: "POST",
-        body: JSON.stringify(startInstancePayload(found.scope, found.agent.name, instance.instance)),
-      });
-      loadAgents();
-      setTerminal("agent", id, true);
-    } catch (e) { $("a-err").textContent = e.message; }
-  };
-  wireTerminal();
-  setTerminal("agent", id, true);
-}
-
-/// The roster row an id belongs to -- instance 1's, or any other instance's.
-export function findAgent(id) {
-  const found = findInstance(state.scopes, id);
-  return found ? { scope: found.scope, agent: found.agent } : null;
+  if (found) showLayer(agentLayer(found.scope, found.agent.name, "terminal", found.instance.instance));
 }

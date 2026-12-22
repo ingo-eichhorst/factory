@@ -15,7 +15,7 @@
 //! wiring.
 
 import { $, api, esc, state, currentTheme } from "./core.js";
-import { shortId, timeText } from "./ui.js";
+import { shortId, timeText, scopeLink } from "./ui.js";
 import { writeHash } from "./scopes.js";
 import { refLinks } from "./policy-model.js";
 import {
@@ -263,7 +263,7 @@ function renderList() {
       .map(
         (r) => `<tr class="pages-row" data-scope="${esc(r.scope)}" data-name="${esc(r.name)}" tabindex="0">
         <td><span class="pages-title" title="${esc(r.name)}">${esc(r.title)}</span></td>
-        <td>${esc(r.scope)}</td>
+        <td>${scopeLink(r.scope)}</td>
         <td>${r.published ? shortId(current(r).sha256) : `<span class="sub">not published yet</span>`}</td>
         <td>${esc(r.bytes)}</td>
         <td>${r.published ? `${timeText(current(r).published_at)} <span class="sub">${esc(r.by)}</span>` : ""}</td>
@@ -275,9 +275,10 @@ function renderList() {
   if (all) all.onclick = () => { showAll = true; renderList(); };
   for (const row of host.querySelectorAll(".pages-row")) {
     const open = () => select({ scope: row.dataset.scope, name: row.dataset.name, version: null });
-    row.onclick = open;
+    // A link in the row goes where it says, not to the page.
+    row.onclick = (e) => { if (!e?.target?.closest?.("a")) open(); };
     row.onkeydown = (e) => {
-      if (e.key === "Enter") open();
+      if (e.key === "Enter" && !e.target?.closest?.("a")) open();
     };
   }
 }

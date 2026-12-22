@@ -216,3 +216,41 @@ export function primaryAction(agent) {
   if (only) return isLive(only) ? "term" : "start";
   return LIVE.has(agent.state) ? "term" : "start";
 }
+
+// -- the roster's tabs (#415) ------------------------------------------------
+
+export const ROSTER_TABS = [
+  { id: "up", label: "Up" },
+  { id: "demand", label: "On demand" },
+  { id: "all", label: "All" },
+];
+
+export function rosterTab(name) {
+  return ROSTER_TABS.some((t) => t.id === name) ? name : ROSTER_TABS[0].id;
+}
+
+/// What needs a look comes first: waiting or failed, then at work, then up.
+function rosterRank(agent) {
+  const { tone } = rowState(agent);
+  if (tone === "bad" || tone === "wait") return 0;
+  if (agent.active?.length) return 1;
+  return instancesOf(agent).some(isLive) || isLive(agent) ? 2 : 3;
+}
+
+/// A bare default adapter nobody declared, with nothing going on (#415).
+export function isSpare(a) {
+  return a.declared === false && !a.active?.length && !instancesOf(a).some(isLive) && !isLive(a);
+}
+
+/// Every agent of `scopes` in one tab, each with its scope's name, narrowed by
+/// `text` over name, scope, harness and role. Up is what is working or has a
+/// session; on demand is what starts with a task.
+export function rosterRows(scopes, tab, text = "") {
+  const q = text.trim().toLowerCase();
+  return (scopes || []).flatMap((s) => (s.agents || []).map((a) => ({ ...a, scope: s.name })))
+    .filter((a) => tab === "all" || (tab === "demand" ? a.lifetime === "task" : rosterRank(a) < 3 && (a.lifetime !== "task" || a.active?.length)))
+    .filter((a) => !q || [a.name, a.scope, a.adapter, a.role].some((v) => String(v || "").toLowerCase().includes(q)))
+    .map((a, i) => ({ a, i, rank: rosterRank(a) }))
+    .sort((x, y) => x.rank - y.rank || x.i - y.i)
+    .map(({ a }) => a);
+}

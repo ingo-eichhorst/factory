@@ -3,9 +3,10 @@
 
 import { $, api, esc, state } from "./core.js";
 import { routeHref, writeHash } from "./scopes.js";
-import { shortId, timeText } from "./ui.js";
+import { pageDetail } from "./detail.js";
+import { onMore, pageTabs, paged, scopeLink, setHtml, shortId, timeText } from "./ui.js";
 import { stat } from "./infra-model.js";
-import { findingCard } from "./dependency-finding.js";
+import { findingCard, findingRow } from "./dependency-finding.js";
 import { observedCell, evidenceCards } from "./service-observations-model.js";
 import {
   credentialState,
@@ -17,15 +18,19 @@ import {
   visibleFindings,
 } from "./dependencies-model.js";
 
-function renderChrome() {
-  const segment = state.dependenciesSegment || "sbom";
-  const bar = $("dependencies-seg");
-  if (bar) for (const button of bar.querySelectorAll("button")) {
-    button.classList.toggle("on", button.dataset.seg === segment);
+export const dependencyTabs = pageTabs(["documents", "findings", "services", "enforcement"], "Dependencies");
+
+/// A finding over the page, from a list on any tab or a link.
+const findingOverlay = pageDetail("evidence", "Finding", async ([scope, id, ref], pane, view) => {
+  if (state.dependencies === null && !state.dependenciesError) await loadDependencies();
+  let report = state.dependencies;
+  if (!report || state.scope !== scope) {
+    try { report = (await api(`/api/dependencies?scope=${encodeURIComponent(scope)}`)).report; } catch { report = null; }
   }
-  $("dependencies-pane-sbom").hidden = segment !== "sbom";
-  $("dependencies-pane-services").hidden = segment !== "services";
-}
+  const finding = shapeFindings(visibleFindings(report?.findings, scope)).find((f) => f.id === id && f.affected.bom_ref === ref);
+  view.head(esc(id), scopeLink(scope));
+  setHtml(pane, finding ? findingCard(finding, { open: true }) : `<p class="empty">${report ? "This finding is no longer reported." : "The dependencies could not be read."}</p>`);
+});
 
 /// What each scope has, for the prompt shown when none is selected. Read once
 /// per visit; `null` for a scope whose answer could not be read.
@@ -67,8 +72,8 @@ function pickMarkup() {
   return `<h3>Pick a scope</h3>
     <p class="sub">Dependencies are deliberately scoped to one product.</p>
     ${links ? `<ul>${links}</ul>` : `<p>No scope has an SBOM, a finding or a declared service yet.</p>`}
-    ${empty.length ? `<p class="sub">Nothing recorded: ${empty.map(esc).join(", ")}</p>` : ""}
-    ${unread.length ? `<p class="sub">Could not be read: ${unread.map(esc).join(", ")}</p>` : ""}`;
+    ${empty.length ? `<p class="sub">Nothing recorded: ${empty.map(scopeLink).join(", ")}</p>` : ""}
+    ${unread.length ? `<p class="sub">Could not be read: ${unread.map(scopeLink).join(", ")}</p>` : ""}`;
 }
 
 function documentCard(row) {
@@ -107,20 +112,22 @@ function serviceRow(row, evidence) {
 }
 
 export function renderDependencies() {
-  renderChrome();
+  if (state.dependenciesSegment) {
+    dependencyTabs.open(state.dependenciesSegment);
+    state.dependenciesSegment = null;
+    writeHash(true);
+  }
   const note = $("dependencies-note");
   const error = $("dependencies-error");
   const selected = state.scope;
   // Without a scope there is nothing to head: one prompt, no empty sections.
   const pick = $("dependencies-pick");
   pick.hidden = !!selected;
-  $("dependencies-seg").hidden = !selected;
+  $("dependencies-panes").hidden = !selected;
   if (!selected) {
     note.textContent = "";
     $("dependencies-counts").textContent = "";
     error.hidden = true;
-    $("dependencies-pane-sbom").hidden = true;
-    $("dependencies-pane-services").hidden = true;
     pick.innerHTML = pickMarkup();
     return;
   }
@@ -136,13 +143,21 @@ export function renderDependencies() {
   const findings = shapeFindings(visibleFindings(report?.findings, selected));
   const counts = findingCounts(findings);
   $("dependencies-counts").textContent = `${counts.open} open · ${counts.assessed} assessed · ${counts.resolved} resolved · ${counts.stale} stale`;
-  $("dependencies-findings").innerHTML = findings.map(findingCard).join("");
+  const shown = paged("dependency-findings", findings);
+  setHtml($("dependencies-findings"), shown.rows.map((f) => findingRow(f, selected)).join("") + shown.more);
   $("no-dependency-findings").hidden = findings.length !== 0 || !!state.dependenciesError;
 
   const services = report?.services || [];
   $("dependencies-services").innerHTML = services.map((service) => serviceRow(service, report?.service_evidence)).join("");
   $("dependencies-observations").innerHTML = evidenceCards(report?.service_evidence);
   $("no-dependency-services").hidden = services.length !== 0 || !!state.dependenciesError;
+  dependencyTabs.apply($("dependencies-tabs"), [
+    { id: "documents", label: "Documents", count: documents.length, els: [$("dependencies-pane-documents")] },
+    { id: "findings", label: "Findings", count: findings.length, dot: counts.open > 0, els: [$("dependencies-pane-findings")] },
+    { id: "services", label: "Services", count: services.length, els: [$("dependencies-pane-services")] },
+    { id: "enforcement", label: "Enforcement", els: [$("dependencies-pane-enforcement")] },
+  ]);
+  findingOverlay.render();
   // A link that named one service (`#333`'s Metrics tab) lands on its row,
   // once: the highlight lasts until the next redraw, not every later visit.
   if (state.dependenciesFocus) {
@@ -180,11 +195,5 @@ export async function loadDependencies() {
 
 export function wireDependencies() {
   $("dependencies-refresh").onclick = loadDependencies;
-  for (const button of $("dependencies-seg").querySelectorAll("button")) {
-    button.onclick = () => {
-      state.dependenciesSegment = button.dataset.seg;
-      renderDependencies();
-      writeHash();
-    };
-  }
+  onMore($("dependencies-findings"), renderDependencies);
 }

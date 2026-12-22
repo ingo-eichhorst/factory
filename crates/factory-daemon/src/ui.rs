@@ -39,6 +39,11 @@ const ASSETS: &[(&str, &str, &str)] = &[
         include_str!("../../../ui/js/core.js"),
     ),
     (
+        "js/detail.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/detail.js"),
+    ),
+    (
         "js/modal.js",
         "text/javascript; charset=utf-8",
         include_str!("../../../ui/js/modal.js"),

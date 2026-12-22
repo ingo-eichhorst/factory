@@ -5,7 +5,6 @@ import { readFileSync } from "node:fs";
 import {
   MISSING,
   PROVIDERS_SNIPPET,
-  agentHref,
   codexModelRows,
   codexVerdictLabel,
   daemonUptime,
@@ -89,7 +88,7 @@ test("L1 Infrastructure is live, with its sub-label, tab and view", () => {
 
 test("LEVEL_VIEWS.infra names Infrastructure first, and the view is registered", () => {
   assert.match(app, /infra: \["infrastructure", "doctor", "environments", "backup", "mac", "dates"\]/);
-  assert.match(app, /infrastructure: \{ onShow: startInfrastructure, onHide: stopAgentPoll \}/);
+  assert.match(app, /infrastructure: \{ onShow: startInfrastructure, onHide: stopAgentPoll, tail: infrastructureTabs\.tail\(\) \}/);
   assert.match(app, /state\.tab === "infrastructure"/, "the rail's re-render names every tab");
 });
 
@@ -219,10 +218,6 @@ test("unassigned agents group the same way and narrow to the rail", () => {
   assert.deepEqual(visibleAgents(rows, s => s === "model-lab").map(a => a.agent), ["model-lab"]);
   assert.equal(visibleAgents(rows).length, 2, "no selection keeps every row");
   assert.deepEqual(visibleAgents(null, () => true), []);
-});
-
-test("an agent links to the roster with its scope selected", () => {
-  assert.equal(agentHref("factory"), "#factory/roster");
 });
 
 test("provider windows distinguish measured, stale, apportioned, and unknown", () => {

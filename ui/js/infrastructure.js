@@ -12,11 +12,10 @@
 
 import { $, api, esc, state } from "./core.js";
 import { inScope } from "./scopes.js";
-import { timeText } from "./ui.js";
+import { agentLink, pageTabs, scopeLink, taskLink, timeText } from "./ui.js";
 import {
   MISSING,
   PROVIDERS_SNIPPET,
-  agentHref,
   disclose,
   stat,
   codexModelRows,
@@ -128,18 +127,18 @@ function daemonCard(daemon) {
   </article>`;
 }
 
-function agentLink(a) {
+function agentItem(a) {
   const via = a.via === "agent"
     ? ` <span class="tag role" title="the agent's own provider: chose this account">own</span>`
     : "";
-  return `<li><a href="${esc(agentHref(a.scope))}" title="open ${esc(a.scope)} on the roster">${esc(a.agent)}</a>
+  return `<li>${agentLink(a.scope, a.agent)}
     <span class="sub">${esc(a.harness)}</span>${via}</li>`;
 }
 
 function agentGroups(agents) {
   return groupAgentsByScope(agents).map(g => `<div class="infra-scope">
-      <div class="infra-scope-name">${esc(g.scope)}</div>
-      <ul>${g.agents.map(agentLink).join("")}</ul>
+      <div class="infra-scope-name">${scopeLink(g.scope)}</div>
+      <ul>${g.agents.map(agentItem).join("")}</ul>
     </div>`).join("");
 }
 
@@ -159,7 +158,7 @@ function providerCard(p) {
   }).join("");
   const usage = windows || (p.usage_unknown ? `<div class="infra-window" data-tone="unknown"><span class="sub">Usage unknown — ${esc(p.usage_unknown)}</span></div>` : "");
   const active = (p.active_runs || []).length
-    ? `<div class="infra-active"><span class="sub">Active now</span><ul>${p.active_runs.map(r => `<li>${esc(r.scope)}/${esc(r.agent)}${r.instance ? ` · <code>${esc(r.instance)}</code>` : ""}</li>`).join("")}</ul></div>`
+    ? `<div class="infra-active"><span class="sub">Active now</span><ul>${p.active_runs.map(r => `<li>${scopeLink(r.scope)}/${agentLink(r.scope, r.agent)}${r.instance ? ` · <code>${esc(r.instance)}</code>` : ""}</li>`).join("")}</ul></div>`
     : "";
   return `<article class="infra-card infra-provider" data-kind="${esc(p.kind)}">
     <header class="infra-card-head">
@@ -202,7 +201,7 @@ function harnessCard(h) {
   const held = h.held || [];
   const heldList = held.length
     ? `<div class="infra-fact"><dt>Held</dt><dd>${held.length} task${held.length === 1 ? "" : "s"} blocked before a run
-        <span class="sub">${held.map(t => esc(t.title || t.task_id)).join(" · ")}</span></dd></div>`
+        <span class="sub">${held.map(t => taskLink(t.task_id, null, { label: t.title || t.task_id })).join(" · ")}</span></dd></div>`
     : "";
   const bad = h.state === "unhealthy";
   // What needs a person stays in view; the evidence of a healthy check folds.
@@ -267,12 +266,15 @@ function emptyProviders() {
   </article>`;
 }
 
-function layer(label, sub, body) {
-  return `<section class="infra-layer" aria-label="${esc(label)}">
-    <div class="infra-layer-label"><span>${esc(label)}</span><span class="sub">${esc(sub)}</span></div>
-    <div class="infra-layer-body">${body}</div>
+/// One tab's cards; the tab names them, so the pane only says what they are.
+function layer(id, label, sub, body) {
+  return `<section class="infra-layer" id="infra-pane-${id}" aria-label="${esc(label)}">
+    <p class="sub infra-layer-note">${esc(sub)}</p>
+    ${body}
   </section>`;
 }
+
+export const infrastructureTabs = pageTabs(["accounts", "models", "harnesses", "daemon"], "Infrastructure");
 
 // ------------------------------------------------------------------ the view
 
@@ -290,6 +292,7 @@ export function renderInfrastructure() {
   if (!data) {
     stack.innerHTML = "";
     stack.hidden = true;
+    infrastructureTabs.apply($("infrastructure-tabs"), []);
     return;
   }
   stack.hidden = false;
@@ -299,19 +302,26 @@ export function renderInfrastructure() {
     : `<div class="infra-providers">${data.providers.map(providerCard).join("")}</div>`;
   const accounts = providers + unassignedBlock(data.unassigned);
 
-  // Top to bottom on screen is the dependency read bottom to top: what the
-  // agents pay through, then the daemon that runs them, then the machine
-  // under it. The DOM follows the same order, so a screen reader and the tab
-  // key meet the cards in the order they are drawn.
   const programs = harnesses(data.harnesses);
   const models = codexModels(data.codex_models);
   stack.innerHTML = [
-    ...(models ? [layer("Codex models", "what the backend serves to the installed client", models)] : []),
-    layer("AI accounts", "what the agents' harnesses pay through", accounts),
+    layer("accounts", "AI accounts", "what the agents' harnesses pay through", accounts),
+    ...(models ? [layer("models", "Codex models", "what the backend serves to the installed client", models)] : []),
     ...(programs
-      ? [layer("Harnesses", "checked with --version before a dispatch", programs)]
+      ? [layer("harnesses", "Harnesses", "checked with --version before a dispatch", programs)]
       : []),
-    layer("Daemon", "Factory, and its store", daemonCard(data.daemon)),
-    layer("Host", "the machine underneath", hostCard(data.host)),
+    layer("daemon", "Daemon and Mac", "Factory, its store, and the machine underneath",
+      `<div class="infra-providers">${daemonCard(data.daemon)}${hostCard(data.host)}</div>`),
   ].join("");
+
+  const pane = (id) => stack.querySelector?.(`#infra-pane-${id}`);
+  const unassigned = visibleAgents(data.unassigned, inScope).length;
+  const sick = (data.harnesses || []).filter((h) => h.state === "unhealthy").length;
+  const unserved = codexModelRows(data.codex_models)?.unserved || 0;
+  infrastructureTabs.apply($("infrastructure-tabs"), [
+    { id: "accounts", label: "Accounts", count: unassigned || undefined, dot: unassigned > 0, els: [pane("accounts")] },
+    ...(models ? [{ id: "models", label: "Models", dot: Number(unserved) > 0, els: [pane("models")] }] : []),
+    ...(programs ? [{ id: "harnesses", label: "Harnesses", count: sick || undefined, dot: sick > 0, els: [pane("harnesses")] }] : []),
+    { id: "daemon", label: "Daemon and Mac", els: [pane("daemon")] },
+  ]);
 }

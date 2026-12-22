@@ -4,43 +4,45 @@
 
 import { $, api, state, connect, setTheme, currentTheme, toggleTheme, revealActive, TERMINAL } from "./core.js";
 import { initRail, writeHash, setRouter, readHash, applyRoute } from "./scopes.js";
-import { closeModal, dropModal } from "./modal.js";
-import { openTask, renderTasks, renderModal, loadJournal, retimeTerminal, applyTasksView, currentTasksView, setTasksView, loadTaskUsage } from "./tasks.js";
-import { loadAgents, renderAgents } from "./agents.js";
+import { dropModal } from "./modal.js";
+import { applyLayer, layerNow } from "./detail.js";
+import { LAYERS } from "./ui-model.js";
+import { renderTasks, renderModal, loadJournal, retimeTerminal, applyTasksView, currentTasksView, setTasksView, loadTaskUsage } from "./tasks.js";
+import { loadAgents, renderAgents, renderAgent, wireRoster, rosterTail, readRosterTail } from "./agents.js";
 import { loadOccupancy, renderOccupancy, wireOccupancy } from "./occupancy.js";
-import { legacyAgentRoute, loadRuntimeConnections, renderRuntimeConnections } from "./agent-runtime.js";
-import { loadRoles, wireRoles } from "./roles.js";
+import { legacyAgentRoute, loadRuntimeConnections, renderRuntimeConnections, runtimeTabs } from "./agent-runtime.js";
+import { loadRoles, rolesTabs, wireRoles } from "./roles.js";
 import { openCreate } from "./task-form.js";
 import { acceptWorkflowEvent, loadWorkflows, readWorkflowTail, renderWorkflows, wireWorkflows, workflowTail } from "./workflows.js";
-import { loadDashboard, renderDashboard, loadInbox, renderInbox, wireDashboard, isDashboardEditorOpen } from "./dashboard.js";
-import { loadOperations, showOperations, hideOperations, wireOperations } from "./operations.js";
+import { dashboardTabs, inboxTabs, loadDashboard, renderDashboard, loadInbox, renderInbox, wireDashboard, isDashboardEditorOpen } from "./dashboard.js";
+import { loadOperations, showOperations, hideOperations, wireOperations, operationsTail, readOperationsTail } from "./operations.js";
 import { loadIntake, showIntake, hideIntake, refreshIntake, wireIntake } from "./intake.js";
 import { touchesIntake } from "./intake-model.js";
 import { taskUsageMoved } from "./usage-model.js";
 import { initActivity, recordEvent, markWatching, renderActivity, activityFilter, setActivityFilter } from "./activity.js";
 import { showSite, hideSite, refreshSite, siteMode, setSiteMode, loadFootprint } from "./site.js";
-import { loadEnvironment, renderSandboxes } from "./sandboxes.js";
-import { onSecretSaved, renderSecrets } from "./secrets.js";
-import { loadDependencies, wireDependencies } from "./dependencies.js";
+import { loadEnvironment, renderSandboxes, sandboxTabs } from "./sandboxes.js";
+import { onSecretSaved, renderSecrets, secretTabs } from "./secrets.js";
+import { dependencyTabs, loadDependencies, wireDependencies } from "./dependencies.js";
 import { benchTail, loadBenchmarks, readBenchTail, renderBenchmarks, wireBenchmarkSegments } from "./benchmarks.js";
-import { loadDatasets, renderDatasetsSegment, wireDatasets } from "./datasets.js";
-import { acceptBenchRunEvent, loadBenchRuns, renderBenchRunsSegment, wireBenchRuns } from "./bench-runs.js";
-import { loadKnowledge, renderKnowledge, knowledgeTail, readKnowledgeTail } from "./knowledge.js";
-import { loadInfrastructure, renderInfrastructure } from "./infrastructure.js";
-import { refreshDoctor, renderDoctor, wireDoctor } from "./doctor.js";
-import { refreshBackup, renderBackup, wireBackup } from "./backup.js";
+import { loadDatasets, openDataset, renderDatasetsSegment, wireDatasets } from "./datasets.js";
+import { acceptBenchRunEvent, loadBenchRuns, openBenchRun, renderBenchRunsSegment } from "./bench-runs.js";
+import { knowledgeTabs, loadKnowledge, renderKnowledge, knowledgeTail, readKnowledgeTail } from "./knowledge.js";
+import { infrastructureTabs, loadInfrastructure, renderInfrastructure } from "./infrastructure.js";
+import { refreshDoctor, renderDoctor, wireDoctor, doctorTabs } from "./doctor.js";
+import { refreshBackup, renderBackup, wireBackup, backupTabs } from "./backup.js";
 import { isBackupEvent } from "./backup-model.js";
 import { refreshMac, renderMac, wireMac } from "./mac.js";
-import { refreshDates, wireDates, loadDateBadges } from "./dates.js";
-import { refreshEnvironments, wireEnvironments } from "./environments.js";
+import { refreshDates, wireDates, loadDateBadges, dateTabs } from "./dates.js";
+import { environmentTabs, refreshEnvironments, wireEnvironments } from "./environments.js";
 import { isEnvironmentsEvent } from "./environments-model.js";
-import { loadPolicy, policyTailNow, readPolicyTailNow, reloadPolicy, wirePolicy } from "./policy.js";
-import { loadGoals, reloadGoals, wireGoals } from "./goals.js";
-import { loadQuality, reloadQuality, wireQuality } from "./quality.js";
-import { loadSuggestions, reloadSuggestions, wireSuggestions } from "./suggestions.js";
+import { loadPolicy, policyRoute, reloadPolicy, wirePolicy } from "./policy.js";
+import { goalsTabs, loadGoals, reloadGoals, wireGoals } from "./goals.js";
+import { loadQuality, qualityTabs, reloadQuality, wireQuality } from "./quality.js";
+import { loadSuggestions, reloadSuggestions, wireSuggestions, suggestionsTail, readSuggestionsTail } from "./suggestions.js";
 import { loadMetrics, wireMetrics } from "./metrics.js";
-import { loadScenarios, reloadScenarios, wireScenarios } from "./scenarios.js";
-import { loadBudget, reloadBudget, wireBudget } from "./budget.js";
+import { loadScenarios, reloadScenarios, scenarioTabs, wireScenarios } from "./scenarios.js";
+import { budgetTabs, loadBudget, reloadBudget, wireBudget } from "./budget.js";
 import { budgetEvent } from "./budget-model.js";
 import { showPages, hidePages, loadPages, pagesTailNow, readPagesTailNow } from "./pages.js";
 
@@ -59,14 +61,14 @@ import { showPages, hidePages, loadPages, pagesTailNow, readPagesTailNow } from 
 let activityStarted = false;
 
 const VIEWS = {
-  dashboard: { onShow: loadDashboard },
+  dashboard: { onShow: loadDashboard, tail: dashboardTabs.tail() },
   // Scope pages (`#343`): polled lightly while shown, since a new version
   // arrives with a run's report rather than an event of its own.
   pages: { onShow: showPages, onHide: hidePages, tail: { write: pagesTailNow, read: readPagesTailNow } },
   // The daemon's attention list, every scope -- the same exceptions the
   // Line tab shows per scope (`#106`), so there is one list, filtered
   // two ways, and not two derivations that can disagree.
-  inbox: { onShow: startInbox, onHide: stopAgentPoll },
+  inbox: { onShow: startInbox, onHide: stopAgentPoll, tail: inboxTabs.tail() },
   // No poll: a policy read is cheap (catalogues on disk, the knowledge index,
   // the attestations store -- see `Request::Policy`'s doc comment) and
   // changes only when somebody attests or withdraws, which arrives as
@@ -74,20 +76,20 @@ const VIEWS = {
   // already follows for the same reason.
   // A policy's own page is the tab's tail (`#…/policy/<owner>/<framework>`):
   // the list and one policy's controls are one view, two screens.
-  policy: { onShow: loadPolicy, tail: { write: policyTailNow, read: readPolicyTailNow } },
+  policy: { onShow: loadPolicy, tail: policyRoute },
   // Same reasoning as Policy: two small YAML files and a handful of already-
   // cached metric computations, re-read on every request, and a change only
   // ever arrives as `goals_changed` (a check-in), not on a clock.
-  goals: { onShow: loadGoals },
-  budget: { onShow: loadBudget },
+  goals: { onShow: loadGoals, tail: goalsTabs.tail() },
+  budget: { onShow: loadBudget, tail: budgetTabs.tail() },
   // Same again: the profiles are small YAML files re-read on every request,
   // and every value a scenario is judged on is already computed elsewhere.
   // What can change it arrives on the socket (`onEvent` below).
-  quality: { onShow: loadQuality },
+  quality: { onShow: loadQuality, tail: qualityTabs.tail() },
   // `#275`: same reasoning as Quality -- a small read, recomputed fresh on
   // every call, that changes only through an explicit action (file, task,
   // dismiss, done, ask), each of which reloads it itself.
-  suggestions: { onShow: loadSuggestions },
+  suggestions: { onShow: loadSuggestions, tail: { write: suggestionsTail, read: readSuggestionsTail } },
   // `#333`: one listing read per show, recomputed by the daemon; nothing
   // here changes on a clock, so no poll.
   metrics: { onShow: loadMetrics },
@@ -96,7 +98,7 @@ const VIEWS = {
   // seeds the driver panel with one `POST /api/scenarios/whatif` call, so
   // this is a heavier `onShow` than its two neighbours -- still no poll,
   // since nothing here changes on a clock either.
-  scenarios: { onShow: loadScenarios },
+  scenarios: { onShow: loadScenarios, tail: scenarioTabs.tail() },
   activity: {
     onShow: () => { if (!activityStarted) { initActivity(); activityStarted = true; } },
     tail: { write: activityFilter, read: ([f]) => setActivityFilter(f || "all") },
@@ -104,7 +106,7 @@ const VIEWS = {
   site: {
     onShow: startSite,
     onHide: stopSite,
-    tail: { write: siteMode, read: ([m]) => setSiteMode(m) },
+    tail: { write: siteMode, read: setSiteMode },
   },
   tasks: { onShow: renderTasks }, // state.tasks is kept current; only drawn while shown
   workflows: {
@@ -117,7 +119,7 @@ const VIEWS = {
   // The L4 Line tab (`#106`): process operations, how Factory's own work is
   // running. Its view key was `operations` until `#185` gave that word to
   // the running systems (`environments` below); old links redirect.
-  line: { onShow: showOperations, onHide: hideOperations },
+  line: { onShow: showOperations, onHide: hideOperations, tail: { write: operationsTail, read: readOperationsTail } },
   // No poll either: an item changes only through a task event, and
   // `onEvent` refetches on the ones that touch intake (`touchesIntake`).
   intake: { onShow: showIntake, onHide: hideIntake },
@@ -125,12 +127,12 @@ const VIEWS = {
     onShow: startOccupancy,
     onHide: stopAgentPoll,
   },
-  roster: { onShow: startRoster, onHide: stopAgentPoll },
-  "agent-runtime": { onShow: startAgentRuntime, onHide: stopAgentPoll },
-  roles: { onShow: startRoles, onHide: stopAgentPoll },
-  sandboxes: { onShow: startEnvironment, onHide: stopAgentPoll },
-  secrets: { onShow: startEnvironment, onHide: stopAgentPoll },
-  dependencies: { onShow: startDependencies, onHide: stopAgentPoll },
+  roster: { onShow: startRoster, onHide: stopAgentPoll, tail: { write: rosterTail, read: readRosterTail } },
+  "agent-runtime": { onShow: startAgentRuntime, onHide: stopAgentPoll, tail: runtimeTabs.tail() },
+  roles: { onShow: startRoles, onHide: stopAgentPoll, tail: rolesTabs.tail() },
+  sandboxes: { onShow: startEnvironment, onHide: stopAgentPoll, tail: sandboxTabs.tail() },
+  secrets: { onShow: startEnvironment, onHide: stopAgentPoll, tail: secretTabs.tail() },
+  dependencies: { onShow: startDependencies, onHide: stopAgentPoll, tail: dependencyTabs.tail() },
   benchmarks: {
     onShow: startBenchmarks,
     onHide: stopAgentPoll,
@@ -147,6 +149,10 @@ const VIEWS = {
       // (see workflows.js's own note on `onShow` and `tail.read` overlapping).
       read: (tail) => {
         readBenchTail(tail);
+        // The old address of a dataset or a run opens it over the list.
+        const { benchDatasetName: name, benchRunId: run } = state;
+        if (name) queueMicrotask(() => openDataset(name));
+        if (run) queueMicrotask(() => openBenchRun(run));
         startBenchmarks();
       },
     },
@@ -154,37 +160,34 @@ const VIEWS = {
   knowledge: {
     onShow: startKnowledge,
     onHide: stopAgentPoll,
-    tail: { write: knowledgeTail, read: readKnowledgeTail },
+    tail: knowledgeTabs.tail({ write: knowledgeTail, read: readKnowledgeTail }),
   },
-  infrastructure: { onShow: startInfrastructure, onHide: stopAgentPoll },
+  infrastructure: { onShow: startInfrastructure, onHide: stopAgentPoll, tail: infrastructureTabs.tail() },
   // L1 Operations (`#185`): the environments the systems Factory builds run
   // in. Polled -- a health check's answer arrives as a sample, not an event
   // -- and refetched on `deployment_updated` and
   // `environment_status_changed` (`onEvent` below).
-  environments: { onShow: startEnvironments, onHide: stopAgentPoll },
-  doctor: { onShow: startDoctor, onHide: stopAgentPoll },
+  environments: { onShow: startEnvironments, onHide: stopAgentPoll, tail: environmentTabs.tail() },
+  doctor: { onShow: startDoctor, onHide: stopAgentPoll, tail: doctorTabs.tail() },
   // Polled like Infrastructure -- the destination is a disk that can be
   // unplugged, which fires no event -- and refetched on every `backup_*`
   // event (`onEvent` below), which the daemon's own job publishes too.
-  backup: { onShow: startBackup, onHide: stopAgentPoll },
+  backup: { onShow: startBackup, onHide: stopAgentPoll, tail: backupTabs.tail() },
   // Not polled (`#260`): every read asks `sudo -n -l`, which the host may
   // log. Fetched when shown and on Refresh; a change answers with the
   // report itself.
   mac: { onShow: startMac, onHide: stopAgentPoll },
-  dates: { onShow: startDates, onHide: stopAgentPoll },
+  dates: { onShow: startDates, onHide: stopAgentPoll, tail: dateTabs.tail() },
 };
 
 // ------------------------------------------------------------------- the URL
 //
 // The router owns `#<scope>/<page>`; everything after it is composed here,
-// because this is the only file that knows what all the views are.
-
-/// Where the view's own tail stops and the open task's begins. A task is not a
-/// property of one view -- it opens over the dashboard, the roster, the
-/// occupancy chart and a hall on the site plan as readily as over the task list
-/// -- so it is a layer on any page rather than a sixth tail, and it needs a
-/// segment nobody can mistake for a view's own. No view writes `task`.
-const MODAL = "task";
+// because this is the only file that knows what all the views are. A detail
+// is not a property of one view -- a task or an agent opens over the
+// dashboard, the roster, the occupancy chart and a hall on the site plan
+// alike -- so it is a layer on any page (`detail.js`), after the view's own
+// segments.
 
 function viewTail(page) {
   const t = VIEWS[page] && VIEWS[page].tail;
@@ -193,6 +196,7 @@ function viewTail(page) {
 
 setRouter({
   pages: Object.keys(VIEWS),
+  layers: LAYERS,
   // Links written while these three screens lived behind one Agents tab keep
   // working. The router consumes the old inner-view segment and writes the
   // equivalent peer page back into the hash.
@@ -203,43 +207,26 @@ setRouter({
     // always did.
     operations: (tail) => ({ page: "line", tail }),
   },
-  tailOf: () => {
-    const tail = viewTail(state.tab);
-    if (!state.open) return tail;
-    return [...tail, MODAL, state.open, ...(state.run ? [state.run] : [])];
-  },
+  tailOf: () => viewTail(state.tab),
+  layerOf: layerNow,
 });
 
-/// The view's own segments and the open task's, split apart.
-function splitTail(tail) {
-  const cut = tail.indexOf(MODAL);
-  return cut < 0 ? [tail, []] : [tail.slice(0, cut), tail.slice(cut + 1)];
-}
+/// The view's own segments and the layer's, split where the router found it.
+const splitTail = (route) => (route ? [route.tail.slice(0, route.cut), route.tail.slice(route.cut)] : [[], []]);
 
-/// A whole route onto the page: the view, what it was showing, and the task over
-/// it. Called only while the router is applying, so nothing written here reaches
-/// the URL -- the router writes once, at the end, from what this left on screen.
-function applyTail(page, tail) {
-  const [view, modal] = splitTail(tail);
-  if (page !== state.tab) {
-    showTab(page, view);
+/// A whole route onto the page: the view, what it was showing, and what is open
+/// over it. Called only while the router is applying, so nothing written here
+/// reaches the URL -- the router writes once, at the end, from what this left on
+/// screen.
+function applyTail(route) {
+  const [view, layer] = splitTail(route);
+  if (route.page !== state.tab) {
+    showTab(route.page, view);
   } else {
-    const t = VIEWS[page].tail;
+    const t = VIEWS[route.page].tail;
     if (t) t.read(view, true);
   }
-  applyModal(modal);
-}
-
-function applyModal([taskId, runId]) {
-  if (!taskId) {
-    if (state.open) dropModal();
-    return;
-  }
-  // Back and forward land here on every step through a task's runs. Re-opening
-  // the task that is already open would refetch its runs and its journal and
-  // lose the terminal mid-stream.
-  if (taskId === state.open && (!runId || runId === state.run)) return;
-  openTask(taskId, runId);
+  applyLayer(layer);
 }
 
 // --------------------------------------------------------------- primary menu
@@ -334,7 +321,7 @@ function rerender(route) {
   // which view is showing is the page's business. A null `tail` is the rail
   // rebuilding itself, not a navigation: the URL already describes what is on
   // screen, and applying it again would re-open the task just closed.
-  if (route && route.tail) applyTail(route.page, route.tail);
+  if (route && route.tail) applyTail(route);
   else if (route && route.page !== state.tab) showTab(route.page);
   // Unlike the other views, the dashboard's history cards are scoped on the
   // server (`/api/production` takes a scope), not just re-drawn narrower --
@@ -650,6 +637,7 @@ async function boot() {
   }
   $("runtime-refresh").onclick = () => loadRuntimeConnections();
   wireRoles();
+  wireRoster();
   wirePolicy();
   wireGoals();
   wireBudget();
@@ -668,7 +656,6 @@ async function boot() {
   };
   wireBenchmarkSegments(onBenchSegmentSwitch);
   wireDatasets();
-  wireBenchRuns();
   $("knowledge-refresh").onclick = () => loadKnowledge();
   $("infrastructure-refresh").onclick = () => refreshInfrastructure();
   wireDoctor();
@@ -699,10 +686,10 @@ async function boot() {
   if (!state.level) state.level = levelForTab(route ? route.page : state.tab);
   renderLevels();
   renderTabRow();
-  const [view, modal] = splitTail(route ? route.tail : []);
+  const [view, layer] = splitTail(route);
   applyRoute(() => {
     showTab(route ? route.page : "dashboard", view);
-    applyModal(modal);
+    applyLayer(layer);
   });
 
   // The socket sends the whole task list as it connects, then every event
@@ -731,6 +718,7 @@ function tasksArrived(tasks) {
   if (state.tab === "site") refreshSite();
   // A task opened from a link before the list was here is filled in now.
   if (state.open) { renderModal(); retimeTerminal(); }
+  renderAgent();
   scheduleOpsRefresh();
 }
 
@@ -793,6 +781,7 @@ function onEvent(ev) {
       state.tasks.set(ev.task.id, ev.task);
       renderTasks();
       if (state.open === ev.task.id) renderModal();
+      renderAgent();
       if (state.tab === "dashboard") renderDashboard();
       // Judging is asynchronous: a bench attempt's task settles (this
       // event) well before its gate finishes and `bench_run_updated`
@@ -838,6 +827,7 @@ function onEvent(ev) {
   if (ev.type.startsWith("run_") || ev.type.startsWith("agent_")) {
     if (state.tab === "occupancy") loadOccupancy();
     else if (state.tab === "roster") loadAgents();
+    if (state.layer?.kind === "agent" && state.tab !== "roster") loadAgents();
   }
   // A role written or removed changes what every scope below it has, and a
   // role given or a declaration changed changes who holds what. Not

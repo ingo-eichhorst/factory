@@ -2,8 +2,8 @@
 //! on, where, and what is stuck.
 //!
 //! This module gathers the facts and owns the page around the drawing: the
-//! view switch, the zoom buttons, the strip, the side panel and the text that
-//! stands in when nothing can be drawn. `site-model.js` decides where
+//! view switch, the zoom buttons, the sentence and the strip, the drawer over
+//! the drawing's edge and the text that stands in when nothing can be drawn. `site-model.js` decides where
 //! everything stands, `site-work.js` what is going on there, `site-scene.js`
 //! draws it from `site-kinds.js` and `site-inside.js`, and `site-panel.js`
 //! says it in words.
@@ -21,15 +21,18 @@
 //! Nothing here reads a terminal or guesses a status.
 
 import { $, esc, api, state } from "./core.js";
-import { openTask } from "./tasks.js";
+import { showLayer } from "./detail.js";
 import { inScope, writeHash } from "./scopes.js";
 import { inboxItems } from "./operations-model.js";
 import { layoutSite, modelScopes, huesOf, joinAttention, stageAspect } from "./site-model.js";
 import { createScene } from "./site-scene.js";
 import {
   waitingOf, finishedToday, troubleLine, worstTone, roomList, occupants, vansOf, vanText, workingAt, ageText,
+  sentence,
 } from "./site-work.js";
-import { stripHtml, summaryHtml, placeHtml, aboutHtml } from "./site-panel.js";
+import { stripHtml, drawerHtml, agentsHere, aboutHtml, siteAboutHtml, layerOfRow } from "./site-panel.js";
+import { onMore, relPath, setHtml } from "./ui.js";
+import { agentLayer, pickTab, tabsHtml, taskLayer } from "./ui-model.js";
 
 /// Every scope's `/api/site` answer by name, and `null` until one has come.
 let footprint = null;
@@ -42,7 +45,14 @@ let sceneFailed = false;
 let loading = null;        // the drawing being loaded
 let model = null;          // { site, attention }
 let selected = null;       // what is selected: `b:`, `y:` or `a:` and a name
+/// The drawer: closed, the whole site, or the place with that key (#415). A
+/// key starting `?:` is a name from the address, not yet found on the plan.
+let at = null;
+let chosenTab = null;      // the tab the reader picked, which the address names
+let shownTab = null;       // the one on screen, settled once per opening
+let opener = null;         // what had the focus before the drawer took it
 let followed = null;       // the rail selection last applied
+let landed = false;        // the address's own drawer has been applied
 let view = "above";
 let wired = false;
 let shown = false;
@@ -167,12 +177,24 @@ async function ensureScene() {
   if (scene || sceneFailed) return;
   loading ||= createScene({
     canvas: $("site-cv"), labels: $("site-labels"),
-    onSelect: (key) => select(key, true),
-    onVan: (run) => openTask(run.task_id, run.run_id),
+    onSelect: (key) => (key == null ? closeDrawer() : openDrawer(key)),
+    onLabel: pressLabel,
+    onVan: (run) => showLayer(taskLayer(run.task_id, run.run_id)),
+    onAgent: (scope, name) => showLayer(agentLayer(scope, name)),
   });
   scene = await loading;
   if (!scene) sceneFailed = true;
   else scene.setView(view, { animate: false });
+}
+
+/// A label or the diamond on it. With one problem it opens what is stuck, and
+/// the camera flies there behind it; otherwise it opens the place.
+function pressLabel(key) {
+  const rows = key[0] === "a" ? [] : model.attention.at.get(key.slice(2)) || [];
+  const layer = rows.length === 1 ? layerOfRow(rows[0]) : null;
+  if (!layer) return openDrawer(key);
+  select(key, true);
+  showLayer(layer);
 }
 
 /// The drawing takes the height the window has left below the strip. The
@@ -184,7 +206,6 @@ function fitStage() {
   const top = stage.getBoundingClientRect().top + window.scrollY;
   const height = phone ? 300 : Math.max(460, Math.floor(window.innerHeight - top - 16));
   stage.style.height = `${height}px`;
-  $("site-rail").style.maxHeight = window.innerWidth <= 1180 ? "" : `${height}px`;
 }
 
 function draw() {
@@ -193,6 +214,9 @@ function draw() {
   model = buildModel();
   if (!model) return;
   renderText();
+  // A link may name a place that is not on this plan.
+  at = resolve(at);
+  if (at && at !== "site" && !placeName(at)) at = null;
   if (scene) {
     const trouble = new Map();
     for (const [name, rows] of model.attention.at) trouble.set(keyFor(name), worstTone(rows));
@@ -209,55 +233,82 @@ function draw() {
   }
   renderStrip();
   fitStage();
-  renderRail();
+  renderDrawer();
+}
+
+/// The scope a drawer key names, when it is on the plan.
+function placeName(key) {
+  const name = key.slice(2);
+  return keyFor(name) && scopeNamed(name) ? name : null;
 }
 
 /// A scope picked in the rail is brought into view, never filtered to: the
 /// neighbours stay where they are.
 function followRail() {
+  // A link that opened on the drawer: the camera goes where it says, once
+  // there is a plan to go to. It says more than the rail does.
+  if (!landed && model && scene) {
+    landed = true;
+    if (at) {
+      followed = state.scope;
+      return select(at === "site" ? null : at, true);
+    }
+  }
   if (state.scope === followed) return;
   followed = state.scope;
-  if (!state.scope) select(null, true);
+  if (!state.scope) closeDrawer({ quiet: true });
   else {
     // An area picked in the rail shows the whole area, not only its yard.
     const area = model?.site.areas.some((a) => a.id === state.scope);
     const key = area ? `a:${state.scope}` : keyFor(state.scope);
-    if (key) select(key, true);
+    if (key) openDrawer(key, { quiet: true });
   }
 }
 
+/// Ring a place and, when asked, bring the camera to it.
 function select(id, focus = false) {
   selected = id;
-  scene?.select(id, { focus });
-  renderRail();
+  // On a desk the drawer lies over the right edge; a phone's sheet is below.
+  scene?.select(id, { focus, inset: at && window.innerWidth > 600 ? $("site-drawer").offsetWidth || 348 : 0 });
 }
 
-// ------------------------------------------------------ the strip and the panel
-
-/// Every click in a list of rows: to a place, or to a task.
-function wireRows(el) {
-  el.onclick = (e) => {
-    if (e.target.closest("[data-more]")) { el.classList.add("all"); fitStage(); return; }
-    const row = e.target.closest("[data-go], [data-task]");
-    if (!row) return;
-    if (row.dataset.go) select(row.dataset.go, true);
-    else openTask(row.dataset.task, row.dataset.run);
-  };
+/// `quiet` is for what the page does by itself: it neither pushes an address
+/// nor takes the focus.
+function openDrawer(key, { quiet = false } = {}) {
+  const was = at;
+  if ((key ?? "site") !== at) chosenTab = shownTab = null;
+  at = key ?? "site";
+  select(at === "site" ? null : at, true);
+  renderDrawer();
+  if (quiet) return writeHash(true);
+  // Opened is a place to come back from; another one in the open drawer is not.
+  writeHash(!!was);
+  if (!was) {
+    opener = document.activeElement;
+    // The sheet takes the lower half of a phone: the drawing moves above it.
+    if (window.innerWidth <= 600) $("site-wrap").scrollIntoView({ block: "start" });
+    // The drawer itself: a ring on its close button would read as a choice.
+    $("site-drawer").focus({ preventScroll: true });
+  }
 }
 
-/// Only rewritten when it says something else, so that a tick of the clock
-/// takes neither the focus nor the scroll position away.
-function setHtml(el, html) {
-  if (el.dataset.html === html) return;
-  const focused = el.contains(document.activeElement) ? [...el.querySelectorAll("button, summary")].indexOf(document.activeElement) : -1;
-  el.dataset.html = html;
-  el.innerHTML = html;
-  wireRows(el);
-  if (focused >= 0) el.querySelectorAll("button, summary")[focused]?.focus();
+function closeDrawer({ quiet = false } = {}) {
+  if (!at) return select(null, true);
+  const inside = $("site-drawer").contains(document.activeElement);
+  at = null;
+  select(null, true);
+  renderDrawer();
+  writeHash(quiet);
+  if (inside) (opener?.isConnected ? opener : $("site-say"))?.focus({ preventScroll: true });
 }
+
+// ------------------------------------------------------ the strip and the drawer
 
 function renderStrip() {
-  if (model) setHtml($("site-strip"), stripHtml(model.rows, model.known, keyFor));
+  if (!model) return;
+  setHtml($("site-strip"), stripHtml(model.rows, model.known, keyFor));
+  setHtml($("site-say"), esc(sentence(openRuns, model.rows, model.known)));
+  $("site-say").setAttribute("aria-expanded", String(at === "site"));
 }
 
 /// The scope and everything below it.
@@ -269,28 +320,57 @@ function scopesUnder(name) {
   return out;
 }
 
-function renderRail() {
-  if (!model) return;
-  const el = $("site-rail");
-  const name = selected?.slice(2);
-  const scope = selected == null ? null : scopeNamed(name);
+const DRAWER_TABS = [
+  { id: "work", label: "Work" },
+  { id: "waiting", label: "Waiting" },
+  { id: "done", label: "Done" },
+  { id: "agents", label: "Agents" },
+  { id: "about", label: "About" },
+];
+
+function renderDrawer() {
+  const drawer = $("site-drawer");
+  $("site-say").setAttribute("aria-expanded", String(at === "site"));
+  drawer.hidden = !at || !model || at[0] === "?";
+  if (drawer.hidden) return;
+  const name = at === "site" ? null : at.slice(2);
+  const scope = name && scopeNamed(name);
   const now = Date.now();
-  const within = !scope ? null : selected[0] === "a" ? scopesUnder(name) : new Set([name]);
+  const within = !name ? null : at[0] === "a" ? scopesUnder(name) : new Set([name]);
   const here = (other) => !within || within.has(other);
   const runs = openRuns.filter((r) => here(r.scope));
   const tasks = [...state.tasks.values()].filter((t) => here(t.scope));
-  const at = runs.flatMap((r) => occupants([r], roomList(footprint.get(r.scope)?.areas, (r.changes?.folders || []).map((f) => f.name))));
-  const rows = model.rows.filter((r) => !scope || (r.scope != null && here(r.scope)));
-  const facts = { runs, rows, known: model.known, at, waiting: waitingOf(tasks, now), done: finishedToday(tasks, now), keyFor };
-  const open = el.querySelector("details.about")?.open && el.dataset.scope === name;
-  if (!scope) {
-    setHtml(el, summaryHtml(facts));
-  } else {
-    const what = selected[0] === "b" ? `${kindOf(name)} building` : selected[0] === "y" ? "yard" : "area";
-    setHtml(el, placeHtml({ ...facts, scope, what, open: openRuns, about: aboutHtml(footprint.get(name), selected[0] === "b") }));
-  }
-  el.dataset.scope = name || "";
-  if (open) el.querySelector("details.about").open = true;
+  const rows = model.rows.filter((r) => !name || (r.scope != null && here(r.scope)));
+  const listed = new Set(rows.map((r) => r.task_id).filter(Boolean));
+  const facts = {
+    name,
+    runs,
+    rows,
+    // What needs attention is listed once, at the top.
+    at: runs.filter((r) => !listed.has(r.task_id))
+      .flatMap((r) => occupants([r], roomList(footprint.get(r.scope)?.areas, (r.changes?.folders || []).map((f) => f.name)))),
+    waiting: waitingOf(tasks, now),
+    done: finishedToday(tasks, now),
+    agents: agentsHere(state.scopes, openRuns, within),
+    open: openRuns,
+    keyFor,
+    about: name ? aboutHtml(footprint.get(name), at[0] === "b") : siteAboutHtml(model.site),
+  };
+  const what = !name ? "The site" : at[0] === "b" ? `${kindOf(name)} building` : at[0] === "y" ? "Yard" : "Area";
+  const path = scope ? relPath(scope.path) : "";
+  setHtml($("site-head"), `<div class="d-what">${esc(what)}</div><h3>${esc(name || "Whole site")}</h3>
+    ${path && path !== "." ? `<div class="sub">${path}</div>` : ""}`);
+  const counts = { work: facts.rows.length + facts.at.length, waiting: facts.waiting.crates.length, done: facts.done.length, agents: facts.agents.length };
+  // The first tab with something in it, decided when the drawer opens; after
+  // that only the reader switches.
+  const first = ["work", "waiting", "done", "agents"].find((id) => counts[id]) || "work";
+  if (!shownTab && !state.tasksLoading) shownTab = first;
+  const current = chosenTab || shownTab || first;
+  setHtml($("site-tabs"), tabsHtml(DRAWER_TABS.map((t) => ({
+    ...t, count: counts[t.id],
+    dot: t.id === "work" && facts.rows.length ? (worstTone(facts.rows) === "fault" ? "bad" : "warn") : false,
+  })), current, "This place"));
+  setHtml($("site-rail"), drawerHtml(current, facts));
 }
 
 /// What the page says when it cannot draw: the problems and the buildings, in
@@ -305,7 +385,7 @@ function renderText() {
     <span class="sub">${c.area ? "area" : `${esc(kindOf(c.id))} building`}</span>${c.children.length ? `<ul>${nest(c)}</ul>` : ""}</li>`).join("");
   el.innerHTML = `<p class="sub">This browser cannot draw the site: it needs WebGL. Here it is in words.</p>
     <h3>Areas and buildings</h3><ul>${nest(model.site.tree)}</ul>`;
-  for (const row of el.querySelectorAll("[data-scope]")) row.onclick = () => select(keyFor(row.dataset.scope));
+  for (const row of el.querySelectorAll("[data-scope]")) row.onclick = () => openDrawer(keyFor(row.dataset.scope));
 }
 
 // ------------------------------------------------------------------- lifecycle
@@ -323,6 +403,33 @@ function wire() {
   $("site-zout").onclick = () => scene?.zoom(1 / 1.3);
   $("site-zfit").onclick = () => scene?.fit();
   document.addEventListener("factory:theme", () => scene?.repaint());
+  $("site-say").onclick = () => (at === "site" ? closeDrawer() : openDrawer("site"));
+  $("site-close").onclick = () => closeDrawer();
+  $("site-tabs").onclick = (e) => {
+    const button = e.target.closest("[data-tab]");
+    if (!button) return;
+    chosenTab = shownTab = pickTab(DRAWER_TABS, button.dataset.tab);
+    writeHash(true);
+    renderDrawer();
+  };
+  onMore($("site-rail"), renderDrawer);
+  // A link in the drawer or a chip opens over the plan (`detail.js`); the
+  // camera flies to where it is, behind it.
+  $("site-rail").addEventListener("click", (e) => {
+    const where = e.target.closest("a[data-layer]") && e.target.closest("[data-go]");
+    if (where) select(where.dataset.go, true);
+  });
+  $("site-strip").addEventListener("click", (e) => {
+    if (e.target.closest("[data-more]")) { $("site-strip").classList.add("all"); fitStage(); return; }
+    const chip = e.target.closest("[data-go]");
+    if (!chip) return;
+    if (chip.dataset.layer) select(chip.dataset.go, true);
+    else openDrawer(chip.dataset.go);
+  });
+  // Escape closes the drawer, unless something lies over it.
+  $("view-site").addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && at && !document.querySelector(".scrim, .dlg-scrim")) { e.preventDefault(); closeDrawer(); }
+  });
   // A new window shape may want the site laid out another way; asked once the
   // dragging of its edge has paused.
   let settle = 0;
@@ -341,14 +448,40 @@ function setView(next) {
   scene?.setView(view);
 }
 
-/// Which view the URL names. From above is the ordinary one and writes nothing.
+/// Which view the URL names, and what the drawer is open on:
+/// `at/<name>` for a building or an area, `…/yard` for a scope's yard, `…/area`
+/// for an area whose name a building shares, `at/all` for the whole site, then
+/// the tab the reader picked. From above with the drawer closed writes nothing.
 export function siteMode() {
-  return view === "side" ? ["side"] : [];
+  const mode = view === "side" ? ["side"] : [];
+  if (!at) return mode;
+  if (at === "site") return [...mode, "at", "all", ...(chosenTab ? [chosenTab] : [])];
+  const [kind, name] = [at[0], at.slice(2)];
+  const suffix = kind === "y" ? ["yard"] : kind === "a" && model?.site.buildings.some((b) => b.id === name) ? ["area"] : [];
+  return [...mode, "at", name, ...suffix, ...(chosenTab ? [chosenTab] : [])];
+}
+
+/// A `?:` key from the address, found on the plan once there is one.
+function resolve(key) {
+  if (key?.[0] !== "?" || !model) return key;
+  const name = key.slice(2);
+  return keyFor(name) && `${model.site.buildings.some((b) => b.id === name) ? "b" : "a"}:${name}`;
 }
 
 /// Applied from the URL. `render` was the old name of the view from the side.
-export function setSiteMode(name) {
-  setView(name === "side" || name === "render" ? "side" : "above");
+export function setSiteMode(segments = []) {
+  const cut = segments.indexOf("at");
+  const [name, ...rest] = cut < 0 ? [] : segments.slice(cut + 1);
+  const kind = ["yard", "area"].includes(rest[0]) ? rest.shift() : null;
+  const next = !name ? null : name === "all" && !kind ? "site" : resolve(`${kind ? kind[0] : "?"}:${name}`);
+  chosenTab = DRAWER_TABS.some((t) => t.id === rest[0]) ? rest[0] : null;
+  setView(segments[0] === "side" || segments[0] === "render" ? "side" : "above");
+  if (next === at) { if (model) renderDrawer(); return; }
+  at = next;
+  shownTab = null;
+  if (!model) return;
+  select(at && at !== "site" ? at : null, true);
+  renderDrawer();
 }
 
 export async function showSite() {
@@ -356,6 +489,7 @@ export async function showSite() {
   wire();
   const none = !state.scopes.some((s) => inScope(s.name));
   $("site-empty").hidden = !none;
+  $("site-say").hidden = none;
   $("site-wrap").hidden = none;
   if (none) {
     $("site-empty").textContent = "This instance has no scopes to put on the plan. Add a scope block to a directory's .factory/config.yaml and restart the daemon.";

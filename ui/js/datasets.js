@@ -15,12 +15,13 @@
 //! Every pure function a test needs instead lives in `bench-model.js`, which
 //! this file also imports.
 
+import { pageDetail } from "./detail.js";
 import { $, api, esc, state } from "./core.js";
 import { writeHash } from "./scopes.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { openTask } from "./tasks.js";
 import { renderBenchCount, setBenchSegment } from "./benchmarks.js";
-import { loadBenchRuns, loadBenchRunDetail } from "./bench-runs.js";
+import { loadBenchRuns } from "./bench-runs.js";
 import {
   agentChoices,
   filterTasksForPicker,
@@ -31,7 +32,7 @@ import {
   ungated,
   visibleCases,
 } from "./bench-model.js";
-import { confirmDialog, menu, onMenu, pageHelp, toast } from "./ui.js";
+import { confirmDialog, menu, onMenu, pageHelp, toast, layerLink, scopeLink } from "./ui.js";
 
 const NOTE_TEXT =
   "The dataset list is company-wide — the scope list narrows only a selected dataset's own cases, " +
@@ -53,7 +54,8 @@ export async function loadDatasets() {
     state.datasetsError = error.message;
   }
   const list = state.datasetsError ? [] : (state.datasets && state.datasets.datasets) || [];
-  if (state.benchDatasetName && !list.some((d) => d.name === state.benchDatasetName)) {
+  // An open overlay says for itself that a name is unknown.
+  if (state.layer?.kind !== "dataset" && state.benchDatasetName && !list.some((d) => d.name === state.benchDatasetName)) {
     state.benchDatasetName = null;
     state.dataset = null;
     state.datasetError = null;
@@ -74,14 +76,29 @@ export async function loadDataset(name) {
   renderDatasetsSegment();
 }
 
-function selectDataset(name) {
-  if (name === state.benchDatasetName) return;
-  state.benchDatasetName = name;
-  state.dataset = null;
-  state.datasetError = null;
+/// A dataset over the page: its cases and what can be done with them.
+const datasetOverlay = pageDetail("dataset", "Dataset", async ([name], pane, view) => {
+  if (pane.dataset.key === name) return;
+  pane.dataset.key = name;
+  if (state.benchDatasetName !== name || state.dataset?.dataset.name !== name) {
+    state.benchDatasetName = name;
+    state.dataset = null;
+    state.datasetError = null;
+  }
+  view.head(esc(name), "");
+  pane.innerHTML = "";
+  pane.append($("tpl-dataset").content.cloneNode(true));
+  wireDatasetPane();
   renderDatasetsSegment();
-  writeHash();
-  loadDataset(name);
+  await loadDataset(name);
+});
+
+export function openDataset(name) { datasetOverlay.show(name); }
+
+/// Closing a form that was opened from a dataset goes back to it.
+function backTo(name) {
+  closeModal();
+  openDataset(name);
 }
 
 // ------------------------------------------------------------------ render
@@ -89,7 +106,7 @@ function selectDataset(name) {
 function datasetRow(d) {
   const on = d.name === state.benchDatasetName ? ` aria-current="true"` : "";
   return `<tr class="row" data-name="${esc(d.name)}"${on}>
-    <td><button type="button" class="linklike bench-name">${esc(d.name)}</button>${d.description ? `<div class="sub bench-desc">${esc(d.description)}</div>` : ""}</td>
+    <td>${layerLink(["dataset", d.name], d.name, { cls: "bench-name" })}${d.description ? `<div class="sub bench-desc">${esc(d.description)}</div>` : ""}</td>
     <td>${esc(d.cases)}</td>
     <td>${esc(d.gated)} of ${esc(d.cases)}${ungated(d) ? ` <span class="sub">· ${esc(ungated(d))} unverified</span>` : ""}</td>
     <td>${esc(d.revision)}</td>
@@ -111,7 +128,7 @@ function caseRow(c) {
     : `<span class="sub">—</span>`;
   return `<tr>
     <td><div class="title">${esc(c.title)}</div><code class="sub">${esc(c.id)}</code></td>
-    <td>${esc(c.scope)}</td>
+    <td>${scopeLink(c.scope)}</td>
     <td>${esc(c.base || "scope HEAD")}</td>
     <td>${c.gate ? `<span title="${esc(c.gate)}">✓</span>` : `<span class="sub">unverified</span>`}</td>
     <td>${c.reset ? `<span title="${esc(c.reset)}">✓</span>` : `<span class="sub">—</span>`}</td>
@@ -128,7 +145,6 @@ function renderDatasetDetail() {
     return;
   }
   el.hidden = false;
-  $("dataset-detail-name").textContent = state.benchDatasetName;
 
   // Guard against a stale answer even if one somehow survives the clear in
   // `readBenchTail` (an overlapping `loadDataset` from before the selection
@@ -176,11 +192,9 @@ export function renderDatasetsSegment() {
   if (rows) {
     rows.innerHTML = list.map(datasetRow).join("");
     for (const tr of rows.querySelectorAll("tr[data-name]")) {
-      tr.onclick = () => selectDataset(tr.dataset.name);
+      tr.onclick = (e) => { if (!e.target.closest("a")) openDataset(tr.dataset.name); };
     }
   }
-  // One primary button on screen: once a dataset is open, that is "Run…".
-  $("dataset-new")?.classList.toggle("primary", !state.benchDatasetName);
   renderBenchCount();
   const empty = $("no-datasets");
   if (empty) empty.hidden = list.length !== 0 || !!state.datasetsError;
@@ -224,9 +238,8 @@ function openNewDatasetForm() {
         body: JSON.stringify({ name, description: $("ds-description").value.trim() || null }),
       });
       closeModal();
-      state.benchDatasetName = name;
-      writeHash();
       await loadDatasets();
+      openDataset(name);
     } catch (e) {
       $("ds-err").textContent = e.message;
     }
@@ -263,7 +276,7 @@ function openAddCaseForm(datasetName) {
         <button class="btn primary" id="ac-add">Add case</button>
       </div>
     </div>`);
-  $("ac-close").onclick = closeModal;
+  $("ac-close").onclick = () => backTo(datasetName);
   $("ac-add").onclick = async () => {
     $("ac-err").textContent = "";
     const id = $("ac-id").value.trim();
@@ -292,7 +305,7 @@ function openAddCaseForm(datasetName) {
         method: "POST",
         body: JSON.stringify({ cases: [c] }),
       });
-      closeModal();
+      backTo(datasetName);
       await loadDatasets();
     } catch (e) {
       $("ac-err").textContent = e.message;
@@ -324,7 +337,7 @@ function openFromTasksPicker(datasetName) {
         <button class="btn primary" id="ft-add">Add selected</button>
       </div>
     </div>`);
-  $("ft-close").onclick = closeModal;
+  $("ft-close").onclick = () => backTo(datasetName);
 
   function renderList() {
     const rows = filterTasksForPicker(
@@ -359,7 +372,7 @@ function openFromTasksPicker(datasetName) {
         method: "POST",
         body: JSON.stringify({ task_ids: ids }),
       });
-      closeModal();
+      backTo(datasetName);
       await loadDatasets();
     } catch (e) {
       $("ft-err").textContent = e.message;
@@ -381,7 +394,7 @@ function openImportForm(datasetName) {
         <button class="btn primary" id="im-run">Import</button>
       </div>
     </div>`);
-  $("im-close").onclick = closeModal;
+  $("im-close").onclick = () => backTo(datasetName);
   $("im-run").onclick = async () => {
     $("im-err").innerHTML = "";
     const file = $("im-file").files[0];
@@ -400,7 +413,7 @@ function openImportForm(datasetName) {
         method: "POST",
         body: JSON.stringify({ format, content, replace: $("im-replace").checked }),
       });
-      closeModal();
+      backTo(datasetName);
       await loadDatasets();
     } catch (e) {
       // All-or-nothing: the daemon joins every problem into one message,
@@ -438,7 +451,7 @@ function openRunModal(datasetName, cases) {
         <button class="btn primary" id="rm-start">Start run</button>
       </div>
     </div>`);
-  $("rm-close").onclick = closeModal;
+  $("rm-close").onclick = () => backTo(datasetName);
   $("rm-start").onclick = async () => {
     $("rm-err").textContent = "";
     const chosenAgents = [...$("rm-agents").querySelectorAll("input:checked")].map((i) => i.value);
@@ -461,10 +474,9 @@ function openRunModal(datasetName, cases) {
         }),
       });
       closeModal();
-      state.benchRunId = run.id;
       setBenchSegment("runs");
       await loadBenchRuns();
-      await loadBenchRunDetail(run.id);
+      openBenchRun(run.id);
     } catch (e) {
       $("rm-err").textContent = e.message;
     }
@@ -495,7 +507,7 @@ async function deleteDataset(name) {
     state.benchDatasetName = null;
     state.dataset = null;
     state.datasetError = null;
-    writeHash();
+    closeModal();
     await loadDatasets();
   } catch (e) {
     toast(e.message, "bad");
@@ -521,6 +533,10 @@ async function newRun() {
 
 export function wireDatasets() {
   $("dataset-new").onclick = () => openNewDatasetForm();
+  $("bench-new-run").onclick = () => newRun();
+}
+
+function wireDatasetPane() {
   $("dataset-add-case").onclick = () => {
     if (state.benchDatasetName) openAddCaseForm(state.benchDatasetName);
   };
@@ -537,7 +553,6 @@ export function wireDatasets() {
     else if (action === "from-tasks") openFromTasksPicker(name);
     else if (action === "import") openImportForm(name);
   });
-  $("bench-new-run").onclick = () => newRun();
   $("dataset-run").onclick = () => {
     if (!state.benchDatasetName || !state.dataset) return;
     openRunModal(state.benchDatasetName, visibleCases(state.dataset.dataset.cases));

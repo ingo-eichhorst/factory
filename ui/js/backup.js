@@ -15,7 +15,7 @@
 
 import { $, api, esc, state } from "./core.js";
 import { closeModal, dropModal, scrim } from "./modal.js";
-import { timeText } from "./ui.js";
+import { applyFilters, filterField, onMore, pageTabs, paged, scopeLink, timeText } from "./ui.js";
 import { formatTime } from "./ui-model.js";
 import { disclose, stat } from "./infra-model.js";
 import {
@@ -141,14 +141,14 @@ function codeSection(report) {
   const tm = timeMachineText(report);
   const body = rows.length
     ? rows.map(r => `<tr>
-        <td>${esc(r.scope)}</td>
+        <td>${scopeLink(r.scope)}</td>
         <td class="bk-path mono">${r.remote === MISSING ? `<span class="infra-missing">${MISSING}</span>` : esc(r.remote)}</td>
         <td class="bk-${r.level}">${esc(r.text)}</td>
       </tr>`).join("")
     : `<tr><td colspan="3" class="bk-none">no registered scope resolves to a repository</td></tr>`;
-  return disclose("bk-code", `Code <span class="sub">${rows.length} scope${rows.length === 1 ? "" : "s"} · pushed to a remote is the backup; this only reads what git already knows</span>`,
-    `<div class="bk-scroll"><table><thead><tr><th>Scope</th><th>Remote</th><th>State</th></tr></thead><tbody>${body}</tbody></table></div>
-    <dl class="infra-facts">${fact("Time Machine", tm.text, tm.level)}</dl>`, { cls: "bk-section sys-fold" });
+  return `<section class="bk-section"><h3>Code <span class="sub">${rows.length} scope${rows.length === 1 ? "" : "s"} · pushed to a remote is the backup; this only reads what git already knows</span></h3>
+    <div class="bk-scroll"><table><thead><tr><th>Scope</th><th>Remote</th><th>State</th></tr></thead><tbody>${body}</tbody></table></div>
+    <dl class="infra-facts">${fact("Time Machine", tm.text, tm.level)}</dl></section>`;
 }
 
 /// `#279`: a scope's own declared `backup.include` directories -- never
@@ -158,13 +158,12 @@ function scopeDataSection(report) {
   const rows = scopeIncludeRows(report);
   if (!rows.length) return "";
   const body = rows.map(r => `<tr>
-      <td>${esc(r.scope)}</td>
+      <td>${scopeLink(r.scope)}</td>
       <td class="bk-path"><code>${esc(r.path)}</code></td>
       <td class="bk-${r.level}">${esc(r.text)}</td>
     </tr>`).join("");
-  return disclose("bk-scope-data", `Scope data <span class="sub">a scope's own data outside git, resolved fresh on every report</span>`,
-    `<div class="bk-scroll"><table><thead><tr><th>Scope</th><th>Path</th><th>Newest snapshot</th></tr></thead><tbody>${body}</tbody></table></div>`,
-    { cls: "bk-section sys-fold" });
+  return `<section class="bk-section"><h3>Scope data <span class="sub">a scope's own data outside git, resolved fresh on every report</span></h3>
+    <div class="bk-scroll"><table><thead><tr><th>Scope</th><th>Path</th><th>Newest snapshot</th></tr></thead><tbody>${body}</tbody></table></div></section>`;
 }
 
 function history(report) {
@@ -174,11 +173,12 @@ function history(report) {
     return `<section class="bk-section"><h3>History</h3><div class="empty">No snapshots in the destination yet.</div></section>`;
   }
   const can = actions(report);
-  const body = rows.map(s => {
+  const { rows: shown, more } = paged("backup-snapshots", rows);
+  const body = rows.map((s, at) => {
     const v = verifiedCell(s.verified);
     const verify = rowVerifyState(s);
     const disabled = !can.run || !verify.enabled;
-    return `<tr>
+    return `<tr${at < shown.length ? "" : ' class="over"'}>
       <td><div class="title bk-nowrap">${timeText(s.at)}</div><div class="sub mono bk-name">${esc(s.name)}
         ${s.encrypted ? `<span class="tag bk-enc" title="encrypted">encrypted</span>` : ""}</div></td>
       <td class="bk-nowrap">${esc(fmtBytes(s.size_bytes))}</td>
@@ -189,24 +189,25 @@ function history(report) {
     </tr>`;
   }).join("");
   return `<section class="bk-section"><h3>History <span class="sub">newest first · ${rows.length} in the destination</span></h3>
-    <div class="bk-scroll"><table>
+    ${filterField("backup-snapshots", rows.length)}<div class="bk-scroll"><table>
       <thead><tr><th>Taken</th><th>Size</th><th>Files</th><th>Verified</th><th>Kept by</th><th></th></tr></thead>
       <tbody>${body}</tbody>
-    </table></div></section>`;
+    </table></div>${more}</section>`;
 }
 
 function contents(report) {
   const include = (report.include || []).map(r => `<tr${r.included ? "" : ' class="bk-off"'}>
       <td class="bk-path"><code>${esc(r.path)}</code></td><td>${esc(r.why)}</td><td class="bk-nowrap">${esc(includeCount(r))}</td></tr>`).join("");
   const exclude = (report.exclude || []).map(r => `<tr><td class="bk-path"><code>${esc(r.path)}</code></td><td>${esc(r.why)}</td></tr>`).join("");
-  return disclose("bk-contents", "What a snapshot holds, and what it leaves out", `<h4>What's in it</h4>
+  return `<section class="bk-section"><h3>What's in it</h3>
       <div class="bk-scroll"><table><thead><tr><th>Path</th><th>Why</th><th>Newest snapshot</th></tr></thead><tbody>${include}</tbody></table></div>
-      <h4>What's not</h4>
-      <div class="bk-scroll"><table><thead><tr><th>Path</th><th>Why</th></tr></thead><tbody>${exclude}</tbody></table></div>`,
-    { cls: "bk-section sys-fold" });
+      <h3>What's not</h3>
+      <div class="bk-scroll"><table><thead><tr><th>Path</th><th>Why</th></tr></thead><tbody>${exclude}</tbody></table></div></section>`;
 }
 
 // ------------------------------------------------------------------ the view
+
+export const backupTabs = pageTabs(["status", "snapshots", "code", "saved"], "Backup");
 
 export function renderBackup() {
   const unavailable = $("backup-unavailable");
@@ -228,17 +229,27 @@ export function renderBackup() {
   if (!report) {
     page.innerHTML = "";
     page.hidden = true;
+    backupTabs.apply($("backup-tabs"), []);
     return;
   }
   page.hidden = false;
-  page.innerHTML = [
-    hero(report),
-    warningStrip(report.warnings),
-    codeSection(report),
-    scopeDataSection(report),
-    history(report),
-    contents(report),
-  ].join("");
+  const panes = {
+    status: hero(report) + warningStrip(report.warnings),
+    snapshots: history(report),
+    code: codeSection(report) + scopeDataSection(report),
+    saved: contents(report),
+  };
+  page.innerHTML = Object.entries(panes).map(([id, html]) => `<div id="backup-pane-${id}">${html}</div>`).join("");
+  const pane = (id) => page.querySelector?.(`#backup-pane-${id}`);
+  const tab = (id, label, more = {}) => (panes[id] ? [{ id, label, ...more, els: [pane(id)] }] : []);
+  const warnings = (report.warnings || []).filter(w => w.kind !== "not_configured");
+  backupTabs.apply($("backup-tabs"), [
+    ...tab("status", "Status", { count: warnings.length || undefined, dot: warnings.length > 0 }),
+    ...tab("snapshots", "Snapshots", { count: (report.snapshots || []).length }),
+    ...tab("code", "Code"),
+    ...tab("saved", "What is saved"),
+  ]);
+  applyFilters(page);
   for (const b of page.querySelectorAll("[data-verify]")) {
     b.onclick = () => confirmVerify(b.dataset.verify);
   }
@@ -342,4 +353,6 @@ export function wireBackup() {
   if (verify) verify.onclick = () => confirmVerify(null);
   const refresh = $("backup-refresh");
   if (refresh) refresh.onclick = () => refreshBackup();
+  const page = $("backup");
+  if (page?.addEventListener) onMore(page, renderBackup);
 }

@@ -42,7 +42,7 @@ import { readHash, setRouter } from "../js/scopes.js";
 
 const bare = { addEventListener() {}, getElementById: () => null };
 globalThis.document = bare;
-const { loadEnvironments, renderEnvironments, promoteEnvironment, recoverEnvironment, publishDeployment, loadEnvironmentSamples, loadReleaseDetail, wireEnvironments } = await import("../js/environments.js");
+const { loadEnvironments, renderEnvironments, promoteEnvironment, recoverEnvironment, publishDeployment, loadEnvironmentSamples, loadReleaseDetail, wireEnvironments, releaseDetailHTML, samplesHTML } = await import("../js/environments.js");
 
 const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const app = readFileSync(new URL("../js/app.js", import.meta.url), "utf8");
@@ -61,7 +61,7 @@ test("#185: L1 gains an Operations tab between Infrastructure and Backup, and it
   assert.match(page, /id="environments-error"/);
   assert.match(page, /title="L1 · Host, daemon, Doctor, operations, backup and Mac">Infrastructure<\/button>/);
   assert.match(app, /infra: \["infrastructure", "doctor", "environments", "backup", "mac", "dates"\]/);
-  assert.match(app, /environments: \{ onShow: startEnvironments, onHide: stopAgentPoll \}/);
+  assert.match(app, /environments: \{ onShow: startEnvironments, onHide: stopAgentPoll, tail: environmentTabs\.tail\(\) \}/);
   assert.match(app, /state\.agentPoll = setInterval\(refreshEnvironments, 30000\)/);
   assert.match(app, /if \(isEnvironmentsEvent\(ev\) && state\.tab === "environments"\) refreshEnvironments\(\)\.catch\(/);
   assert.match(app, /if \(state\.tab === "environments"\) \{ refreshEnvironments\(\)\.catch\([\s\S]*?return; \}/, "a rail change refetches");
@@ -243,7 +243,7 @@ test("the page draws cards in the report's order, the timeline and the catalogue
   assert.ok(!el.environments.hidden);
   const order = ["review13", "staging", "production"].map(n => html.indexOf(`id="sys-${n}"`));
   assert.ok(order.every(i => i >= 0) && order[0] < order[1] && order[1] < order[2], "promotion order");
-  for (const words of ["Deployments", "Releases", "Deploying", "overspent by 50%", "Not declared in any scope", "rolled back", "Lead time p50"]) {
+  for (const words of ["Deployments", "Releases", "Deploying", "overspent by 50%", "Not declared in any scope", "rolled back", "Delivery metrics"]) {
     assert.ok(html.includes(words), words);
   }
   assert.equal((html.match(/class="sys-slot"/g) || []).length, 3);
@@ -393,20 +393,19 @@ test("sample drill-down pages the same fixed window and renders answers, latency
   };
   const check = STAGING.checks[0].name;
   await loadEnvironmentSamples("staging", check);
-  assert.match(el.environments.innerHTML, /Health samples: staging/);
-  assert.match(el.environments.innerHTML, /slow &lt;reason&gt;/);
-  assert.match(el.environments.innerHTML, /1000ms/);
-  assert.match(el.environments.innerHTML, /Older samples/);
+  assert.match(samplesHTML(), /slow &lt;reason&gt;/);
+  assert.match(samplesHTML(), /1000ms/);
+  assert.match(samplesHTML(), /Older samples/);
   await loadEnvironmentSamples("staging", check, null, 4);
   const first = new URL(requested[0], "https://test.invalid").searchParams;
   const second = new URL(requested[1], "https://test.invalid").searchParams;
   assert.equal(second.get("from"), first.get("from"));
   assert.equal(second.get("to"), first.get("to"));
   assert.equal(second.get("before"), "4");
-  assert.match(el.environments.innerHTML, /failed earlier/);
+  assert.match(samplesHTML(), /failed earlier/);
   state.scope = "another-scope";
   renderEnvironments();
-  assert.doesNotMatch(el.environments.innerHTML, /Health samples:/);
+  assert.equal(samplesHTML(), "", "another scope sees none of it");
   state.scope = null;
 });
 
@@ -425,11 +424,11 @@ test("stale sample responses cannot replace a newer selection or leak across sco
   await second;
   finishes[0]({ samples: [{ at: NOW, ok: false, slow: false, latency_ms: 1, detail: "stale selection" }] });
   await first;
-  assert.match(el.environments.innerHTML, /new selection/);
-  assert.doesNotMatch(el.environments.innerHTML, /stale selection/);
+  assert.match(samplesHTML(), /new selection/);
+  assert.doesNotMatch(samplesHTML(), /stale selection/);
   state.scope = "elsewhere";
   renderEnvironments();
-  assert.doesNotMatch(el.environments.innerHTML, /new selection/);
+  assert.doesNotMatch(samplesHTML(), /new selection/);
   state.scope = null;
 });
 
@@ -570,14 +569,11 @@ test("health strips are selectable with incident markers, and missing samples or
   assert.match(el.environments.innerHTML, /role="group"[^>]*select a slot to view samples/);
   globalThis.fetch = async () => ({ ok: true, json: async () => ({ status: "ok", data: { page: { samples: [] } } }) });
   await loadEnvironmentSamples("staging", STAGING.checks[0].name);
-  assert.match(el.environments.innerHTML, /No stored samples in this window/);
-  assert.doesNotMatch(el.environments.innerHTML, /data-samples-older/);
+  assert.match(samplesHTML(), /No stored samples in this window/);
+  assert.doesNotMatch(samplesHTML(), /data-samples-older/);
   globalThis.fetch = async () => { throw new Error("sample read <failed>"); };
   await loadEnvironmentSamples("staging", STAGING.checks[0].name);
-  assert.match(el.environments.innerHTML, /sample read &lt;failed&gt;/);
-  wireEnvironments();
-  el.environments.onclick({ target: { closest: selector => selector === "[data-samples-close]" ? {} : null } });
-  assert.doesNotMatch(el.environments.innerHTML, /sample read &lt;failed&gt;/);
+  assert.match(samplesHTML(), /sample read &lt;failed&gt;/);
   state.scope = null;
 });
 
@@ -616,7 +612,7 @@ test("release details render captured changes, real build evidence, SBOM links a
   globalThis.fetch = async path => { paths.push(path); return { ok: true, json: async () => ({ status: "ok", data: { detail: detailFixture() } }) }; };
   await loadReleaseDetail("factory", "b".repeat(40), "d1");
   assert.equal(paths[0], releaseDetailQuery("factory", "b".repeat(40), "d1"));
-  const html = el.environments.innerHTML;
+  const html = releaseDetailHTML() + el.environments.innerHTML;
   assert.match(html, /Captured changes/);
   assert.match(html, /release &lt;unsafe&gt;/);
   assert.match(html, /github\.com\/owner\/repo\/pull\/90/);
@@ -627,12 +623,12 @@ test("release details render captured changes, real build evidence, SBOM links a
   assert.match(html, /1 recorded attestations/);
   assert.match(html, /product &lt;unsafe&gt;/);
   assert.match(html, /\/api\/dependencies\/documents\/sbom%2Fid\?scope=factory/);
-  assert.match(html, /Release effectiveness over time/);
+  assert.match(html, /Nonoverlapping weekly cohorts/);
   assert.match(html, /1 still observing; provisional CFR/);
   assert.match(html, /50.0% · 1\/2 changes · 28d · 1 still observing/);
   state.scope = "elsewhere";
   renderEnvironments();
-  assert.doesNotMatch(el.environments.innerHTML, /Captured changes/);
+  assert.doesNotMatch(releaseDetailHTML(), /Captured changes/);
   state.scope = null;
 });
 
@@ -650,11 +646,8 @@ test("late release evidence cannot replace a newer selection, and missing eviden
   await second;
   finishes[0](detailFixture());
   await first;
-  assert.match(el.environments.innerHTML, /no matching build &lt;proof&gt;/);
-  assert.match(el.environments.innerHTML, /No Git comparison was captured/);
-  assert.doesNotMatch(el.environments.innerHTML, /Captured changes/);
-  wireEnvironments();
-  el.environments.onclick({ target: { closest: selector => selector === "[data-release-close]" ? {} : null } });
-  assert.doesNotMatch(el.environments.innerHTML, /no matching build/);
+  assert.match(releaseDetailHTML(), /no matching build &lt;proof&gt;/);
+  assert.match(releaseDetailHTML(), /No Git comparison was captured/);
+  assert.doesNotMatch(releaseDetailHTML(), /Captured changes/);
   state.scope = null;
 });

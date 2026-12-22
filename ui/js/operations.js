@@ -4,10 +4,11 @@
 //! every pure shaping function this file draws from; this file only
 //! fetches, renders and wires clicks, the split `scenarios.js` keeps.
 //!
-//! Top to bottom, exception first: what changed since you last looked, what
-//! needs a person, how work is flowing, which work is running late while it
-//! is still running (Vacanti's Aging WIP), whether the last 7 or 30 days
-//! were healthy, and the schedules. A normal day is almost empty at the top.
+//! Four tabs (#415), exception first. Now: what changed since you last
+//! looked, what needs a person and how work is flowing. Aging: which work is
+//! running late while it is still running (Vacanti's Aging WIP). Health:
+//! whether the last 7 or 30 days were healthy. Schedules. A normal day is
+//! almost empty on the first.
 //!
 //! Rail semantics: one read. The daemon narrows the report to the selected
 //! scope and every scope nested under it -- the subtree the rail means on
@@ -23,11 +24,14 @@
 //! controller (design §8).
 
 import { $, api, esc, state } from "./core.js";
-import { inScope, routeHref, scopeLabel } from "./scopes.js";
+import { inScope, routeHref, scopeLabel, writeHash } from "./scopes.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
-import { openTask } from "./tasks.js";
-import { fold, menu, onMenu, timeText } from "./ui.js";
-import { formatTime } from "./ui-model.js";
+import { showLayer } from "./detail.js";
+import {
+  agentLink, closeList, findDeclared, fold, menu, narrow, onMenu, onMore, paged, scopeLink, setHtml, taskLink,
+  timeText,
+} from "./ui.js";
+import { agentLayer, formatTime, pickTab, tabsHtml, taskLayer } from "./ui-model.js";
 import { describeWorkflowOrigin } from "./workflows.js";
 import {
   MULTIPLES,
@@ -82,10 +86,25 @@ let windowKey = "7d";    // "7d" | "30d"
 let showScatter = false;
 let showCfd = false;
 
-// A long list shows its first `LIST_LIMIT` rows until asked for the rest.
+// A long list shows its first `LIST_LIMIT` rows until asked for more.
 export const LIST_LIMIT = 20;
-let allAttention = false;
-let allSchedules = false;
+
+const TABS = [
+  { id: "now", label: "Now" },
+  { id: "aging", label: "Aging" },
+  { id: "health", label: "Health" },
+  { id: "schedules", label: "Schedules" },
+];
+let tab = "now";
+let scheduleFilter = "";
+
+/// Which tab the URL names; the first one is not written.
+export function operationsTail() { return tab === TABS[0].id ? [] : [tab]; }
+
+export function readOperationsTail([name], again) {
+  tab = pickTab(TABS, name);
+  if (again) renderOperations();
+}
 
 // "Since you last looked": what this browser remembered when the tab was
 // last left, read once as the tab is shown so every live refresh while it
@@ -166,23 +185,31 @@ export function renderOperations() {
     return;
   }
   const rows = attentionRows(report, elapsed());
+  renderTabs(rows);
   const focus = focusedKey(host);
-  // A live refetch redraws the whole tab; a table twin someone opened stays
+  // A live refetch redraws the whole page; a table twin someone opened stays
   // open across it (the scatter and the CFD keep their own flags, since
   // they are only drawn once opened).
   const openTables = new Set([...host.querySelectorAll("details.ops-table[open] > summary")].map((s) => s.textContent));
-  host.innerHTML = `
-    ${sinceStripHtml()}
-    ${attentionHtml(rows)}
-    ${flowHtml()}
-    ${agingHtml()}
-    ${healthHtml()}
-    ${schedulesHtml()}`;
+  const pane = (id, html) => `<div class="ops-pane" role="tabpanel" data-pane="${id}"${id === tab ? "" : " hidden"}>${html}</div>`;
+  host.innerHTML = pane("now", `${sinceStripHtml()}${nowHtml(rows)}`) + pane("aging", agingHtml())
+    + pane("health", healthHtml()) + pane("schedules", schedulesHtml());
   for (const s of host.querySelectorAll("details.ops-table > summary")) {
     if (openTables.has(s.textContent)) s.parentElement.open = true;
   }
   wire(host, rows);
   restoreFocus(host, focus);
+}
+
+function renderTabs(rows) {
+  const late = scheduleRows(report.schedules).some((r) => r.state === "late" || r.state === "missed");
+  const counts = { now: rows.length, aging: agingByScope(report.aging).reduce((n, g) => n + g.items.length, 0), schedules: (report.schedules || []).length };
+  setHtml($("ops-tabs"), tabsHtml(TABS.map((t) => ({
+    ...t,
+    count: counts[t.id],
+    dot: (t.id === "now" && rows.length && (rows.some((r) => r.tone === "fault") ? "bad" : "warn"))
+      || (t.id === "schedules" && late && "warn"),
+  })), tab, "Line"));
 }
 
 // --------------------------------------------------- since you last looked
@@ -210,12 +237,12 @@ export function hint(text) {
 /// The one row an exception is, on the Inbox and here (#403): a title line,
 /// the reason folded to two lines, its age and what can be done about it.
 /// `title`, `label`, `scope` and `reason` are text; the rest is markup.
-export function itemRow({ cls, attrs = "", tone, title, label, flag = "", scope, reason, foldKey, extra = "", age, ageTitle, acts = "" }) {
+export function itemRow({ cls, attrs = "", tone, title, titleHtml, label, flag = "", scope, scopeHtml, reason, reasonLines = 2, foldKey, extra = "", age, ageTitle, acts = "" }) {
   return `<div class="item ${cls}" ${attrs}>
     <span class="it-dot" style="background:var(--${esc(tone)})"></span>
     <div class="it-t">
-      <div class="it-head"><b>${esc(title)}</b>${label ? ` — ${esc(label)}` : ""}${flag}${scope ? ` <span class="it-scope">${esc(scope)}</span>` : ""}</div>
-      ${reason ? `<div class="it-reason">${fold(reason, 2, foldKey)}</div>` : ""}${extra}
+      <div class="it-head"><b>${titleHtml ?? esc(title)}</b>${label ? ` — ${esc(label)}` : ""}${flag}${scope ? ` <span class="it-scope">${scopeHtml ?? esc(scope)}</span>` : ""}</div>
+      ${reason ? `<div class="it-reason">${fold(reason, reasonLines, foldKey, { scope })}</div>` : ""}${extra}
     </div>
     <span class="it-age"${ageTitle ? ` title="${esc(ageTitle)}"` : ""}>${esc(age)}</span>
     ${acts ? `<div class="it-acts">${acts}</div>` : ""}
@@ -239,52 +266,57 @@ export function groupedRows(groups, row) {
   }).join("");
 }
 
-export function showAllButton(n, id) {
-  return n > LIST_LIMIT ? `<button type="button" class="btn show-all" id="${id}">Show all (${n})</button>` : "";
-}
-
-/// The rarer actions, and cancel (which is scrap), sit in the row's menu.
+/// The rarer actions, and cancel (which is scrap), sit in the row's menu --
+/// as does everything after the first: a row has one button (#415).
 const RARE = ["cancel", "skip_next", "pause_schedule"];
 
 function actionButtons(row, actions) {
-  const buttons = actions.filter((a) => !RARE.includes(a))
-    .map((a) => `<button type="button" class="btn ops-act" data-act="${esc(a)}" data-key="${esc(row.key)}">${esc(actionLabel(a))}</button>`)
-    .join("");
-  const hidden = menu(actions.filter((a) => RARE.includes(a))
+  // A phone has room for the line and its menu only.
+  const first = narrow() ? undefined : actions.find((a) => !RARE.includes(a));
+  const button = first
+    ? `<button type="button" class="btn ops-act" data-act="${esc(first)}" data-key="${esc(row.key)}">${esc(actionLabel(first))}</button>` : "";
+  const hidden = menu(actions.filter((a) => a !== first)
     .map((a) => ({ label: actionLabel(a), action: a, danger: a === "cancel", data: { key: row.key } })));
-  return buttons + hidden;
+  return button + hidden;
 }
 
-/// Where a row leads when it is clicked: its run in the task modal, or for
-/// the two kinds with no task, the tab that owns them.
+/// Where a row leads: its run over this page, the agent it is about, or for a
+/// signpost the tab that owns it.
 function rowTarget(r) {
-  if (r.task_id) return "task";
-  if (r.kind === "liveness_lost") return routeHref(state.scope, "roster");
-  if (r.kind === "triggered_signpost") return routeHref(state.scope, "scenarios");
-  return "";
+  if (r.task_id) return { layer: taskLayer(r.task_id, r.run_id) };
+  if (r.kind === "liveness_lost") {
+    return r.agent && findDeclared(r.scope, r.agent) ? { layer: agentLayer(r.scope, r.agent) } : { href: routeHref(state.scope, "roster") };
+  }
+  if (r.kind === "triggered_signpost") return { href: routeHref(state.scope, "scenarios") };
+  return {};
+}
+
+function rowTitle(r, target) {
+  const who = r.title || r.agent || "";
+  if (r.task_id) return taskLink(r.task_id, r.run_id, { label: who, scope: r.scope });
+  if (target.layer) return agentLink(r.scope, r.agent, { label: who });
+  return target.href ? `<a class="ref" href="${esc(target.href)}">${esc(who || r.label)}</a>` : esc(who);
 }
 
 function attentionRowHtml(r, grouped) {
   const target = rowTarget(r);
-  const who = r.title || r.agent || "";
   // A suspicion is a guess from a screen read or a quiet journal, and the
   // rule is it may be shown, never asserted -- so it is words beside the
   // kind, never a status badge, and never the status colour of `blocked`.
   const flag = r.suspicion
     ? ` <span class="ops-suspect" title="A screen read or a long silence — not a status the agent reported.">suspicion, not a status</span>`
     : r.observation ? ` <span class="ops-suspect">observation</span>` : "";
-  const open = target === "task"
-    ? `data-task="${esc(r.task_id)}"${r.run_id ? ` data-run="${esc(r.run_id)}"` : ""}`
-    : target ? `data-href="${esc(target)}"` : "";
   return itemRow({
     cls: "ops-row",
-    attrs: `data-key="${esc(r.key)}" ${open} tabindex="0" aria-label="${esc(`${r.label}: ${who}`)}"`,
+    attrs: `data-key="${esc(r.key)}"${target.layer ? ` data-open="${esc(JSON.stringify(target.layer))}"` : ""}`,
     tone: r.tone,
-    title: who,
+    titleHtml: rowTitle(r, target),
     label: grouped ? "" : r.label,
     flag,
     scope: r.scope,
+    scopeHtml: scopeLink(r.scope),
     reason: grouped ? "" : r.reason,
+    reasonLines: 1,
     foldKey: `ops:${r.key}`,
     extra: r.alsoLabels.length ? `<div class="it-scope">also ${esc(r.alsoLabels.join(", "))}${(r.also || []).includes("suspected_stuck") ? ` <span class="ops-suspect">(may be stuck is a suspicion, not a status)</span>` : ""}</div>` : "",
     age: fmtAge(r.age),
@@ -305,14 +337,18 @@ function attentionHtml(rows) {
       ? ` <span class="sub">The last exception this browser saw began ${timeText(seen)}.</span>`
       : ""}</div>`;
   } else {
-    const groups = capGroups(groupByReason(rows), allAttention ? rows.length : LIST_LIMIT);
-    body = `<div class="item-list">${groupedRows(groups, attentionRowHtml)}</div>${allAttention ? "" : showAllButton(rows.length, "ops-all")}`;
+    const list = paged("ops", rows);
+    body = `<div class="item-list">${groupedRows(capGroups(groupByReason(rows), list.rows.length), attentionRowHtml)}</div>${list.more}`;
   }
-  return `<section class="dcard ops-card">
-    <h3>Needs attention<span class="r">${rows.length}</span></h3>
+  return `<h3>Needs attention<span class="r">${rows.length}</span></h3>
     ${bulk ? `<div class="row-btns ops-bulkrow">${bulk}</div>` : ""}
-    ${body}
-  </section>`;
+    ${body}`;
+}
+
+/// What needs a person and how work is flowing are one box: the second says
+/// what the first is holding up.
+function nowHtml(rows) {
+  return `<section class="dcard ops-card">${attentionHtml(rows)}${flowHtml()}</section>`;
 }
 
 // ------------------------------------------------------------------ flow now
@@ -330,18 +366,19 @@ function figureCell(fig) {
   return fig && fig.reason ? `<span title="${esc(fig.reason)}">${esc(text)}${fig.value === null || fig.value === undefined ? "" : "*"}</span>` : esc(text);
 }
 
+const stack = (f) => `<div class="ops-stack" role="img" aria-label="${esc(STAGES.map((s) => `${f.wip[s]} ${s}`).join(", "))}">
+    ${f.segments.map((s) => `<i class="st-${s.stage}" style="left:${s.x.toFixed(2)}%;width:${s.w.toFixed(2)}%" title="${s.n} ${esc(s.stage)}"></i>`).join("")}
+  </div>`;
+
+/// The whole selection's work in flight as one bar; each scope behind a click.
 function flowHtml() {
   const bars = flowBars(report.flow);
   const occ = routeHref(state.scope, "occupancy");
-  if (!bars.length) {
-    return `<section class="dcard ops-card ops-idle"><h3>Flow now<span class="r">The line is idle.</span></h3></section>`;
-  }
+  if (!bars.length) return `<h3 class="ops-sub">Flow now<span class="r">The line is idle.</span></h3>`;
   const legend = STAGES.map((s) => `<span><i class="st-${s}"></i>${esc(s)}</span>`).join("");
   const rows = bars.map((f) => `<div class="ops-flow">
-      <div class="ops-flow-top"><b>${esc(f.scope)}</b><span class="sub">${f.total} in flight</span></div>
-      <div class="ops-stack" role="img" aria-label="${esc(STAGES.map((s) => `${f.wip[s]} ${s}`).join(", "))}">
-        ${f.segments.map((s) => `<i class="st-${s.stage}" style="left:${s.x.toFixed(2)}%;width:${s.w.toFixed(2)}%" title="${s.n} ${esc(s.stage)}"></i>`).join("")}
-      </div>
+      <div class="ops-flow-top"><b>${scopeLink(f.scope)}</b><span class="sub">${f.total} in flight</span></div>
+      ${stack(f)}
       <div class="ops-flow-stats">
         <span>queue <b>${f.queue_depth}</b></span>
         <span>wait p50 <b>${figureCell(f.wait_p50)}</b> · p95 <b>${figureCell(f.wait_p95)}</b></span>
@@ -350,7 +387,7 @@ function flowHtml() {
       </div>
     </div>`).join("");
   const table = tableBlock("Flow as a table", ["Scope", ...STAGES, "Wait p50", "Wait p95", "Sessions", "Retrying"],
-    bars.map((f) => [esc(f.scope), ...STAGES.map((s) => String(f.wip[s])), figureCell(f.wait_p50), figureCell(f.wait_p95), esc(capacityText(f)), String(f.retrying)]));
+    bars.map((f) => [scopeLink(f.scope), ...STAGES.map((s) => String(f.wip[s])), figureCell(f.wait_p50), figureCell(f.wait_p95), esc(capacityText(f)), String(f.retrying)]));
   // A scope with no `max_sessions` of its own still reads "unknown" here
   // (`#179`): an agent's own cap is enforced at dispatch but is not summed
   // into one scope figure, so there is no single ceiling to draw a
@@ -358,15 +395,35 @@ function flowHtml() {
   const capacityNote = bars.some((f) => f.sessions_max !== undefined && f.sessions_max !== null)
     ? "Sessions counts a run still dispatching or already holding one; an approval hold with no session yet does not use one. An agent's own max_sessions is enforced but not summed into a scope figure, so a scope with only agent caps still shows no percentage here."
     : "Capacity is unknown here: no scope in view declares a scope-wide max_sessions, so no utilisation is drawn.";
-  return `<section class="dcard ops-card">
-    <h3>Flow now${hint(`${capacityNote} A retrying task is failing with retries left — it is counted here and only reaches Needs attention once they run out. * A wait marked so leaves out runs from before queue waits were recorded.`)}<span class="r">waits over ${esc(windowKey)}</span></h3>
+  const total = bars.reduce((sum, f) => {
+    for (const s of STAGES) sum.wip[s] = (sum.wip[s] || 0) + f.wip[s];
+    sum.total += f.total; sum.queue += f.queue_depth; sum.retrying += f.retrying;
+    return sum;
+  }, { wip: {}, total: 0, queue: 0, retrying: 0 });
+  let x = 0;
+  total.segments = STAGES.map((s) => {
+    const w = total.total ? (total.wip[s] / total.total) * 100 : 0;
+    const seg = { stage: s, n: total.wip[s], x, w };
+    x += w;
+    return seg;
+  }).filter((seg) => seg.n);
+  return `<h3 class="ops-sub">Flow now${hint(`${capacityNote} A retrying task is failing with retries left — it is counted here and only reaches Needs attention once they run out. * A wait marked so leaves out runs from before queue waits were recorded.`)}<span class="r">waits over ${esc(windowKey)}</span></h3>
     <div class="chleg">${legend}</div>
-    ${rows}
-    ${table}
-  </section>`;
+    ${stack(total)}
+    <div class="ops-flow-stats"><span><b>${total.total}</b> in flight</span><span>queue <b>${total.queue}</b></span><span${total.retrying ? ` class="warn"` : ""}>retrying <b>${total.retrying}</b></span></div>
+    <details class="ops-table"><summary>By scope (${bars.length})</summary>${rows}</details>
+    ${table}`;
 }
 
 // ------------------------------------------------------------------ aging WIP
+
+/// A dot is a link to its run.
+function dot(cls, d, title) {
+  return taskLink(d.task_id, d.run_id, {
+    label: "", cls, scope: d.scope,
+    extra: `style="left:${d.cx.toFixed(2)}%;top:${d.cy.toFixed(1)}px" data-task="${esc(d.task_id)}"${d.run_id ? ` data-run="${esc(d.run_id)}"` : ""} title="${esc(title)}" aria-label="${esc(title)}"`,
+  });
+}
 
 function agingChartHtml(group, elapsed) {
   const g = agingGeometry(group.items, group.lines, elapsed, { width: 100, height: 240 });
@@ -378,12 +435,11 @@ function agingChartHtml(group, elapsed) {
   const dots = g.dots.map((d) => {
     const pace = d.pace ? PACE_LABELS[d.pace] : "no pace";
     const title = `${d.title} · ${d.stage} ${fmtAge(d.age)} · ${pace} (${basisText(d.basis)})`;
-    return `<button type="button" class="ops-dot ${d.paceClass}" style="left:${d.cx.toFixed(2)}%;top:${d.cy.toFixed(1)}px"
-      data-task="${esc(d.task_id)}"${d.run_id ? ` data-run="${esc(d.run_id)}"` : ""} title="${esc(title)}" aria-label="${esc(title)}"></button>`;
+    return dot(`ops-dot ${d.paceClass}`, d, title);
   }).join("");
   const xLabels = g.columns.map((c) => `<span style="left:${c.cx}%">${esc(c.stage)}</span>`).join("");
   return `<div class="ops-aging">
-    <div class="ops-aging-head"><b>${esc(group.scope)}</b>
+    <div class="ops-aging-head"><b>${scopeLink(group.scope)}</b>
       <span class="sub">${group.lines ? `lines from ${group.lines.samples} finished runs` : "not enough history — fewer than 5 finished runs, so no lines and no pace colour"}</span></div>
     <div class="ops-plot-row">
       <div class="ops-yaxis">${yLabels}</div>
@@ -403,11 +459,15 @@ function agingHtml() {
     + `<span><i class="pace-none"></i>no pace</span>`;
   const all = groups.flatMap((g) => g.items);
   const table = tableBlock("Aging WIP as a table", ["Task", "Scope", "Stage", "Age", "Pace", "Judged"],
-    all.map((it) => [esc(it.title), esc(it.scope), esc(it.stage), esc(fmtAge(it.age_s + since)), esc(it.pace ? PACE_LABELS[it.pace] : "—"), esc(basisText(it.basis))]));
+    all.map((it) => [taskLink(it.task_id, it.run_id, { label: it.title, scope: it.scope }), scopeLink(it.scope), esc(it.stage), esc(fmtAge(it.age_s + since)), esc(it.pace ? PACE_LABELS[it.pace] : "—"), esc(basisText(it.basis))]));
   if (!groups.length) return `<section class="dcard ops-card ops-idle"><h3>Aging WIP<span class="r">Nothing is in progress.</span></h3></section>`;
+  // The scopes with the most in progress first, four at a time: fifteen
+  // charts in a column are not read (#415).
+  const list = paged("aging", [...groups].sort((a, b) => b.items.length - a.items.length), 4);
   return `<section class="dcard ops-card">
     <h3>Aging WIP${hint("Age of work still in progress against past cycle times, on a log scale. Dashed lines are the scope's p50, p70, p85 and p95 cycle times. A dot's colour is judged against its own task's history when it has five finished runs, else its scope's — hover a dot to see which. Click one to open its run.")}</h3>
-    <div class="chleg">${legend}</div>${groups.map((g) => agingChartHtml(g, since)).join("")}
+    <div class="chleg">${legend}</div><div class="ops-aging-grid">${list.rows.map((g) => agingChartHtml(g, since)).join("")}</div>
+    ${list.more}
     ${table}
   </section>`;
 }
@@ -451,10 +511,9 @@ function scatterHtml(cur) {
     const t = state.tasks.get(d.task_id);
     return `${t ? t.title : d.task_id.slice(0, 8)} · ${fmtAge(d.cycle_s)} · ended ${formatTime(d.ended_at)}`;
   };
-  const dots = g.dots.map((d) => `<button type="button" class="ops-dot sm" style="left:${d.cx.toFixed(2)}%;top:${d.cy.toFixed(1)}px"
-      data-task="${esc(d.task_id)}" data-run="${esc(d.run_id)}" title="${esc(title(d))}" aria-label="${esc(title(d))}"></button>`).join("");
+  const dots = g.dots.map((d) => dot("ops-dot sm", d, title(d))).join("");
   const table = tableBlock("Scatter as a table", ["Task", "Ended", "Cycle time"],
-    g.dots.map((d) => { const t = state.tasks.get(d.task_id); return [esc(t ? t.title : d.task_id.slice(0, 8)), timeText(d.ended_at), esc(fmtAge(d.cycle_s))]; }));
+    g.dots.map((d) => [taskLink(d.task_id, d.run_id), timeText(d.ended_at), esc(fmtAge(d.cycle_s))]));
   return `<div class="ops-plot-row">
       <div class="ops-yaxis">${yLabels}</div>
       <div class="ops-plot" style="height:200px">
@@ -513,29 +572,34 @@ function healthHtml() {
 // --------------------------------------------------------------- schedules
 
 function schedulesHtml() {
-  const rows = scheduleRows(report.schedules);
+  const all = scheduleRows(report.schedules);
+  const q = scheduleFilter.trim().toLowerCase();
+  const rows = q ? all.filter((r) => [r.title, r.scope, r.state, r.schedule].some((v) => String(v || "").toLowerCase().includes(q))) : all;
   const nodes = blockedWorkflowNodes([...state.tasks.values()], inScope);
-  const shown = allSchedules ? rows : rows.slice(0, LIST_LIMIT);
+  const list = paged("sched", rows);
+  const filter = all.length > LIST_LIMIT || q
+    ? `<input type="search" id="ops-sched-filter" class="list-filter" placeholder="Filter by task, scope, state" aria-label="Filter schedules" value="${esc(scheduleFilter)}">` : "";
   const body = rows.length ? `<div class="ops-tscroll"><table class="ops-sched">
-      <thead><tr><th>Task</th><th>State</th><th>Schedule</th><th>Next</th><th>Last start</th><th></th></tr></thead>
-      <tbody>${shown.map((r) => {
+      <thead><tr><th>Task</th><th>State</th><th>Schedule</th><th>Next</th><th></th></tr></thead>
+      <tbody>${list.rows.map((r) => {
         const row = { ...r, key: `sched|${r.task_id}` };
-        const late = r.last_late_s !== undefined && r.last_late_s !== null ? `${fmtAge(r.last_late_s)} after its slot` : "—";
-        return `<tr>
-          <td><a href="#" class="ops-open" data-task="${esc(r.task_id)}">${esc(r.title)}</a><div class="sub">${esc(r.scope)}</div></td>
-          <td><span class="ops-state st-${esc(r.state)}">${esc(r.state)}</span>${r.skipped ? `<div class="sub">${r.skipped} slot${r.skipped === 1 ? "" : "s"} passed over</div>` : ""}${r.retrying ? `<div class="sub">a retry fires first</div>` : ""}</td>
-          <td>${esc(r.schedule)}<div class="sub">${esc(r.zone)}</div></td>
+        const late = r.last_late_s !== undefined && r.last_late_s !== null ? `last start ${fmtAge(r.last_late_s)} after its slot` : "";
+        const extra = [r.skipped ? `${r.skipped} slot${r.skipped === 1 ? "" : "s"} passed over` : "", r.retrying ? "a retry fires first" : ""].filter(Boolean).join(" · ");
+        return `<tr class="row" data-open="${esc(JSON.stringify(taskLayer(r.task_id)))}">
+          <td>${taskLink(r.task_id, null, { label: r.title, scope: r.scope })} <span class="sub">${scopeLink(r.scope)}</span></td>
+          <td><span class="ops-state st-${esc(r.state)}" title="${esc([extra, late].filter(Boolean).join(" · "))}">${esc(r.state)}</span>${extra ? ` <span class="sub">${esc(extra)}</span>` : ""}</td>
+          <td title="${esc(r.zone)}">${esc(r.schedule)}</td>
           <td class="mono">${timeText(r.next_run_at)}</td>
-          <td class="sub">${esc(late)}</td>
           <td><div class="ops-acts">${actionButtons(row, scheduleActions(r))}</div></td>
         </tr>`;
-      }).join("")}</tbody></table></div>${allSchedules ? "" : showAllButton(rows.length, "ops-all-sched")}`
-    : `<div class="empty">No scheduled tasks${state.scope === null ? "" : ` in ${esc(scopeLabel())}`}.</div>`;
+      }).join("")}</tbody></table></div>${list.more}`
+    : q ? `<div class="empty">No schedule matches “${esc(scheduleFilter.trim())}”.</div>`
+      : `<div class="empty">No scheduled tasks${state.scope === null ? "" : ` in ${esc(scopeLabel())}`}.</div>`;
   const wf = nodes.length ? `<div class="stngrp">Blocked workflow nodes · holding back their run</div>
-    ${nodes.map((t) => { const o = describeWorkflowOrigin(t.workflow_origin); return `<div class="ops-wf"><a href="#" class="ops-open" data-task="${esc(t.id)}">${esc(t.title)}</a>
-      <span class="sub">${esc(t.scope)} · <a href="${esc(o.href)}">${esc(o.label)}</a></span></div>`; }).join("")}` : "";
+    ${nodes.map((t) => { const o = describeWorkflowOrigin(t.workflow_origin); return `<div class="ops-wf"><span>${taskLink(t)}</span>
+      <span class="sub">${scopeLink(t.scope)} · <a href="${esc(o.href)}">${esc(o.label)}</a></span></div>`; }).join("")}` : "";
   return `<section class="dcard ops-card">
-    <h3>Schedules${hint("Late, missed and paused first. Times are yours; the cron's own zone is beneath each schedule.")}</h3>
+    <h3>Schedules${hint("Late, missed and paused first. Times are yours; the cron's own zone is in each schedule's tooltip.")}${filter}</h3>
     ${body}
     ${wf}
   </section>`;
@@ -583,14 +647,20 @@ function wire(host, rows) {
   const byKey = new Map(rows.map((r) => [r.key, { ...r, next_run_at: r.task_id ? nextSlotOf(r.task_id) : undefined }]));
   for (const r of scheduleRows(report.schedules)) byKey.set(`sched|${r.task_id}`, { ...r, key: `sched|${r.task_id}` });
 
-  for (const el of host.querySelectorAll(".ops-row")) {
-    const go = () => {
-      if (el.dataset.task) openTask(el.dataset.task, el.dataset.run);
-      else if (el.dataset.href) location.hash = el.dataset.href;
-    };
-    el.onclick = (e) => { if (!e.target.closest("button, a")) go(); };
-    el.onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === el) { e.preventDefault(); go(); } };
+  for (const el of host.querySelectorAll(".ops-row, .ops-sched tr.row")) {
+    if (!el.dataset.open) continue;
+    el.onclick = (e) => { if (!e.target.closest("button, a, input")) showLayer(JSON.parse(el.dataset.open)); };
   }
+  const search = $("ops-sched-filter");
+  if (search) search.oninput = () => {
+    scheduleFilter = search.value;
+    closeList("sched");
+    const at = search.selectionStart;
+    renderOperations();
+    const again = $("ops-sched-filter");
+    again?.focus();
+    again?.setSelectionRange(at, at);
+  };
   for (const b of host.querySelectorAll(".ops-act")) {
     b.onclick = (e) => {
       e.stopPropagation();
@@ -599,18 +669,8 @@ function wire(host, rows) {
     };
   }
   menuRows = byKey;
-  const all = $("ops-all");
-  if (all) all.onclick = () => { allAttention = true; renderOperations(); };
-  const sched = $("ops-all-sched");
-  if (sched) sched.onclick = () => { allSchedules = true; renderOperations(); };
   for (const b of host.querySelectorAll(".ops-bulk")) {
     b.onclick = () => openBulkDialog(bulkPreview(rows, b.dataset.bulk));
-  }
-  for (const b of host.querySelectorAll(".ops-dot")) {
-    b.onclick = () => openTask(b.dataset.task, b.dataset.run);
-  }
-  for (const a of host.querySelectorAll("a.ops-open")) {
-    a.onclick = (e) => { e.preventDefault(); openTask(a.dataset.task); };
   }
   const seg = $("ops-window");
   if (seg) {
@@ -743,7 +803,16 @@ function openBulkDialog(preview) {
 }
 
 export function wireOperations() {
+  const tabs = $("ops-tabs");
+  if (tabs) tabs.onclick = (e) => {
+    const button = e.target.closest("[data-tab]");
+    if (!button) return;
+    tab = button.dataset.tab;
+    writeHash();
+    renderOperations();
+  };
   const host = $("ops");
+  onMore(host, renderOperations);
   if (host) onMenu(host, (action, data) => {
     const row = menuRows.get(data.key);
     if (row) openActionDialog(action, row);

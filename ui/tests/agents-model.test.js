@@ -202,11 +202,12 @@ test("after a rename the roster says what moved and what still names the old age
 });
 
 test("the roster offers Rename beside Delete, opens its dialog and keeps the answer on the page", () => {
-  assert.match(view, /canRename\(a, state\.scope, s\.name\)/);
-  assert.match(view, /action: "rename"/, "Rename is in the row's menu (#403)");
+  // The actions live in the agent's overlay since #415; the rule is the same.
+  assert.match(view, /canRename\(a, scope, scope\)/);
+  assert.match(view, /action: "rename"/, "Rename is in the agent's menu (#415)");
   assert.match(view, /\/api\/agents\/rename/);
   assert.match(view, /renameNotice\(/);
   // Start task… names the agent, not its harness: a renamed `pi` row must not
   // hand its task to the bare `pi` adapter.
-  assert.match(view, /data-act="task" data-scope="\$\{esc\(s\.name\)\}" data-agent="\$\{esc\(a\.name\)\}"/);
+  assert.match(view, /data-act="task" data-scope="\$\{esc\(scope\)\}" data-agent="\$\{esc\(a\.name\)\}"/);
 });

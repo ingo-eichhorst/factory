@@ -3,7 +3,7 @@
 
 import { $, esc, api, state, since, shortSpan, statusBadge, TERMINAL } from "./core.js";
 import { inScope, scopeLabel, writeHash } from "./scopes.js";
-import { scrim, closeModal, dropModal } from "./modal.js";
+import { openDetail, registerDetail } from "./detail.js";
 import { terminalBlock, wireTerminal, setTerminal } from "./terminal.js";
 import { openEdit } from "./task-form.js";
 import { scheduleLabel, scheduleWords } from "./schedule.js";
@@ -11,7 +11,8 @@ import { describeWorkflowOrigin } from "./workflows.js";
 import { entryKindLabel, entryTone } from "./operations-model.js";
 import { estimateComparisonView, newestRead, runUsageView, taskUsageLine } from "./usage-model.js";
 import { boardColumn, matchesFilter, closedAt, standing, taskActions, relationLabel, failKindLabel, CLOSE_REASONS, closeBody } from "./task-model.js";
-import { confirmDialog, fold, menu, onMenu, relPath, shortId, timeText } from "./ui.js";
+import { agentLink, confirmDialog, fold, menu, onMenu, refLinks, relPath, scopeLink, setHtml, shortId, timeText } from "./ui.js";
+import { readTaskLayer, taskLayer } from "./ui-model.js";
 import { notStartedNote, waitingLabel } from "./pending-model.js";
 
 export { scheduleLabel };
@@ -68,9 +69,9 @@ const KANBAN_COLUMNS = [
   { key: "closed", label: "Closed" },
 ];
 
-/// A list longer than this shows the newest ones and "Show all (n)" (#403):
-/// a Closed column of hundreds of cards is never put in the page unasked.
-const PAGE = 20;
+/// A column shows this many and offers the rest (#415): a Closed column of
+/// hundreds of cards is never put in the page unasked.
+const PAGE = 10;
 const shownAll = new Set();
 let filter = "";
 
@@ -91,8 +92,10 @@ const ago = (iso) => timeText(iso, { relative: true });
 function nowLine(t, column) {
   const s = standing(t);
   if (column === "blocked") {
-    if (s) return { tone: "fault", html: fold(s.detail ? `${s.text}: ${s.detail}` : s.text, 2, `card:${t.id}`) };
-    return { tone: "wait", html: t.error ? fold(t.error, 2, `card:${t.id}`) : `Waiting for an answer · ${ago(t.updated_at)}` };
+    // One line on the card; the whole text is in its title and in the task.
+    const why = s ? (s.detail ? `${s.text}: ${s.detail}` : s.text) : t.error;
+    if (why) return { tone: s ? "fault" : "wait", html: esc(why), title: why };
+    return { tone: "wait", html: `Waiting for an answer · ${ago(t.updated_at)}` };
   }
   if (column === "active") {
     const verb = t.status === "dispatching" ? "Starting" : t.status === "verifying" ? "Verifying" : "Running";
@@ -121,18 +124,19 @@ function nowLine(t, column) {
 function taskCard(t, column) {
   const relation = relationLabel(t, state.tasks);
   const where = [t.scope, t.agent, relation].filter(Boolean).join(" · ");
+  const links = [t.scope && scopeLink(t.scope), t.agent && agentLink(t.scope, t.agent), relation && esc(relation)].filter(Boolean).join(" · ");
   const now = nowLine(t, column);
   return `
     <div class="kbc" data-id="${esc(t.id)}" tabindex="0" role="button">
       <div class="title" title="${esc(t.title)}">${esc(t.title)}</div>
-      <div class="kbc-meta" title="${esc(where)}">${esc(where)}</div>
+      <div class="kbc-meta" title="${esc(where)}">${links}</div>
       <div class="kbc-now${now.tone ? ` t-${now.tone}` : ""}"${now.title ? ` title="${esc(now.title)}"` : ""}>${now.html}</div>
     </div>`;
 }
 
 function moreButton(key, total) {
   if (total <= PAGE || shownAll.has(key)) return "";
-  return `<button type="button" class="kb-more" data-more="${key}">Show all (${total})</button>`;
+  return `<button type="button" class="kb-more" data-more="${key}">Show ${total - PAGE} more</button>`;
 }
 
 const capped = (key, list) => (shownAll.has(key) ? list : list.slice(0, PAGE));
@@ -165,8 +169,9 @@ function renderBoard(rows) {
   }
   board.scrollLeft = left;
   for (const el of board.querySelectorAll(".kbc")) {
-    el.onclick = () => openTask(el.dataset.id);
-    el.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openTask(el.dataset.id); } };
+    // A link on the card goes where it says, not to the task.
+    el.onclick = (e) => { if (!e.target.closest("a")) openTask(el.dataset.id); };
+    el.onkeydown = (e) => { if (!e.target.closest("a") && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openTask(el.dataset.id); } };
   }
   for (const b of board.querySelectorAll("[data-more]")) b.onclick = () => { shownAll.add(b.dataset.more); renderTasks(); };
   watchBoardEdges(board);
@@ -245,60 +250,65 @@ export function renderTasks() {
 
 /// The journal of the open task, and whether all of it was asked for.
 let journal = [];
+/// The overlay itself, while a task is in it.
+let view = null;
+/// Which run the terminal was last pointed at, so an event does not restart it.
+let pointed = "";
 const journalAll = new Set();
 /// How many journal lines show before "Show all": enough to see how a run
 /// ended without the dialog becoming the log.
 const JOURNAL_FOLD = 8;
 
+const PANES = [
+  { id: "overview", label: "Overview" },
+  { id: "terminal", label: "Terminal" },
+  { id: "journal", label: "Journal" },
+  { id: "runs", label: "Runs and usage" },
+  { id: "details", label: "Details" },
+];
+
 /// A task is a place, and it opens over whichever view you were on -- the list,
 /// the dashboard's history, the roster, the occupancy chart, a hall on the site
-/// plan. So the URL is written here rather than at each of those call sites, and
-/// pushed: Back is how you close it.
-export async function openTask(id, runId) {
-  dropModal();
-  state.open = id;
-  state.run = runId || null;
+/// plan. So the URL is written by the overlay rather than at each of those call
+/// sites, and pushed: Back is how you close it.
+export async function openTask(id, runId, tab) {
   journal = [];
-  writeHash();
-  scrim(`
-    <header>
-      <div class="m-head"><h2 id="m-title">…</h2><div class="sub" id="m-sub"></div></div>
-      <button class="x" id="m-close" aria-label="Close">&times;</button>
-    </header>
-    <div class="body">
-      <div class="row-btns m-actions" id="m-actions">
-        <button class="btn" id="m-run">Run</button>
-        <button class="btn" id="m-cancel">Cancel run</button>
-        <button class="btn" id="m-reopen">Reopen</button>
-        <button class="btn" id="m-edit">Edit</button>
-        <span id="m-more"></span>
-      </div>
-      <div class="close-form" id="m-close-form" hidden>
-        <div class="grid2">
-          <div><label for="m-close-reason">Close as</label>
-            <select id="m-close-reason">${CLOSE_REASONS.map(r => `<option value="${r.key}">${esc(r.label)}</option>`).join("")}</select></div>
-          <div id="m-dup-wrap" hidden><label for="m-close-dup">Duplicate of</label>
-            <input id="m-close-dup" placeholder="task id"></div>
-        </div>
-        <label for="m-close-note">Note</label>
-        <input id="m-close-note" placeholder="why, in a few words (journaled with your name)">
-        <div class="row-btns">
-          <button class="btn" id="m-close-go">Close task</button>
-          <button class="btn quiet" id="m-close-back">Never mind</button>
-        </div>
-      </div>
-      <div class="err" id="m-err"></div>
-      <div id="m-meta"></div>
-      <h3 class="m-h">Runs</h3>
-      <div class="runs" id="m-runs"></div>
-      <h3 class="m-h">Journal</h3>
-      <div class="journal" id="m-journal"></div>
-      <div id="m-terminal" hidden>${terminalBlock("Terminal")}</div>
-      <div id="m-usage"></div>
-      <details class="m-details"><summary>Details</summary><dl id="m-details"></dl></details>
-    </div>`);
+  pointed = "";
+  const frame = openDetail({
+    kind: "task", what: "Task", panes: PANES, tab,
+    args: () => taskLayer(state.open, state.run, view?.tab || tab).slice(1),
+    init: () => { view = null; state.open = id; state.run = runId || null; },
+  });
+  view = frame;
 
-  $("m-close").onclick = closeModal;
+  setHtml($("m-actions"), `
+    <button class="btn" id="m-run">Run</button>
+    <button class="btn" id="m-cancel">Cancel run</button>
+    <button class="btn" id="m-reopen">Reopen</button>
+    <button class="btn" id="m-edit">Edit</button>
+    <span id="m-more"></span>`);
+  $("m-top").innerHTML = `
+    <div class="close-form" id="m-close-form" hidden>
+      <div class="grid2">
+        <div><label for="m-close-reason">Close as</label>
+          <select id="m-close-reason">${CLOSE_REASONS.map(r => `<option value="${r.key}">${esc(r.label)}</option>`).join("")}</select></div>
+        <div id="m-dup-wrap" hidden><label for="m-close-dup">Duplicate of</label>
+          <input id="m-close-dup" placeholder="task id"></div>
+      </div>
+      <label for="m-close-note">Note</label>
+      <input id="m-close-note" placeholder="why, in a few words (journaled with your name)">
+      <div class="row-btns">
+        <button class="btn" id="m-close-go">Close task</button>
+        <button class="btn quiet" id="m-close-back">Never mind</button>
+      </div>
+    </div>
+    <div class="err" id="m-err"></div>`;
+  frame.pane("overview").innerHTML = `<div id="m-meta"></div>`;
+  frame.pane("terminal").innerHTML = `<div id="m-terminal">${terminalBlock("Terminal")}</div><p class="empty" id="m-noterm" hidden></p>`;
+  frame.pane("journal").innerHTML = `<div class="journal" id="m-journal"></div>`;
+  frame.pane("runs").innerHTML = `<div class="runs" id="m-runs"></div><div id="m-usage"></div>`;
+  frame.pane("details").innerHTML = `<dl class="d-facts" id="m-details"></dl>`;
+
   $("m-run").onclick = () => act(`/api/tasks/${state.open}/run`);
   $("m-cancel").onclick = () => act(`/api/tasks/${state.open}/cancel`);
   $("m-close-back").onclick = () => { $("m-close-form").hidden = true; };
@@ -308,24 +318,48 @@ export async function openTask(id, runId) {
     if (await act(`/api/tasks/${state.open}/close`, "POST", body)) $("m-close-form").hidden = true;
   };
   $("m-reopen").onclick = () => act(`/api/tasks/${state.open}/reopen`);
-  $("m-edit").onclick = () => { const task = state.tasks.get(state.open); if (task) openEdit(task); };
+  const edit = () => { const task = state.tasks.get(state.open); if (task) openEdit(task); };
+  $("m-edit").onclick = edit;
   onMenu($("m-actions"), async (action) => {
     if (action === "close") { $("m-close-form").hidden = false; $("m-close-reason").focus(); return; }
+    if (action === "edit") return edit();
     const task = state.tasks.get(state.open);
     if (action !== "delete" || !task) return;
     const sure = await confirmDialog({ title: `Delete “${task.title}”?`, body: "This cannot be undone.", action: "Delete", danger: true });
     if (sure && state.open === task.id) act(`/api/tasks/${task.id}`, "DELETE");
   });
   wireTerminal();
+  renderModal();
 
   await loadRuns();
+  // Another task may have been opened while this one was read.
+  if (view !== frame || state.open !== id) return;
   // `loadRuns` picks the newest run when the link did not name one, so the URL
   // only now knows what is on screen. A correction, not a move: replace.
   writeHash(true);
   renderModal();
   await loadJournal();
+  if (view !== frame) return;
   retimeTerminal();
 }
+
+/// Point the open task at one of its runs.
+function chooseRun(id) {
+  state.run = id;
+  writeHash();
+  renderModal(); void loadJournal(); retimeTerminal();
+}
+
+registerDetail("task", {
+  open: (args) => { const t = readTaskLayer(args); void openTask(t.id, t.run, t.tab); },
+  apply: (args) => {
+    const t = readTaskLayer(args);
+    if (t.id !== state.open || !view) return false;
+    view.show(t.tab);
+    if (t.run && t.run !== state.run) chooseRun(t.run);
+    return true;
+  },
+});
 
 /// One of the modal's actions. `true` when the daemon took it.
 export async function act(path, method, body) {
@@ -396,11 +430,22 @@ function usageHtml(usage, entry) {
 /// Point the terminal at whichever run is selected. Lives here and not in
 /// terminal.js: which run that is, is the modal's business.
 export function retimeTerminal() {
+  if (!state.open || !$("m-terminal")) return;
   const r = selectedRun();
   const waiting = waitingLabel(state.tasks.get(state.open), state.tasks);
-  if ($("m-terminal")) $("m-terminal").hidden = !r;
-  setTerminal("run", r ? r.id : null, r ? !TERMINAL.includes(r.status) : false,
-    waiting ? `No run yet: ${waiting}. Starts automatically when released.` : undefined);
+  // A run held for approval has no session yet: there is nothing to stream.
+  const held = r && !r.session && !r.last_session;
+  $("m-terminal").hidden = !r || held;
+  $("m-noterm").hidden = !!r && !held;
+  $("m-noterm").textContent = held ? "This run has no session yet, so there is no terminal."
+    : waiting ? `No run yet: ${waiting}. Starts automatically when released.`
+    : "No run yet, so there is no terminal. Press Run to start one.";
+  const live = r ? !TERMINAL.includes(r.status) : false;
+  // The same run in the same state keeps its stream: an event must not cut it.
+  const at = `${r?.id || ""}:${live}:${held}`;
+  if (at === pointed && r) return;
+  pointed = at;
+  setTerminal("run", r && !held ? r.id : null, live);
 }
 
 export function selectedRun() { return state.runs.find(r => r.id === state.run) || null; }
@@ -409,7 +454,7 @@ export function selectedRun() { return state.runs.find(r => r.id === state.run) 
 /// the dialog: `{ tone, head, body }`, or `null` when there is nothing to
 /// say. The selected run's own words come first; the task's standing speaks
 /// for a task with none.
-export function outcomeOf(t, run) {
+export function outcomeOf(t, run, asked = "") {
   const s = standing(t);
   const error = run?.error?.trim() || "";
   const result = run?.result?.trim() || "";
@@ -422,14 +467,20 @@ export function outcomeOf(t, run) {
     return { tone: s?.tone === "closed" ? "closed" : "done", head: s?.tone === "closed" ? `Result · ${s.text}` : "Result", body };
   }
   if (s) return { tone: s.tone, head: s.text, body: s.detail || "" };
-  if (t.status === "blocked") return { tone: "wait", head: "Waiting for an answer", body: t.error || "" };
+  if (t.status === "blocked") return { tone: "wait", head: "Waiting for an answer", body: t.error || asked };
   return null;
+}
+
+/// The agent's own question stays on Overview until it is answered (#415):
+/// the daemon records it in the journal, not on the task.
+function questionOf(run) {
+  return journal.findLast((e) => e.kind === "blocked" && (!run || e.run_id === run.id))?.message || "";
 }
 
 function capitalised(text) { return text ? text[0].toUpperCase() + text.slice(1) : text; }
 
 function detailsHtml(t, r) {
-  const rows = [["Id", shortId(t.id)], ["Scope", esc(t.scope)], ["Agent", `${esc(t.agent)} on ${esc(t.runtime)}`],
+  const rows = [["Id", shortId(t.id)], ["Scope", scopeLink(t.scope)], ["Agent", `${agentLink(t.scope, t.agent)} on ${esc(t.runtime)}`],
     ["Schedule", `${esc(scheduleLabel(t.schedule))}${t.schedule_paused ? " (paused)" : ""}`]];
   if (t.next_run_at && !t.schedule_paused) rows.push(["Next run", timeText(t.next_run_at)]);
   if (t.estimate?.time) rows.push(["Estimate", `${shortSpan(t.estimate.time.low)}–${shortSpan(t.estimate.time.high)} (expected ${shortSpan(t.estimate.time.expected)})`]);
@@ -456,14 +507,21 @@ function detailsHtml(t, r) {
 }
 
 export function renderModal() {
+  if (!state.open || !view || !$("m-meta")) return;
   const t = state.tasks.get(state.open);
-  if (!t || !$("m-title")) return;
-  $("m-title").innerHTML = `${esc(t.title)} ${statusBadge(t.status)}`;
-  $("m-sub").innerHTML = `${esc(t.scope)} · ${esc(t.agent)} · ${esc(waitingLabel(t, state.tasks) || scheduleWords(t.schedule))}${pausedTag(t)}`;
+  if (!t) {
+    // Said once the list is here: until then it may only not have arrived.
+    if (!state.tasksLoading) view.head("No such task", `It was deleted, or the link is from another instance.`);
+    for (const id of ["m-run", "m-cancel", "m-reopen", "m-edit"]) $(id).hidden = true;
+    return;
+  }
+  view.head(`${refLinks(t.title, t.scope)} ${statusBadge(t.status)}`,
+    `${scopeLink(t.scope)} · ${agentLink(t.scope, t.agent)} · ${esc(waitingLabel(t, state.tasks) || scheduleWords(t.schedule))}${pausedTag(t)}`);
 
   const active = state.runs.find(r => !TERMINAL.includes(r.status));
   const can = taskActions(t, active);
-  // Run or Cancel, whichever applies, is the one primary button.
+  // Run or Cancel, whichever applies, is the one primary button; beside it
+  // Reopen where that applies, else Edit. The rest is in the menu.
   $("m-run").hidden = can.cancel;
   $("m-run").disabled = !can.run;
   $("m-run").className = "btn primary";
@@ -471,26 +529,28 @@ export function renderModal() {
   $("m-cancel").disabled = !can.cancel;
   $("m-cancel").className = "btn primary";
   $("m-reopen").hidden = !can.reopen;
-  const items = [can.close && { label: "Close…", action: "close" }, { label: "Delete", action: "delete", danger: true }];
-  $("m-more").innerHTML = menu(items.filter(Boolean));
+  $("m-edit").hidden = can.reopen;
+  const items = [can.reopen && { label: "Edit", action: "edit" }, can.close && { label: "Close…", action: "close" }, { label: "Delete", action: "delete", danger: true }];
+  setHtml($("m-more"), menu(items.filter(Boolean)));
   if (!can.close) $("m-close-form").hidden = true;
 
   const r = selectedRun();
-  const outcome = outcomeOf(t, r);
+  const outcome = outcomeOf(t, r, questionOf(r));
   let meta = outcome ? `<div class="outcome o-${esc(outcome.tone)}"><div class="o-head">${esc(capitalised(outcome.head))}</div>${
-    outcome.body ? fold(outcome.body, 6, `outcome:${r?.id || t.id}`) : ""}</div>` : "";
+    outcome.body ? fold(outcome.body, 6, `outcome:${r?.id || t.id}`, { scope: t.scope }) : ""}</div>` : "";
   const idle = notStartedNote(t, state.tasks);
   if (idle) meta += `<p class="m-note">${esc(idle)}</p>`;
-  if (t.instructions) meta += `<h3 class="m-h">Instructions</h3><div class="m-text">${fold(t.instructions, 6, `instructions:${t.id}`)}</div>`;
-  $("m-meta").innerHTML = meta;
+  if (active) meta += `<p class="m-note">${statusBadge(active.status)} Attempt ${active.attempt} on ${agentLink(t.scope, t.agent)}, started ${timeText(active.started_at, { relative: true })}</p>`;
+  if (t.instructions) meta += `<h3 class="m-h">Instructions</h3><div class="m-text">${fold(t.instructions, 8, `instructions:${t.id}`, { scope: t.scope })}</div>`;
+  setHtml($("m-meta"), meta);
 
   const usageEntry = state.taskUsage?.runs?.find(entry => entry.run_id === r?.id);
   const total = state.taskUsage && state.taskUsage.task_id === t.id ? taskUsageLine(state.taskUsage.total) : null;
-  $("m-usage").innerHTML = r ? `<h3 class="m-h">Usage</h3>${usageHtml(r.usage, usageEntry)}${total ? `<div class="sub">${esc(total)}</div>` : ""}` : "";
-  $("m-details").innerHTML = detailsHtml(t, r);
+  setHtml($("m-usage"), r ? `<h3 class="m-h">Usage</h3>${usageHtml(r.usage, usageEntry)}${total ? `<div class="sub">${esc(total)}</div>` : ""}` : "");
+  setHtml($("m-details"), detailsHtml(t, r));
 
-  const shown = journalAll.has(`runs:${t.id}`) ? state.runs : state.runs.slice(0, PAGE);
-  $("m-runs").innerHTML = state.runs.length ? shown.map(run => {
+  const shown = journalAll.has(`runs:${t.id}`) ? state.runs : state.runs.slice(0, 20);
+  setHtml($("m-runs"), state.runs.length ? shown.map(run => {
     const secs = run.ended_at
       ? shortSpan(Math.round((new Date(run.ended_at) - new Date(run.started_at)) / 1000))
       : since(run.started_at);
@@ -499,18 +559,26 @@ export function renderModal() {
       <span class="sub">${esc(run.trigger)} · ${timeText(run.started_at)} · ${secs}</span>
     </button>`;
   }).join("") + (shown.length < state.runs.length ? `<button type="button" class="kb-more" id="m-runs-all">Show all (${state.runs.length})</button>` : "")
-    : `<div class="sub">Not run yet.</div>`;
+    : `<div class="sub">Not run yet.</div>`);
 
-  for (const b of $("m-runs").querySelectorAll("button[data-run]")) {
-    b.onclick = () => {
-      state.run = b.dataset.run;
-      writeHash();
-      renderModal(); void loadJournal(); retimeTerminal();
-    };
-  }
-  if ($("m-runs-all")) $("m-runs-all").onclick = () => { journalAll.add(`runs:${t.id}`); renderModal(); };
+  $("m-runs").onclick = (e) => {
+    const run = e.target.closest("button[data-run]");
+    if (run) chooseRun(run.dataset.run);
+    else if (e.target.closest("#m-runs-all")) { journalAll.add(`runs:${t.id}`); renderModal(); }
+  };
   // The journal leaves out what the block above already says.
   if (journal.length) renderJournal();
+  else view.tabs(tabsNow());
+}
+
+/// The tab row's counts, and the dot where something waits for a person.
+function tabsNow() {
+  const t = state.tasks.get(state.open);
+  return PANES.map((p) => ({
+    ...p,
+    count: p.id === "journal" ? (journal.length || undefined) : p.id === "runs" ? (state.runs.length || undefined) : undefined,
+    dot: p.id === "overview" && t?.status === "blocked",
+  }));
 }
 
 /// A journal message with the instance root taken off the paths in it: the
@@ -532,13 +600,13 @@ export function withoutShown(message, shown) {
 /// apart from the daemon and the agent, since "who did this" is the point
 /// of those entries. The message already carries who asked and why; an
 /// answer's own text is never in it, and the line says so.
-function entryHtml(e, shown) {
+function entryHtml(e, shown, scope) {
   const tone = entryTone(e);
   const note = e.kind === "answer" ? `<div class="sub">What was typed is not recorded — only that someone answered, and why.</div>` : "";
   return `
         <div class="entry${tone ? ` e-${tone}` : ""}">
           <div class="when">${timeText(e.at)} · <span class="who" data-source="${esc(e.source)}">${esc(e.source)}</span> · ${esc(entryKindLabel(e.kind))}</div>
-          ${fold(withoutShown(insideRoot(e.message), shown), 2, `entry:${e.id || e.at}`)}${note}
+          ${fold(withoutShown(insideRoot(e.message), shown), 2, `entry:${e.id || e.at}`, { scope })}${note}
         </div>`;
 }
 
@@ -546,13 +614,14 @@ function renderJournal() {
   const host = $("m-journal");
   const t = state.tasks.get(state.open);
   if (!host) return;
-  if (!journal.length) { host.innerHTML = `<div class="entry sub">No entries yet.</div>`; return; }
-  const shown = t ? outcomeOf(t, selectedRun())?.body : "";
+  view?.tabs(tabsNow());
+  if (!journal.length) { setHtml(host, `<div class="entry sub">No entries yet.</div>`); return; }
+  const shown = t ? outcomeOf(t, selectedRun(), questionOf(selectedRun()))?.body : "";
   const newest = journal.slice().reverse();
   const all = journalAll.has(state.open);
-  host.innerHTML = (all ? newest : newest.slice(0, JOURNAL_FOLD)).map(e => entryHtml(e, shown)).join("")
-    + (!all && newest.length > JOURNAL_FOLD ? `<button type="button" class="kb-more" id="m-journal-all">Show all (${newest.length})</button>` : "");
-  if ($("m-journal-all")) $("m-journal-all").onclick = () => { journalAll.add(state.open); renderJournal(); };
+  setHtml(host, (all ? newest : newest.slice(0, JOURNAL_FOLD)).map(e => entryHtml(e, shown, t?.scope)).join("")
+    + (!all && newest.length > JOURNAL_FOLD ? `<button type="button" class="kb-more" id="m-journal-all">Show all (${newest.length})</button>` : ""));
+  host.onclick = (e) => { if (e.target.closest("#m-journal-all")) { journalAll.add(state.open); renderJournal(); } };
 }
 
 export async function loadJournal() {
@@ -577,6 +646,8 @@ export async function loadJournal() {
     }
     journal = entries;
     renderJournal();
+    // The question to show on Overview came with these lines.
+    if (state.tasks.get(state.open)?.status === "blocked") renderModal();
   } catch (e) {
     $("m-journal").innerHTML = `<div class="err">${esc(e.message)}</div>`;
   }

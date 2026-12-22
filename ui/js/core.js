@@ -36,6 +36,7 @@ export const state = {
                        // null until boot derives it from the tab, or a hash
                        // names one -- app.js's LEVEL_VIEWS is the one place
                        // that says which
+  layer: null,         // `{ kind, args() }` of the overlay that is open (#415), for the URL
   open: null,          // task id shown in the modal
   runs: [],            // runs of the open task
   run: null,           // selected run id
@@ -52,7 +53,7 @@ export const state = {
   environmentError: null,
   dependencies: null,       // selected scope's /api/dependencies report
   dependenciesError: null,
-  dependenciesSegment: "sbom",
+  dependenciesSegment: null,  // the tab a link asked for
   dependenciesFocus: null,  // a service row to highlight, when a link (the Metrics tab's, #333) asked for one
   infrastructure: null,   // last /api/infrastructure answer: { host, daemon, providers, unassigned }
   infrastructureError: null,

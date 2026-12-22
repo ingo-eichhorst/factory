@@ -21,7 +21,7 @@ test("Doctor is the L1 tab between Infrastructure and Backup", () => {
   assert.match(page, /id="tab-infrastructure"[^>]*>Infrastructure<\/button>\s*<button id="tab-doctor" hidden>Doctor<\/button>\s*<button id="tab-environments" hidden>Operations<\/button>\s*<button id="tab-backup" hidden>Backup<\/button>/);
   assert.match(page, /id="view-doctor"/);
   assert.match(app, /infra: \["infrastructure", "doctor", "environments", "backup", "mac", "dates"\]/);
-  assert.match(app, /doctor: \{ onShow: startDoctor, onHide: stopAgentPoll \}/);
+  assert.match(app, /doctor: \{ onShow: startDoctor, onHide: stopAgentPoll, tail: doctorTabs\.tail\(\) \}/);
 });
 
 test("Doctor has calm 404 and separate error elements", () => {

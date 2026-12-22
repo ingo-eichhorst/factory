@@ -30,7 +30,8 @@ test("Line is L4's last tab, after Tasks, Intake and Workflows, and is served", 
   assert.doesNotMatch(page, /id="tab-operations"/);
   assert.match(page, /title="L4 · Tasks, intake, workflows, line">Process<\/button>/);
   assert.match(wiring, /proc: \["tasks", "intake", "workflows", "line"\]/);
-  assert.match(wiring, /line: \{ onShow: showOperations, onHide: hideOperations \}/);
+  // Its tab is part of the address since #415.
+  assert.match(wiring, /line: \{ onShow: showOperations, onHide: hideOperations, tail: \{ write: operationsTail, read: readOperationsTail \} \}/);
   // An old link to the tab lands on it under its new name.
   assert.match(wiring, /operations: \(tail\) => \(\{ page: "line", tail \}\)/);
   assert.match(served, /"js\/operations\.js"/);
@@ -55,7 +56,7 @@ test("the Inbox no longer derives its own list from the task list", () => {
   assert.doesNotMatch(dashboard, /t\.status === "blocked"\) out\.push/);
   assert.doesNotMatch(dashboard, /entries\?limit=20/, "the blocked reason arrives with the exception");
   assert.match(dashboard, /api\("\/api\/operations"\)/);
-  assert.match(wiring, /inbox: \{ onShow: startInbox, onHide: stopAgentPoll \}/);
+  assert.match(wiring, /inbox: \{ onShow: startInbox, onHide: stopAgentPoll, tail: inboxTabs\.tail\(\) \}/);
 });
 
 test("a policy_changed event reloads the Inbox too, since a clock submission can flip one of its rows to met (#157/#170 phase 2)", () => {
@@ -170,7 +171,7 @@ test("the Inbox lists the attention queue, every scope, with the reason inline",
   assert.deepEqual([...requested].sort(), ["/api/important-dates", "/api/operations", "/api/policy/clock", "/api/signposts", "/api/skills/proposals?state=open"]);
   const html = el.inbox.innerHTML;
   assert.equal((html.match(/class="item inbox-item"/g) || []).length, REPORT.attention.length);
-  assert.match(html, /summarise support inbox<\/b> — blocked/);
+  assert.match(html, /summarise support inbox(<\/a>)?<\/b> — blocked/);
   // The scope sits on the title line, the reason folds under it (#403).
   assert.match(html, /class="it-scope">alpha<[\s\S]*?which vault entry should I use\?/);
   state.scope = null;
@@ -274,10 +275,10 @@ test("the Inbox also lists the reporting clock's overdue and due-soon deadlines 
   assert.equal((html.match(/class="item inbox-item"/g) || []).length, 4, "two clock rows coexist with two decisions; the met deadline is not a to-do");
   // The overdue report leads (a fault outranks a warning), named by its
   // task's own title, not its bare id.
-  assert.match(html, /Checkout crashes on coupon<\/b> — 72h notification, overdue/);
+  assert.match(html, /Checkout crashes on coupon(<\/a>)?<\/b> — 72h notification, overdue/);
   assert.match(html, /overdue by/);
   // The due-soon finding names the vulnerability, since it has no task.
-  assert.match(html, /CVE-2026-1234<\/b> — 24h early warning, due soon/);
+  assert.match(html, /CVE-2026-1234(<\/a>)?<\/b> — 24h early warning, due soon/);
   assert.match(html, /due in/);
   assert.match(html, /data-action="approve"/);
   assert.match(html, /data-action="reject"/);

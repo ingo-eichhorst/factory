@@ -18,8 +18,8 @@
 //! `policy_changed` drives `reloadPolicy`).
 
 import { $, api, esc, state } from "./core.js";
-import { scrim, closeModal, dropModal } from "./modal.js";
-import { fold, timeText } from "./ui.js";
+import { pageDetail } from "./detail.js";
+import { fold, layerLink, pageTabs, scopeLink, setHtml, timeText } from "./ui.js";
 import {
   bandBadgeClass,
   bandLabel,
@@ -52,6 +52,8 @@ import {
 /// Answers can arrive out of order when the rail or the cycle switcher moves
 /// quickly; only the newest request is allowed to draw -- the same guard
 /// `policy.js`'s `loadPolicy` uses for the same reason.
+export const goalsTabs = pageTabs(["objectives", "strategy", "findings"], "Goals");
+
 let asked = 0;
 
 /// The segmented control's current segment, remembered per browser --
@@ -186,6 +188,13 @@ export function renderGoals() {
   renderOrbit(report);
   renderTable(report);
   renderFindings(report.findings);
+  const findings = (report.findings || []).length;
+  goalsTabs.apply($("goals-tabs"), [
+    { id: "objectives", label: "Objectives", els: [$("goal-view-seg"), $("goal-objectives")] },
+    { id: "strategy", label: "Strategy", els: [$("goal-strategy")] },
+    { id: "findings", label: "Findings", count: findings, dot: findings > 0, els: [$("goal-findings-section")] },
+  ]);
+  objectiveDetail.render();
 }
 
 // -------------------------------------------------------------- header
@@ -316,22 +325,27 @@ function krRowHtml(kr) {
   </div>`;
 }
 
-function objectiveHtml(o, objectivesOnScreen) {
+const scoreText = (score) => (score === null || score === undefined ? "not scored" : `${Math.round(score * 100)}%`);
+
+/// What an objective hangs under, in words; said when it is outside this view.
+function alignNote(o, objectivesOnScreen) {
   const dangling = danglingAlignsTo(objectivesOnScreen).find((d) => d.objective === o.objective);
+  if (dangling) return `<span class="goal-dangling">aligns to ${esc(dangling.alignsTo)} — outside this scope</span>`;
   const parent = o.alignsTo ?? o.aligns_to;
-  const supports = parent && !dangling ? objectivesOnScreen.find((x) => x.objective === parent) : null;
-  const note = dangling
-    ? `<span class="sub goal-dangling">aligns to ${esc(dangling.alignsTo)} — outside this scope</span>`
-    : supports ? `<span class="sub">supports ${esc(supports.title)}</span>` : "";
-  const score = o.score === null || o.score === undefined ? "not scored" : `${Math.round(o.score * 100)}%`;
+  const supports = parent ? objectivesOnScreen.find((x) => x.objective === parent) : null;
+  return supports ? `supports ${esc(supports.title)}` : "";
+}
+
+/// One objective, one row: its key results are behind it (#415).
+function objectiveHtml(o, objectivesOnScreen) {
+  const n = (o.key_results || []).length;
   return `<article class="goal-obj" data-objective="${esc(o.objective)}">
     <header class="goal-obj-head">
-      <h4>${esc(o.title)}</h4>
-      ${o.scope ? `<span class="goal-chip">${esc(o.scope)}</span>` : ""}
-      ${note}
-      <span class="goal-obj-score">${esc(score)}</span>
+      <h4>${layerLink(["objective", o.objective], o.title)}</h4>
+      ${o.scope ? `<span class="goal-chip">${scopeLink(o.scope)}</span>` : ""}
+      <span class="sub">${[alignNote(o, objectivesOnScreen), `${n} key result${n === 1 ? "" : "s"}`].filter(Boolean).join(" · ")}</span>
+      <span class="goal-obj-score">${esc(scoreText(o.score))}</span>
     </header>
-    <div class="goal-krs">${(o.key_results || []).map(krRowHtml).join("")}</div>
   </article>`;
 }
 
@@ -373,9 +387,9 @@ function renderMap(report) {
   const objectives = (report.report && report.report.objectives) || [];
   // Parents before the objectives that support them.
   const ordered = objectiveLayers(objectives).flat();
-  mapEl.innerHTML = `${northStarRowHtml(report)}
-    ${ordered.map((o) => objectiveHtml(o, objectives)).join("")}`;
-  wireMapClicks(mapEl);
+  mapEl.innerHTML = ordered.map((o) => objectiveHtml(o, objectives)).join("");
+  const star = $("goal-northstar");
+  if (star) star.innerHTML = northStarRowHtml(report);
 }
 
 function wireMapClicks(root) {
@@ -547,8 +561,7 @@ function renderFindings(findings) {
   if (el) el.innerHTML = findingsHtml(findings);
   const empty = $("goal-no-findings");
   if (empty) empty.hidden = (findings || []).length !== 0;
-  const section = $("goal-findings-section");
-  if (section) section.hidden = (findings || []).length === 0;
+
 }
 
 // ----------------------------------------------------------- detail modal
@@ -625,32 +638,47 @@ function wireKrDetail(kr) {
   if (button) button.onclick = () => submitCheckin(kr.kr);
 }
 
-async function refreshKrDetail(mine) {
+async function refreshKrDetail(mine, pane, view) {
   if (!openKr) return;
   const body = $("kr-body");
-  if (!body) return; // the modal was closed while a fetch was in flight
+  if (!body) return; // the overlay was closed while a fetch was in flight
   const found = findKr(openKr.kr);
   if (mine !== krAsked || !openKr || !$("kr-body")) return;
   if (!found) {
     body.innerHTML = `<div class="empty">This key result is no longer in the asked cycle.</div>`;
     return;
   }
-  const title = $("kr-title");
-  if (title) title.textContent = found.kr.title;
+  view?.head(esc(found.kr.title), esc(found.kr.kr));
   body.innerHTML = krDetailBodyHtml(found.objective, found.kr);
   wireKrDetail(found.kr);
 }
 
-function openKrDetail(krRef) {
-  dropModal();
-  openKr = { kr: krRef };
-  const mine = ++krAsked;
-  scrim(`<header><div><h2 id="kr-title">${esc(krRef)}</h2><code class="id">${esc(krRef)}</code></div>
-    <button class="x" id="kr-close">&times;</button></header>
-    <div class="body" id="kr-body"><div class="empty">loading…</div></div>`);
-  $("kr-close").onclick = () => { openKr = null; closeModal(); };
-  refreshKrDetail(mine);
-}
+function openKrDetail(krRef) { krDetail.show(krRef); }
+
+const krDetail = pageDetail("kr", "Key result", async ([ref], pane, view) => {
+  if (openKr?.kr !== ref) {
+    openKr = { kr: ref };
+    view.head(esc(ref), "");
+    setHtml(pane, `<div id="kr-body"><p class="empty">loading…</p></div>`);
+  }
+  if (!state.goals) await loadGoals();
+  await refreshKrDetail(++krAsked, pane, view);
+});
+
+/// An objective: its key results, each of which opens in turn.
+const objectiveDetail = pageDetail("objective", "Objective", async ([id], pane, view) => {
+  if (!state.goals) await loadGoals();
+  const objectives = state.goals?.report?.objectives || [];
+  const o = objectives.find((x) => x.objective === id);
+  if (!o) {
+    view.head(esc(id), "");
+    setHtml(pane, `<p class="empty">This objective is not in the cycle shown.</p>`);
+    return;
+  }
+  view.head(esc(o.title), [o.scope ? scopeLink(o.scope) : "", alignNote(o, objectives), esc(scoreText(o.score))].filter(Boolean).join(" · "));
+  setHtml(pane, `<div class="goal-krs">${(o.key_results || []).map(krRowHtml).join("")}</div>`);
+  wireMapClicks(pane);
+});
 
 async function submitCheckin(krRef) {
   const err = $("kr-err");
@@ -668,7 +696,7 @@ async function submitCheckin(krRef) {
     // report; this refetches right away so the person who just typed it
     // does not wait on that round trip to see their own check-in land.
     await loadGoals();
-    await refreshKrDetail(krAsked);
+    krDetail.render();
   } catch (e) {
     if (err) err.textContent = e.message;
     const b = $("kr-checkin");

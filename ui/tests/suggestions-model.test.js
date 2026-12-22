@@ -27,7 +27,6 @@ import {
   validDismissReason,
   validQuestion,
   suggestionTaskHref,
-  suggestionRunHref,
   listPlan,
   stateCounts,
   PAGE,
@@ -217,11 +216,8 @@ test("validDismissReason/validQuestion refuse empty or whitespace-only text", ()
 
 // --------------------------------------------------------------------- links
 
-test("suggestionTaskHref and suggestionRunHref draw the same task-modal link quality.js's taskHref would", () => {
-  const taskHref = suggestionTaskHref("demo", "t1");
-  assert.match(taskHref, /\/task\/t1(\/|$)/);
-  const runHref = suggestionRunHref("demo", "t1", "r1");
-  assert.match(runHref, /\/task\/t1\/r1$/);
+test("suggestionTaskHref draws the same task-modal link quality.js's taskHref would", () => {
+  assert.match(suggestionTaskHref("demo", "t1"), /\/task\/t1(\/|$)/);
 });
 
 // ------------------------------------------------------------- list (#403)
