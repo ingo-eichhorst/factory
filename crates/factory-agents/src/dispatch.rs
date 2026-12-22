@@ -23,6 +23,8 @@
 //!     async fn prompt(&self, _: &str, _: &factory_agents::adapter::AgentContext) -> factory_kernel::Result<String> { unreachable!() }
 //!     async fn start(&self, _: factory_agents::dispatch::SessionStart) -> factory_kernel::Result<factory_kernel::SessionRef> { unreachable!() }
 //!     async fn submit(&self, _: &str, _: &factory_kernel::SessionRef, _: &str) -> factory_kernel::Result<()> { unreachable!() }
+//!     async fn message(&self, _: &factory_kernel::SessionRef, _: &str) -> factory_kernel::Result<bool> { unreachable!() }
+//!     async fn preflight(&self, _: &str, _: &str, _: &str) -> factory_kernel::Result<()> { unreachable!() }
 //! }
 //! ```
 use crate::adapter::AgentContext;
@@ -68,6 +70,10 @@ pub trait Assignments: CommandPort<Level = L3> + Send + Sync {
     async fn start(&self, session: SessionStart) -> Result<SessionRef>;
     /// Type the prompt into an opened session.
     async fn submit(&self, runtime: &str, session: &SessionRef, prompt: &str) -> Result<()>;
+    /// Submit `text` to the agent already at work in a live session. `false` means
+    /// nothing was typed: no agent there takes messages, or it cannot take one now --
+    /// it is sitting on a prompt that Enter would answer, or its state is unknown.
+    async fn message(&self, session: &SessionRef, text: &str) -> Result<bool>;
     /// Whether `agent` in `scope`, on `adapter`, may be handed a task at all -- asked
     /// before a run exists (`#340`). An error is the refusal, naming why; `Ok` is
     /// also every answer L3 cannot be sure of.

@@ -413,6 +413,25 @@ pub fn run_guide_path(guides_dir: &Path, task_id: &str) -> PathBuf {
     guides_dir.join(format!("run-{task_id}.md"))
 }
 
+/// The one message Factory types into a run's session when most of its time
+/// limit is used. The reporting contract announces it, so an agent knows it
+/// for what it is; the commands stay in the contract, which has the run's own.
+pub fn timeout_warning(limit_secs: i64, left_secs: i64) -> String {
+    let words = |secs: i64| match secs {
+        120.. => format!("{} minutes", secs / 60),
+        _ => format!("{secs} seconds"),
+    };
+    format!(
+        "Message from Factory: this run has used most of its time limit of {}. In about {} it ends \
+         as failed, finished or not. Save your work now: commit it, and push it if this task has you \
+         push. Then report with the task report commands you were given: done if the work is \
+         finished; blocked, naming what is left or what you are waiting for, if it is not. This is \
+         the only warning.",
+        words(limit_secs),
+        words(left_secs),
+    )
+}
+
 impl AgentContext {
     pub fn binding(&self) -> Result<&TaskBinding> {
         self.task.as_ref().ok_or_else(|| {
@@ -584,7 +603,10 @@ impl AgentContext {
              Report running first, then finish with exactly one of done, failed, or \
              blocked -- before your turn ends. When your harness says a turn ended \
              without one of them, and nothing is still running in the background to \
-             wake you, Factory may end the run as failed."
+             wake you, Factory may end the run as failed.\n\
+             \n\
+             A run has a time limit. When about 80% of it is used, Factory types one \
+             message into this session saying so: save your work and report then."
         );
         let explicit_note = if explicit {
             "\n\nRun these commands exactly as written, flags included. Your shell may \

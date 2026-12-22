@@ -13,7 +13,7 @@ use factory_infrastructure::host_commands::HostCommands;
 use factory_environment::provision::{Note, Notes, PrepareRequest, Prepared, Provision, Reconcile, Resolved, RunLedger};
 use factory_agents::harness::HeldTask;
 use factory_agents::roster::ScopeAgent;
-use factory_core::adapter::runtime::StartRequest;
+use factory_core::adapter::runtime::{RuntimeStatus, StartRequest};
 use factory_kernel::{CommandPort, LaunchSpec, Result, SessionRef, L3};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -79,6 +79,20 @@ impl Assignments for L3Port<'_> {
 
     async fn submit(&self, runtime: &str, session: &SessionRef, prompt: &str) -> Result<()> {
         self.0.wiring.registry().runtime(runtime)?.submit(session, prompt).await
+    }
+
+    async fn message(&self, session: &SessionRef, text: &str) -> Result<bool> {
+        let runtime = self.0.wiring.registry().runtime(&session.runtime)?;
+        if !runtime.takes_messages(session) {
+            return Ok(false);
+        }
+        // A screen guess is enough to hold back on: submitting presses Enter, and on a
+        // permission prompt that is an answer nobody gave.
+        if !matches!(runtime.status(session).await, Ok(RuntimeStatus::Idle | RuntimeStatus::Working)) {
+            return Ok(false);
+        }
+        runtime.submit(session, text).await?;
+        Ok(true)
     }
 
     /// `#340`: a codex agent is refused when L1 knows the backend does not serve

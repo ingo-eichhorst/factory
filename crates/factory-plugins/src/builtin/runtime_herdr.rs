@@ -1156,6 +1156,11 @@ impl AgentRuntime for HerdrRuntime {
         self.run(&args).await.map(|_| ())
     }
 
+    /// Only a pane herdr holds an agent in. A shell pane would run the text.
+    fn takes_messages(&self, session: &SessionRef) -> bool {
+        session.meta.get("mode").map(String::as_str) == Some("agent")
+    }
+
     fn attach_command(&self, session: &SessionRef) -> Option<String> {
         // Only a named agent can be attached to directly. A shell pane has no
         // agent to name, and printing a command that fails is worse than
@@ -1652,6 +1657,17 @@ fi
             handle: "pane1".into(),
             meta: BTreeMap::from([("mode".to_string(), "agent".to_string())]),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_pane_with_an_agent_in_it_takes_messages() {
+        let runtime = HerdrRuntime::with_bin("herdr");
+        let agent = agent_mode_session();
+        assert!(runtime.takes_messages(&agent));
+        let mode = |meta| SessionRef { meta, ..agent.clone() };
+        assert!(!runtime.takes_messages(&mode(BTreeMap::from([("mode".to_string(), "shell".to_string())]))));
+        assert!(!runtime.takes_messages(&mode(BTreeMap::new())));
     }
 
     /// A fake `herdr` whose `pane get` runs `pane_get` (a shell snippet) and
