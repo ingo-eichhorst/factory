@@ -20,8 +20,6 @@ import {
   policyDetail,
   policyRows,
   policySummary,
-  policyTail,
-  readPolicyTail,
   unclaimedWorkflowEnforcement,
   kindLabel,
   looksLikeExpiry,
@@ -552,14 +550,6 @@ test("policySummary names the scopes only when there is more than one", () => {
   assert.equal(policySummary(policyRows(subtree)), "3 policies in 2 scopes");
   assert.equal(policySummary(policyRows(subtree).slice(0, 1)), "1 policy");
   assert.equal(policySummary([]), "0 policies");
-});
-
-test("policyTail and readPolicyTail round-trip a policy, and a short tail names none", () => {
-  assert.deepEqual(policyTail({ scope: "alpha", framework: "cra" }), ["alpha", "cra"]);
-  assert.deepEqual(policyTail(null), []);
-  assert.deepEqual(readPolicyTail(["alpha", "cra"]), { scope: "alpha", framework: "cra" });
-  assert.equal(readPolicyTail(["alpha"]), null);
-  assert.equal(readPolicyTail([]), null);
 });
 
 test("policyDetail lists one policy's controls, gaps first, with its open task and its own scope's rationale", () => {

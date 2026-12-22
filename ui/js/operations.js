@@ -266,10 +266,6 @@ export function groupedRows(groups, row) {
   }).join("");
 }
 
-export function showAllButton(n, id) {
-  return n > LIST_LIMIT ? `<button type="button" class="btn show-all" id="${id}">Show all (${n})</button>` : "";
-}
-
 /// The rarer actions, and cancel (which is scrap), sit in the row's menu --
 /// as does everything after the first: a row has one button (#415).
 const RARE = ["cancel", "skip_next", "pause_schedule"];

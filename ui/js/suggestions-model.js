@@ -216,11 +216,6 @@ export function suggestionTaskHref(scope, taskId) {
   return refLinks(scope, [{ kind: "task", id: taskId }])[0].href;
 }
 
-export function suggestionRunHref(scope, taskId, runId) {
-  const links = refLinks(scope, [{ kind: "task", id: taskId }, { kind: "run", id: runId }]);
-  return (links[1] || links[0]).href;
-}
-
 // -- the list's tabs (#415) --------------------------------------------------
 
 /// `filter` is the value `listPlan` takes.

@@ -235,17 +235,6 @@ export function groupSummary(group) {
   return parts.join(" · ");
 }
 
-/// The URL tail naming one policy, `[scope, framework]`, and back. Anything
-/// else -- a hand-typed tail of the wrong length -- names no policy.
-export function policyTail(selection) {
-  return selection ? [selection.scope, selection.framework] : [];
-}
-
-export function readPolicyTail(tail) {
-  const [scope, framework] = tail || [];
-  return scope && framework ? { scope, framework } : null;
-}
-
 const STATUS_ORDER = { open: 0, stale: 1, attested: 2, satisfied: 3, not_applicable: 4 };
 
 /// One policy's detail, or `null` when the report has no such policy (the
