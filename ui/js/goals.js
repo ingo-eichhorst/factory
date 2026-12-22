@@ -19,13 +19,11 @@
 
 import { $, api, esc, state } from "./core.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
+import { fold, timeText } from "./ui.js";
 import {
-  KR_RING_RADIUS,
-  alignsToEdges,
   bandBadgeClass,
   bandLabel,
   checkinBody,
-  connectorPath,
   cycleOptionLabel,
   cycleProgress,
   danglingAlignsTo,
@@ -40,12 +38,9 @@ import {
   metricIdsForReport,
   metricUnavailableNote,
   normalizeViewMode,
-  objectiveColorVar,
   objectiveLayers,
   orbitLayout,
   registryIndex,
-  ringGeometry,
-  ringDashArray,
   roadmapLanes,
   seriesIndex,
   sparklinePointsAttr,
@@ -202,7 +197,8 @@ function renderHeader(report) {
   const missionEl = $("goal-mission");
   if (missionEl) missionEl.textContent = d.mission;
   const valuesEl = $("goal-values");
-  if (valuesEl) valuesEl.innerHTML = (d.values || []).map((v) => `<span class="goal-chip">${esc(v)}</span>`).join("");
+  // The principles are one quiet line, unfolded on request (#403).
+  if (valuesEl) valuesEl.innerHTML = (d.values || []).length ? fold(d.values.join(" · "), 1, "goal-values") : "";
 
   const select = $("goal-cycle-select");
   if (select) {
@@ -264,70 +260,10 @@ function bandColorVar(band) {
   return BAND_COLOR[band] || "var(--idle)";
 }
 
-// A key result's own ring: ~64px (`RING_SIZE`), the size the design pass
-// asked for -- bigger than a glance-only indicator, small enough that a
-// `minmax(260px,1fr)` card still reads as compact. `OBJ_RING_SIZE` is the
-// same picture at a third the size, for an objective's own aggregate score
-// beside its title.
-const RING_SIZE = 64;
-const RING_R = KR_RING_RADIUS;
-const OBJ_RING_SIZE = 40;
-const OBJ_RING_R = 16;
-
-/// The one ring renderer both a key result's and an objective's own ring
-/// call into -- three states, never two: a scored ring (committed solid /
-/// aspirational dashed, coloured by band, the score centred as text) and an
-/// *unscored* ring, which is not "a ring at score 0" (that already exists
-/// and looks different: a fully closed, coloured circle) but a distinct
-/// picture entirely -- a faint dashed outline with no fill arc at all and
-/// "—" centred, so "no evidence yet" can never be mistaken for "scored
-/// zero" at a glance. The faint track circle is drawn underneath every
-/// state, scored or not.
-function ringSvgCore({ size, radius, score, dashedTrack, color, outerClass, textClass }) {
-  const c = size / 2;
-  const unscored = score === null || score === undefined;
-  const centerText = unscored ? "—" : `${Math.round(score * 100)}%`;
-  const textClasses = ["goal-ring-text", textClass, unscored ? "goal-ring-text-unscored" : ""].filter(Boolean).join(" ");
-  const trackDash = dashedTrack ? ringDashArray("aspirational", 2 * Math.PI * radius) : null;
-  const track = `<circle class="goal-ring-track${dashedTrack ? " goal-ring-track-aspirational" : ""}" cx="${c}" cy="${c}" r="${radius}"${trackDash ? ` stroke-dasharray="${trackDash}"` : ""}></circle>`;
-  const text = `<text class="${textClasses}" x="${c}" y="${c}" dy="0.32em" text-anchor="middle">${centerText}</text>`;
-  let body;
-  if (unscored) {
-    body = `<circle class="goal-ring-unscored" cx="${c}" cy="${c}" r="${radius}"></circle>`;
-  } else {
-    const { circumference, offset } = ringGeometry(score, radius);
-    body = `<circle class="goal-ring-fill" cx="${c}" cy="${c}" r="${radius}" stroke="${color}"
-      stroke-dasharray="${circumference}" stroke-dashoffset="${circumference}"
-      data-target-offset="${offset}" transform="rotate(-90 ${c} ${c})"></circle>`;
-  }
-  return `<svg class="goal-ring-svg${outerClass ? ` ${outerClass}` : ""}" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" aria-hidden="true">
-    ${track}${body}${text}
-  </svg>`;
-}
-
-function ringSvg(kr) {
-  return ringSvgCore({ size: RING_SIZE, radius: RING_R, score: kr.score, dashedTrack: kr.kind === "aspirational", color: bandColorVar(kr.band) });
-}
-
-/// An objective's own score has no band (committed/aspirational is a key
-/// result's own distinction, not something a mean of several has), so this
-/// always draws solid, in the signal colour rather than a band colour --
-/// visually reads as "an aggregate", not "another key result".
-function objectiveRingSvg(score) {
-  return ringSvgCore({
-    size: OBJ_RING_SIZE,
-    radius: OBJ_RING_R,
-    score,
-    dashedTrack: false,
-    color: "var(--signal)",
-    outerClass: "goal-obj-ring-svg",
-    textClass: "goal-obj-ring-text",
-  });
-}
-
 function sparklineSvg(values, color, extraClass) {
   const pts = sparklinePointsAttr(values);
-  if (!pts) return `<span class="sub goal-no-history">no history yet</span>`;
+  // No history draws nothing: "no history yet" under every figure is noise.
+  if (!pts) return "";
   return `<svg class="goal-spark${extraClass ? ` ${extraClass}` : ""}" viewBox="0 0 100 26" preserveAspectRatio="none">
     <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2"></polyline>
   </svg>`;
@@ -347,156 +283,106 @@ function metricSparkSvg(metricId, color, extraClass) {
   return sparklineSvg(values, color, extraClass);
 }
 
-/// A compact card: the ring on the left, everything else in a column on the
-/// right -- one row for the band badge and the kind (neither stretched to
-/// the card's own width; both are wrapped in their own flex row rather than
-/// left as bare flex children of a column, which is what was stretching the
-/// badge full-width before), then value → target, the source (a real link
-/// when `krSourceLink` finds one to route to, so a click does not also open
-/// this card's own detail modal -- see `wireMapClicks`), then the sparkline.
-function krCardHtml(kr) {
+/// One key result, one row: what it is, where it stands against its target,
+/// a bar of its score and the band. The metric id is in the tooltips (#403).
+/// An unscored row has a dashed empty track, never a bar at 0.
+function krRowHtml(kr) {
   const registry = registryIndex(state.goalsMetrics || {});
   const unit = kr.metric && registry[kr.metric] ? registry[kr.metric].unit : null;
-  const valueLabel = formatUnitValue(kr.value, unit);
-  const targetLabel = formatUnitValue(kr.target, unit);
+  const values = `${formatUnitValue(kr.value, unit)} → ${formatUnitValue(kr.target, unit)}`;
   const link = krSourceLink(kr, state.scope);
-  const sourceHtml = kr.manual
+  const source = kr.manual
     ? `<span class="goal-kr-source sub">manual</span>`
     : link
-      ? `<a class="goal-kr-source" href="${esc(link.href)}" data-stop-card>${esc(kr.metric)} → ${esc(link.label)}</a>`
-      : `<span class="goal-kr-source sub">${esc(kr.metric || "")}</span>`;
+      ? `<a class="goal-kr-source" href="${esc(link.href)}" title="${esc(kr.metric)}" data-stop-card>${esc(link.label)} →</a>`
+      : `<span class="goal-kr-source sub"></span>`;
+  const meta = [
+    kr.kind,
+    kr.onPace === false ? "behind pace" : "",
+    kr.confidence !== null && kr.confidence !== undefined ? `confidence ${kr.confidence}/10` : "",
+  ].filter(Boolean).join(" · ");
+  const scored = kr.score !== null && kr.score !== undefined;
+  const percent = scored ? Math.round(Math.max(0, Math.min(1, kr.score)) * 100) : null;
+  const bar = scored
+    ? `<span class="goal-kr-bar" role="img" aria-label="score ${percent}%"><span style="width:${percent}%;background:${bandColorVar(kr.band)}"></span></span>`
+    : `<span class="goal-kr-bar unscored" role="img" aria-label="not scored"></span>`;
   return `<div class="goal-kr" data-kr="${esc(kr.kr)}" role="button" tabindex="0">
-    <div class="goal-kr-ring">${ringSvg(kr)}</div>
-    <div class="goal-kr-body">
-      <div class="goal-kr-title">${esc(kr.title)}</div>
-      <div class="goal-kr-badges">
-        <span class="badge ${bandBadgeClass(kr.band)}">${esc(bandLabel(kr.band))}</span>
-        <span class="goal-kr-kind">${esc(kr.kind)}${kr.onPace === false ? " · behind pace" : ""}</span>
-        ${kr.confidence !== null && kr.confidence !== undefined ? `<span class="goal-kr-kind">confidence ${kr.confidence}/10</span>` : ""}
-      </div>
-      <div class="sub">${valueLabel} → ${targetLabel}</div>
-      ${sourceHtml}
-      ${sparkSvg(kr)}
-    </div>
+    <div class="goal-kr-main"><div class="goal-kr-title">${esc(kr.title)}</div><div class="sub">${esc(meta)}</div></div>
+    <div class="goal-kr-values" title="${esc(kr.metric || "")}">${esc(values)}</div>
+    <div class="goal-kr-progress">${bar}<span class="sub">${scored ? `${percent}%` : "—"}</span></div>
+    <span class="badge ${bandBadgeClass(kr.band)}">${esc(bandLabel(kr.band))}</span>
+    ${source}
+    ${sparkSvg(kr)}
   </div>`;
 }
 
-function objectiveCardHtml(o, index, objectivesOnScreen) {
+function objectiveHtml(o, objectivesOnScreen) {
   const dangling = danglingAlignsTo(objectivesOnScreen).find((d) => d.objective === o.objective);
-  return `<article class="goal-obj" data-objective="${esc(o.objective)}" style="--obj-color:${objectiveColorVar(index)}">
+  const parent = o.alignsTo ?? o.aligns_to;
+  const supports = parent && !dangling ? objectivesOnScreen.find((x) => x.objective === parent) : null;
+  const note = dangling
+    ? `<span class="sub goal-dangling">aligns to ${esc(dangling.alignsTo)} — outside this scope</span>`
+    : supports ? `<span class="sub">supports ${esc(supports.title)}</span>` : "";
+  const score = o.score === null || o.score === undefined ? "not scored" : `${Math.round(o.score * 100)}%`;
+  return `<article class="goal-obj" data-objective="${esc(o.objective)}">
     <header class="goal-obj-head">
-      <div class="goal-obj-ring">${objectiveRingSvg(o.score)}</div>
-      <div class="goal-obj-head-text">
-        <h4>${esc(o.title)}</h4>
-        <div class="goal-obj-head-meta">
-          ${o.scope ? `<span class="goal-chip goal-obj-scope">${esc(o.scope)}</span>` : ""}
-          ${dangling ? `<span class="sub goal-dangling">aligns to ${esc(dangling.alignsTo)} — outside this scope</span>` : ""}
-        </div>
-      </div>
+      <h4>${esc(o.title)}</h4>
+      ${o.scope ? `<span class="goal-chip">${esc(o.scope)}</span>` : ""}
+      ${note}
+      <span class="goal-obj-score">${esc(score)}</span>
     </header>
-    <div class="goal-krs">${(o.key_results || []).map(krCardHtml).join("")}</div>
+    <div class="goal-krs">${(o.key_results || []).map(krRowHtml).join("")}</div>
   </article>`;
 }
 
-/// The North Star as a hero: a large value (and its own sparkline, when the
-/// metric behind it is one of the three the daemon computes a series for --
-/// `first_pass_yield` always is), the "why" prose beside it, no gauge
-/// against a target since `NorthStar` (`direction.yaml`) carries no
-/// `target` field to gauge against -- only ever "just the value", which is
-/// this function's only path, not a fallback branch of a missing one.
-/// Inputs read their titles from the metrics registry (falling back to the
-/// bare id before the registry has answered), each with its own sparkline
-/// where one exists.
+/// The North Star as a large figure with its reason, and its inputs beside it
+/// as plain figures. Each reads its title from the metrics registry (the bare
+/// id before that has answered) and keeps the id in the tooltip.
 function northStarRowHtml(report) {
   if (!report.north_star) return "";
   const registry = registryIndex(state.goalsMetrics || {});
-  const nsUnit = registry[report.north_star.metric] ? registry[report.north_star.metric].unit : null;
-  const nsNote = metricUnavailableNote(report.north_star.value);
-  const nsValue = nsNote ? nsNote : formatUnitValue(report.north_star.value.value, nsUnit);
+  const def = registry[report.north_star.metric];
+  const note = metricUnavailableNote(report.north_star.value);
+  const value = note ? note : formatUnitValue(report.north_star.value.value, def ? def.unit : null);
   const inputs = (report.inputs || [])
     .map((i) => {
-      const def = registry[i.metric];
-      const title = def ? def.title : i.metric;
-      const unit = def ? def.unit : null;
-      const note = metricUnavailableNote(i.value);
-      const value = note ? note : formatUnitValue(i.value.value, unit);
-      return `<div class="goal-input-box">
-        <div class="goal-input-title">${esc(title)}</div>
-        <div class="goal-input-id">${esc(i.metric)}</div>
-        <div class="goal-input-value">${esc(value)}</div>
+      const d = registry[i.metric];
+      const n = metricUnavailableNote(i.value);
+      const v = n ? n : formatUnitValue(i.value.value, d ? d.unit : null);
+      return `<div class="goal-input" title="${esc(i.metric)}">
+        <div class="goal-input-title">${esc(d ? d.title : i.metric)}</div>
+        <div class="goal-input-value">${esc(v)}</div>
         ${metricSparkSvg(i.metric, "var(--signal-ink)")}
       </div>`;
     })
     .join("");
-  return `<div class="goal-northstar-row">
-    <div class="goal-ns-hero">
-      <div class="sub">North star</div>
-      <div class="goal-ns-value">${esc(nsValue)}</div>
-      <div class="goal-ns-id">${esc(report.north_star.metric)}</div>
+  return `<div class="goal-northstar">
+    <div class="goal-ns-hero" title="${esc(report.north_star.metric)}">
+      <div class="sub">North star · ${esc(def ? def.title : report.north_star.metric)}</div>
+      <div class="goal-ns-value">${esc(value)}</div>
       ${metricSparkSvg(report.north_star.metric, "var(--signal)", "goal-ns-spark")}
-      <p class="sub goal-ns-why">${esc(report.north_star.why)}</p>
+      <div class="goal-ns-why">${fold(report.north_star.why, 2, "goal-why")}</div>
     </div>
-    ${inputs ? `<div class="goal-ns-arrow" aria-hidden="true">→</div><div class="goal-inputs">${inputs}</div>` : ""}
+    ${inputs ? `<div class="goal-inputs">${inputs}</div>` : ""}
   </div>`;
-}
-
-function legendHtml() {
-  return `<span class="goal-legend-item"><span class="goal-legend-ring goal-legend-solid"></span>committed (solid ring, green only once met)</span>
-    <span class="goal-legend-item"><span class="goal-legend-ring goal-legend-dashed"></span>aspirational (dashed track, green once clearly winning)</span>
-    <span class="goal-legend-item"><span class="goal-legend-ring goal-legend-unscored"></span>unscored (no evidence yet)</span>
-    <span class="goal-legend-item"><span class="badge s-green">green</span><span class="badge s-yellow">yellow</span><span class="badge s-red">red</span><span class="badge s-unscored">unscored</span></span>`;
-}
-
-/// A thin vertical line with a dot per section -- North Star, Inputs (when
-/// there are any) and one per cascade layer of objectives -- so the map
-/// reads top to bottom as one line of descent rather than a stack of
-/// unrelated boxes. Evenly spaced (`justify-content: space-between` in CSS)
-/// rather than measured against each section's real position: a spine that
-/// approximates the cascade is worth having, and re-measuring it on every
-/// resize alongside the `aligns_to` connectors is not.
-function spineHtml(sectionCount) {
-  const dots = Array.from({ length: Math.max(sectionCount, 1) }, () => `<span class="goal-spine-dot"></span>`).join("");
-  return `<div class="goal-spine" aria-hidden="true"><span class="goal-spine-line"></span>${dots}</div>`;
 }
 
 function renderMap(report) {
   const mapEl = $("goal-map");
   if (!mapEl) return;
   const objectives = (report.report && report.report.objectives) || [];
-  const layers = objectiveLayers(objectives);
-  const layersHtml = layers
-    .map((layer) => `<div class="goal-layer">${layer.map((o) => objectiveCardHtml(o, objectives.indexOf(o), objectives)).join("")}</div>`)
-    .join("");
-  const sectionCount = (report.north_star ? 1 : 0) + ((report.inputs || []).length ? 1 : 0) + layers.length;
-  mapEl.innerHTML = `<div class="goal-map-flow">
-    ${spineHtml(sectionCount)}
-    <div class="goal-map-content">
-      ${northStarRowHtml(report)}
-      <div class="goal-layers-wrap" id="goal-layers-wrap">
-        <svg class="goal-connectors" id="goal-connectors"></svg>
-        ${layersHtml}
-      </div>
-    </div>
-  </div>`;
-  const legendEl = $("goal-legend");
-  if (legendEl) legendEl.innerHTML = legendHtml();
-
+  // Parents before the objectives that support them.
+  const ordered = objectiveLayers(objectives).flat();
+  mapEl.innerHTML = `${northStarRowHtml(report)}
+    ${ordered.map((o) => objectiveHtml(o, objectives)).join("")}`;
   wireMapClicks(mapEl);
-  animateRings(mapEl);
-  drawMapConnectors(objectives);
 }
 
-/// A `.goal-kr` card is a `div[role=button]`, not a real `<button>`, because
-/// it carries its own source link (`krCardHtml`) and interactive content
-/// cannot nest inside a `<button>` -- the same reason the orbit view's own
-/// key-result circles (`renderOrbit`) are focusable SVG shapes rather than
-/// buttons. The embedded link stops the click from bubbling to the card's
-/// own handler, so following it does not also pop the detail modal open
-/// behind the navigation.
 function wireMapClicks(root) {
   for (const el of root.querySelectorAll("[data-kr]")) {
     el.onclick = () => openKrDetail(el.dataset.kr);
     el.onkeydown = (e) => {
+      if (e.target !== el) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         openKrDetail(el.dataset.kr);
@@ -508,81 +394,11 @@ function wireMapClicks(root) {
   }
 }
 
-/// Rings are drawn fully empty (`stroke-dashoffset` at the full
-/// circumference) and animated to their real score after two animation
-/// frames -- a browser paints the empty state on the first frame, so the
-/// second is the transition's own starting point, the standard trick for
-/// animating a value set at insertion time. `prefers-reduced-motion` is
-/// handled entirely in CSS (the transition itself is removed there), so this
-/// never has to ask `matchMedia` -- the same final value is set either way.
-function animateRings(root) {
-  const circles = root.querySelectorAll ? [...root.querySelectorAll(".goal-ring-fill")] : [];
-  if (!circles.length) return;
-  const apply = () => {
-    for (const c of circles) {
-      const target = c.dataset ? c.dataset.targetOffset : undefined;
-      if (target !== undefined && c.style) c.style.strokeDashoffset = target;
-    }
-  };
-  if (typeof requestAnimationFrame === "function") {
-    requestAnimationFrame(() => requestAnimationFrame(apply));
-  } else {
-    apply();
-  }
-}
-
-/// The `aligns_to` cascade's own connectors: a CSS grid places the objective
-/// cards, so the lines between them are drawn afterwards, from measured
-/// `getBoundingClientRect()`s, into an absolutely-positioned `<svg>` overlay
-/// sized to the same wrapper -- the only way to connect two elements a grid
-/// laid out, and why `connectorPath` (`goals-model.js`) takes plain rects
-/// rather than elements. No-ops quietly wherever `getBoundingClientRect`
-/// is not a real measurement (a Node test's bare DOM shim).
-function drawMapConnectors(objectives) {
-  const wrap = $("goal-layers-wrap");
-  const svg = $("goal-connectors");
-  if (!wrap || !svg || typeof wrap.getBoundingClientRect !== "function") return;
-  const containerRect = wrap.getBoundingClientRect();
-  svg.setAttribute("width", String(containerRect.width));
-  svg.setAttribute("height", String(containerRect.height));
-  svg.setAttribute("viewBox", `0 0 ${containerRect.width} ${containerRect.height}`);
-
-  const rectById = new Map();
-  for (const el of wrap.querySelectorAll("[data-objective]")) {
-    rectById.set(el.dataset.objective, el.getBoundingClientRect());
-  }
-  const paths = alignsToEdges(objectives)
-    .map((edge) => {
-      const parentRect = rectById.get(edge.to);
-      const childRect = rectById.get(edge.from);
-      if (!parentRect || !childRect) return "";
-      return `<path class="goal-connector" d="${connectorPath(parentRect, childRect, containerRect)}"></path>`;
-    })
-    .join("");
-  svg.innerHTML = paths;
-}
-
-/// Redraws the map's connectors on resize while the map is the view showing
-/// -- a CSS grid can reflow the cards' positions at any width, and the
-/// overlay has to track them. One listener for the page's whole lifetime,
-/// same as `terminal.js`'s own resize handling, rather than adding and
-/// removing one on every view switch.
-if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-  window.addEventListener("resize", () => {
-    if (state.tab === "goals" && viewMode === "map" && state.goals && state.goals.report) {
-      drawMapConnectors(state.goals.report.objectives);
-    }
-  });
-}
-
 // --------------------------------------------------------------- roadmap
 
 function roadmapCardHtml(item) {
-  const colorVar = item.objectives.length && item.objectives[0].colorIndex !== null
-    ? objectiveColorVar(item.objectives[0].colorIndex)
-    : "var(--faint)";
   const progressLabel = item.progress === null ? "" : `<span class="badge">${Math.round(item.progress * 100)}%</span>`;
-  return `<article class="goal-roadmap-card" style="--obj-color:${colorVar}">
+  return `<article class="goal-roadmap-card">
     <div class="goal-roadmap-card-head"><h4>${esc(item.title)}</h4>${progressLabel}</div>
     ${item.orphan
       ? `<div class="sub goal-orphan">no objective linked — a finding below</div>`
@@ -692,7 +508,7 @@ function tableRowHtml(row) {
   const unit = row.metric && registry[row.metric] ? registry[row.metric].unit : null;
   return `<tr class="row" data-kr="${esc(row.kr)}">
     <td>${esc(row.objectiveTitle)}</td>
-    <td><div class="title">${esc(row.title)}</div><code class="id">${esc(row.kr)}</code></td>
+    <td><div class="title" title="${esc(row.kr)}">${esc(row.title)}</div></td>
     <td>${esc(row.kind)}${row.manual ? " · manual" : ""}</td>
     <td>${esc(formatUnitValue(row.value, unit))}</td>
     <td>${esc(formatUnitValue(row.target, unit))}</td>
@@ -731,6 +547,8 @@ function renderFindings(findings) {
   if (el) el.innerHTML = findingsHtml(findings);
   const empty = $("goal-no-findings");
   if (empty) empty.hidden = (findings || []).length !== 0;
+  const section = $("goal-findings-section");
+  if (section) section.hidden = (findings || []).length === 0;
 }
 
 // ----------------------------------------------------------- detail modal
@@ -777,7 +595,7 @@ function checkinRowHtml(c) {
     <td>${esc(c.value)}</td>
     <td>${esc(c.confidence)}/10</td>
     <td>${esc(c.by)}</td>
-    <td class="sub">${esc(new Date(c.at).toLocaleString())}</td>
+    <td class="sub">${timeText(c.at)}</td>
     <td class="sub">${esc(c.note || "")}</td>
   </tr>`;
 }
@@ -820,7 +638,6 @@ async function refreshKrDetail(mine) {
   const title = $("kr-title");
   if (title) title.textContent = found.kr.title;
   body.innerHTML = krDetailBodyHtml(found.objective, found.kr);
-  animateRings(body);
   wireKrDetail(found.kr);
 }
 
