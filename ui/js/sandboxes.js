@@ -84,8 +84,8 @@ function sandboxState(row) {
 }
 
 /// One table, one line per set of agents that share a scope's setting.
-function sandboxTable(key, sets, head, cells) {
-  if (!sets.length) return `<div class="empty">None.</div>`;
+function sandboxTable(key, sets, head, cells, empty = "None.") {
+  if (!sets.length) return `<div class="empty">${empty}</div>`;
   return `${filterField(key, sets.length)}<table class="sb-table"><thead><tr><th>Scope</th><th>Agents</th>${head}</tr></thead>
     <tbody>${sets.map((rows) => `<tr>
       <td data-label="Scope">${scopeLink(rows[0].scope)}</td>
@@ -122,7 +122,8 @@ export function renderSandboxes() {
   const panel = (id, html) => `<div class="tab-panel${sandboxTabs.current === id ? "" : " tab-off"}" data-panel="${id}">${html}</div>`;
   body.innerHTML = rows.length ? [
     panel("sandboxed", sandboxTable("sandboxed", on, "<th>Sandbox</th><th>Runtime</th>",
-      (row) => `<td data-label="Sandbox">${sandboxState(row)}</td>${how(row)}`)),
+      (row) => `<td data-label="Sandbox">${sandboxState(row)}</td>${how(row)}`,
+      `No agent here has a sandbox: all ${agents(unlimited)} run on this Mac without limits.`)),
     panel("unsandboxed", unlimited.length
       ? `<p class="sub">These run on this Mac without limits.</p>${sandboxTable("unsandboxed", unlimited, "<th>Runtime</th>", how)}`
       : `<div class="empty">Every agent here has a sandbox declared.</div>`),
