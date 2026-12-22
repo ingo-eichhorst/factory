@@ -12,11 +12,12 @@
 import { $, esc, api, state, shortSpan } from "./core.js";
 import { inScope, scopeLabel } from "./scopes.js";
 import { openTask } from "./tasks.js";
+import { pageHelp, relPath } from "./ui.js";
 import {
   rowStyle, laneStyle, blockOffset, sessionsOf, concurrency, blockedStretches, blockedNote, waitingShare,
   visibleGroups, stateClass, lifetimeBadge, uptimeBands, uptimeNote, uptimeMarks, standingUtil, slotsLabel,
-  sessionLabel,
-  tickStep, tickTimes, liveView, resolveWindow, settle, isPreset, zoomAround, panByPixels,
+  sessionLabel, isQuiet, fitStep,
+  tickTimes, liveView, resolveWindow, settle, isPreset, zoomAround, panByPixels,
   wheelFactor, fractionAt, buttonAnchor, windowQuery, overlaps,
 } from "./occupancy-model.js";
 
@@ -30,6 +31,9 @@ export function clockLabel(d, coarse) {
 }
 
 const presetMinutes = () => Number($("occ-window").value);
+
+/// The scope groups whose idle agents are unfolded.
+const shownIdle = new Set();
 
 const STANDING_KEY = "factory-occ-standing";
 
@@ -268,7 +272,12 @@ export function renderOccupancy() {
   const span = Math.max(1, to - from);
   const pct = (t) => ((new Date(t).getTime() - from) / span) * 100;
   const clamp = (v) => Math.max(0, Math.min(100, v));
-  const stepMin = tickStep(span);
+  // The track's width, from the chart's own: the label and figure columns are
+  // the same custom properties the stylesheet lays the rows out with.
+  const host = $("occ");
+  const css = typeof getComputedStyle === "function" ? getComputedStyle(host) : null;
+  const columns = css ? (parseFloat(css.getPropertyValue("--lab")) || 0) + (parseFloat(css.getPropertyValue("--util")) || 0) : 0;
+  const stepMin = fitStep(span, (host.clientWidth || 0) - columns - 32);
   const coarse = stepMin >= 120;
 
   // Ticks on round clock times, not on the window's ragged edges.
@@ -335,7 +344,7 @@ export function renderOccupancy() {
           parts.push(`<div class="blk estimate${ew < 6 ? " tiny" : ""}"
             data-task="${esc(b.task_id)}"
             style="${lane}left:${l.toFixed(3)}%;width:${Math.min(Math.max(0.4, ew), 100 - l).toFixed(3)}%"
-            title="estimated: ${esc(b.title)} — user estimate ${shortSpan(b.estimate_seconds)}, expected until ${esc(expected.toLocaleString())}">${esc(b.title)}</div>`);
+            title="estimated: ${esc(b.title)} — user estimate ${shortSpan(b.estimate_seconds)}, expected until ${esc(expected.toLocaleString())}">${ew < 6 ? "" : esc(b.title)}</div>`);
         }
       }
       if (!overlaps(new Date(b.from).getTime(), bEnd, win)) continue;
@@ -346,7 +355,7 @@ export function renderOccupancy() {
       parts.push(`<div class="blk run ${esc(b.status)}${w < 6 ? " tiny" : ""}"
         data-task="${esc(b.task_id)}" data-run="${esc(b.run_id)}"
         style="${lane}left:${l.toFixed(3)}%;width:${w.toFixed(3)}%"
-        title="${esc(b.title)} — attempt ${b.attempt}, ${esc(b.trigger)}, ${esc(b.status)}, ${shortSpan(secs)}${note ? ` · ${note}` : ""}">${esc(b.title)}</div>`);
+        title="${esc(b.title)} — attempt ${b.attempt}, ${esc(b.trigger)}, ${esc(b.status)}, ${shortSpan(secs)}${note ? ` · ${note}` : ""}">${w < 6 ? "" : esc(b.title)}</div>`);
       // The time it spent waiting on a human, laid over the bar in the run's
       // own lane. The bar keeps the colour of how the run ended; this is
       // what it waited on along the way, which the run record forgets.
@@ -376,7 +385,7 @@ export function renderOccupancy() {
       parts.push(`<div class="blk plan${p.estimate_seconds ? "" : " noeta"}${w < 6 ? " tiny" : ""}"
         data-task="${esc(p.task_id)}"
         style="${planLane}left:${l.toFixed(3)}%;width:${Math.min(w, 100 - l).toFixed(3)}%"
-        title="scheduled: ${esc(p.title)} — ${why}">${esc(p.title)}</div>`);
+        title="scheduled: ${esc(p.title)} — ${why}">${w < 6 ? "" : esc(p.title)}</div>`);
     }
 
     const slots = slotsLabel(r);
@@ -431,13 +440,21 @@ export function renderOccupancy() {
   // same clock whichever scope is being looked at, so they are left above.
   const standingOnly = !!state.occStanding;
   const body = visibleGroups(occ.scopes, inScope, standingOnly).map(({ scope: sc, standing, task }) => {
+    // Rows with nothing in them fold into one line, unless asked for.
+    const busy = task.filter((r) => !isQuiet(r));
+    const quiet = task.filter(isQuiet);
+    const open = shownIdle.has(sc.name);
+    const idle = quiet.length
+      ? `<button type="button" class="occ-idle" data-idle="${esc(sc.name)}" aria-expanded="${open}">${quiet.length} idle agent${quiet.length === 1 ? "" : "s"}</button>`
+        + (open ? quiet.map(renderRow).join("") : "")
+      : "";
     // A scope with standing agents says which rows are which; one without
     // looks the way it always did.
-    const rows = standing.length
+    const rows = (standing.length
       ? `<div class="occ-sub">standing</div>${standing.map(renderRow).join("")}`
-        + (task.length ? `<div class="occ-sub">task agents</div>${task.map(renderRow).join("")}` : "")
-      : task.map(renderRow).join("");
-    return `<div class="occ-grp">${esc(sc.name)} <span class="p">${esc(sc.path)}</span></div>
+        + (busy.length ? `<div class="occ-sub">task agents</div>${busy.map(renderRow).join("")}` : "")
+      : busy.map(renderRow).join("")) + idle;
+    return `<div class="occ-grp" title="${relPath(sc.path)}">${esc(sc.name)}</div>
       ${rows || `<div class="occ-row"><span class="occ-lab free">no agents</span><span class="occ-track"></span><span class="occ-util"></span></div>`}`;
   }).join("");
 
@@ -456,32 +473,44 @@ export function renderOccupancy() {
     ? `Liveness has been recorded since ${new Date(occ.liveness_since).toLocaleString()}.`
     : `No liveness recorded yet — the strip stays empty until the daemon has seen an agent change state.`;
 
-  $("occ").innerHTML = `
+  const key = (style, label) => `<span><i style="${style}"></i>${label}</span>`;
+  // What explains the chart sits behind the "?"; the key for the everyday
+  // colours stays under it.
+  pageHelp("occupancy", `<p><b>Two kinds of fact.</b> A block is a run: Factory started it and the agent reported back.
+    A standing agent's band says its session was there at all, and the thin strip on it is only what the runtime saw
+    on the screen, which is a guess about a terminal, not a claim about work. Both come from the liveness record.
+    ${esc(since)} herdr keeps no history of its own, so nothing before that exists, and while the daemon is down
+    nothing watches a session: a daemon restart reads as a session that went away and came back.</p>
+    <p class="occ-legend">${[
+      key("background:var(--st-done);box-shadow:inset 0 -3px 0 var(--st-blocked)", "waited on a human"),
+      key("border:1px dotted var(--st-running);height:6px", "estimated duration"),
+      key("width:3px;background:var(--wait)", "went away, came back"),
+      key("width:3px;background:var(--fault)", "gone"),
+      key("width:3px;background:var(--ink-2)", "stopped by a person"),
+      key("background:var(--st-running);opacity:.6;height:4px", "runtime saw it busy"),
+    ].join("")}</p>`);
+
+  host.innerHTML = `
     <div class="occ-axis">${ticks}</div>
     <div class="occ-body">${body || `<div class="empty">${nothing}</div>`}
       ${nowLine}
     </div>
-    <div class="occ-legend">
-      <span><i style="background:var(--st-done)"></i>finished run</span>
-      <span><i style="background:var(--st-running)"></i>running</span>
-      <span><i style="background:var(--st-failed)"></i>failed</span>
-      <span><i style="background:var(--st-blocked)"></i>blocked</span>
-      <span><i style="background:var(--st-done);box-shadow:inset 0 -3px 0 var(--st-blocked)"></i>waited on a human</span>
-      <span><i style="border:1px dashed var(--st-queued);height:6px"></i>scheduled</span>
-      <span><i style="border:1px dotted var(--st-running);height:6px"></i>estimated duration</span>
-      <span><i style="background:var(--run-wash);box-shadow:inset 0 0 0 1px var(--run)"></i>standing session up</span>
-      <span><i style="width:3px;background:var(--wait)"></i>went away, came back</span>
-      <span><i style="width:3px;background:var(--fault)"></i>gone</span>
-      <span><i style="width:3px;background:var(--ink-2)"></i>stopped by a person</span>
-      <span><i style="background:var(--st-running);opacity:.6;height:4px"></i>runtime saw it busy</span>
-    </div>
-    <div class="occ-note"><b>Two kinds of fact.</b> A block is a run: Factory started it and the agent
-      reported back. A standing agent's band says its session was there at all, and the thin strip on it
-      is only what the runtime saw on the screen, which is a guess about a terminal, not a claim about
-      work. Both come from the liveness record. ${esc(since)} herdr keeps no history of its own, so
-      nothing before that exists, and while the daemon is down nothing watches a session: a daemon
-      restart reads as a session that went away and came back.</div>`;
+    <div class="occ-legend">${[
+      key("background:var(--st-done)", "finished"),
+      key("background:var(--st-running)", "running"),
+      key("background:var(--st-blocked)", "blocked"),
+      key("background:var(--st-failed)", "failed"),
+      key("border:1px dashed var(--st-queued);height:6px", "scheduled"),
+      key("background:var(--run-wash);box-shadow:inset 0 0 0 1px var(--run)", "session up"),
+    ].join("")}</div>`;
 
+  for (const button of host.querySelectorAll?.("[data-idle]") || []) {
+    button.onclick = () => {
+      const name = button.dataset.idle;
+      if (!shownIdle.delete(name)) shownIdle.add(name);
+      renderOccupancy();
+    };
+  }
   for (const el of $("occ").querySelectorAll(".blk[data-run]")) {
     el.onclick = () => openTask(el.dataset.task, el.dataset.run);
   }

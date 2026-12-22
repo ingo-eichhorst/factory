@@ -3,6 +3,7 @@
 
 import { $, api, esc, since, state } from "./core.js";
 import { inScope } from "./scopes.js";
+import { disclose, stat } from "./infra-model.js";
 
 /// Turn links from the former Agents wrapper into the peer page that replaced
 /// it. Anything after the old inner-view segment still belongs to that page.
@@ -33,47 +34,46 @@ const STATE_NOTE = {
   error: "Factory could not obtain a valid connection diagnostic.",
 };
 
-function peer(label, value) {
-  if (!value) return "";
-  return `<div><dt>${label}</dt><dd><code>${esc(value.version)}</code><span class="sub">protocol ${esc(value.protocol)}</span></dd></div>`;
-}
-
 function answer(value) {
   if (value === true) return "yes";
   if (value === false) return "no";
   return "not reported";
 }
 
+const STATE_TONE = { healthy: "ok", degraded: "warn", stopped: "bad", unreachable: "bad", incompatible: "bad", error: "bad" };
+
 export function runtimeConnectionCard(runtime) {
   const stateName = runtime.state || "error";
   const capabilities = (runtime.capabilities || []).length
-    ? runtime.capabilities.map(capability => `<span class="tag">${esc(capability)}</span>`).join("")
+    ? runtime.capabilities.map(capability => `<span class="tag">${esc(capability)}</span>`).join(" ")
     : `<span class="sub">none reported</span>`;
-  const endpoint = runtime.endpoint
-    ? `<div><dt>Endpoint</dt><dd><code>${esc(runtime.endpoint)}</code></dd></div>`
+  const row = (label, value) => `<div class="infra-fact"><dt>${label}</dt><dd>${value}</dd></div>`;
+  const peerRow = (label, value) => value
+    ? row(label, `<code>${esc(value.version)}</code> <span class="sub">protocol ${esc(value.protocol)}</span>`)
     : "";
-  const session = runtime.session
-    ? `<div><dt>Session</dt><dd><code>${esc(runtime.session)}</code></dd></div>`
-    : "";
+  const endpoint = runtime.endpoint ? row("Endpoint", `<code>${esc(runtime.endpoint)}</code>`) : "";
+  const session = runtime.session ? row("Session", `<code>${esc(runtime.session)}</code>`) : "";
   const error = runtime.error ? `<div class="err">${esc(runtime.error)}</div>` : "";
+  const count = runtime.scopes.length;
 
-  return `<article class="runtime-card" data-state="${esc(stateName)}">
-    <div class="runtime-head">
-      <div><h3>${esc(runtime.runtime)}</h3><div class="sub">${esc(runtime.description)}</div></div>
-      <span class="tag ${runtime.source !== "builtin" && runtime.source !== "missing" ? "plug" : ""}">${esc(runtime.source)}</span>
-      <span class="runtime-state rt-${esc(stateName)}">${esc(stateName)}</span>
-    </div>
-    <p class="runtime-note">${esc(STATE_NOTE[stateName] || STATE_NOTE.error)}</p>
+  return `<article class="infra-card runtime-card" data-state="${esc(stateName)}">
+    <header class="infra-card-head">
+      <h3>${esc(runtime.runtime)}</h3>
+      ${stat(STATE_TONE[stateName], stateName)}
+      ${runtime.source !== "builtin" ? `<span class="tag">${esc(runtime.source)}</span>` : ""}
+      <span class="sp"></span>
+      <span class="sub">checked ${since(runtime.checked_at)} ago</span>
+    </header>
+    <p class="infra-hint">${esc(STATE_NOTE[stateName] || STATE_NOTE.error)} <span class="sub">${esc(runtime.description)}</span></p>
     ${error}
-    <dl class="runtime-facts">
+    <dl class="infra-facts">
+      ${peerRow("Client", runtime.client)}${peerRow("Server", runtime.server)}
+      ${row("Compatible", answer(runtime.compatible))}
+      ${row("Restart needed", answer(runtime.restart_needed))}
       ${session}${endpoint}
-      ${peer("Client", runtime.client)}${peer("Server", runtime.server)}
-      <div><dt>Compatible</dt><dd>${answer(runtime.compatible)}</dd></div>
-      <div><dt>Restart needed</dt><dd>${answer(runtime.restart_needed)}</dd></div>
+      ${row("Capabilities", capabilities)}
     </dl>
-    <div class="runtime-line"><span class="sub">Capabilities</span><span class="runtime-tags">${capabilities}</span></div>
-    <div class="runtime-line"><span class="sub">Scopes</span><span>${runtime.scopes.map(esc).join(" · ")}</span></div>
-    <div class="runtime-checked sub">checked ${since(runtime.checked_at)} ago</div>
+    ${disclose(`runtime-scopes:${runtime.runtime}`, `${count} scope${count === 1 ? "" : "s"}`, runtime.scopes.map(esc).join(" · "))}
   </article>`;
 }
 

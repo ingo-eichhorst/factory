@@ -163,8 +163,8 @@ test("a check's strip and newest answer, and incidents, in words", () => {
   assert.deepEqual(check.strip.map(bucketTone), ["ok", "bad", "none"]);
   assert.equal(lastCheckText(check, NOW), "failing · timed out after 5s · 5000ms · 30s ago");
   assert.equal(lastCheckText({ last: null }, NOW), "not checked yet");
-  assert.equal(incidentText(STAGING.incidents[0], NOW), "2026-09-26 11:50 UTC · open for 10m · /api/status");
-  assert.equal(incidentText(STAGING.incidents[1], NOW), "2026-09-20 08:00 UTC · lasted 10m · /api/status");
+  assert.match(incidentText(STAGING.incidents[0], NOW), /^\d{1,2} [A-Z][a-z]{2}( \d{4})?, \d\d:\d\d · open for 10m · \/api\/status$/);
+  assert.match(incidentText(STAGING.incidents[1], NOW), /^\d{1,2} [A-Z][a-z]{2}( \d{4})?, \d\d:\d\d · lasted 10m · \/api\/status$/);
 });
 
 test("slow successful checks are amber and retain the recorded reason", () => {
@@ -233,7 +233,7 @@ test("the page draws cards in the report's order, the timeline and the catalogue
   }
   assert.equal((html.match(/class="sys-slot"/g) || []).length, 3);
   assert.match(html, /class="sys-failed"/);
-  assert.match(el["environments-generated"].textContent, /^as of 12:00:00 UTC$/);
+  assert.match(el["environments-generated"].textContent, /^as of \d{1,2} [A-Z][a-z]{2}( \d{4})?, \d\d:\d\d$/);
   state.scope = null;
 });
 

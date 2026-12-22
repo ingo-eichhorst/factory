@@ -56,3 +56,17 @@ export function datesSummary(report) {
   if (!report) return { text: "not available right now", counts: "", next: "unknown" };
   return { text: "Important dates", counts: `${report.due_soon} due soon · ${report.overdue} overdue · ${report.unknown} unknown`, next: report.next_expiry || "none known" };
 }
+
+/// One list, what needs attention first: overdue, then unknown (nobody can
+/// say it is not overdue), then by expiry, soonest first; what never expires
+/// last. Ties keep the daemon's order.
+export function sortEntries(entries) {
+  const rank = (e) => {
+    if (e.resolved) return 3;
+    if (e.state === "overdue" || e.milestone === "expired") return 0;
+    if (e.state === "unknown") return 1;
+    return e.observation?.expires_at ? 2 : 3;
+  };
+  const at = (e) => Date.parse(e.observation?.expires_at || "") || Number.MAX_SAFE_INTEGER;
+  return [...(entries || [])].sort((a, b) => rank(a) - rank(b) || at(a) - at(b));
+}

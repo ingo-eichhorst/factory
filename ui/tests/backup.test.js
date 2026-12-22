@@ -185,7 +185,7 @@ test("ages read against the report's own clock", () => {
   assert.equal(fmtAgo(REPORT.now, null), MISSING);
   assert.equal(fmtSpan(42), "42s");
   assert.equal(fmtSpan(3 * 86400 + 4 * 3600), "3d 4h");
-  assert.equal(fmtWhen("2026-09-25T09:00:00Z"), "2026-09-25 09:00 UTC");
+  assert.match(fmtWhen("2026-09-25T09:00:00Z"), /^\d{1,2} [A-Z][a-z]{2}( \d{4})?, \d\d:\d\d$/);
   assert.equal(fmtWhen(null), MISSING);
 });
 
@@ -206,7 +206,7 @@ test("the schedule, retention and last verification read as a person would say t
   assert.equal(scheduleText({ ...REPORT.config, schedule: { cron: "0 3 * * *" } }), "0 3 * * * (UTC)");
   assert.match(scheduleText({ destination: "/b", keep: REPORT.config.keep }), /^none/);
   assert.equal(keepText(REPORT.config), "7 daily · 4 weekly · 6 monthly");
-  assert.equal(lastVerifiedText(REPORT), "passed 2h 55m ago (2026-09-25 09:05 UTC)");
+  assert.match(lastVerifiedText(REPORT), /^passed 2h 55m ago \(\d{1,2} [A-Z][a-z]{2}( \d{4})?, \d\d:\d\d\)$/);
   assert.equal(lastVerifiedText({ ...REPORT, last_verified: null }), "never");
 });
 
@@ -219,7 +219,7 @@ test("nextDrillText reads next_verify against the report's own clock, and names 
     next_verify: "2026-09-26T00:00:00Z",
   };
   assert.match(nextDrillText(withDrill), /^in /);
-  assert.match(nextDrillText(withDrill), /2026-09-26 00:00 UTC/);
+  assert.match(nextDrillText(withDrill), /\d{1,2} [A-Z][a-z]{2}( \d{4})?, \d\d:\d\d/);
   assert.equal(nextDrillLevel(withDrill), null);
 
   const skipped = { ...withDrill, verify_skipped: "newest snapshot is encrypted; verify it with --identity" };
@@ -248,7 +248,8 @@ test("the config snippet is the issue's block, minimal -- encrypt_to is optional
 
 test("each snapshot says whether it was verified and which rule keeps it", () => {
   const [s] = REPORT.snapshots;
-  assert.deepEqual(verifiedCell(s.verified), { level: "ok", text: "verified 2026-09-25 09:05 UTC" });
+  assert.equal(verifiedCell(s.verified).level, "ok");
+    assert.match(verifiedCell(s.verified).text, /^verified \d{1,2} [A-Z][a-z]{2}( \d{4})?, \d\d:\d\d$/);
   assert.equal(verifiedCell({ ...s.verified, ok: false }).level, "bad");
   assert.deepEqual(verifiedCell(null), { level: "none", text: "not verified" });
   assert.equal(keptByText(s.kept_by), "newest · daily · weekly · monthly");

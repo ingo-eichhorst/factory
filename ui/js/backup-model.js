@@ -11,6 +11,7 @@
 //! fact the report did not state.
 
 import { MISSING, fmtBytes } from "./infra-model.js";
+import { formatTime } from "./ui-model.js";
 
 export { MISSING, fmtBytes };
 
@@ -83,14 +84,9 @@ export function fmtIn(now, then) {
   return secs <= 60 ? "now" : `in ${fmtSpan(secs)}`;
 }
 
-/// An instant as `2026-09-25 03:00 UTC`. UTC on purpose: the archive names
-/// and the CLI spell it the same way, so the three can be matched by eye.
+/// A moment in the reader's own clock, as every other page writes it (#403).
 export function fmtWhen(iso) {
-  const t = ms(iso);
-  if (t === null) return MISSING;
-  const d = new Date(t);
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())} UTC`;
+  return ms(iso) === null ? MISSING : formatTime(iso);
 }
 
 /// The destination in one line: where it is, whether it is really

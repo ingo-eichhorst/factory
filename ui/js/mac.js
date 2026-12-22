@@ -12,7 +12,8 @@
 //! -n -l`, which a host may log, so it is fetched on show and on Refresh.
 
 import { $, api, esc, state } from "./core.js";
-import { fmtWhen } from "./backup-model.js";
+import { timeText } from "./ui.js";
+import { disclose, stat } from "./infra-model.js";
 import {
   changeRows,
   headline,
@@ -102,8 +103,8 @@ function hero(report) {
   return `<article class="infra-card mac-hero" data-state="${esc(current)}" aria-labelledby="mac-hero-title">
     <header class="infra-card-head">
       <h3 id="mac-hero-title">Power mode</h3>
-      <span class="tag mac-badge" data-state="${esc(current)}">${esc(badge)}</span>
-      ${mixed ? `<span class="tag warn">mixed</span>` : ""}
+      ${stat(current === "editable" ? "ok" : current === "read-only" ? "warn" : "none", badge)}
+      ${mixed ? stat("warn", "mixed") : ""}
     </header>
     <div class="bk-headline"><div class="bk-age">${esc(headline(report))}</div>
       <div class="sub">${esc(stateText(report))}</div></div>
@@ -134,22 +135,22 @@ function rule(report) {
       <h3 id="mac-rule-title">Let Factory change it</h3>
       <span class="sub">once, by a person, in a terminal</span>
     </header>
-    <p class="infra-hint">The daemon runs <code>sudo -n</code>, which never prompts. Install this rule at
+    ${disclose("mac-rule", "Show the rule and the steps", `<p class="infra-hint">The daemon runs <code>sudo -n</code>, which never prompts. Install this rule at
       <code>${esc(s.path)}</code> — it lets <code>${esc(s.user)}</code> run exactly these three commands as root,
       and nothing else:</p>
     <pre class="infra-snippet mac-cmd"><code>${esc(s.rule)}</code></pre>
     ${body}
-    ${check}
+    ${check}`)}
   </article>`;
 }
 
 function history(report) {
   const rows = changeRows(report);
   if (!rows.length) return "";
-  return `<section class="bk-section"><h3>Changes <span class="sub">newest first</span></h3>
-    <div class="bk-scroll"><table><thead><tr><th>When</th><th>Change</th></tr></thead><tbody>${rows.map(r => `
-      <tr><td class="bk-nowrap">${esc(fmtWhen(r.at))}</td><td>${esc(r.text)}</td></tr>`).join("")}
-    </tbody></table></div></section>`;
+  return disclose("mac-changes", `Changes <span class="sub">${rows.length}, newest first</span>`,
+    `<div class="bk-scroll"><table><thead><tr><th>When</th><th>Change</th></tr></thead><tbody>${rows.map(r => `
+      <tr><td class="bk-nowrap">${timeText(r.at)}</td><td>${esc(r.text)}</td></tr>`).join("")}
+    </tbody></table></div>`, { cls: "bk-section sys-fold" });
 }
 
 // ------------------------------------------------------------------ the view
