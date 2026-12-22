@@ -187,3 +187,32 @@ export function renameNotice(rename) {
   for (const note of rename.notes || []) lines.push(note);
   return { title: `${rename.from} is now ${rename.to}`, lines, stale: named.length > 0 };
 }
+
+// -- one compact row per agent (#403) -----------------------------------------
+
+const TONES = { ready: "ok", starting: "warn", gone: "bad", failed: "bad", error: "bad" };
+const WORK_TONES = { running: "run", dispatching: "run", verifying: "run", blocked: "wait", pending: "none", failed: "bad", done: "ok" };
+
+/// The dot and word a row leads with: what its newest work is doing, else its
+/// session's state, else -- for a task agent, which keeps none -- `idle`.
+export function rowState(agent) {
+  const jobs = agent?.active || [];
+  if (jobs.length) {
+    const job = jobs.find((j) => j.status === "blocked") || jobs[0];
+    return { word: job.status, tone: WORK_TONES[job.status] || "none" };
+  }
+  if (!agent || agent.lifetime === "task") return { word: "idle", tone: "none" };
+  const word = agent.state || "unknown";
+  return { word, tone: TONES[word] || "none" };
+}
+
+/// The one button a row shows: a standing session that is up is opened, one
+/// that is down is started, and everything else is given work. With several
+/// instances each has its own line and buttons, so the row only offers work.
+export function primaryAction(agent) {
+  if (!agent || agent.lifetime === "task") return "task";
+  if (instanceSummary(agent)?.several) return "task";
+  const [only] = instancesOf(agent);
+  if (only) return isLive(only) ? "term" : "start";
+  return LIVE.has(agent.state) ? "term" : "start";
+}

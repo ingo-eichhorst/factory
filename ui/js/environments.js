@@ -12,6 +12,9 @@
 //! import; this file only puts their answers on screen.
 
 import { $, api, esc, state } from "./core.js";
+import { shortId, timeText } from "./ui.js";
+import { formatTime } from "./ui-model.js";
+import { disclose, stat } from "./infra-model.js";
 import { dateBadges, loadDateBadges } from "./dates.js";
 import { scrim, dropModal, closeModal } from "./modal.js";
 import {
@@ -61,14 +64,21 @@ export async function loadReleaseDetail(scope, commit, deployment = null) {
   const report = state.environments;
   if (!report?.releases?.some(release => release.scope === scope && release.commit === commit)) return;
   const selectedScope = state.scope;
+  const key = `${scope}/${commit}/${deployment || ""}`;
+  if (releaseDetail?.key === key) {
+    releaseAsked++;
+    releaseDetail = null;
+    renderEnvironments();
+    return;
+  }
   const mine = ++releaseAsked;
-  releaseDetail = { scope: selectedScope, loading: true };
+  releaseDetail = { key, scope: selectedScope, loading: true };
   renderEnvironments();
   try {
     const { detail } = await api(releaseDetailQuery(scope, commit, deployment));
-    if (mine === releaseAsked) releaseDetail = { scope: selectedScope, detail };
+    if (mine === releaseAsked) releaseDetail = { key, scope: selectedScope, detail };
   } catch (error) {
-    if (mine === releaseAsked) releaseDetail = { scope: selectedScope, error: error.message };
+    if (mine === releaseAsked) releaseDetail = { key, scope: selectedScope, error: error.message };
   }
   if (state.scope === selectedScope && mine === releaseAsked) renderEnvironments();
 }
@@ -122,7 +132,7 @@ function releaseSbomsHTML(detail) {
   const links = detail.sboms.map(fact => {
     const query = new URLSearchParams({ scope: fact.scope });
     const href = `/api/dependencies/documents/${encodeURIComponent(fact.attachment.id)}?${query}`;
-    return `<li><a href="${esc(href)}" target="_blank" rel="noopener">${esc(fact.attachment.filename)}</a> · ${esc(fact.version)} · ${esc(fact.scope)} · build lifecycle · ${esc(fact.attachment.attached_at)}</li>`;
+    return `<li><a href="${esc(href)}" target="_blank" rel="noopener">${esc(fact.attachment.filename)}</a> · ${esc(fact.version)} · ${esc(fact.scope)} · build lifecycle · ${timeText(fact.attachment.attached_at)}</li>`;
   }).join("");
   return `<h4>Matching build SBOMs</h4><ul>${links}</ul>`;
 }
@@ -136,7 +146,12 @@ function releaseDetailHTML() {
     const detail = releaseDetail.detail;
     body = `<p>${esc(detail.release.scope)} · ${esc(releaseText(detail.release))}</p>${releaseChangesHTML(detail.changes)}${releaseBuildHTML(detail)}${releaseSbomsHTML(detail)}`;
   }
-  return `<section class="bk-section"><h3>Release evidence</h3><button type="button" data-release-close>Close release evidence</button>${body}</section>`;
+  return `<section class="bk-section"><h3>Release evidence</h3><button type="button" class="btn" data-release-close>Close release evidence</button>${body}</section>`;
+}
+
+/// A whole section as one line until asked for.
+function folded(key, title, body) {
+  return disclose(key, title, body, { cls: "bk-section sys-fold" });
 }
 
 function effectivenessHTML(report) {
@@ -150,7 +165,8 @@ function effectivenessHTML(report) {
     return `<h4>${esc(card.name)}</h4><div class="bk-scroll"><table><thead><tr><th>Period (UTC)</th><th>Deploys/week</th><th>Lead time p50</th><th>Change failures</th><th>Restore p50</th><th>Coverage</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }).join("");
   if (!sections) return "";
-  return `<section class="bk-section"><h3>Release effectiveness over time</h3><p class="sub">Nonoverlapping weekly cohorts; a final shorter period is normalised to deployments/week. Failure attribution uses the recorded one-hour horizon and stops at the next deployment, including a running one. Missing observations remain missing.</p>${sections}</section>`;
+  return folded("sys-effectiveness", "Release effectiveness over time",
+    `<p class="sub">Nonoverlapping weekly cohorts; a final shorter period is normalised to deployments/week. Failure attribution uses the recorded one-hour horizon and stops at the next deployment, including a running one. Missing observations remain missing.</p>${sections}`);
 }
 
 export async function recoverEnvironment(environment, reason) {
@@ -177,10 +193,10 @@ async function submitOperation(endpoint, body, pending, action) {
 
 function recoveryModal(environment) {
   dropModal();
-  scrim(`<header><h2>Recover ${esc(environment)}</h2><button id="sys-recovery-close">×</button></header>
-    <p>Restart or repair the installed system, not deploy a new release. This creates a recovery workflow; its command still waits for owner approval.</p>
+  scrim(`<header><h2>Recover ${esc(environment)}</h2><button class="x" id="sys-recovery-close">×</button></header>
+    <div class="body"><p>Restart or repair the installed system, not deploy a new release. This creates a recovery workflow; its command still waits for owner approval.</p>
     <form id="sys-recovery-form"><label>Reason<textarea id="sys-recovery-reason" required maxlength="4000"></textarea></label>
-    <button type="submit">Create recovery workflow</button></form>`);
+    <button type="submit" class="btn primary">Create recovery workflow</button></form></div>`);
   $("sys-recovery-close").onclick = closeModal;
   $("sys-recovery-form").onsubmit = event => {
     event.preventDefault();
@@ -213,7 +229,7 @@ export async function promoteEnvironment(environment, deployment) {
 }
 
 function promotionButton(choice) {
-  return `<button type="button" data-environment-promote="${esc(choice.source)}" data-deployment="${esc(choice.deployment)}"${promoting.has(choice.source) ? " disabled" : ""}>Promote to ${esc(choice.target)}</button>`;
+  return `<button type="button" class="btn" data-environment-promote="${esc(choice.source)}" data-deployment="${esc(choice.deployment)}"${promoting.has(choice.source) ? " disabled" : ""}>Promote to ${esc(choice.target)}</button>`;
 }
 
 function cardPromotion(card) {
@@ -278,7 +294,7 @@ function fact(label, value, level) {
 function recoveryButton(card) {
   if (!card.recovery_ready) return card.recovery_reason ? `<p class="sub">Recovery: ${esc(card.recovery_reason)}</p>` : "";
   const disabled = recovering.has(card.name) ? " disabled" : "";
-  return `<p><button type="button" data-environment-recover="${esc(card.name)}"${disabled}>Recover installed system</button></p>`;
+  return `<p><button type="button" class="btn" data-environment-recover="${esc(card.name)}"${disabled}>Recover installed system</button></p>`;
 }
 
 function recoveriesHTML(report) {
@@ -290,12 +306,12 @@ function recoveriesHTML(report) {
     if (["failed", "cancelled"].includes(status)) tone = "bad";
     const href = `#${encodeURIComponent(action.scope)}/proc/workflows/${encodeURIComponent(action.workflow_id)}/run/${encodeURIComponent(action.workflow_run_id)}`;
     return `<tr><td>${esc(action.environment)}</td><td class="bk-${tone}">${esc(status)}</td><td>${esc(action.reason)}</td>
-      <td>${esc(action.requested_by)} · ${esc(new Date(action.requested_at).toISOString())}</td>
+      <td>${esc(action.requested_by)} · ${timeText(action.requested_at)}</td>
       <td class="mono">${esc(action.expected_commit?.slice(0, 10) || MISSING)}</td>
       <td><a href="${href}">Workflow, approval and journal</a></td></tr>`;
   }).join("");
-  return `<section class="bk-section"><h3>Recovery actions <span class="sub">restarts and repairs, not deployments</span></h3>
-    <div class="bk-scroll"><table><thead><tr><th>Environment</th><th>Outcome</th><th>Reason</th><th>Requested</th><th>Expected installed release</th><th>Evidence</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+  return folded("sys-recoveries", `Recovery actions <span class="sub">restarts and repairs, not deployments · ${report.recoveries.length}</span>`,
+    `<div class="bk-scroll"><table><thead><tr><th>Environment</th><th>Outcome</th><th>Reason</th><th>Requested</th><th>Expected installed release</th><th>Evidence</th></tr></thead><tbody>${rows}</tbody></table></div>`);
 }
 
 function scriptRecoveryHTML(report) {
@@ -316,20 +332,21 @@ function scriptRecoveryHTML(report) {
     }
     return `<tr><td>${esc(action.environment)} · ${esc(action.scope)}</td><td class="bk-${tone}">${esc(result)}</td>
       <td>${esc(action.reason)}<div class="sub">${esc(action.command)}</div></td>
-      <td>${esc(action.actor)} · ${esc(action.source)}<div class="sub">${esc(action.started_at)}</div></td>
+      <td>${esc(action.actor)} · ${esc(action.source)}<div class="sub">${timeText(action.started_at)}</div></td>
       <td>LAN: ${esc(observation(finish?.local_http))}<br>Required routes: ${esc(observation(finish?.network_routes))}
         <div class="sub">${esc(finish?.detail || "")}</div></td><td class="mono">${esc(action.expected_commit?.slice(0, 10) || MISSING)}</td></tr>`;
   }).join("");
-  return `<section class="bk-section"><h3>Standalone recovery journal</h3><p class="sub">Operator/script receipts, not Factory runs or deployments. Script route probes are not declared health samples or SLA evidence. Installed commit is reported release metadata.</p>
-    ${journal.findings.map(finding => `<p class="bk-warn">${esc(finding)}</p>`).join("")}
-    <div class="bk-scroll"><table><thead><tr><th>Environment</th><th>Receipt outcome</th><th>Action</th><th>Actor/source</th><th>Script observations</th><th>Installed metadata</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+  return folded("sys-journal", `Standalone recovery journal <span class="sub">${journal.actions.length}</span>`,
+    `<p class="sub">Operator/script receipts, not Factory runs or deployments. Script route probes are not declared health samples or SLA evidence. Installed commit is reported release metadata.</p>
+    <div class="bk-scroll"><table><thead><tr><th>Environment</th><th>Receipt outcome</th><th>Action</th><th>Actor/source</th><th>Script observations</th><th>Installed metadata</th></tr></thead><tbody>${rows}</tbody></table></div>`)
+    + journal.findings.map(finding => `<p class="bk-warn">${esc(finding)}</p>`).join("");
 }
 
 function samplesHTML() {
   const detail = sampleDetail;
   if (!detail || detail.scope !== state.scope) return "";
   const heading = `Health samples: ${detail.selection.environment} / ${detail.selection.check}`;
-  const close = `<button type="button" data-samples-close>Close samples</button>`;
+  const close = `<button type="button" class="btn" data-samples-close>Close samples</button>`;
   let body;
   if (detail.loading) body = `<p role="status">Loading stored samples…</p>`;
   else if (detail.error) body = `<p class="bk-bad" role="status">${esc(detail.error)}</p>`;
@@ -339,12 +356,12 @@ function samplesHTML() {
       let tone = "ok";
       if (sample.slow) { outcome = "slow"; tone = "warn"; }
       if (!sample.ok) { outcome = "failed"; tone = "bad"; }
-      return `<tr><td>${esc(new Date(sample.at).toISOString())}</td><td class="bk-${tone}">${outcome}</td>
+      return `<tr><td>${timeText(sample.at)}</td><td class="bk-${tone}">${outcome}</td>
         <td>${esc(String(sample.latency_ms))}ms</td><td>${esc(sample.detail || MISSING)}</td></tr>`;
     }).join("");
-    const older = detail.page.next_before ? `<button type="button" data-samples-older>Older samples</button>` : "";
-    body = `<p class="sub">${esc(detail.selection.from)} — ${esc(detail.selection.to)} · newest recorded first · ${detail.page.samples.length} samples</p>
-      <div class="bk-scroll"><table><thead><tr><th>Time (UTC)</th><th>Answer</th><th>Latency</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table></div>${older}`;
+    const older = detail.page.next_before ? `<button type="button" class="btn" data-samples-older>Older samples</button>` : "";
+    body = `<p class="sub">${timeText(detail.selection.from)} — ${timeText(detail.selection.to)} · newest recorded first · ${detail.page.samples.length} samples</p>
+      <div class="bk-scroll"><table><thead><tr><th>Time</th><th>Answer</th><th>Latency</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table></div>${older}`;
     if (!detail.page.samples.length) body = `<p>No stored samples in this window.</p>`;
   }
   return `<section class="bk-section sys-sample-detail"><h3>${esc(heading)}</h3>${close}${body}</section>`;
@@ -354,7 +371,8 @@ function strip(check, card) {
   const cells = (check.strip || []).map(b => {
     const tone = bucketTone(b);
     const incident = bucketHasIncident(b, check, card.incidents);
-    const title = `${new Date(b.start).toISOString().slice(11, 16)} UTC · ${b.ok} ok (${b.slow || 0} slow), ${b.failed} failed${incident ? " · incident" : ""} · view samples`;
+    const result = b.ok || b.failed ? `${b.ok} ok (${b.slow || 0} slow), ${b.failed} failed` : "no checks";
+    const title = `${formatTime(b.start)} · ${result}${incident ? " · incident" : ""} · view samples`;
     return `<button type="button" class="sys-slot" data-tone="${tone}" data-incident="${incident}" data-samples-environment="${esc(card.name)}" data-check="${esc(check.name)}" data-start="${esc(b.start)}" title="${esc(title)}" aria-label="${esc(title)}"></button>`;
   }).join("");
   const label = `${check.name}: the last 24 hours in half-hour slots; select a slot to view samples`;
@@ -377,7 +395,7 @@ function checks(card, now) {
       </div>
       ${strip(c, card)}
       <div class="sub">${esc(lastCheckText(c, now))} · every ${esc(String(c.every_seconds))}s${c.slow_after_ms ? ` · slow above ${esc(String(c.slow_after_ms))}ms` : ""}</div>
-      <button type="button" class="sys-samples-link" data-samples-environment="${esc(card.name)}" data-check="${esc(c.name)}">View latest samples</button>
+      <button type="button" class="link-btn sys-samples-link" data-samples-environment="${esc(card.name)}" data-check="${esc(c.name)}">View latest samples</button>
     </div>`).join("")}</div>`;
 }
 
@@ -386,7 +404,10 @@ function incidents(card, now) {
   const rows = card.incidents.slice(0, 5).map(i =>
     `<li class="${i.ended_at ? "" : "bk-bad"}">${esc(incidentText(i, now))}</li>`).join("");
   const more = card.incidents.length > 5 ? `<li class="sub">and ${card.incidents.length - 5} earlier</li>` : "";
-  return `<div class="sys-incidents"><h4>Incidents <span class="sub">in the SLO window</span></h4><ul>${rows}${more}</ul></div>`;
+  const open = card.incidents.filter(i => !i.ended_at).length;
+  return disclose(`sys-incidents:${card.scope}/${card.name}`,
+    `Incidents <span class="sub">${card.incidents.length} in the SLO window${open ? ` · <span class="bk-bad">${open} open</span>` : ""}</span>`,
+    `<ul>${rows}${more}</ul>`, { cls: "sys-incidents" });
 }
 
 function card(c, now) {
@@ -397,19 +418,18 @@ function card(c, now) {
   const running = c.running
     ? `<p class="env-note warn">Deploying ${esc(releaseText(c.running.release))} since ${esc(fmtAgo(now, c.running.started_at))}.</p>`
     : "";
-  const link = c.url ? `<a class="sub" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.url)}</a>` : "";
+  const link = c.url ? `<a class="sub sys-url" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.url)}</a>` : "";
   return `<article class="infra-card sys-card" data-tone="${tone}" aria-labelledby="sys-${esc(c.name)}">
     <header class="infra-card-head">
       <span class="sys-dot" data-tone="${tone}"></span>
       <h3 id="sys-${esc(c.name)}">${esc(c.name)}</h3>
       ${dateBadges({ scope: c.scope, environment: c.name })}
-      <span class="tag sys-badge" data-tone="${tone}">${esc(statusLabel(c.status))}</span>
       <span class="tag">${esc(tierLabel(c.tier))}</span>
       ${c.promotes_to ? `<span class="sub">promotes to ${esc(c.promotes_to)}</span>` : ""}
       <span class="sub">${esc(c.scope)}</span>
       ${link}
     </header>
-    <p class="sys-status">${esc(statusText(c, now))}</p>
+    <p class="sys-status">${stat(tone, statusText(c, now), statusLabel(c.status))}</p>
     ${cardPromotion(c)}
     ${recoveryButton(c)}
     ${running}
@@ -424,9 +444,9 @@ function card(c, now) {
     </dl>
     ${checks(c, now)}
     ${incidents(c, now)}
-    <dl class="infra-facts sys-dora" aria-label="DORA keys">
+    ${disclose(`sys-dora:${c.scope}/${c.name}`, "Delivery metrics (DORA)", `<dl class="infra-facts sys-dora" aria-label="DORA keys">
       ${doraRows(c.dora).map(r => fact(r.label, r.value)).join("")}
-    </dl>
+    </dl>`)}
   </article>`;
 }
 
@@ -436,14 +456,14 @@ function deployments(report) {
     return `<section class="bk-section"><h3>Deployments</h3><div class="empty">No deployment recorded yet.
       <code>factory deploy start</code> and <code>factory deploy finish</code> record one.</div></section>`;
   }
-  const body = rows.map(r => `<tr class="${r.standsOut ? "sys-failed" : ""}">
+  const body = rows.map((r, at) => `<tr class="${r.standsOut ? "sys-failed" : ""}">
       <td class="bk-nowrap">${esc(r.environment)}</td>
       <td><div class="mono">${esc(r.release)}</div>${r.previous ? `<div class="sub mono">was ${esc(r.previous)}</div>` : ""}
-        <button type="button" data-release-scope="${esc(r.scope)}" data-release-commit="${esc(r.commit)}" data-release-deployment="${esc(r.id)}">Changes and evidence</button></td>
+        <button type="button" class="link-btn" data-release-scope="${esc(r.scope)}" data-release-commit="${esc(r.commit)}" data-release-deployment="${esc(r.id)}">Changes and evidence</button></td>
       <td><span class="tag sys-badge" data-tone="${r.tone}">${esc(r.status)}</span>${deploymentMirrorHTML(report.deployment_mirrors?.[r.id])}</td>
       <td class="bk-nowrap">${esc(r.duration)}</td>
       <td>${esc(r.who)}</td>
-      <td class="bk-nowrap">${esc(r.when)}</td>
+      <td class="bk-nowrap">${timeText(report.deployments[at].started_at)}</td>
       <td class="bk-${r.verification.level}">${esc(r.verification.text)}${r.reason ? `<div class="sub">${esc(r.reason)}</div>` : ""}</td>
     </tr>`).join("");
   return `<section class="bk-section"><h3>Deployments <span class="sub">running first, then newest</span></h3>
@@ -465,7 +485,7 @@ function deploymentMirrorHTML(offer) {
   const pending = publishingMirrors.has(plan.deployment);
   const disabled = pending ? " disabled" : "";
   let review = "";
-  if (!current) review = `<button type="button" data-deployment-publish="${esc(plan.deployment)}"${disabled}>Review mirror plan</button>`;
+  if (!current) review = `<button type="button" class="btn" data-deployment-publish="${esc(plan.deployment)}"${disabled}>Review mirror plan</button>`;
   const error = receipt?.error ? `<p class="bk-bad">${esc(receipt.error)}</p>` : "";
   return `<div class="sub">GitHub: <a href="${esc(link)}" target="_blank" rel="noopener">${esc(plan.repository)}</a> · ${status}
     ${error}${review}</div>`;
@@ -492,11 +512,11 @@ function mirrorApprovalModal(id) {
   if (!offer) return;
   const plan = structuredClone(offer.plan);
   dropModal();
-  scrim(`<header><h2>Approve GitHub deployment mirror</h2><button id="sys-mirror-close">×</button></header>
-    <p>Publish <code>${esc(plan.commit)}</code> to <strong>${esc(plan.repository)}</strong>, environment ${esc(plan.environment)},
+  scrim(`<header><h2>Approve GitHub deployment mirror</h2><button class="x" id="sys-mirror-close">×</button></header>
+    <div class="body"><p>Publish <code>${esc(plan.commit)}</code> to <strong>${esc(plan.repository)}</strong>, environment ${esc(plan.environment)},
       reported status ${esc(plan.state)}; recorded verification: ${esc(plan.verified == null ? "unknown/not recorded" : String(plan.verified))}.</p>
     <p>This creates GitHub deployment events with task <code>factory:mirror</code>. Repository integrations may react to those events. Check their automation before approving. Factory does not build, deploy, merge or automatically inactivate other GitHub deployments.</p>
-    <form id="sys-mirror-form"><button type="submit">Approve this exact outbound write</button></form>`);
+    <form id="sys-mirror-form"><button type="submit" class="btn primary">Approve this exact outbound write</button></form></div>`);
   $("sys-mirror-close").onclick = closeModal;
   $("sys-mirror-form").onsubmit = event => {
     event.preventDefault(); closeModal(); void publishDeployment(id, plan.approval);
@@ -507,14 +527,14 @@ function releases(report) {
   const rows = releaseRows(report);
   if (!rows.length) return "";
   const body = rows.map((r, index) => `<tr>
-      <td class="mono">${esc(r.commit)}${r.dirty ? ` <span class="tag warn">dirty</span>` : ""}</td>
+      <td class="mono">${shortId(r.fullCommit)}${r.dirty ? ` <span class="tag warn">dirty</span>` : ""}</td>
       <td>${r.name ? esc(r.name) : `<span class="infra-missing">${MISSING}</span>`}</td>
       <td>${esc(r.scope)}</td>
-      <td class="bk-nowrap">${esc(r.firstSeen)}</td>
+      <td class="bk-nowrap">${timeText(report.releases[index].first_seen)}</td>
       <td>${r.runningOn.length ? r.runningOn.map(e => `<span class="tag sys-badge" data-tone="ok">${esc(e)}</span>`).join(" ") : `<span class="sub">not running anywhere</span>`}</td>
       <td class="bk-nowrap">${r.deployments}${r.failed ? ` <span class="bk-bad">(${r.failed} failed)</span>` : ""}</td>
       <td>${esc(r.effectiveness)}</td>
-      <td><button type="button" data-release-scope="${esc(r.scope)}" data-release-commit="${esc(r.fullCommit)}">Changes and evidence</button></td>
+      <td><button type="button" class="link-btn" data-release-scope="${esc(r.scope)}" data-release-commit="${esc(r.fullCommit)}">Changes and evidence</button></td>
       <td>${promotionChoices(report, report.releases[index]).map(promotionButton).join(" ")}</td>
     </tr>`).join("");
   return `<section class="bk-section"><h3>Releases <span class="sub">newest first</span></h3>
@@ -530,7 +550,7 @@ function empty() {
     <p class="infra-hint">An environment is where a scope's own system runs — staging, production, a review
       environment. Declare them in the scope's <code>.factory/config.yaml</code> and restart the daemon; Factory then
       runs their health checks, and every deployment recorded against them shows up here:</p>
-    <pre class="infra-snippet"><code>${esc(CONFIG_SNIPPET)}</code></pre>
+    ${disclose("sys-snippet", "Show the config block", `<pre class="infra-snippet"><code>${esc(CONFIG_SNIPPET)}</code></pre>`)}
   </article>`;
 }
 
@@ -546,7 +566,7 @@ export function renderEnvironments() {
   }
   const stamp = $("environments-generated");
   const report = state.environments;
-  if (stamp) stamp.textContent = report ? `as of ${new Date(report.generated_at).toISOString().slice(11, 19)} UTC` : "";
+  if (stamp) stamp.textContent = report ? `as of ${formatTime(report.generated_at)}` : "";
   const page = $("environments");
   if (!page) return;
   if (!report) {

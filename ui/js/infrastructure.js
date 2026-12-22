@@ -12,10 +12,13 @@
 
 import { $, api, esc, state } from "./core.js";
 import { inScope } from "./scopes.js";
+import { timeText } from "./ui.js";
 import {
   MISSING,
   PROVIDERS_SNIPPET,
   agentHref,
+  disclose,
+  stat,
   codexModelRows,
   codexVerdictLabel,
   daemonUptime,
@@ -93,16 +96,14 @@ function hostCard(host) {
       <span class="tag">host</span>
     </header>
     <dl class="infra-facts">
-      ${row("Model", fact(h.model))}
       ${row("Chip", fact(h.chip))}
       ${row("Cores", fact(h.cores))}
       ${row("Memory", fmtBytes(h.memory_bytes))}
-      ${row("OS", fact(h.os))}
-      ${row("Arch", fact(h.arch))}
       ${row("Uptime", fmtUptime(h.uptime_seconds))}
       ${row("Load 1 · 5 · 15m", fmtLoad(h.load), true)}
       ${diskBar(h.disk)}
     </dl>
+    ${disclose("infra-host", "Hardware and system", `<dl class="infra-facts">${row("Model", fact(h.model))}${row("OS", fact(h.os))}${row("Arch", fact(h.arch))}</dl>`)}
   </article>`;
 }
 
@@ -121,12 +122,9 @@ function daemonCard(daemon) {
     <dl class="infra-facts">
       ${row("PID", fact(d.pid), true)}
       ${row("Uptime", fmtUptime(daemonUptime(d.started_at)))}
-      ${row("Root", fact(d.root), true)}
-      ${row("Store", storeText, true)}
-      ${row("Socket", fact(d.socket), true)}
-      ${row("Interfaces", fmtInterfaces(d.interfaces), true)}
       ${row("Runtime", fmtRuntime(daemon))}
     </dl>
+    ${disclose("infra-daemon", "Paths and interfaces", `<dl class="infra-facts">${row("Root", fact(d.root), true)}${row("Store", storeText, true)}${row("Socket", fact(d.socket), true)}${row("Interfaces", fmtInterfaces(d.interfaces), true)}</dl>`)}
   </article>`;
 }
 
@@ -198,27 +196,33 @@ function unassignedBlock(rows) {
   </article>`;
 }
 
+const HARNESS_TONE = { healthy: "ok", unhealthy: "bad" };
+
 function harnessCard(h) {
   const held = h.held || [];
   const heldList = held.length
     ? `<div class="infra-fact"><dt>Held</dt><dd>${held.length} task${held.length === 1 ? "" : "s"} blocked before a run
         <span class="sub">${held.map(t => esc(t.title || t.task_id)).join(" · ")}</span></dd></div>`
     : "";
+  const bad = h.state === "unhealthy";
+  // What needs a person stays in view; the evidence of a healthy check folds.
+  const why = bad
+    ? `${row("Why", harnessDetail(h))}${h.repair
+      ? `<div class="infra-fact"><dt>Repair</dt><dd><code>${esc(h.repair)}</code>
+          <span class="sub">run by a person: it swaps in a fresh, signature-checked copy</span></dd></div>`
+      : ""}`
+    : "";
   return `<article class="infra-card infra-harness" data-state="${esc(h.state)}">
     <header class="infra-card-head">
       <h3>${esc(h.harness)}</h3>
-      <span class="tag infra-harness-state" data-state="${esc(h.state)}">${esc(harnessStateLabel(h.state))}</span>
+      ${stat(HARNESS_TONE[h.state], harnessStateLabel(h.state))}
     </header>
-    <dl class="infra-facts">
+    ${why || heldList ? `<dl class="infra-facts">${why}${heldList}</dl>` : ""}
+    ${disclose(`infra-harness:${h.harness}`, "Check details", `<dl class="infra-facts">
       ${row("Binary", fact(h.binary), true)}
-      ${row(h.state === "unhealthy" ? "Why" : "Answered", harnessDetail(h))}
-      ${h.repair
-        ? `<div class="infra-fact"><dt>Repair</dt><dd><code>${esc(h.repair)}</code>
-            <span class="sub">run by a person: it swaps in a fresh, signature-checked copy</span></dd></div>`
-        : ""}
-      ${heldList}
+      ${bad ? "" : row("Answered", harnessDetail(h))}
       ${h.auto_repair ? row("Automatic repair", h.auto_repair) : ""}
-    </dl>
+    </dl>`)}
   </article>`;
 }
 
@@ -243,13 +247,13 @@ function codexModels(models) {
   return `<div class="infra-providers"><article class="infra-card infra-codex-models" data-unserved="${view.unserved}">
     <header class="infra-card-head">
       <h3>codex ${esc(view.version)}</h3>
-      <span class="sub">${view.observedAt ? `list fetched ${esc(view.observedAt)}` : "no list yet"}</span>
+      <span class="sub">${view.observedAt ? `list fetched ${timeText(view.observedAt, { relative: true })}` : "no list yet"}</span>
     </header>
     <dl class="infra-facts">
       ${lines}
-      ${view.served ? row("Served", view.served) : ""}
       ${view.issue ? row("Issue", view.issue) : ""}
     </dl>
+    ${view.served ? disclose("infra-codex-served", "Models the backend serves", esc(view.served)) : ""}
   </article></div>`;
 }
 
@@ -259,7 +263,7 @@ function emptyProviders() {
     <p class="infra-hint">Factory never looks for accounts in credential files — it only knows the ones the
       root config declares. Add a block like this to <code>.factory/config.yaml</code> and every agent on
       those harnesses is shown against its account here:</p>
-    <pre class="infra-snippet"><code>${esc(PROVIDERS_SNIPPET)}</code></pre>
+    ${disclose("infra-providers-snippet", "Show the config block", `<pre class="infra-snippet"><code>${esc(PROVIDERS_SNIPPET)}</code></pre>`)}
   </article>`;
 }
 
@@ -269,8 +273,6 @@ function layer(label, sub, body) {
     <div class="infra-layer-body">${body}</div>
   </section>`;
 }
-
-const RUNS_ON = `<div class="infra-on" aria-hidden="true"><span>runs on</span></div>`;
 
 // ------------------------------------------------------------------ the view
 
@@ -306,12 +308,10 @@ export function renderInfrastructure() {
   stack.innerHTML = [
     ...(models ? [layer("Codex models", "what the backend serves to the installed client", models)] : []),
     layer("AI accounts", "what the agents' harnesses pay through", accounts),
-    RUNS_ON,
     ...(programs
-      ? [layer("Harnesses", "checked with --version before a dispatch", programs), RUNS_ON]
+      ? [layer("Harnesses", "checked with --version before a dispatch", programs)]
       : []),
     layer("Daemon", "Factory, and its store", daemonCard(data.daemon)),
-    RUNS_ON,
     layer("Host", "the machine underneath", hostCard(data.host)),
   ].join("");
 }

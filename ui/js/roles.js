@@ -12,7 +12,8 @@
 import { $, api, esc, state } from "./core.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { routeHref } from "./scopes.js";
-import { confirmDialog, pageHelp, toast } from "./ui.js";
+import { confirmDialog, menu, onMenu, pageHelp, toast } from "./ui.js";
+import { disclose } from "./infra-model.js";
 
 /// Answers can arrive out of order when the rail moves quickly; only the
 /// newest request is allowed to draw.
@@ -123,38 +124,61 @@ function badge(role, writes) {
     : `<span class="role-origin ro-${b.cls}">${text}</span>`;
 }
 
-/// One role. `opts.scope` is the scope it is being shown for (null for the
-/// tree), `opts.writes` the layer that scope writes, and `opts.actions` whether
-/// to offer the owner's buttons at all.
+/// What a role is for, in a few words: its description up to the first colon
+/// or stop, so "runs a scope: creates the work in it…" reads "Runs a scope".
+export function roleHeadline(role) {
+  const lead = String(role.describe || "").split(/[:;.]/)[0].trim();
+  return lead ? lead[0].toUpperCase() + lead.slice(1) : "No description";
+}
+
+function marks(groups, allowed) {
+  return groups.map(g => {
+    const items = g.items.filter(i => i.allowed === allowed);
+    if (!items.length) return "";
+    return `<div class="role-grants">
+      <span class="role-group">${esc(g.group)}</span>
+      <span class="role-marks">${items.map(i =>
+        `<span class="grant ${allowed ? "yes" : "no"}" title="${esc(i.name)}"><span aria-hidden="true">${allowed ? "✓" : "✗"}</span> ${esc(i.describe)}<span class="vh">${allowed ? " (may)" : " (may not)"}</span></span>`
+      ).join("")}</span>
+    </div>`;
+  }).join("");
+}
+
+/// One role: a line saying what it may do, which opens to what it is granted.
+/// What it may not do is there on request. `opts.scope` is the scope it is
+/// being shown for (null for the tree), `opts.writes` the layer that scope
+/// writes, and `opts.actions` whether to offer the owner's buttons at all.
 export function roleCard(role, grants, opts = {}) {
   const b = originBadge(role, opts.writes);
-  const rows = grantGroups(role, grants).map(g => `
-    <div class="role-grants">
-      <span class="role-group">${esc(g.group)}</span>
-      <span class="role-marks">${g.items.map(i =>
-        `<span class="grant ${i.allowed ? "yes" : "no"}" title="${esc(i.name)}"><span aria-hidden="true">${i.allowed ? "✓" : "✗"}</span> ${esc(i.describe)}<span class="vh">${i.allowed ? " (may)" : " (may not)"}</span></span>`
-      ).join("")}</span>
-    </div>`).join("");
+  const groups = grantGroups(role, grants);
+  const all = groups.flatMap(g => g.items);
+  const held = all.filter(i => i.allowed).length;
+  const missing = all.length - held;
+  const key = `${opts.scope || ""}:${role.name}`;
 
-  let buttons = "";
+  let actions = "";
   if (opts.actions && b.cls !== "builtin") {
-    buttons = b.here
-      ? `<button class="btn" data-role-act="edit" data-name="${esc(role.name)}">Edit</button>
-         <button class="btn danger" data-role-act="delete" data-name="${esc(role.name)}">Delete</button>`
+    actions = b.here
+      ? menu([
+          { label: "Edit…", action: "edit", data: { roleAct: "edit", name: role.name } },
+          { label: "Delete", action: "delete", data: { roleAct: "delete", name: role.name }, danger: true },
+        ], { label: `Actions for the role ${role.name}` })
       : `<button class="btn" data-role-act="override" data-name="${esc(role.name)}">Override here</button>`;
   }
+  const count = opts.scope && role.held_by ? role.held_by.length : null;
 
-  return `<article class="role-card ${b.here ? "here" : ""} ${b.cls === "inherited" || b.cls === "instance" ? "inherited" : ""}" data-role="${esc(role.name)}">
-    <div class="role-head">
-      <h3>${esc(role.name)}</h3>
-      ${badge(role, opts.writes)}
-      <span class="sp"></span>
-      ${buttons ? `<span class="row-btns">${buttons}</span>` : ""}
-    </div>
-    <p class="role-describe">${esc(role.describe)}</p>
-    ${rows}
+  const summary = `<strong class="role-name">${esc(role.name)}</strong>
+    <span class="role-line">${esc(roleHeadline(role))}: ${held} permission${held === 1 ? "" : "s"}</span>
+    ${count === null ? "" : `<span class="sub">${count ? `${count} holder${count === 1 ? "" : "s"}` : "nobody holds it"}</span>`}`;
+  const body = `<p class="role-describe">${esc(role.describe)}</p>
+    ${held ? marks(groups, true) : `<div class="sub">Nothing is granted.</div>`}
     <div class="role-grants"><span class="role-group">Reach</span><span>${esc(reachText(role.reach, opts.scope))}</span></div>
     ${opts.scope ? `<div class="role-grants"><span class="role-group">Held by</span><span class="role-holders">${holders(role)}</span></div>` : ""}
+    ${missing ? disclose(`role-no:${key}`, `Show ${missing} permission${missing === 1 ? "" : "s"} it does not have`, marks(groups, false)) : ""}`;
+
+  return `<article class="role-card ${b.here ? "here" : ""} ${b.cls === "inherited" || b.cls === "instance" ? "inherited" : ""}" data-role="${esc(role.name)}">
+    ${disclose(`role:${key}`, summary, body, { cls: "role-row" })}
+    <span class="role-side">${badge(role, opts.writes)}${actions}</span>
   </article>`;
 }
 
@@ -261,16 +285,25 @@ export function renderRoles() {
   };
   const ordered = [...roles].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
   el.innerHTML = `
-    <p class="role-read">Every role may read the board: tasks, runs, agents and workflows. What differs is below.</p>
-    ${roleMatrix(ordered, board.grants)}
+    <p class="role-read">Every role may read the board: tasks, runs, agents and workflows. Open one to see what else.</p>
     ${descendants(board)}
     <div class="role-cards">${ordered.map(r => roleCard(r, board.grants, {
       scope: board.scope, writes: board.writes, actions: true,
-    })).join("")}</div>`;
+    })).join("")}</div>
+    ${disclose(`role-matrix:${board.scope}`, "Compare all roles", roleMatrix(ordered, board.grants))}`;
+  wireMenu(el);
 
   for (const button of el.querySelectorAll("[data-role-act]")) {
     button.onclick = () => roleAction(button.dataset.roleAct, button.dataset.name);
   }
+}
+
+/// Edit and Delete sit in a role's menu; the choice goes where the buttons go.
+let menuWired = null;
+function wireMenu(el) {
+  if (menuWired === el || !el.addEventListener) return;
+  menuWired = el;
+  onMenu(el, (action, data) => roleAction(action, data.name));
 }
 
 export async function loadRoles() {
@@ -332,7 +365,7 @@ export function openRoleForm(mode, role) {
   const groups = grantGroups({ grants: [] }, board.grants).map(g => `
     <fieldset class="role-pick">
       <legend>${esc(g.group)}</legend>
-      ${g.items.map(i => `<label class="checkrow"><input type="checkbox" name="rf-grant" value="${esc(i.name)}" ${held.has(i.name) ? "checked" : ""}>
+      ${g.items.map(i => `<label class="checkrow" title="${esc(i.name)}"><input type="checkbox" name="rf-grant" value="${esc(i.name)}" ${held.has(i.name) ? "checked" : ""}>
         <span>${esc(i.describe)} <code class="id">${esc(i.name)}</code></span></label>`).join("")}
     </fieldset>`).join("");
   const reach = role ? role.reach : "own";

@@ -15,6 +15,9 @@
 
 import { $, api, esc, state } from "./core.js";
 import { closeModal, dropModal, scrim } from "./modal.js";
+import { timeText } from "./ui.js";
+import { formatTime } from "./ui-model.js";
+import { disclose, stat } from "./infra-model.js";
 import {
   CONFIG_SNIPPET,
   MISSING,
@@ -28,7 +31,6 @@ import {
   fmtAgo,
   fmtBytes,
   fmtIn,
-  fmtWhen,
   includeCount,
   keepText,
   keptByText,
@@ -83,7 +85,7 @@ function hero(report) {
   const config = report.config;
   const headline = newest
     ? `<div class="bk-age">${esc(fmtAgo(report.now, newest.at))}</div>
-       <div class="sub">newest backup · ${esc(fmtWhen(newest.at))} · ${esc(fmtBytes(newest.size_bytes))}</div>`
+       <div class="sub">newest backup · ${timeText(newest.at)} · ${esc(fmtBytes(newest.size_bytes))}</div>`
     : `<div class="bk-age">${config ? "No backup yet" : "Not configured"}</div>
        <div class="sub">${config ? "Nothing has been backed up to the destination." : "The instance's state is on this disk only."}</div>`;
   const dest = report.destination;
@@ -91,38 +93,43 @@ function hero(report) {
     ? `<dl class="infra-facts">
         ${fact("Destination", dest ? dest.path : MISSING)}
         ${fact("Where it is", destinationText(dest), destinationLevel(dest))}
-        ${fact("Schedule", scheduleText(config), config.schedule ? null : "warn")}
-        ${fact("Next backup", report.next_run ? `${fmtIn(report.now, report.next_run)} · ${fmtWhen(report.next_run)}` : "only when somebody runs one")}
-        ${fact("Next drill", nextDrillText(report), nextDrillLevel(report))}
+        ${fact("Next backup", report.next_run ? `${fmtIn(report.now, report.next_run)} · ${formatTime(report.next_run)}` : "only when somebody runs one")}
         ${fact("Last verified", lastVerifiedText(report), report.last_verified ? (report.last_verified.ok ? "ok" : "bad") : "warn")}
+        ${fact("Next drill", nextDrillText(report), nextDrillLevel(report))}
+      </dl>
+      ${disclose("bk-settings", "Schedule, encryption and retention", `<dl class="infra-facts">
+        ${fact("Schedule", scheduleText(config), config.schedule ? null : "warn")}
         ${fact("Encrypted", config.encrypt_to
           ? `encrypted to ${config.encrypt_to}`
           : "no — writes plaintext archives; keep the destination private")}
         ${fact("Retention", keepText(config))}
         ${fact("Logs", config.include_logs ? "included" : "not included")}
-      </dl>`
+      </dl>`)}`
     : `<p class="infra-hint">Factory backs up its own database, the configs and the authored content to a
-        destination you name. Add a block like this to the root <code>.factory/config.yaml</code> and restart the
-        daemon:</p>
-      <pre class="infra-snippet"><code>${esc(CONFIG_SNIPPET)}</code></pre>`;
+        destination you name. Add one to the root <code>.factory/config.yaml</code> and restart the daemon.</p>
+      ${disclose("bk-snippet", "Show the config block", `<pre class="infra-snippet"><code>${esc(CONFIG_SNIPPET)}</code></pre>`)}`;
   return `<article class="infra-card bk-hero" data-level="${badge.level}" aria-labelledby="bk-hero-title">
     <header class="infra-card-head">
       <h3 id="bk-hero-title">Is the company's state backed up?</h3>
-      <span class="tag bk-badge" data-level="${badge.level}">${esc(badge.label)}</span>
-      ${report.running ? `<span class="tag warn">running</span>` : ""}
+      ${stat(badge.level, badge.label)}
+      ${report.running ? stat("run", "running") : ""}
     </header>
     <div class="bk-headline">${headline}</div>
     ${facts}
   </article>`;
 }
 
+/// The daemon's warnings as one list, a dot each. "Not configured" is left
+/// out: the hero already says exactly that.
 function warningStrip(warnings) {
   if (!warnings || !warnings.length) {
-    return `<p class="env-note">No warnings: the newest backup is within its schedule, on another device, and has
+    return `<p class="sub">No warnings: the newest backup is within its schedule, on another device, and has
       been verified.</p>`;
   }
-  return `<ul class="bk-warnings" aria-label="Warnings">${warnings.map(w => `
-    <li class="env-note ${w.level === "bad" ? "bad" : "warn"}" data-kind="${esc(w.kind)}">${esc(w.message)}</li>`).join("")}
+  const shown = warnings.filter(w => w.kind !== "not_configured");
+  if (!shown.length) return "";
+  return `<ul class="infra-card bk-warnings" aria-label="Warnings">${shown.map(w => `
+    <li data-kind="${esc(w.kind)}">${stat(w.level === "bad" ? "bad" : "warn", w.level === "bad" ? "problem" : "warning")}<span>${esc(w.message)}</span></li>`).join("")}
   </ul>`;
 }
 
@@ -139,10 +146,9 @@ function codeSection(report) {
         <td class="bk-${r.level}">${esc(r.text)}</td>
       </tr>`).join("")
     : `<tr><td colspan="3" class="bk-none">no registered scope resolves to a repository</td></tr>`;
-  return `<section class="bk-section"><h3>Code <span class="sub">pushed to a remote is the backup; this only reads what git already knows</span></h3>
-    <div class="bk-scroll"><table><thead><tr><th>Scope</th><th>Remote</th><th>State</th></tr></thead><tbody>${body}</tbody></table></div>
-    <dl class="infra-facts">${fact("Time Machine", tm.text, tm.level)}</dl>
-  </section>`;
+  return disclose("bk-code", `Code <span class="sub">${rows.length} scope${rows.length === 1 ? "" : "s"} · pushed to a remote is the backup; this only reads what git already knows</span>`,
+    `<div class="bk-scroll"><table><thead><tr><th>Scope</th><th>Remote</th><th>State</th></tr></thead><tbody>${body}</tbody></table></div>
+    <dl class="infra-facts">${fact("Time Machine", tm.text, tm.level)}</dl>`, { cls: "bk-section sys-fold" });
 }
 
 /// `#279`: a scope's own declared `backup.include` directories -- never
@@ -156,9 +162,9 @@ function scopeDataSection(report) {
       <td class="bk-path"><code>${esc(r.path)}</code></td>
       <td class="bk-${r.level}">${esc(r.text)}</td>
     </tr>`).join("");
-  return `<section class="bk-section"><h3>Scope data <span class="sub">a scope's own data outside git, resolved fresh on every report</span></h3>
-    <div class="bk-scroll"><table><thead><tr><th>Scope</th><th>Path</th><th>Newest snapshot</th></tr></thead><tbody>${body}</tbody></table></div>
-  </section>`;
+  return disclose("bk-scope-data", `Scope data <span class="sub">a scope's own data outside git, resolved fresh on every report</span>`,
+    `<div class="bk-scroll"><table><thead><tr><th>Scope</th><th>Path</th><th>Newest snapshot</th></tr></thead><tbody>${body}</tbody></table></div>`,
+    { cls: "bk-section sys-fold" });
 }
 
 function history(report) {
@@ -173,7 +179,7 @@ function history(report) {
     const verify = rowVerifyState(s);
     const disabled = !can.run || !verify.enabled;
     return `<tr>
-      <td><div class="title bk-nowrap">${esc(fmtWhen(s.at))}</div><div class="sub mono bk-name">${esc(s.name)}
+      <td><div class="title bk-nowrap">${timeText(s.at)}</div><div class="sub mono bk-name">${esc(s.name)}
         ${s.encrypted ? `<span class="tag bk-enc" title="encrypted">encrypted</span>` : ""}</div></td>
       <td class="bk-nowrap">${esc(fmtBytes(s.size_bytes))}</td>
       <td>${typeof s.files === "number" ? s.files : `<span class="infra-missing" title="taken before this daemon's history began">${MISSING}</span>`}</td>
@@ -193,14 +199,11 @@ function contents(report) {
   const include = (report.include || []).map(r => `<tr${r.included ? "" : ' class="bk-off"'}>
       <td class="bk-path"><code>${esc(r.path)}</code></td><td>${esc(r.why)}</td><td class="bk-nowrap">${esc(includeCount(r))}</td></tr>`).join("");
   const exclude = (report.exclude || []).map(r => `<tr><td class="bk-path"><code>${esc(r.path)}</code></td><td>${esc(r.why)}</td></tr>`).join("");
-  return `<div class="bk-contents">
-    <section class="bk-section"><h3>What's in it</h3>
+  return disclose("bk-contents", "What a snapshot holds, and what it leaves out", `<h4>What's in it</h4>
       <div class="bk-scroll"><table><thead><tr><th>Path</th><th>Why</th><th>Newest snapshot</th></tr></thead><tbody>${include}</tbody></table></div>
-    </section>
-    <section class="bk-section"><h3>What's not</h3>
-      <div class="bk-scroll"><table><thead><tr><th>Path</th><th>Why</th></tr></thead><tbody>${exclude}</tbody></table></div>
-    </section>
-  </div>`;
+      <h4>What's not</h4>
+      <div class="bk-scroll"><table><thead><tr><th>Path</th><th>Why</th></tr></thead><tbody>${exclude}</tbody></table></div>`,
+    { cls: "bk-section sys-fold" });
 }
 
 // ------------------------------------------------------------------ the view

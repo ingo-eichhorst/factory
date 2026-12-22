@@ -145,7 +145,7 @@ test("the roster asks the daemon before it stops one, in the page, and acts on o
   assert.match(code, /\/api\/agents\/stop-check/);
   assert.match(code, /data-act="stop-confirm"/);
   assert.match(code, /data-instance=/, "an instance's Start names it");
-  assert.match(code, /data-act="connect"/);
+  assert.match(code, /action: "connect"/, "Connect is in the row's menu (#403)");
   // The confirmation is the page's own, never the browser's.
   const stopping = code.slice(code.indexOf('act === "stop"'), code.indexOf('act === "scale"'));
   assert.doesNotMatch(stopping, /(?<![.\w])(alert|confirm|prompt)\(/);
@@ -203,7 +203,7 @@ test("after a rename the roster says what moved and what still names the old age
 
 test("the roster offers Rename beside Delete, opens its dialog and keeps the answer on the page", () => {
   assert.match(view, /canRename\(a, state\.scope, s\.name\)/);
-  assert.match(view, /data-act="rename"/);
+  assert.match(view, /action: "rename"/, "Rename is in the row's menu (#403)");
   assert.match(view, /\/api\/agents\/rename/);
   assert.match(view, /renameNotice\(/);
   // Start task… names the agent, not its harness: a renamed `pi` row must not

@@ -2,6 +2,8 @@
 //! Factory build. The daemon owns the current/behind/missing verdict.
 
 import { $, api, esc, state } from "./core.js";
+import { shortId, timeText } from "./ui.js";
+import { disclose, stat } from "./infra-model.js";
 import { scanLabel, shapeFindings } from "./dependencies-model.js";
 import { findingCard } from "./dependency-finding.js";
 import {
@@ -30,18 +32,20 @@ export async function loadDoctor() {
   }
 }
 
-function evidenceCard(title, document, now) {
-  if (!document) return `<article class="infra-card doctor-evidence missing">
-    <header class="infra-card-head"><h3>${esc(title)}</h3><span class="tag">missing</span></header>
-    <p class="infra-hint">No ${esc(title.toLowerCase())} SBOM has been attached for the factory scope.</p>
-  </article>`;
+/// One build's evidence, a row of the evidence card.
+function evidenceRow(title, document, now) {
+  if (!document) return `<div class="doctor-row">
+    <h4>${esc(title)}</h4>${stat("bad", "missing")}
+    <p class="sub">No ${esc(title.toLowerCase())} SBOM has been attached for the factory scope.</p>
+  </div>`;
   const scan = document.sbom;
-  return `<article class="infra-card doctor-evidence">
-    <header class="infra-card-head"><h3>${esc(title)}</h3><span class="tag">${esc(document.state)}</span></header>
+  return `<div class="doctor-row">
+    <h4>${esc(title)}</h4><span class="tag">${esc(document.state)}</span>
     <div class="doctor-identity">${esc(identityText(document))}</div>
-    <div class="sub">${esc(scanAge(now, document))} · ${esc(scanLabel(scan))}</div>
-    <div class="sub">run <code>${esc(scan.attachment.run_id)}</code> · CycloneDX ${esc(scan.attachment.spec_version)}</div>
-  </article>`;
+    <div class="sub">${esc(scanAge(now, document))}</div>
+    ${disclose(`doctor:${title}`, "Scan details", `<div class="sub">${esc(scanLabel(scan))}</div>
+      <div class="sub">run ${shortId(scan.attachment.run_id)} · CycloneDX ${esc(scan.attachment.spec_version)}</div>`)}
+  </div>`;
 }
 
 /// The OpenShell gateways sandboxed agents use (#234). Absent when no agent
@@ -50,8 +54,8 @@ function gatewayCard(row) {
   const g = gatewaySummary(row);
   const lines = [g.facts, g.started].filter(Boolean).map((text) => '<div class="sub">' + esc(text) + "</div>");
   if (g.detail) lines.push('<p class="infra-hint">' + esc(g.detail) + "</p>");
-  return `<article class="infra-card doctor-evidence">
-      <header class="infra-card-head"><h3>OpenShell gateway ${esc(g.name)}</h3><span class="tag bk-badge" data-level="${esc(g.level)}">${esc(g.label)}</span></header>
+  return `<article class="infra-card doctor-evidence" data-level="${esc(g.level)}">
+      <header class="infra-card-head"><h3>OpenShell gateway ${esc(g.name)}</h3>${stat(g.level, g.label)}</header>
       ${lines.join("")}
     </article>`;
 }
@@ -66,10 +70,10 @@ function imageFailureSection(rows) {
   if (!rows?.length) return "";
   return `<section class="doctor-evidence-grid">${rows.map((row) => {
     const failure = imageFailureSummary(row);
-    return `<article class="infra-card doctor-evidence">
-      <header class="infra-card-head"><h3>OpenShell image ${esc(failure.name)}</h3><span class="tag bk-badge" data-level="warn">stale image</span></header>
+    return `<article class="infra-card doctor-evidence" data-level="warn">
+      <header class="infra-card-head"><h3>OpenShell image ${esc(failure.name)}</h3>${stat("warn", "stale image")}</header>
       <p class="infra-hint">Current image ${esc(failure.key)} failed to build: ${esc(failure.reason)}</p>
-      <div class="sub">Failed at ${esc(failure.since)} · selected older image <code>${esc(failure.image)}</code></div>
+      <div class="sub">Failed ${timeText(failure.since)} · selected older image <code>${esc(failure.image)}</code></div>
       ${failure.command ? `<p class="infra-hint">Rebuild with <code>${esc(failure.command)}</code></p>` : ""}
     </article>`;
   }).join("")}</section>`;
@@ -95,12 +99,12 @@ export function renderDoctor() {
   const findings = shapeFindings(report.findings);
   const counts = findingSummary(findings);
   page.innerHTML = `<section class="infra-card doctor-hero" data-level="${esc(status.level)}">
-      <header class="infra-card-head"><h3>${esc(status.label)}</h3><span class="tag">Factory dependencies</span></header>
+      <header class="infra-card-head">${stat(status.level, status.label)}<span class="sub">Factory dependencies</span></header>
       <p class="infra-hint">${esc(status.detail)}</p>
-    </section>
-    <section class="doctor-evidence-grid">
-      ${evidenceCard("Newest build", report.built, report.now)}
-      ${evidenceCard("Installed binaries", report.running, report.now)}
+      <div class="doctor-evidence-card">
+        ${evidenceRow("Newest build", report.built, report.now)}
+        ${evidenceRow("Installed binaries", report.running, report.now)}
+      </div>
     </section>
     ${gatewaySection(report.openshell)}
     ${imageFailureSection(report.openshell_image_failures)}

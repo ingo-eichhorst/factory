@@ -715,16 +715,8 @@
       <button class="btn" id="environment-refresh">Refresh</button>
     </div>
     <p class="env-note bad" id="sandboxes-error" hidden></p>
-    <section>
-      <table>
-        <thead><tr>
-          <th>Scope</th><th>Runtime</th><th>Agent</th><th>Harness</th>
-          <th>Lifetime</th><th>Sandbox</th><th>Worktree</th>
-        </tr></thead>
-        <tbody id="sandboxes"></tbody>
-      </table>
-      <div class="empty" id="noSandboxes" hidden>No agents declared yet.</div>
-    </section>
+    <div class="sb-list" id="sandboxes"></div>
+    <div class="empty" id="noSandboxes" hidden>No agents declared yet.</div>
   </div>
 
   <div id="view-secrets" hidden>
@@ -744,8 +736,8 @@
          Edit changes metadata only (expires, renew, note). -->
     <section>
       <h3>Declared secrets</h3>
-      <table>
-        <thead><tr><th>Secret</th><th>Source</th><th>Present</th><th>Resolves</th><th>Expiry</th><th>Renew</th><th>Used by</th><th></th></tr></thead>
+      <table class="stack">
+        <thead><tr><th>Secret</th><th>Present</th><th>Resolves</th><th>Expiry</th><th>Renew</th><th>Used by</th><th></th></tr></thead>
         <tbody id="secrets-catalogue"></tbody>
       </table>
       <div class="empty" id="noCatalogue" hidden>No secrets declared. Add a <code>secrets:</code> block to the instance root's <code>.factory/config.yaml</code>.</div>
@@ -764,10 +756,11 @@
     </section>
     <section>
       <h3>Well-known locations</h3>
-      <table>
+      <table class="stack">
         <thead><tr><th>Integration</th><th>Label</th><th>Path</th><th>Present</th></tr></thead>
         <tbody id="secrets"></tbody>
       </table>
+      <div id="secrets-absent"></div>
       <div class="empty" id="noSecrets" hidden>No credential locations to report.</div>
     </section>
   </div>
@@ -784,6 +777,7 @@
       <button class="btn" id="dependencies-refresh">Refresh</button>
     </div>
     <p class="scope-line" id="dependencies-note"></p>
+    <div class="dep-pick" id="dependencies-pick" hidden></div>
     <template data-help="dependencies"><p>Dependencies are scoped to one product. Status is derived from immutable scan attachments and authored VEX; it cannot be set here.</p></template>
     <p class="env-note bad" id="dependencies-error" hidden></p>
 
@@ -1123,7 +1117,7 @@
   </div>
 
   <div id="view-dates" hidden>
-    <div class="bar"><h2>Important dates</h2><button class="btn" id="dates-refresh">Refresh</button></div>
+    <div class="bar"><h2>Important dates</h2><span class="sp"></span><button class="btn" id="dates-refresh">Refresh</button></div>
     <template data-help="dates"><p>Expiry metadata only: no credential values, no automatic renewal. Observations refresh in the background; declarations are read live. Native policy and CRA clocks keep their own rules.</p></template>
     <div class="bk-page" id="dates"></div>
   </div>

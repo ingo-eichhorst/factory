@@ -8,11 +8,13 @@
 
 import { $, api, esc, state } from "./core.js";
 import { inScope } from "./scopes.js";
+import { relativeTo } from "./ui-model.js";
 import {
   expiryClass, expiryText, formValues, metadataBody, presenceText, resolutionText, stateText, useText,
   validDate, visibleUndeclared,
 } from "./secrets-model.js";
-import { pageHelp } from "./ui.js";
+import { pageHelp, timeText, toast } from "./ui.js";
+import { disclose, stat } from "./infra-model.js";
 
 // The one line always in view; the rest is behind the page's "?" (#403).
 const TRUST_LINE = "Every agent runs as the daemon's owner and can reach every credential listed here " +
@@ -46,31 +48,41 @@ export function visibleCredentials(rows, contains = inScope) {
   return (rows || []).filter(row => !row.scope || contains(row.scope));
 }
 
+/// A home directory reads as `~`; the whole path stays in the tooltip.
+export function homePath(path) {
+  return String(path ?? "").replace(/^\/(Users|home)\/[^/]+/, "~");
+}
+
 function credentialRow(row) {
+  const path = state.root ? relativeTo(row.path, state.root) : row.path;
   return `<tr>
-    <td>${esc(row.integration)}</td>
-    <td>${esc(row.label)}</td>
-    <td><code>${esc(row.path)}</code></td>
-    <td>${row.present ? `<span class="tag warn">present</span>` : `<span class="tag">absent</span>`}</td>
+    <td data-label="Integration">${esc(row.integration)}</td>
+    <td data-label="Label">${esc(row.label)}</td>
+    <td data-label="Path"><code title="${esc(row.path)}">${esc(homePath(path))}</code></td>
+    <td data-label="Present">${row.present ? stat("warn", "present") : stat("none", "absent")}</td>
   </tr>`;
 }
 
-function tag(text, cls) {
-  return `<span class="tag ${esc(cls || "")}">${esc(text)}</span>`;
-}
+/// The tag classes the model speaks in, as dot tones.
+const TONE = { ok: "ok", warn: "warn", bad: "bad" };
 
 function catalogueRow(row) {
   const presence = presenceText(row);
   const resolution = resolutionText(row);
-  const users = (row.used_by || []).map(u => `<div>${esc(useText(u))}</div>`).join("") || `<span class="sub">nothing names it</span>`;
+  const uses = row.used_by || [];
+  const users = uses.length
+    ? disclose(`secret-uses:${row.name}`, `${uses.length} use${uses.length === 1 ? "" : "s"}`, uses.map(u => `<div>${esc(useText(u))}</div>`).join(""))
+    : `<span class="sub">nothing names it</span>`;
+  const renew = row.renew
+    ? `<span class="sec-renew"><code title="${esc(row.renew)}">${esc(row.renew)}</code><button type="button" class="link-btn" data-copy="${esc(row.renew)}">Copy</button></span>`
+    : `<span class="sub">none given</span>`;
   return `<tr>
-    <td><b>${esc(row.name)}</b><div class="sub">${esc(row.kind)}</div>${row.note ? `<div class="sub">${esc(row.note)}</div>` : ""}</td>
-    <td><code>${esc(row.source)}</code></td>
-    <td>${tag(presence.text, presence.cls)}</td>
-    <td>${tag(resolution.text, resolution.cls)}</td>
-    <td>${tag(stateText(row.state), expiryClass(row.state))}<div class="sub">${esc(expiryText(row))}</div></td>
-    <td>${row.renew ? `<code>${esc(row.renew)}</code>` : `<span class="sub">none given</span>`}</td>
-    <td>${users}</td>
+    <td data-label="Secret"><b>${esc(row.name)}</b><div class="sub">${esc(row.kind)} · <code>${esc(row.source)}</code></div>${row.note ? `<div class="sub">${esc(row.note)}</div>` : ""}</td>
+    <td data-label="Present">${stat(TONE[presence.cls], presence.text)}</td>
+    <td data-label="Resolves">${stat(TONE[resolution.cls], resolution.text)}</td>
+    <td data-label="Expiry">${stat(TONE[expiryClass(row.state)], stateText(row.state))}<div class="sub">${esc(expiryText(row))}</div></td>
+    <td data-label="Renew">${renew}</td>
+    <td data-label="Used by">${users}</td>
     <td><button class="btn" data-secret-edit="${esc(row.name)}">Edit</button></td>
   </tr>`;
 }
@@ -78,16 +90,16 @@ function catalogueRow(row) {
 function undeclaredRow(row) {
   const expiry = row.expires ? expiryText(row) : "no expires: on the provider";
   return `<tr>
-    <td>${esc(row.scope)}</td>
-    <td>${esc(row.agent)}</td>
-    <td>${esc(row.provider)}</td>
-    <td><code>${esc(row.source)}</code></td>
-    <td>${tag("undeclared", "warn")}<div class="sub">${esc(expiry)}</div></td>
+    <td data-label="Scope">${esc(row.scope)}</td>
+    <td data-label="Agent">${esc(row.agent)}</td>
+    <td data-label="Provider">${esc(row.provider)}</td>
+    <td data-label="Source"><code>${esc(row.source)}</code></td>
+    <td data-label="State">${stat("warn", "undeclared")}<div class="sub">${esc(expiry)}</div></td>
   </tr>`;
 }
 
 function changeRow(change) {
-  return `<li><span class="sub">${esc(change.at)}</span> ${esc(change.message)}</li>`;
+  return `<li><span class="sub">${timeText(change.at)}</span> ${esc(change.message)}</li>`;
 }
 
 function renderCatalogue() {
@@ -95,6 +107,10 @@ function renderCatalogue() {
   const rows = env?.secrets || [];
   const body = $("secrets-catalogue");
   if (body) body.innerHTML = rows.map(catalogueRow).join("");
+  for (const button of body?.querySelectorAll?.("[data-copy]") || []) {
+    button.onclick = () => navigator.clipboard?.writeText(button.dataset.copy)
+      .then(() => toast("Command copied", "ok"), () => toast("Could not copy the command", "warn"));
+  }
   const empty = $("noCatalogue");
   if (empty) empty.hidden = rows.length !== 0 || !!state.environmentError;
   for (const button of document.querySelectorAll("[data-secret-edit]")) {
@@ -203,7 +219,16 @@ export function renderSecrets() {
   const rows = state.environmentError
     ? []
     : visibleCredentials(state.environment && state.environment.credentials);
-  body.innerHTML = rows.map(credentialRow).join("");
+  // What is there is the risk and is listed; what is not is one folded line.
+  body.innerHTML = rows.filter(r => r.present).map(credentialRow).join("");
+  const absent = rows.filter(r => !r.present);
+  const rest = $("secrets-absent");
+  if (rest) {
+    rest.innerHTML = absent.length
+      ? disclose("secrets-absent", `${absent.length} location${absent.length === 1 ? "" : "s"} with nothing there`,
+        `<table class="stack"><tbody>${absent.map(credentialRow).join("")}</tbody></table>`)
+      : "";
+  }
   const empty = $("noSecrets");
   if (empty) empty.hidden = rows.length !== 0 || !!state.environmentError;
   renderCatalogue();

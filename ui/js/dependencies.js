@@ -2,7 +2,9 @@
 //! lifecycle, derived findings, and declared services.
 
 import { $, api, esc, state } from "./core.js";
-import { writeHash } from "./scopes.js";
+import { routeHref, writeHash } from "./scopes.js";
+import { shortId, timeText } from "./ui.js";
+import { stat } from "./infra-model.js";
 import { findingCard } from "./dependency-finding.js";
 import { observedCell, evidenceCards } from "./service-observations-model.js";
 import {
@@ -25,13 +27,57 @@ function renderChrome() {
   $("dependencies-pane-services").hidden = segment !== "services";
 }
 
+/// What each scope has, for the prompt shown when none is selected. Read once
+/// per visit; `null` for a scope whose answer could not be read.
+let overview = new Map();
+
+async function loadOverview() {
+  const names = (state.scopes || []).map((s) => s.name);
+  const answers = await Promise.all(names.map(async (name) => {
+    try {
+      const { report } = await api(`/api/dependencies?scope=${encodeURIComponent(name)}`);
+      return [name, report];
+    } catch { return [name, null]; }
+  }));
+  overview = new Map(answers);
+}
+
+/// The scopes split into those with something to show and the rest. A scope
+/// that could not be read is in neither: its data is unknown, not absent.
+export function pickScopes(entries) {
+  const out = { withData: [], empty: [], unread: [] };
+  for (const [name, report] of entries) {
+    if (!report) { out.unread.push(name); continue; }
+    const parts = [
+      [visibleDocuments(report.documents, name).length, "SBOM document"],
+      [visibleFindings(report.findings, name).length, "finding"],
+      [(report.services || []).length, "service"],
+    ].filter(([n]) => n).map(([n, word]) => `${n} ${word}${n === 1 ? "" : "s"}`);
+    if (parts.length) out.withData.push({ name, has: parts.join(" · ") });
+    else out.empty.push(name);
+  }
+  return out;
+}
+
+function pickMarkup() {
+  if (!overview.size) return `<p class="sub">Looking for scopes with dependency data…</p>`;
+  const { withData, empty, unread } = pickScopes(overview);
+  const links = withData.map(({ name, has }) =>
+    `<li><a href="${esc(routeHref(name, "dependencies"))}">${esc(name)}</a><span class="sub">${esc(has)}</span></li>`).join("");
+  return `<h3>Pick a scope</h3>
+    <p class="sub">Dependencies are deliberately scoped to one product.</p>
+    ${links ? `<ul>${links}</ul>` : `<p>No scope has an SBOM, a finding or a declared service yet.</p>`}
+    ${empty.length ? `<p class="sub">Nothing recorded: ${empty.map(esc).join(", ")}</p>` : ""}
+    ${unread.length ? `<p class="sub">Could not be read: ${unread.map(esc).join(", ")}</p>` : ""}`;
+}
+
 function documentCard(row) {
   const scan = row.sbom;
   const vulnerability = row.vulnerabilities;
   return `<article class="dep-doc">
-    <div><span class="tag">${esc(row.state)}</span> <strong>${esc(scan.attachment.filename)}</strong></div>
-    <div class="sub">${esc(scanLabel(scan))}</div>
-    <div class="sub">run <code>${esc(scan.attachment.run_id)}</code> · CycloneDX ${esc(scan.attachment.spec_version)}</div>
+    <div><strong>${esc(scan.attachment.filename)}</strong> <span class="tag">${esc(row.state)}</span></div>
+    <div class="sub">${esc([scan.tool, scan.tool_version].filter(Boolean).join(" "))} · attempt ${esc(scan.attachment.attempt)} · ${timeText(scan.scan_time || scan.attachment.attached_at)}</div>
+    <div class="sub">run ${shortId(scan.attachment.run_id)} · CycloneDX ${esc(scan.attachment.spec_version)}</div>
     <div>${vulnerability
       ? `findings <code>${esc(vulnerability.attachment.filename)}</code>`
       : `<span class="sub">no vulnerability document attached by this scan</span>`}</div>
@@ -40,8 +86,8 @@ function documentCard(row) {
 
 function credentialCell(name, credential) {
   if (!name) return "—";
-  const tone = credential === "present" ? "warn" : "";
-  return `<code>${esc(name)}</code> <span class="tag ${tone}">${esc(credential)}</span>`;
+  const tone = credential === "present" ? "warn" : "none";
+  return `<code>${esc(name)}</code> ${stat(tone, credential)}`;
 }
 
 function serviceRow(row, evidence) {
@@ -65,19 +111,20 @@ export function renderDependencies() {
   const note = $("dependencies-note");
   const error = $("dependencies-error");
   const selected = state.scope;
+  // Without a scope there is nothing to head: one prompt, no empty sections.
+  const pick = $("dependencies-pick");
+  pick.hidden = !!selected;
+  $("dependencies-seg").hidden = !selected;
   if (!selected) {
-    note.textContent = "Dependencies are deliberately scoped to one product. Select one scope in the list of scopes.";
+    note.textContent = "";
+    $("dependencies-counts").textContent = "";
     error.hidden = true;
-    $("dependencies-documents").innerHTML = "";
-    $("dependencies-findings").innerHTML = "";
-    $("dependencies-services").innerHTML = "";
-    $("dependencies-observations").innerHTML = "";
-    $("no-dependency-documents").hidden = false;
-    $("no-dependency-findings").hidden = true;
-    $("no-dependency-services").hidden = true;
+    $("dependencies-pane-sbom").hidden = true;
+    $("dependencies-pane-services").hidden = true;
+    pick.innerHTML = pickMarkup();
     return;
   }
-  note.textContent = `Scope ${selected}.`;
+  note.textContent = "";
   error.textContent = state.dependenciesError || "";
   error.hidden = !state.dependenciesError;
   const report = state.dependenciesError ? null : state.dependencies;
@@ -112,6 +159,8 @@ export async function loadDependencies() {
     state.dependencies = null;
     state.dependenciesError = null;
     renderDependencies();
+    await loadOverview();
+    if (!state.scope) renderDependencies();
     return;
   }
   const refresh = $("dependencies-refresh");

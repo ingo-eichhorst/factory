@@ -3,7 +3,7 @@
 //! (#330): its own Terminal, Connect and Stop / Start, and a word in the page
 //! before stopping one that somebody would lose something by.
 
-import { $, esc, api, state, since, statusBadge } from "./core.js";
+import { $, esc, api, state, since } from "./core.js";
 import { inScope, scopeLabel } from "./scopes.js";
 import { readinessTag } from "./sandboxes.js";
 import { dateBadges } from "./dates.js";
@@ -14,14 +14,15 @@ import { openCreate } from "./task-form.js";
 import { agentConfigurePayload, agentDeletePayload } from "./agent-config.js";
 import {
   canRename, canStart, connectLines, findInstance, instanceActions, instanceDetail, instanceSummary, instancesOf,
-  isLive, liveIds, renameNotice, renamePayload, scalePayload, startInstancePayload, stopPrompt,
+  isLive, liveIds, primaryAction, renameNotice, renamePayload, rowState, scalePayload, startInstancePayload, stopPrompt,
 } from "./agents-model.js";
 // The roster and the wiring open each other: the wiring builds the rail at
 // boot, and this is the other place /api/agents is refetched, which is the
 // only thing the rail's tree is made of. A cycle ES modules handle, because
 // nothing here runs until a page is shown.
 import { rebuildRail } from "./app.js";
-import { confirmDialog, toast } from "./ui.js";
+import { confirmDialog, menu, onMenu, relPath, toast } from "./ui.js";
+import { stat } from "./infra-model.js";
 
 /// Which instances have their Connect panel open, by id; kept across the
 /// re-renders an event causes, so a panel does not close under the reader.
@@ -64,12 +65,10 @@ export function rolesFor(scope) {
 
 export function agentTags(a) {
   const tags = [];
-  // Every role shows, not just the one that used to be the only one worth
-  // saying. A role somebody gave says so, because the config says otherwise.
-  if (a.role && a.role !== "worker")
-    tags.push(`<span class="tag ${a.role === "foreman" ? "foreman" : "role"}">${esc(a.role)}</span>`);
-  if (a.assigned_role) tags.push(`<span class="tag">given</span>`);
-  if (a.lifetime === "permanent") tags.push(`<span class="tag perm">permanent</span>`);
+  // The role is the row's own column; only that somebody gave it is said here,
+  // because the config says otherwise.
+  if (a.assigned_role) tags.push(`<span class="tag" title="given with factory agent role, not declared in the config">given</span>`);
+  if (a.lifetime === "permanent") tags.push(`<span class="tag">permanent</span>`);
   else if (a.lifetime === "temporary") tags.push(`<span class="tag">temporary</span>`);
   if (a.is_default) tags.push(`<span class="tag">default</span>`);
   // The form on this page sets a sandbox, so this page has to show it, or an
@@ -84,7 +83,7 @@ export function agentTags(a) {
   // names what is missing and the command that supplies it.
   tags.push(readinessTag(a).trim());
   if (a.source && a.source !== "builtin" && a.source !== "missing") tags.push(`<span class="tag plug">plugin</span>`);
-  if (!a.declared) tags.push(`<span class="tag">undeclared</span>`);
+  if (!a.declared) tags.push(`<span class="tag" title="the bare harness: nothing in the config declares it">undeclared</span>`);
   return tags.filter(Boolean).join(" ");
 }
 
@@ -99,121 +98,119 @@ export function renderAgents() {
       const standing = a.lifetime !== "task";
       const live = a.state === "ready" || a.state === "starting";
       // A standing agent may keep several standing sessions (#329). With one,
-      // the row's buttons are that instance's; with several, Start brings up
-      // whichever are down and Stop takes every live one down, and each
-      // instance has its own line with its own buttons (#330).
+      // the row's actions are that instance's; with several, the menu's Start
+      // brings up whichever are down and Stop takes every live one down, and
+      // each instance has its own line with its own buttons (#330).
       const summary = instanceSummary(a);
       const several = Boolean(summary && summary.several);
       const instances = standing ? instancesOf(a) : [];
       const only = !several ? instances[0] : null;
       const stopping = liveIds(a);
-      const buttons = [];
-      if (standing && only) {
-        buttons.push(instanceButtons(s.name, a, only));
-      } else if (standing) {
-        buttons.push(`<button class="btn" data-act="start" data-scope="${esc(s.name)}" data-name="${esc(a.name)}" ${canStart(a) ? "" : "disabled"}>Start</button>`);
-        buttons.push(`<button class="btn" data-act="stop" data-ids="${esc(stopping.join(" "))}" ${stopping.length ? "" : "disabled"}>Stop</button>`);
-        if (!several) buttons.push(`<button class="btn" data-act="term" data-id="${esc(a.id || "")}" ${live ? "" : "disabled"}>Terminal</button>`);
+      const primary = primaryAction(a);
+
+      const button = primary === "term"
+        ? `<button class="btn" data-act="term" data-id="${esc(only ? only.id : a.id || "")}">Terminal</button>`
+        : primary === "start"
+          ? (only
+            ? `<button class="btn" data-act="start" data-scope="${esc(s.name)}" data-name="${esc(a.name)}" data-instance="${esc(String(only.instance))}">Start</button>`
+            : `<button class="btn" data-act="start" data-scope="${esc(s.name)}" data-name="${esc(a.name)}" ${canStart(a) ? "" : "disabled"}>Start</button>`)
+          // The agent's own name, which is what a task resolves: its harness
+          // would be a different agent, or the bare adapter, once they differ.
+          : `<button class="btn" data-act="task" data-scope="${esc(s.name)}" data-agent="${esc(a.name)}">Start task…</button>`;
+
+      // Everything else a row can do, the rare and the destructive last.
+      const items = [];
+      if (primary !== "task") items.push({ label: "Start task…", action: "task", data: { scope: s.name, agent: a.name } });
+      if (only) items.push(...instanceItems(s.name, a, only, primary));
+      else if (standing) {
+        items.push({ label: "Start", action: "start", data: { scope: s.name, name: a.name }, disabled: !canStart(a) });
+        items.push({ label: "Stop", action: "stop", data: { ids: stopping.join(" ") }, disabled: !stopping.length });
+        if (!several) items.push({ label: "Terminal", action: "term", data: { id: a.id || "" }, disabled: !live });
       }
+      if (canRename(a, state.scope, s.name)) {
+        items.push({ label: "Rename…", action: "rename", data: { scope: s.name, name: a.name } });
+        items.push({ label: "Delete", action: "delete", data: { scope: s.name, name: a.name }, danger: true });
+      }
+
       // The count, and − / + where the declaration is this scope's own to
       // rewrite: the scale goes into its config, like Delete does.
       const scaler = summary && (several || a.deletable)
         ? `<span class="scaler" title="Standing sessions kept up: instances in the scope's config">
              <span class="sub">${esc(summary.label)}</span>
              ${a.deletable ? `
-               <button class="btn" data-act="scale" data-by="-1" data-scope="${esc(s.name)}" data-name="${esc(a.name)}" data-wanted="${summary.wanted}" ${summary.wanted > 1 ? "" : "disabled"} title="One fewer">−</button>
-               <button class="btn" data-act="scale" data-by="1" data-scope="${esc(s.name)}" data-name="${esc(a.name)}" data-wanted="${summary.wanted}" title="One more">+</button>` : ""}
+               <button class="btn" data-act="scale" data-by="-1" data-scope="${esc(s.name)}" data-name="${esc(a.name)}" data-wanted="${summary.wanted}" ${summary.wanted > 1 ? "" : "disabled"} title="One fewer" aria-label="One instance fewer">−</button>
+               <button class="btn" data-act="scale" data-by="1" data-scope="${esc(s.name)}" data-name="${esc(a.name)}" data-wanted="${summary.wanted}" title="One more" aria-label="One instance more">+</button>` : ""}
            </span>`
         : "";
-      // The agent's own name, which is what a task resolves: its harness would
-      // be a different agent, or the bare adapter, once the two differ.
-      buttons.push(`<button class="btn" data-act="task" data-scope="${esc(s.name)}" data-agent="${esc(a.name)}">Start task…</button>`);
-      if (canRename(a, state.scope, s.name)) {
-        buttons.push(`<button class="btn" data-act="rename" data-scope="${esc(s.name)}" data-name="${esc(a.name)}">Rename…</button>`);
-        buttons.push(`<button class="btn danger" data-act="delete" data-scope="${esc(s.name)}" data-name="${esc(a.name)}">Delete</button>`);
-      }
 
       const rolePicker = standing && a.id
-        ? `<select class="rolepick" data-act="role" data-id="${esc(a.id)}" title="What this agent is allowed to do">
+        ? `<select class="rolepick" data-act="role" data-id="${esc(a.id)}" title="What this agent is allowed to do" aria-label="Role of ${esc(a.name)}">
              ${rolesFor(s.name).map(r => `
                <option value="${esc(r.name)}" ${r.name === a.role ? "selected" : ""}
                        title="${esc(r.describe)}">${esc(r.name)}</option>`).join("")}
              ${a.assigned_role ? `<option value="">use the config's</option>` : ""}
            </select>`
-        : "";
+        : `<span class="ag-role${a.role === "worker" ? " quiet" : ""}">${esc(a.role || "worker")}</span>`;
 
-      // One standing session: the row is the instance, with its id, uptime
-      // and whatever is open under it. Several: a line per instance, each
-      // with its own id, state, uptime and buttons.
-      const attach = several
+      // What it is doing: the runs it holds, or what its one standing session
+      // says. Several instances each say their own on their own line.
+      const doing = a.active.length
+        ? a.active.map(w => `
+            <button type="button" class="job" data-task="${esc(w.task_id)}" data-run="${esc(w.run_id)}"
+              title="${esc(`${w.status} · attempt ${w.attempt} · ${w.trigger} · ${w.runtime}${w.session ? " " + w.session : ""} · ${since(w.started_at)}`)}">
+              <span class="jt">${esc(w.task_title)}</span> <span class="sub">${since(w.started_at)}</span>
+            </button>`).join("")
+        : only
+          ? `<span class="sub">${esc(instanceDetail(only))}</span>`
+          : standing && live && !instances.length
+            ? `<span class="sub">up and waiting${a.started_at ? " · " + since(a.started_at) : ""}</span>`
+            : "";
+
+      const instanceLines = several
         ? `<div class="instances">${instances.map(i => `
             <div class="instance">
               <div class="line">
-                <span class="sub">#${esc(String(i.instance))}</span>
-                <code class="id">${esc(i.id)}</code>
-                ${statusBadge(i.state)}
+                <span class="sub" title="${esc(i.id)}">#${esc(String(i.instance))}</span>
+                ${instanceState(i)}
                 ${i.surplus ? `<span class="tag warn" title="Above the count: stopped once nobody is using it">draining</span>` : ""}
                 ${seenTag(i)}
-                <span class="sub">${esc(instanceDetail(i))}</span>
-                <span style="margin-left:auto"></span>
-                <span class="row-btns">${instanceButtons(s.name, a, i)}</span>
+                <span class="sub ag-doing">${esc(instanceDetail(i))}</span>
+                ${instanceButtons(s.name, a, i)}
               </div>
               ${i.error ? `<div class="err">${esc(i.error)}</div>` : ""}
               ${instanceExtras(i)}
             </div>`).join("")}</div>`
-        : only
-          ? `<div class="instance one">
-               <div class="line"><code class="id">${esc(only.id)}</code>${seenTag(only)}
-                 <span class="sub">${esc(instanceDetail(only))}</span></div>
-               ${instanceExtras(only)}
-             </div>`
-          : "";
+        : "";
 
-      const work = a.active.length
-        ? `<div class="work">${a.active.map(w => `
-            <div class="job" data-task="${esc(w.task_id)}" data-run="${esc(w.run_id)}">
-              ${statusBadge(w.status)} <span class="jt">${esc(w.task_title)}</span>
-              <span class="sub">attempt ${w.attempt} · ${esc(w.trigger)} · ${esc(w.runtime)}${w.session ? " " + esc(w.session) : ""} · ${since(w.started_at)}</span>
-            </div>`).join("")}</div>`
-        : (standing && instances.length
-            // Each instance's own line already says how long it has been up.
-            ? ""
-            : standing && live
-              ? `<div class="work idle">up and waiting${a.started_at ? " · " + since(a.started_at) : ""}</div>`
-              : `<div class="work idle">nothing running</div>`);
-
-      // The row's Stop over more than one instance waits here; a stop of a
-      // single instance waits on that instance's own line.
+      // The row's Stop over more than one instance waits here.
       const rowConfirm = confirming && several && confirming.ids.length > 1 && confirming.key === stopping.join(" ")
         ? confirmBlock(confirming) : "";
+      const status = rowState(a);
 
       return `<div class="agent">
         <div class="line">
-          <span class="nm">${esc(a.name)}</span>
-          ${a.adapter !== a.name ? `<span class="sub">${esc(a.adapter)}</span>` : ""}
-          ${standing ? statusBadge(a.state) : ""}
-          ${agentTags(a)}
-          ${dateBadges({ scope: s.name, agent: a.name })}
-          <span style="margin-left:auto"></span>
-          ${scaler}
+          ${several ? `<span class="stat" data-tone="none"><i></i>${esc(String(summary.up))} up</span>` : stat(status.tone, status.word)}
+          <span class="ag-name"><span class="nm" title="${esc(a.description)}">${esc(a.name)}</span>
+            ${a.adapter !== a.name ? `<span class="sub">${esc(a.adapter)}</span>` : ""}
+            ${only && only.attended ? seenTag(only) : ""}
+            ${agentTags(a)} ${dateBadges({ scope: s.name, agent: a.name })}</span>
           ${rolePicker}
-          <span class="row-btns">${buttons.join("")}</span>
+          <span class="ag-doing">${doing}${scaler}</span>
+          <span class="ag-acts">${button}${menu(items, { label: `More actions for ${a.name}` })}</span>
         </div>
-        <div class="sub">${esc(a.description)}</div>
         ${a.error && !several ? `<div class="err">${esc(a.error)}</div>` : ""}
+        ${only ? instanceExtras(only) : ""}
         ${rowConfirm}
-        ${attach}
-        ${work}
+        ${instanceLines}
       </div>`;
     }).join("");
 
+    const path = relPath(s.path);
     return `<div class="scope">
-      <div class="head">
+      <div class="head" title="${esc(`tasks default to ${s.default_agent} on ${s.runtime}, kept in ${s.task_store} · scope id ${s.id}`)}">
         <h3>${esc(s.name)}</h3>
-        <span class="sub">${esc(s.path)}</span>
-        <code class="id" title="Stable scope ID">${esc(s.id)}</code>
-        <span style="margin-left:auto"></span>
-        <span class="sub">tasks default to ${esc(s.default_agent)} on ${esc(s.runtime)}, kept in ${esc(s.task_store)}</span>
+        ${path === "." ? `<span class="sub">instance root</span>` : `<span class="sub">${path}</span>`}
+        <span class="sp"></span>
         ${state.scope === s.name ? `<button class="btn primary" data-act="configure" data-scope="${esc(s.name)}">New agent…</button>` : ""}
       </div>
       ${renamedBlock(s.name)}
@@ -228,6 +225,16 @@ export function renderAgents() {
   for (const job of $("agents").querySelectorAll(".job")) {
     job.onclick = () => openTask(job.dataset.task, job.dataset.run);
   }
+  wireMenu($("agents"));
+}
+
+/// Menu choices go to the same handler the buttons do. Added once: the roster's
+/// element outlives every re-render of what is in it.
+let menuWired = null;
+function wireMenu(root) {
+  if (menuWired === root || !root?.addEventListener) return;
+  menuWired = root;
+  onMenu(root, (action, data) => agentAction({ dataset: { ...data, act: action } }));
 }
 
 export async function agentAction(el) {
@@ -322,21 +329,36 @@ export async function agentAction(el) {
   loadAgents();
 }
 
-/// The buttons on one instance's line: Terminal, Connect, and Stop or Start
-/// for that instance only.
-function instanceButtons(scope, agent, instance) {
+/// One instance's Connect and Stop / Start as menu items (#330), plus its
+/// Terminal when the row's button is something else.
+function instanceItems(scope, agent, instance, primary) {
   const can = instanceActions(instance);
-  const id = esc(instance.id);
   const why = can.connect
     ? "Show and copy the command that attaches a terminal to it"
     : (isLive(instance) ? "A shell pane has no named agent to attach to: use Terminal" : "Not up");
   return [
-    `<button class="btn" data-act="term" data-id="${id}" ${can.terminal ? "" : "disabled"}>Terminal</button>`,
-    `<button class="btn" data-act="connect" data-id="${id}" title="${esc(why)}" ${can.connect ? "" : "disabled"}>Connect</button>`,
+    primary === "term" ? null : { label: "Terminal", action: "term", data: { id: instance.id }, disabled: !can.terminal },
+    { label: "Connect", action: "connect", data: { id: instance.id }, disabled: !can.connect, title: why },
     can.stop
-      ? `<button class="btn" data-act="stop" data-ids="${id}">Stop</button>`
-      : `<button class="btn" data-act="start" data-scope="${esc(scope)}" data-name="${esc(agent.name)}" data-instance="${esc(String(instance.instance))}">Start</button>`,
-  ].join("");
+      ? { label: "Stop", action: "stop", data: { ids: instance.id } }
+      : primary === "start" ? null
+        : { label: "Start", action: "start", data: { scope, name: agent.name, instance: String(instance.instance) } },
+  ].filter(Boolean);
+}
+
+/// One instance's line, when there is more than one: the one button that fits
+/// its state, and the rest behind the menu.
+function instanceButtons(scope, agent, instance) {
+  const up = isLive(instance);
+  const button = up
+    ? `<button class="btn" data-act="term" data-id="${esc(instance.id)}">Terminal</button>`
+    : `<button class="btn" data-act="start" data-scope="${esc(scope)}" data-name="${esc(agent.name)}" data-instance="${esc(String(instance.instance))}">Start</button>`;
+  const items = instanceItems(scope, agent, instance, up ? "term" : "start");
+  return `<span class="ag-acts">${button}${menu(items, { label: `More actions for ${instance.id}` })}</span>`;
+}
+
+function instanceState(instance) {
+  return stat(rowState({ lifetime: "permanent", state: instance.state }).tone, instance.state || "unknown");
 }
 
 /// A person seen at it within the last minute, said on its line.

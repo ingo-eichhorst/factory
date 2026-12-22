@@ -6669,10 +6669,15 @@ L4's record of L3's observations, which starts when Factory started keeping
 it; a daemon restart reads as a session that went away and came back, because
 nothing watches a session while the daemon is down. Clicking any block opens
 the task. The chart looks a quarter of a window ahead of now, so the next
-scheduled run has room to be read.
+scheduled run has room to be read. A group heading is the scope's name (its
+path is in the tooltip), and task agents with nothing in the window fold into
+one "n idle agents" line (`#403`); a narrow chart takes fewer ticks.
 
-**Roster** is the list: each scope, then the agents it declares, then
-what each one is doing. A standing agent shows `instances 2/3 up` with − / +
+**Roster** is the list: each scope (name and path), then one row per agent —
+a state dot with a word, name and harness, role, and what it is doing. A row
+has one button, whichever fits (**Start task…**, **Terminal** while it runs,
+**Start**); everything else is in its menu, **Delete** last and confirmed
+(`#403`). A standing agent shows `instances 2/3 up` with − / +
 to change how many standing sessions it keeps (`#329`; offered where the
 declaration is the scope's own), and, once it has more than one, a line per
 instance with its id, state, uptime and what its runtime last said it was
@@ -6702,13 +6707,15 @@ capabilities. An unsupported adapter or failed probe remains a card with an
 honest state; it does not take the daemon or the other runtime cards down.
 
 **Roles** (`#<scope>/harn/roles`) says, for every role in effect in the
-selected scope, what it is for; what it may *and may not* do, in the phrases
+selected scope, one line saying what it may do ("Runs a scope: 34
+permissions", `#403`), which opens to what it is for; what it may (and, on
+request, may not) do, in the phrases
 the daemon checks with, grouped into tasks, agents, runs and workflows; how far
 it reaches, in words; where it was defined — `built-in`, `instance`,
 `inherited from projects`, `defined here`, or `defined here · overrides
 projects`, linking to the scope that defines it; and which agents in the scope
 hold it, with a role given by `factory agent role` marked apart from a declared
-one. A compact matrix above the cards compares them at a glance, and scopes
+one. **Compare all roles** folds a compact matrix, and scopes
 below the selected one that add or override roles are listed as links, so one
 scope's view is not mistaken for the whole tree. With **All scopes** it shows
 the inheritance itself: the built-in and instance roles once, then each scope
@@ -6729,6 +6736,15 @@ agent on a role nothing defines. A changed role holds from each agent's next
 request; a guide already in a running session is not rewritten. The page says
 in its own markup, not in anything it fetches, that roles are guard-rails and
 not a security boundary.
+
+The other pages of the Agent, Environment and Infrastructure levels share
+one look (`#403`): a status as a dot and a word first, evidence folded, dates
+in the reader's own clock, and colour only for a state that needs attention.
+**Sandboxes** groups by scope and puts agents with the same settings on one
+line ("No sandbox" means the agent runs on this machine without limits).
+**Secrets** folds "used by" and copies a renew command with one button.
+**Dependencies** with no scope selected lists the scopes that have data.
+**Important dates** is one list: overdue, then unknown, then the soonest.
 
 **Dashboard** is a resolved list of tiles (`GET /api/dashboard?scope=`, `#159`;
 the built-in default is five KPI tiles, a by-scope table and an inbox). The

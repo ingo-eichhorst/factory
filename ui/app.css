@@ -411,17 +411,56 @@ pre {
 code.id { font: 400 var(--fs-1)/1.4 var(--mono); color: var(--faint); }
 
 /* ------------------------------------------------- agents, by scope */
-.agents { display: grid; gap: 12px; }
-.scope { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); overflow: hidden; }
-.scope > .head {
-  padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--panel-2);
-  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+/* A state as a dot and its word, shared by the Agent, Environment and
+   Infrastructure pages (#403): colour marks state and nothing else. */
+.stat { display: inline-flex; align-items: center; gap: 6px; font: 500 var(--fs-2)/1.3 var(--sans); color: var(--ink-2); white-space: nowrap; }
+.stat i { flex: 0 0 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
+.stat[data-tone="ok"] i { background: var(--run); }
+.stat[data-tone="warn"] i, .stat[data-tone="wait"] i { background: var(--wait); }
+.stat[data-tone="bad"] i { background: var(--fault); }
+.stat[data-tone="run"] i { background: var(--st-running); }
+.stat[data-tone="none"] i { background: var(--idle); }
+/* A folded block: one quiet line, what it holds under it. */
+.disc { min-width: 0; }
+.disc > summary {
+  cursor: pointer; list-style: none; display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap;
+  color: var(--muted); font: 500 var(--fs-2)/1.5 var(--sans); padding: 2px 0;
 }
-.scope > .head h3 { margin: 0; font: 600 var(--fs-3)/1.3 var(--sans); }
-.agent { padding: 11px 14px; border-bottom: 1px solid var(--line-soft); }
+.disc > summary::-webkit-details-marker { display: none; }
+.disc > summary::before { content: "▸"; color: var(--faint); flex: 0 0 10px; }
+.disc[open] > summary::before { content: "▾"; }
+.disc > summary:hover { color: var(--ink); }
+.disc-body { padding: var(--sp-2) 0 var(--sp-1) 18px; min-width: 0; }
+.link-btn { border: 0; background: none; padding: 0; color: var(--signal-ink); font: 500 var(--fs-2)/1.5 var(--sans); cursor: pointer; }
+.link-btn:hover { color: var(--signal); text-decoration: underline; }
+
+.agents { display: grid; gap: var(--sp-3); }
+.scope { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); }
+.scope > .head {
+  padding: var(--sp-3) var(--sp-4) var(--sp-2); border-bottom: 1px solid var(--line-soft);
+  display: flex; align-items: baseline; gap: var(--sp-3); flex-wrap: wrap;
+}
+.scope > .head .sp { margin-left: auto; }
+.scope > .head h3 { margin: 0; font: 600 var(--fs-4)/1.3 var(--sans); }
+.agent { padding: 5px var(--sp-4); border-bottom: 1px solid var(--line-soft); }
 .agent:last-child { border-bottom: 0; }
-.agent .line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.agent .nm { font-weight: 600; font-size: var(--fs-3); }
+/* One line per agent: state, name, role, what it is doing, one button and the
+   menu. Fixed columns, so a scope reads down as well as across. */
+.agent > .line { display: grid; grid-template-columns: 92px minmax(180px, 1.3fr) 130px minmax(0, 2fr) 140px; gap: var(--sp-3); align-items: center; min-height: 34px; }
+.agent > .line > .ag-doing { grid-column: 4; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px var(--sp-3); }
+.agent > .line > .ag-acts { grid-column: 5; }
+/* Lifetime and the like are words beside the name; only a tag that warns
+   keeps its outline. */
+.ag-name .tag { border: 0; padding: 0; background: none; color: var(--muted); font-weight: 400; }
+.ag-name .tag.warn { color: var(--wait); }
+.ag-name .tag.ok { color: var(--run); }
+.ag-name { display: flex; align-items: center; flex-wrap: wrap; gap: 4px var(--sp-2); min-width: 0; }
+.agent .nm { font-weight: 600; font-size: var(--fs-3); overflow-wrap: anywhere; }
+.ag-role { font-size: var(--fs-2); color: var(--ink-2); }
+.ag-role.quiet { color: var(--muted); }
+.ag-doing { min-width: 0; overflow: hidden; }
+.ag-acts { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
+.ag-acts .btn { padding-block: 4px; }
 .tag {
   display: inline-block; font: 500 var(--fs-1)/1 var(--sans);
   color: var(--muted); border: 1px solid var(--line); border-radius: var(--r-1); padding: 3px 6px;
@@ -439,31 +478,30 @@ code.id { font: 400 var(--fs-1)/1.4 var(--mono); color: var(--faint); }
 
 /* The role an agent is working under, changed in place. */
 select.rolepick {
-  width: auto; background: var(--panel); color: var(--ink-2); cursor: pointer;
-  border: 1px solid var(--line); border-radius: var(--r-1); padding: 5px 6px;
-  font: 500 var(--fs-2)/1 var(--sans); margin-right: 6px;
+  width: 100%; min-width: 0; background: var(--panel); color: var(--ink-2); cursor: pointer;
+  border: 1px solid var(--line); border-radius: var(--r-1); padding: 4px 6px;
+  font: 500 var(--fs-2)/1 var(--sans);
 }
 select.rolepick:hover:not(:disabled) { border-color: var(--signal); color: var(--signal); }
 select.rolepick:disabled { opacity: .38; cursor: default; }
-.attach { display: flex; align-items: center; gap: 8px; margin-top: 7px; }
+.attach { display: flex; align-items: center; gap: 8px; margin-top: 7px; flex-wrap: wrap; }
 .attach code {
-  background: var(--sunk); border: 1px solid var(--line-soft); padding: 3px 7px; border-radius: var(--r-1);
+  background: var(--sunk); padding: 3px 7px; border-radius: var(--r-1); min-width: 0; overflow-wrap: anywhere;
   font: 400 var(--fs-1)/1.4 var(--mono); color: var(--ink-2);
 }
 /* A standing agent's instance count and its − / + (#329), and one line per
    instance once there is more than one. */
-.scaler { display: inline-flex; align-items: center; gap: 4px; margin-right: 6px; }
-.scaler .btn { min-width: 24px; padding-left: 6px; padding-right: 6px; }
-.instances { margin-top: 7px; display: grid; gap: 6px; padding-left: 10px; border-left: 2px solid var(--line-soft); }
-.instance .attach { margin-top: 3px; }
+.scaler { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
+.scaler .btn { min-width: 26px; padding: 3px 6px; }
+.instances { margin: 2px 0 6px 104px; }
+.instance .line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-3); min-height: 32px; }
+.instance .line .ag-doing { flex: 1 1 120px; }
 /* One instance's Connect panel and the page's own word before stopping one
    that somebody would lose something by (#330). */
-.instance.one { margin-top: 5px; }
-.instance .line .row-btns .btn { padding-top: 3px; padding-bottom: 3px; }
-.connect { margin-top: 3px; }
+.connect { margin: 3px 0 6px; }
 .confirm-stop {
   margin-top: 7px; padding: 8px 10px; display: grid; gap: 5px; border-radius: var(--r-1);
-  border: 1px solid var(--wait); background: var(--wait-wash); font-size: var(--fs-2); color: var(--ink-2);
+  background: var(--wait-wash); font-size: var(--fs-2); color: var(--ink-2);
 }
 .confirm-stop b { color: var(--ink); }
 /* What the last rename in a scope said (#351), until dismissed: amber while a
@@ -474,92 +512,66 @@ select.rolepick:disabled { opacity: .38; cursor: default; }
 }
 .renamed.stale { border-color: var(--wait); background: var(--wait-wash); }
 .renamed b { color: var(--ink); }
-.work { margin-top: 8px; display: grid; gap: 6px; }
-.work .job { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap; cursor: pointer; }
-.work .job:hover .jt { color: var(--signal); }
-.jt { font-weight: 500; font-size: var(--fs-3); }
+.job { display: flex; align-items: baseline; gap: var(--sp-2); max-width: 100%; border: 0; background: none; padding: 1px 0; text-align: left; }
+.job:hover .jt { color: var(--signal); }
+.jt { font-weight: 500; font-size: var(--fs-3); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.job .sub { flex: 0 0 auto; }
 .idle { color: var(--faint); font-size: var(--fs-2); }
+@media (max-width: 1180px) {
+  .agent > .line { grid-template-columns: 92px minmax(0, 1fr) 118px auto; }
+  .agent > .line > .ag-doing { grid-column: 2 / -1; grid-row: 2; justify-content: flex-start; }
+  .agent > .line > .ag-doing:empty { display: none; }
+  .agent > .line > .ag-acts { grid-column: 4; grid-row: 1; }
+}
+@media (max-width: 600px) {
+  .agent > .line { grid-template-columns: minmax(0, 1fr) auto; }
+  .agent > .line > .stat { grid-column: 1; grid-row: 2; }
+  .agent > .line > .ag-name { grid-column: 1; grid-row: 1; }
+  .agent > .line > .rolepick, .agent > .line > .ag-role { grid-column: 2; grid-row: 2; justify-self: end; max-width: 130px; }
+  .agent > .line > .ag-acts { grid-column: 2; grid-row: 1; }
+  .agent > .line > .ag-doing { grid-column: 1 / -1; grid-row: auto; }
+  .instances { margin-left: var(--sp-3); }
+}
 
 /* ----------------------------------------------- agent runtime connection */
-.runtime-connections { display: grid; gap: 12px; }
-.runtime-card {
-  background: var(--panel); border: 1px solid var(--line); border-left-width: 3px;
-  border-radius: var(--r-1); padding: 13px 14px;
-}
-.runtime-card[data-state="healthy"] { border-left-color: var(--run); }
-.runtime-card[data-state="degraded"] { border-left-color: var(--wait); }
-.runtime-card[data-state="stopped"],
-.runtime-card[data-state="unreachable"],
-.runtime-card[data-state="incompatible"],
-.runtime-card[data-state="error"] { border-left-color: var(--fault); }
-.runtime-head { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
-.runtime-head > div:first-child { flex: 1 1 260px; }
-.runtime-head h3 { margin: 0 0 2px; font: 600 var(--fs-4)/1.3 var(--sans); }
-.runtime-state {
-  display: inline-block; padding: 4px 7px; border-radius: var(--r-1);
-  font: 600 var(--fs-1)/1 var(--sans);
-  color: var(--muted); background: var(--panel-2);
-}
-.runtime-state.rt-healthy { color: var(--run); background: var(--run-wash); }
-.runtime-state.rt-degraded { color: var(--wait); background: var(--wait-wash); }
-.runtime-state.rt-stopped, .runtime-state.rt-unreachable,
-.runtime-state.rt-incompatible, .runtime-state.rt-error {
-  color: var(--fault); background: var(--fault-wash);
-}
-.runtime-note { margin: 11px 0 0; color: var(--ink-2); font-size: var(--fs-2); }
-.runtime-facts {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 1px; margin: 12px 0; background: var(--line-soft); border: 1px solid var(--line-soft);
-  border-radius: var(--r-1); overflow: hidden;
-}
-.runtime-facts > div { min-width: 0; background: var(--sunk); padding: 8px 10px; }
-.runtime-facts dt {
-  margin-bottom: 4px; color: var(--faint); font: 600 var(--fs-1)/1 var(--sans);
-}
-.runtime-facts dd { margin: 0; color: var(--ink-2); }
-.runtime-facts dd code { display: block; overflow-wrap: anywhere; font: 400 var(--fs-1)/1.45 var(--mono); }
-.runtime-facts dd .sub { display: block; margin-top: 2px; }
-.runtime-line { display: flex; align-items: baseline; gap: 10px; margin-top: 7px; flex-wrap: wrap; }
-.runtime-line > .sub { flex: 0 0 80px; }
-.runtime-tags { display: flex; gap: 5px; flex-wrap: wrap; }
-.runtime-checked { margin-top: 11px; text-align: right; font-family: var(--mono); }
+.runtime-connections { display: grid; gap: var(--sp-3); max-width: 860px; }
+.runtime-card .infra-hint { margin-bottom: var(--sp-3); }
+.runtime-card .disc { margin-top: var(--sp-3); }
 .runtime-load-error { padding: 14px; margin: 0; background: var(--panel); border: 1px solid var(--fault); border-radius: var(--r-1); }
 
 /* ------------------------------------------------------------ L3 roles
-   One card per role. What sets a card apart is where it was written: a role
-   defined in the scope on screen carries the signal edge, an inherited one
-   is set back, and what ships is plain. The marks spell out what a role may
-   not do as well as what it may, so a missing grant is read, not inferred. */
-.roles { display: grid; gap: 12px; }
-.role-read { margin: 0; color: var(--ink-2); font-size: var(--fs-3); }
-.role-cards { display: grid; gap: 10px; }
-.role-card {
-  background: var(--panel); border: 1px solid var(--line); border-left-width: 3px;
-  border-radius: var(--r-1); padding: 12px 14px;
-}
-.role-card.here { border-left-color: var(--signal); }
-.role-card.inherited { background: var(--panel-2); border-style: dashed; border-left-style: solid; }
-.role-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.role-head h3 { margin: 0; font: 600 var(--fs-4)/1.3 var(--sans); }
-.role-head .sp { flex: 1; }
-.role-origin {
-  display: inline-block; padding: 4px 7px; border-radius: var(--r-1); text-decoration: none;
-  font: 600 var(--fs-1)/1 var(--sans);
-  color: var(--muted); background: var(--sunk); border: 1px solid var(--line);
-}
-.role-origin.ro-here { color: var(--signal-ink); border-color: var(--signal); background: var(--signal-wash); }
-.role-origin.ro-inherited, .role-origin.ro-instance { color: var(--ink-2); border-style: dashed; }
-a.role-origin:hover { color: var(--signal); border-color: var(--signal); }
-.role-describe { margin: 6px 0 8px; color: var(--ink-2); font-size: var(--fs-3); }
+   One line per role, opening to what it is granted. */
+.roles { display: grid; gap: var(--sp-3); }
+.roles .empty { padding: 0 0 var(--sp-2); }
+.role-read { margin: 0; color: var(--muted); font-size: var(--fs-2); }
+.role-cards { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); }
+.role-card { display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-2) var(--sp-4); border-bottom: 1px solid var(--line-soft); }
+.role-card:last-child { border-bottom: 0; }
+.role-row { flex: 1 1 auto; }
+.role-row > summary { min-height: 30px; }
+.role-name { font-size: var(--fs-3); color: var(--ink); min-width: 110px; }
+.role-line { color: var(--ink-2); font-size: var(--fs-3); font-weight: 400; }
+.role-side { display: flex; align-items: center; gap: var(--sp-2); min-height: 34px; flex: 0 0 auto; }
+.role-origin { text-decoration: none; font: 400 var(--fs-1)/1.4 var(--sans); color: var(--muted); text-align: right; }
+.role-origin.ro-here { color: var(--signal-ink); }
+a.role-origin:hover { color: var(--signal); text-decoration: underline; }
+.role-describe { margin: 0 0 var(--sp-2); color: var(--muted); font-size: var(--fs-2); max-width: 86ch; }
 .role-grants { display: flex; align-items: baseline; gap: 10px; margin-top: 5px; flex-wrap: wrap; font-size: var(--fs-2); }
-.role-group {
-  flex: 0 0 76px; color: var(--faint); font: 600 var(--fs-1)/1 var(--sans);
-}
-.role-marks { display: flex; gap: 4px 12px; flex-wrap: wrap; flex: 1 1 300px; }
-.grant.yes { color: var(--ink); }
+.role-group { flex: 0 0 76px; color: var(--muted); font: 600 var(--fs-1)/1.4 var(--sans); }
+.role-marks { display: flex; gap: 4px 14px; flex-wrap: wrap; flex: 1 1 260px; }
+.grant.yes { color: var(--ink-2); }
 .grant.yes span[aria-hidden] { color: var(--run); }
-.grant.no { color: var(--faint); }
-.grant.no span[aria-hidden] { color: var(--fault); }
+.grant.no { color: var(--muted); }
+.grant.no span[aria-hidden] { color: var(--faint); }
+@media (max-width: 600px) {
+  .role-card { flex-wrap: wrap; gap: 0; padding-inline: var(--sp-3); }
+  .role-row { flex: 1 1 100%; }
+  .role-side { min-height: 0; padding-left: 18px; }
+  .role-row .disc-body { padding-left: 0; }
+  /* The sentence always under the name, whatever its length. */
+  .role-line { flex-basis: 100%; padding-left: 18px; }
+  .role-row > summary { flex-wrap: wrap; }
+}
 
 /* ----------------------------------------------------- L2 dependencies */
 .dep-heading { margin: var(--sp-4) 0 var(--sp-2); font: 600 var(--fs-3)/1.3 var(--sans); color: var(--ink); }
@@ -593,7 +605,7 @@ section > .dep-heading { margin-inline: 14px; }
 }
 .dep-documents { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
 section > .dep-documents { padding: 0 14px var(--sp-3); }
-.dep-doc { background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--signal); border-radius: var(--r-1); padding: 11px 12px; display: grid; gap: 5px; font-size: var(--fs-2); }
+.dep-doc { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); padding: 11px 12px; display: grid; gap: 5px; font-size: var(--fs-2); }
 .dep-doc code, .dep-finding code { overflow-wrap: anywhere; }
 .dep-findings { display: grid; gap: 7px;  }
 .dep-finding { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); }
@@ -608,14 +620,18 @@ section > .dep-documents { padding: 0 14px var(--sp-3); }
 .dep-severity.sev-critical, .dep-severity.sev-high { color: var(--fault); }
 .dep-severity.sev-medium { color: var(--wait); }
 
-/* L1 Doctor: two evidence cards and only the running scan's findings. */
-.doctor-page { display: grid; gap: 14px; }
-.doctor-hero[data-level="ok"] { border-left-color: var(--run); }
-.doctor-hero[data-level="warn"] { border-left-color: var(--wait); }
-.doctor-hero[data-level="bad"] { border-left-color: var(--fault); }
-.doctor-evidence-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
-.doctor-evidence { border-left-color: var(--signal); }
-.doctor-evidence.missing { border-left-color: var(--fault); border-style: dashed; border-left-style: solid; }
+/* L1 Doctor: the verdict, the two builds it compares, and the running scan's
+   findings. */
+.doctor-page { display: grid; gap: var(--sp-3); }
+.doctor-evidence-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--sp-3); background: none; border: 0; }
+.doctor-hero .doctor-evidence-card { margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line-soft); }
+.doctor-evidence-card { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--sp-4); }
+.doctor-row { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); align-content: flex-start; }
+.doctor-row h4 { margin: 0; font: 600 var(--fs-3)/1.3 var(--sans); }
+.doctor-row > div, .doctor-row > p, .doctor-row > .disc { flex: 1 1 100%; margin: 0; }
+.doctor-findings { background: var(--panel); padding: var(--sp-3) var(--sp-4); }
+.doctor-findings h3 { padding: 0; border: 0; }
+.doctor-findings .empty { padding: var(--sp-2) 0 0; }
 .doctor-identity { font: 500 var(--fs-3)/1.5 var(--mono); overflow-wrap: anywhere; margin-bottom: 5px; }
 .doctor-evidence code { overflow-wrap: anywhere; }
 .doctor-findings h3 { margin: 0 0 8px; font: 600 var(--fs-2)/1.4 var(--sans); }
@@ -628,7 +644,7 @@ section > .dep-documents { padding: 0 14px var(--sp-3); }
 .role-section { margin: 14px 0 0; font: 600 var(--fs-1)/1 var(--sans); color: var(--faint); }
 .role-layer {
   margin-left: calc(var(--d, 0) * 18px); background: var(--panel); border: 1px solid var(--line);
-  border-left: 3px solid var(--signal); border-radius: var(--r-1); padding: 10px 14px;
+  border-radius: var(--r-1); padding: 10px 14px;
 }
 .role-layer h3 { margin: 0 0 6px; font: 600 var(--fs-3)/1.3 var(--sans); }
 .role-layer ul { margin: 0; padding-left: 16px; display: grid; gap: 4px; font-size: var(--fs-3); }
@@ -642,19 +658,60 @@ section > .dep-documents { padding: 0 14px var(--sp-3); }
 .role-matrix td.yes { color: var(--run); }
 .role-matrix td.no { color: var(--faint); }
 .role-matrix td.reach { font-family: var(--mono); color: var(--ink-2); }
-.role-picks { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
-.role-pick { margin: 0; border: 1px solid var(--line-soft); border-radius: var(--r-1); padding: 6px 10px 8px; }
-.role-pick legend { padding: 0 4px; color: var(--faint); font: 600 var(--fs-1)/1 var(--sans); }
-.role-pick label.checkrow, label.checkrow { margin: 4px 0; font: 400 var(--fs-2)/1.4 var(--sans); }
-.role-pick label.checkrow input, label.checkrow input[type="radio"] { width: auto; }
+/* The role form: permission groups in even columns, headings instead of
+   boxes inside the dialog. */
+.role-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--sp-3) var(--sp-5); align-items: start; }
+.role-pick { margin: 0; border: 0; border-top: 1px solid var(--line-soft); padding: var(--sp-2) 0 0; min-width: 0; }
+.role-pick legend { padding: 0 var(--sp-2) 0 0; color: var(--ink); font: 600 var(--fs-2)/1 var(--sans); }
+label.checkrow { margin: 5px 0; align-items: flex-start; font: 400 var(--fs-2)/1.4 var(--sans); color: var(--ink-2); }
+label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { width: auto; flex: 0 0 auto; margin-top: 2px; }
+.role-pick .checkrow span { font-size: var(--fs-2); }
+.role-pick .checkrow code { display: block; }
 .role-form-note { margin: 12px 0 0; }
 
-/* --------------------------------------------- L2 environment: sandboxes,
-   secrets. A note that has to be read, not a card that can be skipped --
-   a plain block above the table it explains, in the panel colours rather
-   than the canvas, so it reads as this page's own voice. `.warn` is for
-   the one that corrects an assumption rather than merely describing the
-   table under it. */
+/* ------------------------------------------------- L2 sandboxes, secrets */
+.sb-list { display: grid; gap: var(--sp-3); }
+.sb-scope { overflow: visible; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); }
+.sb-scope > header { display: flex; align-items: baseline; gap: var(--sp-3); flex-wrap: wrap; padding: var(--sp-3) var(--sp-4) var(--sp-1); }
+.sb-scope > header h3 { margin: 0; padding: 0; border: 0; font: 600 var(--fs-4)/1.3 var(--sans); }
+.sb-set { display: grid; grid-template-columns: minmax(250px, 1fr) minmax(0, 2fr) auto; gap: var(--sp-1) var(--sp-4); align-items: baseline; padding: var(--sp-2) var(--sp-4); border-top: 1px solid var(--line-soft); }
+.sb-scope > header + .sb-set { border-top: 0; }
+.sb-state { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); }
+.sb-agents { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); min-width: 0; }
+.sb-agent { font-weight: 500; font-size: var(--fs-3); }
+.sb-how { text-align: right; }
+.sb-set > .sub:not(.sb-how) { grid-column: 2 / -1; }
+.sec-renew { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.sec-renew code { max-width: 26ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#secrets-absent .disc { padding: var(--sp-2) 14px; border-top: 1px solid var(--line-soft); }
+#secrets-absent .disc-body { padding-left: 0; }
+/* Column heads over nothing say nothing: the empty line is enough. */
+#view-secrets table:has(> tbody:empty), #view-dependencies table:has(> tbody:empty) { display: none; }
+/* The caveat over the observations is a sentence, not another box. */
+#dependencies-observations > .env-note { border: 0; background: none; padding: 0; color: var(--muted); }
+#secrets-changes { margin: 0; padding: var(--sp-3) var(--sp-4); list-style: none; display: grid; gap: var(--sp-1); font-size: var(--fs-2); }
+.dep-pick { max-width: 640px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); padding: var(--sp-4) var(--sp-5); }
+.dep-pick h3 { margin: 0 0 var(--sp-1); font: 600 var(--fs-4)/1.3 var(--sans); }
+.dep-pick ul { list-style: none; margin: var(--sp-3) 0; padding: 0; }
+.dep-pick li { display: flex; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; padding: var(--sp-2) 0; border-bottom: 1px solid var(--line-soft); }
+.dep-pick a { font-weight: 600; text-decoration: none; }
+@media (max-width: 900px) {
+  .sb-set { grid-template-columns: minmax(0, 1fr); }
+  .sb-how { text-align: left; }
+  .sb-set > .sub:not(.sb-how) { grid-column: 1; }
+}
+/* A table too wide for a phone becomes one block a row, each cell named. */
+@media (max-width: 900px) {
+  table.stack thead { display: none; }
+  table.stack, table.stack tbody, table.stack tr, table.stack td { display: block; width: auto; }
+  table.stack tr { padding: var(--sp-2) 0; border-bottom: 1px solid var(--line-soft); }
+  table.stack td { border: 0; padding: 2px 14px; overflow-wrap: anywhere; }
+  table.stack td[data-label]::before { content: attr(data-label); display: inline-block; width: 92px; color: var(--muted); font: 500 var(--fs-1)/1.4 var(--sans); vertical-align: top; }
+  table.stack td > .disc, table.stack td > .sec-renew { display: inline-flex; }
+  table.stack td > .sub { margin-left: 92px; }
+  table.stack td > b + .sub, table.stack td > b ~ .sub { margin-left: 0; }
+}
+
 /* One line a page cannot do without: what limits how far to trust it. */
 .trust-line { margin: 0 0 var(--sp-3); color: var(--ink-2); font-size: var(--fs-3); max-width: 86ch; }
 /* Which scopes are on screen, said once and quietly. */
@@ -875,13 +932,14 @@ fieldset.seg { margin: 0; padding: 0; min-width: 0; }
 .seg button + button { border-left: 1px solid var(--line); }
 .seg button.on { background: var(--signal-wash); color: var(--ink); font-weight: 600; }
 
-.occ { padding: 14px 16px 16px; --lab: 248px; --util: 118px; }
-.occ-axis { position: relative; height: 16px; margin: 0 var(--util) 0 var(--lab); border-bottom: 1px solid var(--line); }
+.occ { padding: var(--sp-3) var(--sp-4) var(--sp-4); --lab: 210px; --util: 112px; }
+/* The strip under the hour labels is where the "now" flag sits. */
+.occ-axis { position: relative; height: 34px; margin: 0 var(--util) 0 var(--lab); border-bottom: 1px solid var(--line); }
 .occ-axis span {
   position: absolute; top: 0; font: 400 var(--fs-1)/1 var(--mono); color: var(--faint);
   transform: translateX(-50%); font-variant-numeric: tabular-nums; white-space: nowrap;
 }
-.occ-axis span::after { content: ""; position: absolute; left: 50%; bottom: -5px; width: 1px; height: 5px; background: var(--line); }
+.occ-axis span::after { content: ""; position: absolute; left: 50%; top: 29px; width: 1px; height: 5px; background: var(--line); }
 .occ-body { position: relative; }
 /* The tracks move under a drag, a wheel or a pinch. Vertical touch scrolling
    stays the page's; everything sideways, and a pinch, is the chart's. */
@@ -890,11 +948,17 @@ fieldset.seg { margin: 0; padding: 0; min-width: 0; }
 .occ-zoom button { min-width: 30px; }
 .occ-zoom button:disabled { opacity: .38; cursor: default; }
 .occ-grp {
-  display: flex; align-items: baseline; gap: 9px; margin: 14px 0 4px; padding-top: 9px;
-  border-top: 1px solid var(--line-soft); font: 600 var(--fs-1)/1 var(--sans); color: var(--faint);
+  margin: var(--sp-3) 0 2px; padding-top: var(--sp-3); border-top: 1px solid var(--line-soft);
+  font: 600 var(--fs-2)/1.3 var(--sans); color: var(--ink);
 }
-.occ-grp:first-child { margin-top: 9px; padding-top: 0; border-top: 0; }
-.occ-grp .p { font: 400 var(--fs-1)/1 var(--mono); }
+.occ-grp:first-child { margin-top: var(--sp-2); padding-top: 0; border-top: 0; }
+.occ-idle {
+  display: block; border: 0; background: none; padding: 3px 0; color: var(--muted);
+  font: 400 var(--fs-1)/1.4 var(--sans); cursor: pointer;
+}
+.occ-idle::before { content: "▸ "; }
+.occ-idle[aria-expanded="true"]::before { content: "▾ "; }
+.occ-idle:hover { color: var(--signal-ink); }
 /* A row is as many lanes tall as its busiest moment needed (#120). One lane
    is 15px of block and a 2px gap; `--lanes` is only set above one, so a row
    that never overlapped is the 26px row with a 19px track it always was. */
@@ -926,7 +990,7 @@ fieldset.seg { margin: 0; padding: 0; min-width: 0; }
   margin: 5px 0 1px; font: 500 var(--fs-1)/1 var(--sans); color: var(--faint);
 }
 .occ-track {
-  flex: 1; position: relative; height: calc(var(--lanes, 1) * var(--lane-h) + 2px); min-width: 0; border-radius: var(--r-1); background: var(--sunk);
+  flex: 1; position: relative; height: calc(var(--lanes, 1) * var(--lane-h) + 2px); min-width: 0; border-radius: var(--r-1); background: color-mix(in srgb, var(--sunk) 70%, transparent);
   cursor: grab;
 }
 .occ-util {
@@ -983,23 +1047,19 @@ fieldset.seg { margin: 0; padding: 0; min-width: 0; }
 .liv.blocked { background: var(--st-blocked); opacity: .6; }
 .liv.starting { background: var(--st-running); opacity: .45; }
 .liv.unknown { background: repeating-linear-gradient(90deg, var(--line) 0 2px, transparent 2px 4px); }
-.occ-now { position: absolute; top: -22px; bottom: 0; width: 1px; background: var(--fault); z-index: 3; pointer-events: none; }
+.occ-now { position: absolute; top: -16px; bottom: 0; width: 1px; background: var(--signal); z-index: 3; pointer-events: none; }
 .occ-now b {
-  position: absolute; top: -18px; left: -20px; padding: 2px 4px; border-radius: var(--r-1);
-  background: var(--fault); color: var(--panel); font: 600 var(--fs-1)/1.3 var(--mono);
+  position: absolute; top: -2px; left: -17px; padding: 1px 5px; border-radius: var(--r-1);
+  background: var(--signal); color: var(--on-signal); font: 600 var(--fs-1)/1.3 var(--mono);
 }
 .occ-legend {
-  display: flex; gap: 16px; flex-wrap: wrap; margin-top: 14px; padding-top: 11px;
-  border-top: 1px solid var(--line); font: 400 var(--fs-1)/1 var(--mono); color: var(--muted);
+  display: flex; gap: var(--sp-1) var(--sp-4); flex-wrap: wrap; margin: var(--sp-3) 0 0; padding-top: var(--sp-3);
+  border-top: 1px solid var(--line-soft); font: 400 var(--fs-1)/1.6 var(--sans); color: var(--muted);
 }
-.occ-legend i { display: inline-block; width: 16px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
-.occ-note {
-  margin-top: 12px; padding: 9px 12px; border-left: 2px solid var(--signal); background: var(--signal-wash);
-  border-radius: 0 var(--r-1) var(--r-1) 0; font: 400 var(--fs-2)/1.6 var(--sans); color: var(--ink-2);
-}
-.occ-note b { color: var(--ink); font-weight: 600; }
+.occ-legend i { display: inline-block; width: 14px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
 @media (max-width: 720px) {
-  .occ { --lab: 132px; --util: 76px; }
+  .occ { --lab: 104px; --util: 56px; padding-inline: var(--sp-3); }
+  .occ-slots, .occ-util2 { display: none; }
   .occ-badge .long, .occ-state { display: none; }
   .occ-badge .short { display: inline; }
 }
@@ -1797,50 +1857,32 @@ button.linklike:hover { color: var(--signal); }
 }
 
 /* ============================================================ L1 infrastructure:
-   host, daemon and AI accounts, drawn as a stack read from the bottom up.
-   Each layer is a band with its name on the left and its cards on the right;
-   a "runs on" rule between bands says which way the dependency points. The
-   cards borrow the L2 panel colours and `--lvl1` for their accent, so the
-   page reads as the level it belongs to in either theme. */
-.infra-stack { display: grid; gap: 0; }
-.infra-layer {
-  display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 14px;
-  background: none; border: 0; border-radius: 0; overflow: visible;
-}
-.infra-layer-label { display: flex; flex-direction: column; gap: 4px; padding-top: 12px; }
-.infra-layer-label > span:first-child {
-  font: 600 var(--fs-1)/1 var(--sans); color: var(--lvl1);
-}
-.infra-layer-label .sub { font-size: var(--fs-1); color: var(--muted); }
-.infra-layer-body { display: grid; gap: 12px; min-width: 0; }
-.infra-on {
-  display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 14px; align-items: center;
-  margin: 6px 0; color: var(--faint); font: 600 var(--fs-1)/1 var(--sans);
-}
-.infra-on span { grid-column: 2; display: flex; align-items: center; gap: 8px; }
-.infra-on span::before, .infra-on span::after { content: ""; flex: 1; border-top: 1px dashed var(--line); }
-.infra-on span::after { flex: 6; }
+   host, daemon and AI accounts, each a small heading over its cards. The same
+   card and key-value list serve Doctor, Operations, Backup, Mac, Important
+   dates and Agent-runtime (#403): status first, evidence folded, colour only
+   for a state that needs attention. */
+.infra-stack { display: grid; gap: var(--sp-5); }
+.infra-layer { background: none; border: 0; border-radius: 0; overflow: visible; }
+.infra-layer-label { display: flex; align-items: baseline; gap: var(--sp-3); flex-wrap: wrap; margin-bottom: var(--sp-2); }
+.infra-layer-label > span:first-child { font: 600 var(--fs-3)/1.3 var(--sans); color: var(--ink); }
+.infra-layer-label .sub { font-size: var(--fs-2); color: var(--muted); }
+.infra-layer-body { display: grid; gap: var(--sp-3); min-width: 0; }
 
 .infra-providers { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
 .infra-card {
-  background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--lvl1);
-  border-radius: var(--r-1); padding: 12px 14px 13px; min-width: 0;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1);
+  padding: var(--sp-3) var(--sp-4); min-width: 0; overflow: visible;
 }
-.infra-card.infra-daemon { border-left-color: var(--signal); }
-.infra-card.infra-host { border-left-color: var(--ink-2); background: var(--panel-2); }
-.infra-card.infra-unassigned { border-left-color: var(--wait); border-style: dashed; border-left-style: solid; }
-.infra-card.infra-empty { border-left-color: var(--faint); }
-.infra-card-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-.infra-card-head h3 { margin: 0; font: 600 var(--fs-3)/1.3 var(--sans); color: var(--ink); }
-.tag.infra-kind[data-kind="subscription"] { color: var(--run); border-color: var(--run); }
-.tag.infra-kind[data-kind="api-key"] { color: var(--signal-ink); border-color: var(--signal); }
-.infra-card.infra-harness[data-state="unhealthy"] { border-left-color: var(--fault); }
-.infra-card.infra-harness[data-state="healthy"] { border-left-color: var(--run); }
-.tag.infra-harness-state[data-state="healthy"] { color: var(--run); border-color: var(--run); }
-.tag.infra-harness-state[data-state="unhealthy"] { color: var(--fault); border-color: var(--fault); }
-.tag.infra-harness-state[data-state="unprobed"] { color: var(--muted); }
-/* #340: a codex model the backend does not serve to the installed client. */
-.infra-card.infra-codex-models:not([data-unserved="0"]) { border-left-color: var(--fault); }
+/* A card that needs someone says so with its edge; a healthy one is plain. */
+.infra-card[data-level="warn"], .infra-card[data-tone="warn"], .infra-card[data-state="degraded"],
+.infra-card.infra-unassigned, .infra-card.infra-codex-models:not([data-unserved="0"]) { border-color: var(--wait); }
+.infra-card[data-level="bad"], .infra-card[data-tone="bad"], .infra-card[data-state="unhealthy"],
+.infra-card[data-state="stopped"], .infra-card[data-state="unreachable"],
+.infra-card[data-state="incompatible"], .infra-card[data-state="error"] { border-color: var(--fault); }
+.infra-card-head { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; margin-bottom: var(--sp-2); }
+.infra-card-head h3 { margin: 0; padding: 0; border: 0; font: 600 var(--fs-4)/1.3 var(--sans); color: var(--ink); }
+.infra-card-head .sp { margin-left: auto; }
+.infra-card > .disc { margin-top: var(--sp-2); }
 .infra-codex-models .tag[data-served="true"] { color: var(--run); border-color: var(--run); }
 .infra-codex-models .tag[data-served="false"] { color: var(--fault); border-color: var(--fault); }
 .infra-codex-models .tag[data-served="null"] { color: var(--muted); }
@@ -1850,7 +1892,7 @@ button.linklike:hover { color: var(--signal); }
 }
 .infra-fact { min-width: 0; }
 .infra-fact dt {
-  font: 600 var(--fs-1)/1.4 var(--sans); color: var(--faint);
+  font: 500 var(--fs-1)/1.4 var(--sans); color: var(--muted);
 }
 .infra-fact dd { margin: 2px 0 0; font-size: var(--fs-3); color: var(--ink); overflow-wrap: anywhere; }
 .infra-fact dd.mono, .infra-fact code, .infra-hint code, .infra-disk dt code {
@@ -1889,21 +1931,9 @@ button.linklike:hover { color: var(--signal); }
 .infra-snippet code { font: 400 var(--fs-2)/1.5 var(--mono); color: var(--ink-2); white-space: pre; }
 .env-note code { font: 400 var(--fs-2)/1.4 var(--mono); }
 
-@media (max-width: 760px) {
-  .infra-layer, .infra-on { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .infra-layer-label { flex-direction: row; align-items: baseline; gap: 8px; padding-top: 0; }
-  .infra-on span { grid-column: 1; }
-}
-
 /* ============================================================ L1 Mac (#260):
-   the power mode's hero reuses the Infrastructure card; its left edge and
-   badge say whether the control is live, and the segmented control is the
-   shared `.seg`, a little larger because it is the page's one action. */
-.mac-hero[data-state="editable"] { border-left-color: var(--run); }
-.mac-hero[data-state="read-only"] { border-left-color: var(--wait); }
-.mac-hero[data-state="unsupported"] { border-left-color: var(--faint); }
-.tag.mac-badge[data-state="editable"] { color: var(--run); border-color: var(--run); }
-.tag.mac-badge[data-state="read-only"] { color: var(--wait); border-color: var(--wait); }
+   the Infrastructure card again; the segmented control is the shared `.seg`,
+   a little larger because it is the page's one action. */
 .mac-seg { margin: 4px 0 12px; flex-wrap: wrap; }
 .mac-seg button { padding: 8px 14px; font-size: var(--fs-2); }
 .mac-seg button:disabled { cursor: not-allowed; opacity: .55; }
@@ -1926,20 +1956,20 @@ button.linklike:hover { color: var(--signal); }
    strip, the history and the include/exclude tables. It reuses the
    Infrastructure cards and facts; only the level colours are its own. */
 .bk-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
-.bk-hero[data-level="ok"] { border-left-color: var(--run); }
-.bk-hero[data-level="warn"] { border-left-color: var(--wait); }
-.bk-hero[data-level="bad"] { border-left-color: var(--fault); }
-.tag.bk-badge[data-level="ok"] { color: var(--run); border-color: var(--run); }
-.tag.bk-badge[data-level="warn"] { color: var(--wait); border-color: var(--wait); }
-.tag.bk-badge[data-level="bad"] { color: var(--fault); border-color: var(--fault); }
 .bk-headline { margin: 2px 0 12px; }
 .bk-age { font: 600 var(--fs-5)/1.15 var(--sans); color: var(--ink); }
 .bk-ok { color: var(--run); }
 .bk-warn { color: var(--wait); }
 .bk-bad { color: var(--fault); font-weight: 600; }
+/* A section that is one line until asked for. */
+.disc.sys-fold { padding: var(--sp-2) var(--sp-4); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); }
+.disc.sys-fold > summary { color: var(--ink); font-weight: 600; }
+.disc.sys-fold > summary .sub { font-weight: 400; }
+.disc.sys-fold .disc-body { padding-left: 0; }
+.disc.sys-fold h4 { margin: var(--sp-3) 0 var(--sp-1); font: 600 var(--fs-2)/1.3 var(--sans); }
 .bk-none { color: var(--muted); }
-.bk-warnings { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
-.bk-warnings .env-note { margin: 0; }
+.bk-warnings { margin: 0; list-style: none; display: grid; gap: var(--sp-2); font-size: var(--fs-2); }
+.bk-warnings li { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: var(--sp-3); align-items: baseline; }
 /* A `<section>` is already the panel and its `h3` the heading bar (see the
    L5 block below); only the sub-caption and the cells are this page's. */
 .bk-section h3 .sub { font-weight: 400; margin-left: 6px; }
@@ -1953,6 +1983,27 @@ button.linklike:hover { color: var(--signal); }
 .bk-contents { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; }
 .bk-contents > section { min-width: 0; }
 
+/* ================================================= Important dates (#403):
+   one list, the soonest first; a row opens to its evidence. */
+.dates-summary { margin: 0; color: var(--muted); font-size: var(--fs-2); }
+.dates-list { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); }
+.dates-entry { padding: var(--sp-2) var(--sp-4); border-bottom: 1px solid var(--line-soft); }
+.dates-entry:last-child { border-bottom: 0; }
+.dates-entry .disc > summary { display: grid; grid-template-columns: 10px 100px minmax(0, 1fr) auto; gap: var(--sp-3); align-items: center; min-height: 30px; }
+.dates-name { color: var(--ink); font-weight: 600; font-size: var(--fs-3); overflow-wrap: anywhere; }
+.dates-when { color: var(--ink-2); text-align: right; }
+.dates-entry[data-tone="bad"] .dates-when { color: var(--fault); font-weight: 600; }
+.dates-entry[data-tone="warn"] .dates-when { color: var(--wait); font-weight: 600; }
+.dates-entry p { margin: 0 0 var(--sp-1); }
+.dates-entry .infra-facts { margin: var(--sp-2) 0; }
+@media (max-width: 600px) {
+  .dates-entry { padding-inline: var(--sp-3); }
+  .dates-entry .disc > summary { grid-template-columns: 10px minmax(0, 1fr) auto; }
+  .dates-state { grid-column: 2; }
+  .dates-name { grid-column: 2; grid-row: 2; }
+  .dates-when { grid-column: 3; grid-row: 1 / span 2; max-width: 150px; }
+}
+
 /* ======================================================= L1 operations (#185):
    one card per environment, its left edge and dot the status -- green,
    amber, red from the shared `--run`/`--wait`/`--fault`, muted for unknown
@@ -1960,11 +2011,8 @@ button.linklike:hover { color: var(--signal); }
    timeline and the release catalogue. Reuses the Infrastructure cards and
    facts and the Backup tables; only the status colours and the strip are
    its own. */
-.sys-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 14px; }
-.sys-card[data-tone="ok"] { border-left-color: var(--run); }
-.sys-card[data-tone="warn"] { border-left-color: var(--wait); }
-.sys-card[data-tone="bad"] { border-left-color: var(--fault); }
-.sys-card[data-tone="none"] { border-left-color: var(--faint); }
+.sys-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: var(--sp-3); }
+.sys-url { overflow-wrap: anywhere; min-width: 0; }
 .sys-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--faint); flex: none; align-self: center; }
 .sys-dot[data-tone="ok"] { background: var(--run); }
 .sys-dot[data-tone="warn"] { background: var(--wait); }
@@ -1972,7 +2020,8 @@ button.linklike:hover { color: var(--signal); }
 .tag.sys-badge[data-tone="ok"] { color: var(--run); border-color: var(--run); }
 .tag.sys-badge[data-tone="warn"] { color: var(--wait); border-color: var(--wait); }
 .tag.sys-badge[data-tone="bad"] { color: var(--fault); border-color: var(--fault); }
-.sys-status { margin: 0 0 10px; font: 600 var(--fs-4)/1.3 var(--sans); color: var(--ink); }
+.sys-status { margin: 0 0 var(--sp-3); }
+.sys-status .stat { font-size: var(--fs-5); white-space: normal; }
 .sys-promotion { margin: 0 0 10px; }
 .sys-promotion .sub { margin: 4px 0 0; }
 .sys-promotion-notice { padding: 10px; border: 1px solid var(--line-soft); }
@@ -1987,15 +2036,12 @@ button.linklike:hover { color: var(--signal); }
 .sys-slot { background: var(--sunk); border-radius: var(--r-1); border: 0; padding: 0; min-width: 0; cursor: pointer; }
 .sys-slot[data-incident="true"] { box-shadow: inset 0 -3px var(--fault); }
 .sys-slot:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.sys-samples-link { margin-top: 6px; }
+.sys-samples-link { margin-top: 2px; }
 .sys-slot[data-tone="ok"] { background: var(--run); }
 .sys-slot[data-tone="warn"] { background: var(--wait); }
 .sys-slot[data-tone="bad"] { background: var(--fault); }
-.sys-incidents { margin-top: 10px; border-top: 1px solid var(--line-soft); padding-top: 8px; }
-.sys-incidents h4 { margin: 0 0 4px; font: 600 var(--fs-1)/1.3 var(--sans); color: var(--muted); }
-.sys-incidents h4 .sub { font-weight: 400; }
 .sys-incidents ul { margin: 0; padding-left: 16px; font-size: var(--fs-2); display: grid; gap: 2px; }
-.sys-dora { margin-top: 10px; border-top: 1px solid var(--line-soft); padding-top: 9px; }
+.sys-card .disc { margin-top: var(--sp-2); }
 tr.sys-failed td { background: var(--sunk); }
 tr.sys-failed td:first-child { box-shadow: inset 3px 0 0 var(--fault); }
 @media (max-width: 760px) {

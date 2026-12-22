@@ -10,6 +10,7 @@
 //! read is left out, never a failed request -- so every formatter here takes
 //! `null` and answers "—" rather than "NaN" or "0".
 
+import { esc } from "./core.js";
 import { routeHref } from "./scopes.js";
 
 /// What a missing fact is drawn as, everywhere on the page.
@@ -303,3 +304,31 @@ export function codexModelRows(models) {
 }
 
 const SOURCES = { declared: "declared", profile: "profile", config_default: "config.toml", codex_default: "codex default" };
+
+// -- what the Agent, Environment and Infrastructure pages share (#403) --------
+
+/// A state as a coloured dot and its word. The word carries the meaning; the
+/// colour only repeats it. Tones: `ok`, `warn`, `bad` for health, `run`,
+/// `wait`, `bad` for work in flight, anything else grey.
+export function stat(tone, word, title) {
+  const tip = title ? ` title="${esc(title)}"` : "";
+  return `<span class="stat" data-tone="${esc(tone || "none")}"${tip}><i aria-hidden="true"></i>${esc(word)}</span>`;
+}
+
+/// Which disclosures a person has opened, so a re-render leaves them open.
+const opened = new Set();
+if (typeof document !== "undefined") {
+  // `toggle` does not bubble, so it is heard on the way down.
+  document.addEventListener?.("toggle", (e) => {
+    const key = e.target?.dataset?.disc;
+    if (key) e.target.open ? opened.add(key) : opened.delete(key);
+  }, true);
+}
+
+/// A folded block: `summary` is markup on the line that stays, `body` what
+/// opens under it. `key` names it across re-renders.
+export function disclose(key, summary, body, { open = false, cls = "" } = {}) {
+  const on = open || opened.has(key);
+  return `<details class="disc${cls ? ` ${cls}` : ""}" data-disc="${esc(key)}"${on ? " open" : ""}>`
+    + `<summary>${summary}</summary><div class="disc-body">${body}</div></details>`;
+}

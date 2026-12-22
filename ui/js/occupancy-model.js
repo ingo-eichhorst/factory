@@ -373,3 +373,27 @@ export function sessionLabel(row, session, index) {
   const subject = String((session && session.subject) || "");
   return subject || `session ${index + 1}`;
 }
+
+// -- a calmer chart (#403) ------------------------------------------------------
+
+/// Whether a row has nothing to show: no run, no schedule, no standing session
+/// and no slot held. Such rows are folded into one "n idle agents" line, so a
+/// scope reads as what is happening in it. A standing agent is never quiet --
+/// being up (or not) is exactly what its row is for.
+export function isQuiet(row) {
+  if (isStanding(row)) return false;
+  const holds = Number(row && row.slots && row.slots.in_use) || 0;
+  return !(row?.blocks?.length || row?.planned?.length || sessionsOf(row).length || Number(row?.live) || holds);
+}
+
+/// The tick step for a window drawn `width` pixels wide: the span's usual step,
+/// made coarser until two labels have `minPx` between them. A phone's track
+/// would otherwise print its hours on top of each other. With no width (no
+/// layout yet) the usual step stands.
+export function fitStep(spanMs, width, minPx = 52) {
+  const usual = tickStep(spanMs);
+  if (!(width > 0) || !(spanMs > 0)) return usual;
+  const ladder = [1, 5, 15, 30, 60, 120, 180, 360, 720, 1440, 2 * 1440, 4 * 1440, 7 * 1440, 14 * 1440];
+  const fits = (min) => (min * 60000 / spanMs) * width >= minPx;
+  return ladder.find((min) => min >= usual && fits(min)) ?? ladder[ladder.length - 1];
+}

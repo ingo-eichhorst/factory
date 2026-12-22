@@ -7,7 +7,8 @@
 import { $, api, esc, state } from "./core.js";
 import { inScope } from "./scopes.js";
 import { dateBadges } from "./dates.js";
-import { pageHelp } from "./ui.js";
+import { pageHelp, relPath } from "./ui.js";
+import { stat } from "./infra-model.js";
 
 /// Narrow the sandbox rows to the rail's inclusive scope selection, the same
 /// way `agent-runtime.js` narrows its own scope list.
@@ -59,16 +60,46 @@ export function readinessDetail(readiness) {
   return lines.map(line => `<div class="sub">${line}</div>`).join("");
 }
 
-function sandboxRow(row) {
-  return `<tr>
-    <td><div class="title">${esc(row.scope)}</div><div class="sub">${esc(row.scope_path)}</div></td>
-    <td>${esc(row.runtime)}</td>
-    <td>${esc(row.agent)} ${dateBadges({ scope: row.scope, agent: row.agent })}</td>
-    <td>${esc(row.harness)}</td>
-    <td>${esc(row.lifetime)}</td>
-    <td>${esc(row.sandbox)}${sandboxTag(row)}${readinessTag(row)}${readinessDetail(row.readiness)}</td>
-    <td>${row.worktree_capable ? "yes" : "no"}</td>
-  </tr>`;
+/// Scope by scope, and within one the agents that share every setting on one
+/// entry, so a scope, its path and a setting are each written once.
+export function groupSandboxes(rows) {
+  const scopes = new Map();
+  for (const row of rows || []) {
+    if (!scopes.has(row.scope)) scopes.set(row.scope, { scope: row.scope, path: row.scope_path, sets: new Map() });
+    const sets = scopes.get(row.scope).sets;
+    const key = JSON.stringify([row.sandbox, !!row.enforced, row.runtime, row.lifetime, !!row.worktree_capable, row.readiness || null]);
+    if (!sets.has(key)) sets.set(key, []);
+    sets.get(key).push(row);
+  }
+  return [...scopes.values()].map(({ scope, path, sets }) => ({ scope, path, sets: [...sets.values()] }));
+}
+
+/// What a set's sandbox means, said out: no sandbox is not a setting that is
+/// merely empty, it is an agent with the run of this Mac.
+function sandboxState(row) {
+  if (!row.sandbox || row.sandbox === "none") {
+    return stat("warn", "No sandbox") + ` <span class="sub">runs on this Mac without limits</span>`;
+  }
+  return stat(row.enforced ? "ok" : "warn", row.sandbox) + sandboxTag(row) + readinessTag(row);
+}
+
+function sandboxSet(rows) {
+  const row = rows[0];
+  const agents = rows.map(r => `<span class="sb-agent">${esc(r.agent)}${r.harness !== r.agent ? ` <span class="sub">${esc(r.harness)}</span>` : ""} ${dateBadges({ scope: r.scope, agent: r.agent })}</span>`).join("");
+  return `<div class="sb-set">
+    <div class="sb-state">${sandboxState(row)}</div>
+    <div class="sb-agents">${agents}</div>
+    <div class="sub sb-how">${esc(row.runtime)} · ${esc(row.lifetime)} · ${row.worktree_capable ? "own worktree possible" : "no worktree"}</div>
+    ${readinessDetail(row.readiness)}
+  </div>`;
+}
+
+function sandboxScope(group) {
+  const path = relPath(group.path);
+  return `<section class="sb-scope">
+    <header><h3>${esc(group.scope)}</h3><span class="sub">${path === "." ? "instance root" : path}</span></header>
+    ${group.sets.map(sandboxSet).join("")}
+  </section>`;
 }
 
 export function renderSandboxes() {
@@ -86,7 +117,7 @@ export function renderSandboxes() {
   const body = $("sandboxes");
   if (!body) return;
   const rows = state.environmentError ? [] : visibleSandboxes(state.environment && state.environment.sandboxes);
-  body.innerHTML = rows.map(sandboxRow).join("");
+  body.innerHTML = groupSandboxes(rows).map(sandboxScope).join("");
   const empty = $("noSandboxes");
   if (empty) empty.hidden = rows.length !== 0 || !!state.environmentError;
 }
