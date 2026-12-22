@@ -90,12 +90,25 @@ function consumersHtml(row) {
   return consumerSummary(row.consumers).map((s) => chip(s.status, s.text)).join(" ");
 }
 
+/// A reader, linked to where it is authored: a control and a key result open
+/// over the page, a quality scenario is on its scope's Quality page (#415).
+function consumerLink(c) {
+  const name = consumerName(c);
+  if (c.kind === "goal") return layerLink(["kr", c.id], name);
+  if (c.kind === "policy" && c.scope) {
+    const at = c.id.indexOf("/");
+    return layerLink(["policy", c.scope, c.id.slice(0, at), c.id.slice(at + 1)], name);
+  }
+  if (c.kind === "quality" && c.scope) return `<a class="ref" href="${esc(routeHref(c.scope, "quality"))}">${esc(name)}</a>`;
+  return esc(name);
+}
+
 export function consumerList(row) {
   if (!row.consumers.length) return `<p class="sub">Declared by the scope; nothing reads it yet.</p>`;
   const items = row.consumers.map((c) => {
     const bounds = consumerBounds(c);
     const why = (c.reasons || []).join("; ");
-    return `<li>${chip(c.status, statusLabel(c.status))} <span>${esc(consumerName(c))}${bounds ? ` <span class="sub">${esc(bounds)}</span>` : ""}${why ? `<div class="sub">${esc(why)}</div>` : ""}</span></li>`;
+    return `<li>${chip(c.status, statusLabel(c.status))} <span>${consumerLink(c)}${bounds ? ` <span class="sub">${esc(bounds)}</span>` : ""}${why ? `<div class="sub">${esc(why)}</div>` : ""}</span></li>`;
   }).join("");
   return `<ul class="metric-used">${items}</ul>`;
 }

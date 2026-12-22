@@ -17,7 +17,8 @@
 import { $, api, esc, state } from "./core.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { openTask } from "./tasks.js";
-import { menu, onMenu, shortId, scopeLink } from "./ui.js";
+import { menu, onMenu, shortId, scopeLink, timeText } from "./ui.js";
+import { formatTime } from "./ui-model.js";
 import {
   ACTION_LABELS,
   COLUMNS,
@@ -164,7 +165,7 @@ function clockDeadlinesHtml(card) {
   return item.deadlines
     .map(
       (d) =>
-        `<span class="badge s-${esc(d.state)}" title="${esc(d.text)} · due ${esc(d.dueAt)}">${esc(d.label)}: ${esc(d.stateLabel)}</span>`,
+        `<span class="badge s-${esc(d.state)}" title="${esc(d.text)} · due ${esc(formatTime(d.dueAt))}">${esc(d.label)}: ${esc(d.stateLabel)}</span>`,
     )
     .join("") + (item.awaitingMeasure ? `<span class="badge s-stale">final report: awaiting measure evidence</span>` : "");
 }
@@ -297,10 +298,10 @@ function securityBlock(card) {
   const flag = securityFlag(card);
   if (!flag) return "";
   const decided = flag.decided_by && flag.decided_at
-    ? `<br><span class="sub">decided by ${esc(flag.decided_by)} at ${esc(flag.decided_at)}${flag.evidence ? `: ${esc(flag.evidence)}` : ""}</span>`
+    ? `<br><span class="sub">decided by ${esc(flag.decided_by)} at ${timeText(flag.decided_at)}${flag.evidence ? `: ${esc(flag.evidence)}` : ""}</span>`
     : "";
   return `<p>${securityBadge(card)} ${flag.reason ? esc(flag.reason) : `<span class="sub">no reason given</span>`}
-    <br><span class="sub">flagged by ${esc(flag.flagged_by)} at ${esc(flag.flagged_at)}</span>${decided}</p>
+    <br><span class="sub">flagged by ${esc(flag.flagged_by)} at ${timeText(flag.flagged_at)}</span>${decided}</p>
     ${clockDeadlinesBlock(card)}`;
 }
 
@@ -312,12 +313,12 @@ function clockDeadlinesBlock(card) {
   if (!clock) return "";
   const item = reportDeadlines(clockIdx, card, nowFromClock(clock));
   if (!item) return "";
-  return `<label>CRA Art. 14 reporting clock <span class="sub">${item.awaitingMeasure ? "final report: awaiting corrective-measure evidence" : `corrective measure available ${esc(item.correctiveMeasure.available_at)}; evidence: ${esc(item.correctiveMeasure.evidence)}`}</span></label>
+  return `<label>CRA Art. 14 reporting clock <span class="sub">${item.awaitingMeasure ? "final report: awaiting corrective-measure evidence" : `corrective measure available ${timeText(item.correctiveMeasure.available_at)}; evidence: ${esc(item.correctiveMeasure.evidence)}`}</span></label>
     <ul class="sub">${item.deadlines
       .map(
         (d) => {
-          const submission = d.submission ? `<br>submitted by ${esc(d.submission.by)} at ${esc(d.submission.at)}` : "";
-          return `<li><span class="badge s-${esc(d.state)}">${esc(d.stateLabel)}</span> ${esc(d.label)}, due ${esc(d.dueAt)} — ${esc(d.text)}
+          const submission = d.submission ? `<br>submitted by ${esc(d.submission.by)} at ${timeText(d.submission.at)}` : "";
+          return `<li><span class="badge s-${esc(d.state)}">${esc(d.stateLabel)}</span> ${esc(d.label)}, due ${timeText(d.dueAt)} — ${esc(d.text)}
             ${submission}</li>`;
         },
       )

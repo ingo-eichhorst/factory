@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import { state } from "../js/core.js";
-import { visibleConfigurations, configCard } from "../js/benchmarks.js";
+import { visibleConfigurations, configRow, configBody, configKey } from "../js/benchmarks.js";
 import { findingLabel, renderKnowledge } from "../js/knowledge.js";
 import {
   layoutGraph,
@@ -563,17 +563,19 @@ test("renderKnowledge's empty state names the import command, and legacy when it
 
 // -------------------------------------------------------- benchmarks order and disclosure
 
-test("the Benchmarks view renders configuration cards before the 'what a score would need' checklist", () => {
+test("the Benchmarks view renders configurations before the 'what a score would need' checklist", () => {
   const cards = page.indexOf('id="benchmarks-cards"');
   const needs = page.indexOf('id="benchmarks-needs"');
   assert.ok(cards >= 0 && needs >= 0);
   assert.ok(cards < needs, "cards must come before the checklist, per the issue's own order");
 });
 
-test("a configuration card's fields and agents start folded (#415)", () => {
-  const html = configCard(CONFIGS[0]);
-  assert.doesNotMatch(html, /<details class="bench-details[^"]*" open/);
-  assert.match(html, /Every field, recorded or not/);
+test("a configuration is one line, its fields and agents behind a link (#415)", () => {
+  const row = configRow(CONFIGS[0]);
+  assert.match(row, /data-layer=/);
+  assert.ok(row.includes(configKey(CONFIGS[0])));
+  assert.doesNotMatch(row, /Every field/);
+  assert.match(configBody(CONFIGS[0]), /Every field, recorded or not/);
 });
 
 // -------------------------------------------------------- readable finding headings (finding 11)

@@ -14,7 +14,7 @@
 import { $, api, esc, state } from "./core.js";
 import { applyFilters, filterField, layerLink, onMore, pageTabs, paged, scopeLink, timeText } from "./ui.js";
 import { pageDetail } from "./detail.js";
-import { formatTime } from "./ui-model.js";
+import { formatDay, formatTime } from "./ui-model.js";
 import { disclose, stat } from "./infra-model.js";
 import { dateBadges, loadDateBadges } from "./dates.js";
 import { scrim, dropModal, closeModal } from "./modal.js";
@@ -151,7 +151,7 @@ function effectivenessHTML(report) {
       const values = doraRows(period.dora).slice(0, 4).map(row => `<td>${esc(row.value)}</td>`).join("");
       const observing = period.dora.observing_changes || 0;
       const note = observing ? `${observing} still observing; provisional CFR` : "";
-      return `<tr><td>${esc(period.from)} — ${esc(period.to)}</td>${values}<td>${esc(note)}</td></tr>`;
+      return `<tr><td title="${esc(period.from)} – ${esc(period.to)}">${esc(formatDay(period.from))} – ${esc(formatDay(period.to))}</td>${values}<td>${esc(note)}</td></tr>`;
     }).join("");
     return `<h4>${esc(card.name)}</h4><div class="bk-scroll"><table><thead><tr><th>Period (UTC)</th><th>Deploys/week</th><th>Lead time p50</th><th>Change failures</th><th>Restore p50</th><th>Coverage</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }).join("");

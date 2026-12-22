@@ -305,7 +305,9 @@ fieldset.ik-part legend { font: 500 var(--fs-1)/1 var(--mono); color: var(--ink-
    card is clickable and nothing else, because status comes from `factory
    task report`, never from where a card sits. */
 .kbcols { display: flex; gap: var(--sp-3); overflow-x: auto; align-items: stretch; padding-bottom: var(--sp-2); }
-.kbcol { flex: 0 0 280px; display: flex; flex-direction: column; min-height: 0; }
+/* `min-width: 0`: a card's one-line failure ellipsises instead of widening its
+   column (#415). */
+.kbcol { flex: 0 0 280px; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .kbcol-head {
   display: flex; align-items: center; gap: var(--sp-2);
   font: 600 var(--fs-2)/1 var(--sans); color: var(--ink-2);
@@ -899,6 +901,7 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
 .ptabs [role="tab"][aria-selected="true"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--signal); }
 .ptabs [role="tab"]:focus-visible { outline-offset: -2px; }
 .pt-n { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.ptabs [role="tab"].pt-none:not([aria-selected="true"]), .pt-none:not([aria-selected="true"]) .pt-n { color: var(--faint); }
 .pt-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--wait); }
 .pt-dot.pt-bad { background: var(--fault); }
 
@@ -1294,7 +1297,7 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
    site. */
 .site-say { display: block; border: 0; background: none; padding: 0; margin: 0 0 var(--sp-2); text-align: left; color: var(--ink); font: 600 var(--fs-3)/1.4 var(--sans); cursor: pointer; }
 .site-say:hover { color: var(--signal); }
-.site-say::after { content: " ›"; color: var(--signal-ink); }
+.site-say:not(:empty)::after { content: " ›"; color: var(--signal-ink); }
 .site-strip:empty { display: none; }
 .site-strip a.chip { text-decoration: none; }
 .site-note button { border: 0; background: none; padding: 0; color: inherit; font: inherit; pointer-events: auto; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
@@ -1748,6 +1751,9 @@ main:has(#view-workflows:not([hidden])) { padding-bottom: var(--sp-2); }
    benchmarks, knowledge. A `<section>` heading gets no padding of its own
    elsewhere in the sheet -- every other `<section>` wraps a table straight
    to its border -- so this view is the first to put an `h3` inside one. */
+/* Text written straight into a card sits where the card's headings and cells
+   do, not against its edge (#415). */
+section:not(.qa-section) > :is(p, h4, dl) { margin-inline: 14px; }
 section > h3 {
   margin: 0; padding: var(--sp-3) 14px; font: 600 var(--fs-3)/1.3 var(--sans); color: var(--ink); border-bottom: 1px solid var(--line-soft);
 }
@@ -1764,25 +1770,18 @@ section > .empty { margin: 0; }
 .bench-desc { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
 .bench-actions { width: 1%; text-align: right; }
 #bench-pane-datasets section, #bench-pane-runs section { overflow-x: auto; }
+#bench-run-rows td { white-space: nowrap; }
 .bench-need { margin-top: 14px; font-size: var(--fs-2); color: var(--muted); }
 .bench-need summary { cursor: pointer; }
 .bench-need ul { margin: 8px 0 0; padding-left: 20px; }
 .bench-need li { margin: 5px 0; color: var(--ink-2); }
-.bench-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; margin-top: 14px; }
-.bench-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); padding: 12px 14px 14px; }
-.bench-card-head { display: flex; align-items: baseline; gap: 8px; }
-.bench-card-head h3 {
-  margin: 0; font: 600 var(--fs-3)/1.3 var(--sans); color: var(--ink);
-}
-.bench-card-summary { display: flex; flex-direction: column; gap: 5px; margin: 10px 0; font-size: var(--fs-2); color: var(--ink-2); }
+.bench-configs { list-style: none; margin: 14px 0 0; padding: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); }
+.bench-configs li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-1) var(--sp-3); padding: 9px 14px; border-bottom: 1px solid var(--line-soft); }
+.bench-configs li:last-child { border-bottom: 0; }
 .bench-flags { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .bench-flags code {
   background: var(--sunk); border: 1px solid var(--line-soft); padding: 2px 6px; border-radius: var(--r-1);
   font: 400 var(--fs-1)/1.4 var(--mono); color: var(--ink-2);
-}
-.bench-details { margin-top: 10px; border-top: 1px solid var(--line-soft); padding-top: 8px; }
-.bench-details summary {
-  font: 600 var(--fs-1)/1 var(--sans); color: var(--muted); cursor: pointer;
 }
 .bench-fields {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1px; margin: 9px 0 0;
@@ -1794,11 +1793,7 @@ section > .empty { margin: 0; }
 }
 .bench-field dd { margin: 0; color: var(--ink-2); font-size: var(--fs-2); }
 .not-recorded { color: var(--faint); font-style: italic; }
-.bench-agents { margin-top: 10px; }
-.bench-agents h4 {
-  margin: 0 0 5px; font: 600 var(--fs-1)/1 var(--sans); color: var(--faint);
-}
-.bench-agents ul { margin: 0; padding-left: 18px; }
+.bench-agents { margin: 0; padding-left: 18px; }
 .bench-agents li { font-size: var(--fs-2); color: var(--ink-2); margin: 3px 0; }
 
 /* ------------------------------------------------------- datasets & bench runs
@@ -2201,7 +2196,6 @@ tr.sys-failed td:first-child { box-shadow: inset 3px 0 0 var(--fault); }
 .pol-scope-row td:first-child { padding-left: 28px; }
 .pol-list tr.row:hover .pol-name { color: var(--signal); text-decoration: underline; }
 .pol-counts.pol-counts-inline { margin-top: 0; }
-#view-policy > section > .pol-note, #view-policy > div > section > .pol-note { padding: 0 14px; }
 .pol-disclaimer { margin: 18px 0 0; max-width: 86ch; }
 /* A policy's own page. */
 .pol-controls button.linklike { display: block; color: var(--ink); text-decoration: none; }
@@ -2209,6 +2203,7 @@ tr.sys-failed td:first-child { box-shadow: inset 3px 0 0 var(--fault); }
 /* Four columns of prose do not fit a narrow window: the table scrolls. */
 .detail .d-pane:has(> .pol-controls) { overflow-x: auto; }
 .pol-controls td:nth-child(3) { min-width: 220px; }
+.pol-controls .pol-remediate .btn { white-space: nowrap; }
 .pol-controls button.linklike:hover .title { color: var(--signal); text-decoration: underline; }
 .pol-controls .title { margin-bottom: 2px; }
 .pol-not-selected .title { color: var(--muted); font-weight: 400; }
@@ -2290,8 +2285,10 @@ tr.sys-failed td:first-child { box-shadow: inset 3px 0 0 var(--fault); }
   margin: 0; font: 600 var(--fs-1)/1 var(--sans); color: var(--faint);
 }
 .goal-cycle-row select { width: auto; min-width: 220px; }
-.goal-progress { flex: 1 1 240px; min-width: 200px; display: flex; flex-direction: column; gap: 4px; }
-.goal-bar-label { display: flex; justify-content: space-between; font-size: var(--fs-1); color: var(--muted); }
+/* The score has a row of its own under the cycle, in text that reads (#415). */
+.goal-progress { flex: 1 0 100%; max-width: 640px; display: flex; flex-direction: column; gap: 6px; }
+.goal-progress:empty { display: none; }
+.goal-bar-label { display: flex; justify-content: space-between; font-size: var(--fs-2); color: var(--ink-2); }
 .goal-bar { position: relative; height: 8px; border-radius: var(--r-1); background: var(--sunk); border: 1px solid var(--line-soft); overflow: visible; }
 .goal-bar-fill { position: absolute; inset: 0; width: 0; border-radius: var(--r-1); background: var(--signal); transition: width 900ms ease; }
 .goal-bar-marker {

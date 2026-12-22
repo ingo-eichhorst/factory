@@ -1,6 +1,7 @@
 //! Evidence shaping only. Never turn absence, allow/deny, or an endpoint
 //! match into a compliance verdict or a claim of complete service usage.
 import { esc } from "./core.js";
+import { timeHtml } from "./ui-model.js";
 
 // OpenShell's own `[reason:...]` text (#274) for a connection cut only
 // because the sandbox's policy was mid-switch, not refused on its merits.
@@ -60,14 +61,14 @@ export function evidenceCards(evidence) {
   const notices = (evidence?.findings || []).map((finding) => `<p class="env-note">${esc(finding)}</p>`).join("");
   const captures = (evidence?.captures || []).map((capture) => `<article class="dep-doc">
     <div>run <code>${esc(capture.run_id)}</code> · ${esc(capture.agent)} · partial enforcement log</div>
-    <div class="sub">${esc(capture.source)} · ${esc(capture.sandbox)} · captured ${esc(capture.captured_at)}</div>
+    <div class="sub">${esc(capture.source)} · ${esc(capture.sandbox)} · captured ${timeHtml(capture.captured_at)}</div>
     <div class="sub">task <code>${esc(capture.task_id)}</code> · evidence <code>${esc(capture.id)}</code></div>
     ${capture.issue ? `<p class="env-note">${esc(capture.issue)}</p>` : ""}
   </article>`).join("");
   const accesses = rows.map((row) => `<article class="dep-doc">
     <strong>${esc(row.transport)} <code>${esc(row.target)}</code></strong> · ${esc(row.disposition)}${isTransientPolicySwitch(row)
       ? ' <span class="sub">(policy switch, transient — not a refusal)</span>' : ""}
-    <div class="sub">${esc(row.at)} · ${esc(row.capture.agent)} · run <code>${esc(row.capture.run_id)}</code></div>
+    <div class="sub">${timeHtml(row.at)} · ${esc(row.capture.agent)} · run <code>${esc(row.capture.run_id)}</code></div>
     <div class="sub">${esc(row.process || "process unknown")} · policy ${esc(row.policy || "unknown")}${row.reason ? ` · reason ${esc(row.reason)}` : ""}</div>
   </article>`).join("");
   const empty = rows.length ? "" : '<p class="empty">Access is unknown: no supported access records in the available evidence.</p>';

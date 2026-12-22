@@ -90,11 +90,12 @@ function sandboxTable(key, sets, head, cells, empty = "None.") {
     <tbody>${sets.map((rows) => `<tr>
       <td data-label="Scope">${scopeLink(rows[0].scope)}</td>
       <td data-label="Agents">${rows.map((r) => `<span class="sb-agent">${agentLink(r.scope, r.agent)}${r.harness !== r.agent ? ` <span class="sub">${esc(r.harness)}</span>` : ""} ${dateBadges({ scope: r.scope, agent: r.agent })}</span>`).join(" ")}</td>
-      ${cells(rows[0])}
+      ${cells(rows[0], rows)}
     </tr>`).join("")}</tbody></table>`;
 }
 
-const how = (row) => `<td data-label="Runtime" class="sub">${esc(row.runtime)} · ${esc(row.lifetime)} · ${row.worktree_capable ? "own worktree possible" : "no worktree"}</td>`;
+const howText = (row) => `${row.runtime} · ${row.lifetime} · ${row.worktree_capable ? "own worktree possible" : "no worktree"}`;
+const how = (row, rows = [row]) => `<td data-label="Runtime" class="sub">${[...new Set(rows.map(howText))].map(esc).join("<br>")}</td>`;
 
 export const sandboxTabs = pageTabs(["sandboxed", "unsandboxed", "evidence"], "Sandboxes");
 
@@ -116,7 +117,10 @@ export function renderSandboxes() {
   const sets = groupSandboxes(rows).flatMap((group) => group.sets);
   const off = (set) => !set[0].sandbox || set[0].sandbox === "none";
   const on = sets.filter((set) => !off(set));
-  const unlimited = sets.filter(off);
+  // Without a sandbox there is no setting to tell sets apart: a row a scope (#415).
+  const byScope = new Map();
+  for (const row of sets.filter(off).flat()) byScope.set(row.scope, [...(byScope.get(row.scope) || []), row]);
+  const unlimited = [...byScope.values()];
   const judged = on.filter((set) => set[0].readiness);
   const agents = (list) => list.reduce((n, set) => n + set.length, 0);
   const panel = (id, html) => `<div class="tab-panel${sandboxTabs.current === id ? "" : " tab-off"}" data-panel="${id}">${html}</div>`;

@@ -1,6 +1,6 @@
 //! L5 Improvement, tab 1: the Benchmarks shell -- the segmented control that
 //! switches between Datasets, Runs and Configurations -- plus Configurations
-//! itself, v1's cards, unchanged. `datasets.js` and `bench-runs.js` are the
+//! itself, a line per configuration and the rest over the page (#415). `datasets.js` and `bench-runs.js` are the
 //! other two segments; this file never imports either of them; app.js is the
 //! one place that knows all three, the same way it already knows every other
 //! view (see its own header comment).
@@ -16,7 +16,8 @@ import { tabsHtml } from "./ui-model.js";
 import { $, api, esc, state } from "./core.js";
 import { inScope, writeHash } from "./scopes.js";
 import { benchmarksTail, readBenchmarksTail } from "./bench-model.js";
-import { pageHelp, setHtml, agentLink, scopeLink } from "./ui.js";
+import { pageHelp, setHtml, agentLink, scopeLink, layerLink, onMore, paged } from "./ui.js";
+import { pageDetail } from "./detail.js";
 
 const NOTE =
   "A score without its configuration is not a measurement — the same model scores differently under a " +
@@ -61,7 +62,7 @@ function fieldRow(config, label) {
   return `<div class="bench-field"><dt>${esc(label)}</dt><dd>${shown}</dd></div>`;
 }
 
-/// The checklist under every card: what the code lacks today before any of
+/// The checklist under the list: what the code lacks today before any of
 /// these configurations could carry a score, drawn from the issue's "Later
 /// increments" list (v2's dataset/gate machinery, v3's context hash). Fixed
 /// here rather than in the payload -- it is a fact about the code, not about
@@ -75,10 +76,6 @@ const NEEDS = [
   "A configuration snapshot at dispatch — a result has to record the whole tuple it ran with.",
   "A context hash — the guide is regenerated on every call and never hashed (v3, after the above).",
 ];
-
-/// What a person has unfolded on a card, so a re-render leaves it open. The
-/// summary line already says what is recorded (#415).
-const openParts = new Set();
 
 /// Narrows configurations to the rail's inclusive scope selection, and each
 /// kept configuration's own agent list the same way -- without mutating the
@@ -94,38 +91,54 @@ function agentRow(a) {
   return `<li>${scopeLink(a.scope)} / ${agentLink(a.scope, a.agent)} <span class="sub">${esc(a.lifetime)}${a.declared === false ? " · synthesized" : ""}</span></li>`;
 }
 
-export function configCard(config) {
-  const badge = config.pinned
-    ? `<span class="tag">pinned</span>`
-    : `<span class="tag">unpinned — recorded, excluded</span>`;
-  const key = JSON.stringify([config.harness, config.model, config.flags, config.sandbox]);
-  const modelLine =
-    config.model_source === "args" && config.model
-      ? `model <strong>${esc(config.model)}</strong> <span class="sub">(from args)</span>`
-      : `model <span class="sub">harness default — not recorded</span>`;
-  const flagsLine = (config.flags || []).length
+/// What names one configuration in an address: the daemon groups them by
+/// these four, and sends no id of its own.
+export function configKey(config) {
+  let hash = 2166136261;
+  for (const ch of JSON.stringify([config.harness, config.model, config.flags, config.sandbox])) {
+    hash = Math.imul(hash ^ ch.codePointAt(0), 16777619) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+const pinnedTag = (config) => (config.pinned
+  ? `<span class="tag">pinned</span>`
+  : `<span class="tag">unpinned — recorded, excluded</span>`);
+
+const agentCount = (config) => `${(config.agents || []).length} agent${(config.agents || []).length === 1 ? "" : "s"}`;
+
+/// One configuration, one line: harness, model, sandbox and who declares it.
+export function configRow(config) {
+  const model = config.model_source === "args" && config.model ? config.model : "harness default model";
+  return `<li>${layerLink(["config", configKey(config)], config.harness, { cls: "bench-name" })}
+    <span class="sub">${esc(model)} · sandbox ${esc(config.sandbox)} · ${agentCount(config)}</span>
+    ${pinnedTag(config)}</li>`;
+}
+
+/// Everything about one configuration.
+export function configBody(config) {
+  const flags = (config.flags || []).length
     ? config.flags.map((f) => `<code>${esc(f)}</code>`).join(" ")
     : `<span class="sub">no flags recorded</span>`;
-  return `<div class="bench-card">
-    <div class="bench-card-head">
-      <h3>${esc(config.harness)}</h3>
-      ${badge}
-    </div>
-    <div class="bench-card-summary">
-      <div>${modelLine}</div>
-      <div class="bench-flags">${flagsLine}</div>
-      <div>sandbox <strong>${esc(config.sandbox)}</strong> <span class="sub">declared, not enforced</span></div>
-    </div>
-    <details class="bench-details"${openParts.has(key) ? " open" : ""} data-bench-config="${esc(key)}">
-      <summary>Every field, recorded or not</summary>
-      <dl class="bench-fields">${TUPLE_LABELS.map((l) => fieldRow(config, l)).join("")}</dl>
-    </details>
-    <details class="bench-details bench-agents"${openParts.has(`agents:${key}`) ? " open" : ""} data-bench-config="${esc(`agents:${key}`)}">
-      <summary>Declared by ${(config.agents || []).length} agent${(config.agents || []).length === 1 ? "" : "s"}</summary>
-      <ul>${(config.agents || []).map(agentRow).join("")}</ul>
-    </details>
-  </div>`;
+  return `<div class="bench-flags">${flags}</div>
+    <p class="sub">Sandbox is declared, not enforced.</p>
+    <h3 class="m-h">Every field, recorded or not</h3>
+    <dl class="bench-fields">${TUPLE_LABELS.map((l) => fieldRow(config, l)).join("")}</dl>
+    <h3 class="m-h">Declared by ${agentCount(config)}</h3>
+    <ul class="bench-agents">${(config.agents || []).map(agentRow).join("")}</ul>`;
 }
+
+const configOverlay = pageDetail("config", "Configuration", async ([key], pane, view) => {
+  if (!state.benchmarks && !state.benchmarksError) await loadBenchmarks();
+  const config = visibleConfigurations(state.benchmarks?.configurations).find((c) => configKey(c) === key);
+  if (!config) {
+    view.head("Configuration", "");
+    setHtml(pane, `<p class="empty">${esc(state.benchmarksError || "No configuration of this kind is declared here.")}</p>`);
+    return;
+  }
+  view.head(esc(config.harness), pinnedTag(config));
+  setHtml(pane, configBody(config));
+});
 
 // ------------------------------------------------------------------ segments
 
@@ -249,10 +262,9 @@ export function renderBenchmarks() {
 
   const cards = $("benchmarks-cards");
   if (cards) {
-    cards.innerHTML = configs.map(configCard).join("");
-    for (const d of cards.querySelectorAll?.("details[data-bench-config]") || []) {
-      d.ontoggle = () => (d.open ? openParts.add(d.dataset.benchConfig) : openParts.delete(d.dataset.benchConfig));
-    }
+    const page = paged("configurations", configs);
+    cards.innerHTML = configs.length ? `<ul class="bench-configs">${page.rows.map(configRow).join("")}</ul>${page.more}` : "";
+    onMore(cards, renderBenchmarks);
   }
 
   const empty = $("noBenchmarks");

@@ -20,7 +20,7 @@ import { $, api, esc, shortSpan, state, statusBadge } from "./core.js";
 import { writeHash } from "./scopes.js";
 import { openTask } from "./tasks.js";
 import { attemptState, attemptsByCell, matrixColumns, progress, scatterPoints, visibleCases } from "./bench-model.js";
-import { confirmDialog, layerLink, menu, onMenu, pageHelp, timeText, toast } from "./ui.js";
+import { confirmDialog, layerLink, menu, onMenu, onMore, pageHelp, paged, timeText, toast } from "./ui.js";
 import { renderBenchCount } from "./benchmarks.js";
 
 const FIXED_NOTE =
@@ -102,12 +102,17 @@ export function openBenchRun(id) { runOverlay.show(id); }
 const composed = (r) => (r.composed_from || []).length > 0;
 const composedTag = (r) => (composed(r) ? ` <span class="sub">composed</span>` : "");
 
+/// The first two agents and how many more: one run, one line (#415).
+export function agentsShort(agents = []) {
+  return agents.length > 2 ? `${agents.slice(0, 2).join(", ")} +${agents.length - 2}` : agents.join(", ");
+}
+
 function benchRunRow(r) {
   const { settled, total } = progress(r.attempts);
   const on = r.id === state.benchRunId ? ` aria-current="true"` : "";
   return `<tr class="row" data-id="${esc(r.id)}"${on}>
     <td>${layerLink(["bench", r.id], `${r.dataset}@${r.dataset_revision}`, { cls: "bench-name" })}</td>
-    <td class="sub">${esc((r.agents || []).join(", "))}</td>
+    <td class="sub" title="${esc((r.agents || []).join(", "))}">${esc(agentsShort(r.agents))}</td>
     <td class="sub">${timeText(r.started_at, { relative: true })}</td>
     <td>${statusBadge(r.status)}${composedTag(r)}</td>
     <td class="sub">${settled}/${total} settled</td>
@@ -270,10 +275,16 @@ export function renderBenchRunsSegment() {
   const list = state.benchRunsError ? [] : (state.benchRuns && state.benchRuns.runs) || [];
   const rows = $("bench-run-rows");
   if (rows) {
-    rows.innerHTML = list.map(benchRunRow).join("");
+    const page = paged("bench-runs", list);
+    rows.innerHTML = page.rows.map(benchRunRow).join("");
     for (const tr of rows.querySelectorAll("tr[data-id]")) {
       tr.onclick = (e) => { if (!e.target.closest("a")) openBenchRun(tr.dataset.id); };
     }
+  }
+  const more = $("bench-runs-more");
+  if (more) {
+    more.innerHTML = list.length ? paged("bench-runs", list).more : "";
+    onMore(more, renderBenchRunsSegment);
   }
   renderBenchCount();
   const empty = $("no-bench-runs");

@@ -249,7 +249,7 @@ export const rolesTabs = pageTabs(["builtin", "own", "who"], "Roles");
 
 /// The page's three tabs, the others drawn and hidden.
 function sections(builtin, own, who) {
-  const panel = (id, html) => `<div class="role-panel${rolesTabs.current === id ? "" : " tab-off"}">${html}</div>`;
+  const panel = (id, html) => `<div class="role-panel${rolesTabs.current === id ? "" : " tab-off"}" data-panel="${id}">${html}</div>`;
   return panel("builtin", builtin) + panel("own", own) + panel("who", who);
 }
 
@@ -272,8 +272,11 @@ function descendants(board) {
 
 export function renderRoles() {
   drawRoles();
+  const panel = (id) => $("roles")?.querySelector?.(`[data-panel="${id}"]`);
   rolesTabs.apply($("roles-tabs"), [
-    { id: "builtin", label: "Built in" }, { id: "own", label: "Own" }, { id: "who", label: "Who has which" },
+    { id: "builtin", label: "Built in", els: [panel("builtin")] },
+    { id: "own", label: "Own", els: [panel("own")] },
+    { id: "who", label: "Who has which", els: [panel("who")] },
   ]);
   roleOverlay.render();
 }

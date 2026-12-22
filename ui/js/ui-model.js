@@ -40,6 +40,15 @@ export function formatRelative(iso, now = new Date()) {
   return secs >= 0 ? `${span} ago` : `in ${span}`;
 }
 
+/// "24 Nov", with the year when it is not this one -- a period's edge, where
+/// the hour says nothing (#415).
+export function formatDay(iso, now = new Date()) {
+  const d = parse(iso);
+  if (!d) return NONE;
+  const year = d.getFullYear() === now.getFullYear() ? "" : ` ${d.getFullYear()}`;
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}${year}`;
+}
+
 /// A `<time>` with the exact stamp, as it arrived, in its tooltip.
 export function timeHtml(iso, { relative = false } = {}, now = new Date()) {
   if (!parse(iso)) return NONE;
@@ -128,7 +137,7 @@ export function foldHtml(text, lines, key, open, format = esc) {
 /// `…/task/<id>[/<run>][/<tab>]`, `…/agent/<scope>/<name>[/<tab>[/<n>]]`,
 /// `…/suggestion/<id>` (#415).
 export const LAYERS = [
-  "task", "agent", "suggestion", "objective", "kr", "skill", "policy", "scenario", "metric", "knowledge", "bench", "dataset",
+  "task", "agent", "suggestion", "objective", "kr", "skill", "policy", "scenario", "metric", "knowledge", "bench", "dataset", "config",
   "evidence", "incidents", "role", "date", "delivery", "node", "wfrun", "release",
 ];
 
@@ -248,7 +257,9 @@ export function tabsHtml(tabs, current, label) {
     const on = t.id === current;
     const count = t.count === undefined || t.count === null ? "" : ` <span class="pt-n">${esc(t.count)}</span>`;
     const dot = t.dot ? `<span class="pt-dot pt-${esc(t.dot === true ? "warn" : t.dot)}" aria-label="needs attention" role="img"></span>` : "";
-    return `<button type="button" role="tab" id="pt-${esc(t.id)}" data-tab="${esc(t.id)}" aria-selected="${on}" tabindex="${on ? 0 : -1}">${esc(t.label)}${count}${dot}</button>`;
+    // A tab with nothing in it today stays, but stands back (#415).
+    const none = t.count === 0 || t.count === "0" ? ` class="pt-none"` : "";
+    return `<button type="button" role="tab"${none} id="pt-${esc(t.id)}" data-tab="${esc(t.id)}" aria-selected="${on}" tabindex="${on ? 0 : -1}">${esc(t.label)}${count}${dot}</button>`;
   }).join("")}</div>`;
 }
 
