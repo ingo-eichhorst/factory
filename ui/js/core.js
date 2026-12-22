@@ -159,8 +159,8 @@ export function setTheme(name) {
   const button = $("theme");
   // The switch is an icon (CSS picks which by theme); its name is the action.
   if (button) { button.setAttribute?.("aria-label", THEMES[theme]); button.title = THEMES[theme]; }
-  // The site plan's two renderers read the palette through CSS custom
-  // properties and cache it, so a switch has to tell them to read it again --
+  // The site plan reads its palette through CSS custom properties and caches
+  // it, so a switch has to tell it to read them again --
   // otherwise a scene already on screen keeps the colours it booted with.
   document.dispatchEvent(new CustomEvent("factory:theme"));
 }

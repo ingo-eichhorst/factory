@@ -27,12 +27,13 @@ pub use factory_agents::skills::{
 pub use factory_kernel::{PageVersionFact, ScopePageFact};
 // `#351`: the CLI prints a rename's answer.
 pub use factory_process::rename::RenameReport;
-use factory_composition::building::{Activity, Cues, RepoMetrics, Shape};
+use factory_composition::building::{Activity, Building, Cues, Makeup, RepoMetrics, Shape};
 use factory_composition::config::ScopeAgent;
 use factory_environment::dependencies::{
     Attachment, AttachmentKind, DependenciesReport, DoctorReport,
 };
 use factory_process::occupancy::Occupancy;
+use factory_kernel::RunStatus;
 use factory_process::run::Run;
 use factory_process::task::{
     CloseReason, NewTask, Task, TaskEntry, TaskFilter, TaskPatch, TaskReport, TurnEnded,
@@ -3170,6 +3171,54 @@ pub struct ScopeFootprint {
     /// What that activity lights: how far up the building, what the roof
     /// beacon says, how fast it beats. Emissive only -- no dimensions.
     pub cues: Cues,
+    /// How many files of each family the same walk counted (`#413`).
+    #[serde(default)]
+    pub makeup: Makeup,
+    /// Which building the scope is drawn as, and where that came from.
+    #[serde(default)]
+    pub building: Building,
+}
+
+/// One run the site plan shows (`#413`): open, or ended a moment ago so that a
+/// page just opened can still show the trip back.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiteRun {
+    pub run_id: String,
+    pub task_id: String,
+    pub task_title: String,
+    pub scope: String,
+    pub agent: String,
+    pub status: RunStatus,
+    /// What started it, as `Trigger` writes it.
+    pub trigger: String,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The scope that asked for it. `None` is a person, a schedule, or nobody
+    /// on record -- all of which come in through the main gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<String>,
+    /// What the run's worktree has changed since it was cut. `None` is "not
+    /// recorded" -- no worktree, or git could not say -- never "nothing".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<RunChanges>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunChanges {
+    /// Top-level folders of the scope with changed files, most recently
+    /// changed first. `(files)` is the files lying loose in its root.
+    pub folders: Vec<ChangedFolder>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedFolder {
+    pub name: String,
+    pub files: u64,
+    /// The newest modification time among them; absent when every one of them
+    /// was deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// One top-level entry of a scope's root, as the floor treemap draws it. A
@@ -3186,6 +3235,9 @@ pub struct ScopeArea {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SiteFootprint {
     pub scopes: Vec<ScopeFootprint>,
+    /// Runs that are open, then runs that ended in the last few minutes.
+    #[serde(default)]
+    pub runs: Vec<SiteRun>,
 }
 
 pub use factory_kernel::{ProductionBin, ProductionBucket, ProductionFact as Production};

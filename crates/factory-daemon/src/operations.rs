@@ -101,6 +101,8 @@ pub(crate) const RUN_REQUESTED_KIND: &str = "run_requested";
 /// and `data.reason` -- when one was given -- why.
 pub(crate) struct Asked {
     pub by: String,
+    /// The asking agent's scope, `None` for the owner (`#413`).
+    pub scope: Option<String>,
     pub source: &'static str,
     pub reason: Option<String>,
 }
@@ -109,6 +111,7 @@ impl Asked {
     pub(crate) fn new(caller: &Caller, reason: Option<String>) -> Self {
         Self {
             by: caller.describe(),
+            scope: caller.scope().map(str::to_string),
             source: match caller {
                 Caller::Owner => "owner",
                 Caller::Agent { .. } => "agent",
@@ -130,6 +133,9 @@ impl Asked {
     pub(crate) fn data(&self, mut extra: serde_json::Value) -> serde_json::Value {
         if let Some(map) = extra.as_object_mut() {
             map.insert("by".into(), self.by.clone().into());
+            if let Some(scope) = &self.scope {
+                map.insert("by_scope".into(), scope.clone().into());
+            }
             if let Some(reason) = &self.reason {
                 map.insert("reason".into(), reason.clone().into());
             }

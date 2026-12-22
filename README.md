@@ -6774,34 +6774,57 @@ since it was opened, filterable by kind and by free text. There is a `/ws`
 stream and a journal per task, but no queryable history behind either yet, so
 the banner says plainly that nothing earlier than "now" is shown here.
 
-**Site plan** (which says so while the first footprint walk is still out)
-draws the same scopes as a place: one hall per scope, and a
-figure for every agent actually present — never a bay, because Factory has no
-bay ("a row is an agent, not a bay", `occupancy.rs`). A second, lit three.js
-render of the same facts toggles from the same HUD, orbits, and picks the same
-hall the plan would. In that 3D render the scope rail is a focus rather than a
-filter: the full site remains standing while the camera moves to the selected
-hall, its roof opens, and its present agents move onto the shop floor. Clearing
-the scope returns to the fitted site. The isometric Plan keeps the narrower
-scoped view used by the rest of the interface.
+**Site plan** draws the same scopes as one 3D model of a works site (`#413`),
+seen from above with the roofs off or from the side with them on. A scope with
+scopes below it is an **area**, a walled plot with its own streets; a scope
+with none is a **building**. An area's own work -- its declared agents and
+tasks -- is in its **yard**, an open plot beside its buildings. Streets join
+every door to the main gate.
 
-A hall carries two signals, and `factory-core/src/building.rs` is the one place
-that decides either. **Size** — the files, bytes and directories a bounded walk
-of the scope finds (`/api/site`, cached for five minutes) — becomes a tier, a
-floor count, a footprint and a number of window bays. **Activity** — runs in
-flight, tasks queued, agents standing up, all out of the daemon's own records —
-becomes lit floors, a roof beacon and how fast it beats. Neither reaches the
-other: activity may light a hall and never build one, or height would stop
-meaning size and a run starting would shove the hall's neighbours across the
-apron. Both steps are stepped and sticky, so a metric sitting on a threshold
-does not flip the building between two shapes on every poll, and the page eases
-between them rather than cutting.
+Open a building (click it, its label, or its row in the panel) to look inside:
+a room for each of its largest folders, goods in (tasks due or waiting for a
+slot), goods out (finished today), a red bay (out of retries), and a figure
+for each agent at work, in the room of the folder its run changed last. A
+folder comes from the run's git worktree; a run without one stands at the
+front desk and says its place is not recorded. Rooms are only roughly to
+scale.
 
-Both views fall back to honesty over invention. A scope whose directory cannot
-be read is drawn plain rather than small — "could not be read" is not a
-measurement of zero — and its floor says "not recorded" instead of a treemap
-drawn from nothing; a walk that hit its cap says its numbers are a lower bound;
-the file a session is editing is not read at all, and is not drawn.
+A **van** is one open run: it drives the streets from the scope that asked for
+it (or the main gate) to the scope doing it, halts while the run waits for a
+person, and drives back when it ends. Its label says agent, task, route and
+age. Tasks that are not due, or that nobody started, move nothing and leave no
+crate; the panel counts them.
+
+**What is wrong** is the Inbox's own attention list, so the two cannot
+disagree: a strip above the drawing, and on each place a frame, a diamond and
+the reason in words. Amber waits for a person, red is broken, and nothing else
+on the page is either colour. With nothing selected the panel summarises the
+site; with a place selected it shows that place's problems, work, queue,
+agents and size.
+
+Every building has a kind, which decides its outline and silhouette: `works`,
+`studio`, `workshop`, `library`, `warehouse`, `office`, `bank`, `laboratory`,
+`observatory`, `lighthouse`, `printshop` or `clubhouse`. A scope names one in
+its config:
+
+```yaml
+scope:
+  building: bank
+```
+
+Without it, the files decide between works (compiled source), studio (web),
+workshop (scripts), library (documents), warehouse (data) and office (a mix);
+an unknown name is drawn as if absent and the panel says so.
+`factory-composition/src/building.rs` is the one place that decides kind and
+size. **Size** comes from a bounded walk of the scope's directory
+(`/api/site`, cached for five minutes) that skips dependencies, build output
+and linked git worktrees; it sets a building's footprint and floors, and its
+steps are sticky so a metric on a threshold does not flip the shape. Where a
+directory cannot be read the panel says the size is not recorded, never zero,
+and a walk that hit its cap says its numbers are a lower bound.
+
+Frames are drawn only while something moves. Reduced motion parks every van
+and jumps the camera; a browser without WebGL gets the same facts as text.
 
 **Benchmarks** gets a segmented control — **Datasets**, **Runs** and
 **Configurations** — each with its own hash route
@@ -7337,7 +7360,11 @@ the command ladder between them are in place (#193); see Architecture.
     ui/js/core.js              DOM helpers, client state, the HTTP call, the socket
     ui/js/app.js               the wiring: which page shows, what an event means
     ui/js/{tasks,task-form,agents,occupancy,terminal,modal}.js   one per view
-    ui/js/{dashboard,activity,site,site-render}.js               the new views
+    ui/js/{dashboard,activity}.js                                the dashboard and the live tail
+    ui/js/site.js                                                the site plan page (#413): gathers the facts, owns what surrounds the drawing
+    ui/js/{site-model,site-work}.js                              its pure halves: areas, streets, layout, labels; rooms, people, vans, words
+    ui/js/{site-scene,site-kinds,site-inside}.js                 the three.js drawing: camera and input, the twelve buildings, floors and vans
+    ui/js/site-panel.js                                          the strip of problems and the side panel, as markup
     ui/js/{pages,pages-model}.js                                 the Pages view and page tiles' sandboxed frame, data hand-over and shaping (#343)
     ui/js/theme-boot.js                                          the theme, applied before the first paint; a file so the UI's CSP needs no inline script
     ui/js/{sandboxes,secrets,dependencies}.js                    L2's three tabs
@@ -7350,7 +7377,7 @@ the command ladder between them are in place (#193); see Architecture.
     ui/js/{budget,budget-model}.js                               the L6 Budget tab and its pure shaping logic (#164)
     ui/js/{environments,environments-model}.js                   the L1 Operations tab (#185) and its pure shaping logic
     ui/js/{doctor,doctor-model}.js                               the L1 Doctor dependency view and its pure shaping logic
-    ui/vendor/three.min.js     vendored so the site's lit render works offline
+    ui/vendor/three.min.js     vendored so the site plan draws offline
     examples/plugins         a worked example of an out-of-process adapter
     examples/pages           the reference scope page (#343): calendar/roadmap, map and table over invented data
     examples/openshell       `sandbox: openshell` (#218): the image recipe, provider profiles, the awesome-herdr block

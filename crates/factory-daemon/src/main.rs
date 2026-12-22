@@ -93,6 +93,7 @@ mod workflow_preview_tests;
 mod ui;
 mod verification;
 mod waiting;
+mod worksite;
 mod worktree;
 mod workspace_lifecycle;
 mod workflows;

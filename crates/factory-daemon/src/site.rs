@@ -10,8 +10,12 @@
 //!   page now asks for this on every run and agent event, and a repository
 //!   does not change size between two of them.
 //! * **what Factory is doing in it** -- runs in flight, tasks queued, agents
-//!   standing up, read out of the daemon's own records. Never cached: it is
-//!   the reason the page asks again.
+//!   standing up, and since `#413` the open runs themselves, who asked for
+//!   each and which folders it has changed. All of it is L4's, gathered by
+//!   one call to `worksite`; counts are never cached.
+//!
+//! The same walk also counts files per family, from which
+//! `factory_core::building` picks the kind of building a scope is drawn as.
 //!
 //! Both are then run through `factory_core::building`, which is where the
 //! mapping from those numbers to a shape and a set of lit cues lives and where
@@ -29,14 +33,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use factory_core::building::{appearance, Activity, RepoMetrics};
+use factory_core::building::{appearance, building_for, Activity, Makeup, RepoMetrics};
 use factory_core::config::FACTORY_DIR;
 use factory_core::error::Result;
 use factory_core::protocol::{ScopeArea, ScopeFootprint, SiteFootprint};
-use factory_core::run::RunStatus;
-use factory_core::task::TaskStatus;
 
 use crate::engine::Engine;
+use crate::worksite::Open;
 
 /// Directories that are not the codebase: dependencies, build output, version
 /// control. Walking into them would measure `node_modules`, not the project.
@@ -98,7 +101,27 @@ fn is_source(name: &std::ffi::OsStr) -> bool {
 /// root usually holds a few of these -- a `Cargo.toml`, a `README.md` -- and
 /// they are one tile on the floor, not one per file; this names that tile
 /// for what it is rather than inventing a directory that does not exist.
-const ROOT_FILES_AREA: &str = "(files)";
+pub(crate) const ROOT_FILES_AREA: &str = "(files)";
+
+/// Whether `dir` is a linked git worktree: its `.git` is a file pointing into
+/// a repository's `worktrees/`. A checkout under a scope (an agent's, say) is
+/// the same code a second time, so the walk leaves it out. A submodule's
+/// `.git` points into `modules/` and still counts.
+fn is_linked_worktree(dir: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(dir.join(".git")) else {
+        // A directory, or nothing: not a worktree's pointer file.
+        return false;
+    };
+    let Some(target) = text.lines().find_map(|l| l.strip_prefix("gitdir:")) else {
+        return false;
+    };
+    // .../worktrees/<name>. A submodule that happens to be called
+    // `worktrees/x` sits under `modules/`.
+    let mut up = Path::new(target.trim()).ancestors().skip(1);
+    let parent = up.next().and_then(Path::file_name);
+    let above = up.next().and_then(Path::file_name);
+    parent.is_some_and(|n| n == "worktrees") && above.is_none_or(|n| n != "modules")
+}
 
 /// What one bounded walk of a scope found: its total size, the same bytes
 /// broken down by which top-level entry they came from, the counts the size
@@ -115,6 +138,7 @@ struct ScopeWalk {
     truncated: bool,
     files: u64,
     source_files: u64,
+    makeup: Makeup,
     /// Directories holding at least one counted file -- the modules. A
     /// directory of nothing but skipped dependencies is not one.
     directories: u64,
@@ -129,6 +153,10 @@ struct ScopeWalk {
 /// the stack, and everything found underneath it is filed there too, so the
 /// per-area breakdown falls out of the same traversal that already summed
 /// the total rather than a second pass over the tree.
+///
+/// Directories in `SKIP` are not entered, and neither is a linked git worktree
+/// below `root` (see `is_linked_worktree`). `root` itself is walked whatever
+/// it is.
 fn walk_scope(root: &Path) -> Option<ScopeWalk> {
     if !root.is_dir() {
         return None;
@@ -143,6 +171,7 @@ fn walk_scope(root: &Path) -> Option<ScopeWalk> {
     let mut truncated = false;
     let mut files = 0u64;
     let mut source_files = 0u64;
+    let mut makeup = Makeup::default();
     // A directory counts once, when its first file is found: counting every
     // directory entered would count the ones holding nothing but skipped
     // dependencies, and a module with no files in it is not a module.
@@ -166,11 +195,15 @@ fn walk_scope(root: &Path) -> Option<ScopeWalk> {
             continue;
         };
         if meta.is_dir() {
+            if is_linked_worktree(&entry.path()) {
+                continue;
+            }
             let area = entry.file_name().to_string_lossy().into_owned();
             stack.push((entry.path(), area));
         } else {
             total += meta.len();
             files += 1;
+            makeup.add(Path::new(&entry.file_name()).extension().and_then(|e| e.to_str()));
             if is_source(&entry.file_name()) {
                 source_files += 1;
             }
@@ -206,10 +239,13 @@ fn walk_scope(root: &Path) -> Option<ScopeWalk> {
                 continue;
             };
             if meta.is_dir() {
-                stack.push((entry.path(), area.clone()));
+                if !is_linked_worktree(&entry.path()) {
+                    stack.push((entry.path(), area.clone()));
+                }
             } else {
                 total += meta.len();
                 files += 1;
+                makeup.add(Path::new(&entry.file_name()).extension().and_then(|e| e.to_str()));
                 if is_source(&entry.file_name()) {
                     source_files += 1;
                 }
@@ -228,6 +264,7 @@ fn walk_scope(root: &Path) -> Option<ScopeWalk> {
         truncated,
         files,
         source_files,
+        makeup,
         directories,
     })
 }
@@ -242,6 +279,7 @@ pub(crate) struct Measured {
     areas: Vec<ScopeArea>,
     truncated: bool,
     metrics: RepoMetrics,
+    makeup: Makeup,
 }
 
 impl From<Option<ScopeWalk>> for Measured {
@@ -254,6 +292,7 @@ impl From<Option<ScopeWalk>> for Measured {
                 // Not zeroes: `known` false is what keeps an unreadable scope
                 // from being drawn as a small one.
                 metrics: RepoMetrics::default(),
+                makeup: Makeup::default(),
             };
         };
         // A tile with nothing in it -- a top-level directory that is entirely
@@ -278,6 +317,7 @@ impl From<Option<ScopeWalk>> for Measured {
                 directories: walk.directories,
                 truncated: walk.truncated,
             },
+            makeup: walk.makeup,
         }
     }
 }
@@ -297,18 +337,26 @@ impl Engine {
     /// Configured scopes only. Ordinary directories are not halls, so the
     /// filesystem walk is paid exactly once per scope a local config opted in.
     pub async fn site_footprint(&self) -> Result<SiteFootprint> {
-        let activity = self.scope_activity().await?;
+        let worksite = self.worksite().await?;
+        let activity = self.scope_activity(&worksite.open);
         let factory = self.factory_snapshot();
         let mut scopes = Vec::new();
         for name in factory.scope_names() {
             let measured = self.measure_scope(&name).await?;
             let activity = activity.get(&name).copied().unwrap_or_default();
+            let authored = factory.config.scopes.iter().find(|s| s.name == name).and_then(|s| s.building.clone());
             let previous = self.shared.site_memory.lock().unwrap().get(&name).copied();
-            let (shape, cues) = appearance(&measured.metrics, &activity, previous);
+            let (shape, cues) = appearance(&measured.metrics, &activity, previous.map(|(tier, level, _)| (tier, level)));
+            let (building, kind) = building_for(
+                authored.as_deref(),
+                measured.metrics.known,
+                &measured.makeup,
+                previous.and_then(|(_, _, kind)| kind),
+            );
             self.shared.site_memory
                 .lock()
                 .unwrap()
-                .insert(name.clone(), (shape.tier, cues.level));
+                .insert(name.clone(), (shape.tier, cues.level, kind));
             scopes.push(ScopeFootprint {
                 name,
                 size_bytes: measured.size_bytes,
@@ -318,6 +366,8 @@ impl Engine {
                 shape,
                 activity,
                 cues,
+                makeup: measured.makeup,
+                building,
             });
         }
         // A scope that stopped being declared must not keep a vote on what its
@@ -325,7 +375,7 @@ impl Engine {
         let live: std::collections::HashSet<String> =
             scopes.iter().map(|s| s.name.clone()).collect();
         self.shared.site_memory.lock().unwrap().retain(|k, _| live.contains(k));
-        Ok(SiteFootprint { scopes })
+        Ok(SiteFootprint { scopes, runs: worksite.runs })
     }
 
     /// One scope's size, walked at most every `WALK_TTL`. One
@@ -348,71 +398,30 @@ impl Engine {
         Ok(measured)
     }
 
-    /// What Factory is doing in each scope, from its own records and nothing
-    /// else. Assembled the way `occupancy` assembles its layers -- one list of
-    /// tasks, one of runs in flight, one of standing agents -- rather than a
-    /// lookup per run, which is what `scope_views` pays to answer a different
-    /// question.
-    async fn scope_activity(&self) -> Result<BTreeMap<String, Activity>> {
+    /// What Factory is doing in each scope: L4's counts from `worksite`
+    /// against the capacity each scope declares. Capacity is what the scope
+    /// *declares*, never how many agents happen to be up: a hall whose only
+    /// agent is down is a hall with work it cannot start, and dividing by the
+    /// agents present would hide exactly that.
+    fn scope_activity(&self, open: &BTreeMap<String, Open>) -> BTreeMap<String, Activity> {
         let factory = self.factory_snapshot();
-        let mut out: BTreeMap<String, Activity> = BTreeMap::new();
-        for scope in &factory.config.scopes {
-            // Capacity is what the scope *declares*, never how many agents
-            // happen to be up: a hall whose only agent is down is a hall with
-            // work it cannot start, and dividing by the agents present would
-            // hide exactly that.
-            out.insert(
-                scope.name.clone(),
-                Activity {
-                    declared_agents: scope
-                        .agents_with(&factory.config.daemon.foreman)
-                        .len() as u32,
-                    ..Default::default()
-                },
-            );
-        }
-
-        let tasks = self.l4.store.list(&Default::default()).await?;
-        let scope_of: HashMap<&str, &str> = tasks
+        factory
+            .config
+            .scopes
             .iter()
-            .map(|t| (t.id.as_str(), t.scope.as_str()))
-            .collect();
-
-        for run in self.l4.store.active_runs().await? {
-            let Some(scope) = scope_of.get(run.task_id.as_str()) else {
-                continue; // the task is gone; the run has no hall to stand in
-            };
-            let Some(activity) = out.get_mut(*scope) else {
-                continue;
-            };
-            activity.active_runs += 1;
-            if run.status == RunStatus::Blocked {
-                activity.blocked_runs += 1;
-            }
-        }
-
-        for task in &tasks {
-            // The same tasks the plan already draws at the door: assigned to
-            // this scope, waiting for a trigger, no run started.
-            if task.status == TaskStatus::Pending {
-                if let Some(activity) = out.get_mut(&task.scope) {
-                    activity.queued_tasks += 1;
-                }
-            }
-        }
-
-        for agent in self.l4.store.agents().await? {
-            let Some(activity) = out.get_mut(&agent.scope) else {
-                continue;
-            };
-            if agent.state.is_live() {
-                activity.live_agents += 1;
-            } else if agent.declared && agent.error.is_some() {
-                activity.failed_agents += 1;
-            }
-        }
-
-        Ok(out)
+            .map(|scope| {
+                let counts = open.get(&scope.name).copied().unwrap_or_default();
+                let activity = Activity {
+                    active_runs: counts.active_runs,
+                    blocked_runs: counts.blocked_runs,
+                    queued_tasks: counts.queued_tasks,
+                    live_agents: counts.live_agents,
+                    failed_agents: counts.failed_agents,
+                    declared_agents: scope.agents_with(&factory.config.daemon.foreman).len() as u32,
+                };
+                (scope.name.clone(), activity)
+            })
+            .collect()
     }
 }
 
@@ -420,6 +429,7 @@ impl Engine {
 mod tests {
     use std::sync::Arc;
     use super::*;
+    use factory_core::task::TaskStatus;
 
     /// A unique scratch directory per test, removed when the test drops it --
     /// tests run concurrently, so a shared fixture would race on its own files.
@@ -484,6 +494,33 @@ mod tests {
         fs::write(s.path().join(".factory/factory.db"), vec![0u8; 1000]).unwrap();
         let walk = walk_scope(s.path()).unwrap();
         assert_eq!(walk.total, 10);
+    }
+
+    #[test]
+    fn linked_worktrees_are_left_out_and_submodules_count() {
+        let s = Scratch::new("worktrees");
+        let put = |name: &str, body: &str| {
+            let path = s.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        };
+        // Checkouts an agent made, one at the top and one deep.
+        for dir in ["spare", ".claude/worktrees/a"] {
+            put(&format!("{dir}/.git"), "gitdir: /repo/.git/worktrees/a\n");
+            put(&format!("{dir}/big.rs"), &"x".repeat(1000));
+        }
+        put("sub/.git", "gitdir: ../.git/modules/sub\n");
+        put("sub/lib.rs", "12345");
+        put("odd/.git", "gitdir: ../.git/modules/worktrees/odd\n");
+        put("odd/lib.rs", "123");
+        put("main.rs", "12");
+
+        let walk = walk_scope(s.path()).unwrap();
+        let sources: Vec<_> = sorted_areas(&walk).into_iter().map(|(n, _)| n).collect();
+        assert!(!sources.contains(&"spare".to_string()) && !sources.contains(&".claude".to_string()));
+        assert_eq!(walk.source_files, 3);
+        // A scope that is itself a worktree is still walked.
+        assert_eq!(walk_scope(&s.path().join("spare")).unwrap().source_files, 1);
     }
 
     #[test]
@@ -768,6 +805,31 @@ mod tests {
         assert_eq!(after.cues.level, ActivityLevel::Idle);
         assert_eq!(after.cues.beacon, Beacon::Off);
         assert_eq!(after.shape, idle.shape);
+        // It stays on the plan for a moment, for the trip back.
+        let served = engine.site_footprint().await.unwrap().runs;
+        assert_eq!(served.len(), 1);
+        assert_eq!((served[0].status, served[0].requested_by.as_deref()), (RunStatus::Done, None));
+        assert!(served[0].ended_at.is_some() && served[0].changes.is_none());
+    }
+
+    /// The kind comes from the files unless the scope names one, and a name
+    /// nobody knows changes nothing but the note (`#413`).
+    #[tokio::test]
+    async fn the_hall_says_what_it_is_made_of_and_which_building_it_is() {
+        let s = Scratch::new("engine-kind");
+        fs::write(s.path().join("main.rs"), b"fn main() {}").unwrap();
+        let engine = site_engine(s.path());
+        let plain = hall(&engine).await;
+        assert_eq!(plain.makeup.compiled, 1);
+        assert_eq!((plain.building.kind.as_str(), plain.building.note), ("works", None));
+
+        engine.shared.factory.write().unwrap().config.scopes[0].building = Some("castle".into());
+        let odd = hall(&engine).await;
+        assert_eq!(odd.building.kind.as_str(), "works");
+        assert!(odd.building.note.unwrap().contains("castle"));
+
+        engine.shared.factory.write().unwrap().config.scopes[0].building = Some("lighthouse".into());
+        assert_eq!(hall(&engine).await.building.kind.as_str(), "lighthouse");
     }
 
     /// The walk is cached for `WALK_TTL`, so the page can ask on every event
@@ -809,13 +871,13 @@ mod tests {
         let first = hall(&engine).await;
         assert_eq!(
             engine.shared.site_memory.lock().unwrap().get("demo").copied(),
-            Some((first.shape.tier, first.cues.level))
+            Some((first.shape.tier, first.cues.level, Some(factory_core::building::BuildingKind::Works)))
         );
         let second = hall(&engine).await;
         assert_eq!(second.shape, first.shape, "the same facts draw the same hall");
         assert_eq!(second.cues, first.cues);
 
-        engine.shared.site_memory.lock().unwrap().insert("gone".into(), (Tier::Plant, ActivityLevel::Peak));
+        engine.shared.site_memory.lock().unwrap().insert("gone".into(), (Tier::Plant, ActivityLevel::Peak, None));
         hall(&engine).await;
         assert!(
             !engine.shared.site_memory.lock().unwrap().contains_key("gone"),

@@ -454,45 +454,27 @@
   <div id="view-site" hidden>
     <div class="bar">
       <h2>Site plan</h2>
-      <span class="err" id="site-render-err"></span>
-      <span class="sp"></span>
     </div>
     <!-- One row above the drawing, so nothing sits on top of it (#403). -->
-    <div class="site-tools">
-      <div class="seg" id="site-rmode"><button class="on" data-rm="0">Plan</button><button data-rm="1">Render</button></div>
-      <span class="site-layers">
-        <button class="hbtn on" data-layer="agents" aria-pressed="true">Agents</button>
-        <button class="hbtn on" data-layer="flow" aria-pressed="true">Flow</button>
-        <button class="hbtn on" data-layer="zones" aria-pressed="true">Zones</button>
-        <button class="hbtn on" data-layer="labels" aria-pressed="true">Labels</button>
-      </span>
+    <div class="site-tools" id="site-tools">
+      <div class="seg" id="site-view" role="group" aria-label="View">
+        <button type="button" class="on" data-view="above" aria-pressed="true">From above</button>
+        <button type="button" data-view="side" aria-pressed="false">From the side</button>
+      </div>
       <span class="sp"></span>
-      <button class="hbtn" id="site-roof">Open roof</button>
-      <button class="hbtn sq" id="site-zout" title="Zoom out" aria-label="Zoom out">&minus;</button>
-      <button class="hbtn sq" id="site-zin" title="Zoom in" aria-label="Zoom in">+</button>
-      <button class="hbtn" id="site-zfit">Fit site</button>
-      <span class="zoomlv" id="site-zoom">zoom 0.60×</span>
+      <button type="button" class="btn icon" id="site-zout" title="Zoom out" aria-label="Zoom out">&minus;</button>
+      <button type="button" class="btn icon" id="site-zin" title="Zoom in" aria-label="Zoom in">+</button>
+      <button type="button" class="btn" id="site-zfit">Fit site</button>
     </div>
+    <div class="site-strip" id="site-strip" role="status" aria-label="What needs attention"></div>
     <div class="site-wrap" id="site-wrap">
       <div class="stage" id="site-stage">
-        <canvas id="site-plan-cv" tabindex="0" role="img"
-          aria-label="Isometric site plan. Halls are scopes, sized by their codebase; figures are agents, not bays. The same facts are available as text in the Dashboard, Occupancy and Roster views."></canvas>
-        <canvas id="site-render-cv" class="off" tabindex="0" role="img"
-          aria-label="Lit three-dimensional render of the same site. A lit window marks a bay an agent is occupying; the amber beacon marks a hall with a run waiting on a human. The same facts are available as text in the Dashboard, Occupancy and Roster views."></canvas>
+        <canvas id="site-cv" tabindex="0" role="application"
+          aria-label="The site: areas, streets and buildings. Arrow keys move, plus and minus zoom, 0 shows the whole site. Each building and area has its own button."></canvas>
+        <div class="site-labels" id="site-labels"></div>
         <div class="site-loading" id="site-loading" role="status" hidden>Reading the footprint… the first time can take a while.</div>
-        <details class="hud bl slegend-box"><summary>Legend</summary><div class="slegend" id="site-legend"></div></details>
-        <div class="hud br render-only" id="site-tod-wrap">
-          <div class="tod">
-            <div class="chint">drag to orbit &middot; shift-drag to pan &middot; wheel to zoom</div>
-            <div class="todr" id="site-tod">
-              <button data-tod="day">09:00</button>
-              <button class="on" data-tod="dusk">19:40</button>
-              <button data-tod="night">02:15</button>
-            </div>
-          </div>
-        </div>
-        <div class="tip" id="site-tip"></div>
       </div>
+      <div class="site-text" id="site-text" hidden></div>
       <aside class="rail" id="site-rail"></aside>
     </div>
     <div class="empty" id="site-empty" hidden></div>

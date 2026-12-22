@@ -288,6 +288,7 @@ impl Engine {
             },
             l4: crate::state::L4State {
                 store,
+                changes: Default::default(),
                 standing_cursor: Default::default(),
                 actions_cursor: Default::default(),
                 workflows: crate::workflows::WorkflowStore::in_memory()
