@@ -58,12 +58,12 @@ export function observedCell(service, evidence) {
 export function evidenceCards(evidence) {
   const rows = observedAccesses(evidence);
   const notices = (evidence?.findings || []).map((finding) => `<p class="env-note">${esc(finding)}</p>`).join("");
-  const captures = (evidence?.captures || []).map((capture) => `<details class="dep-doc">
-    <summary>run <code>${esc(capture.run_id)}</code> · ${esc(capture.agent)} · partial enforcement log</summary>
+  const captures = (evidence?.captures || []).map((capture) => `<article class="dep-doc">
+    <div>run <code>${esc(capture.run_id)}</code> · ${esc(capture.agent)} · partial enforcement log</div>
     <div class="sub">${esc(capture.source)} · ${esc(capture.sandbox)} · captured ${esc(capture.captured_at)}</div>
     <div class="sub">task <code>${esc(capture.task_id)}</code> · evidence <code>${esc(capture.id)}</code></div>
     ${capture.issue ? `<p class="env-note">${esc(capture.issue)}</p>` : ""}
-  </details>`).join("");
+  </article>`).join("");
   const accesses = rows.map((row) => `<article class="dep-doc">
     <strong>${esc(row.transport)} <code>${esc(row.target)}</code></strong> · ${esc(row.disposition)}${isTransientPolicySwitch(row)
       ? ' <span class="sub">(policy switch, transient — not a refusal)</span>' : ""}

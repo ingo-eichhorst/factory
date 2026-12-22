@@ -92,7 +92,8 @@ function trapTab(e) {
   else if (!e.shiftKey && (!inside || document.activeElement === last)) { e.preventDefault(); first.focus(); }
 }
 
-document.addEventListener("keydown", (e) => {
+// Guarded so a view that opens overlays still loads where there is no page.
+globalThis.document?.addEventListener?.("keydown", (e) => {
   // Escape closes the modal -- unless the terminal input has focus, where it is
   // a key the agent is waiting for.
   if (e.key === "Tab") return trapTab(e);

@@ -21,9 +21,9 @@ import { touchesIntake } from "./intake-model.js";
 import { taskUsageMoved } from "./usage-model.js";
 import { initActivity, recordEvent, markWatching, renderActivity, activityFilter, setActivityFilter } from "./activity.js";
 import { showSite, hideSite, refreshSite, siteMode, setSiteMode, loadFootprint } from "./site.js";
-import { loadEnvironment, renderSandboxes } from "./sandboxes.js";
-import { onSecretSaved, renderSecrets } from "./secrets.js";
-import { loadDependencies, wireDependencies } from "./dependencies.js";
+import { loadEnvironment, renderSandboxes, sandboxTabs } from "./sandboxes.js";
+import { onSecretSaved, renderSecrets, secretTabs } from "./secrets.js";
+import { dependencyTabs, loadDependencies, wireDependencies } from "./dependencies.js";
 import { benchTail, loadBenchmarks, readBenchTail, renderBenchmarks, wireBenchmarkSegments } from "./benchmarks.js";
 import { loadDatasets, renderDatasetsSegment, wireDatasets } from "./datasets.js";
 import { acceptBenchRunEvent, loadBenchRuns, renderBenchRunsSegment, wireBenchRuns } from "./bench-runs.js";
@@ -130,9 +130,9 @@ const VIEWS = {
   roster: { onShow: startRoster, onHide: stopAgentPoll, tail: { write: rosterTail, read: readRosterTail } },
   "agent-runtime": { onShow: startAgentRuntime, onHide: stopAgentPoll },
   roles: { onShow: startRoles, onHide: stopAgentPoll, tail: rolesTabs.tail() },
-  sandboxes: { onShow: startEnvironment, onHide: stopAgentPoll },
-  secrets: { onShow: startEnvironment, onHide: stopAgentPoll },
-  dependencies: { onShow: startDependencies, onHide: stopAgentPoll },
+  sandboxes: { onShow: startEnvironment, onHide: stopAgentPoll, tail: sandboxTabs.tail() },
+  secrets: { onShow: startEnvironment, onHide: stopAgentPoll, tail: secretTabs.tail() },
+  dependencies: { onShow: startDependencies, onHide: stopAgentPoll, tail: dependencyTabs.tail() },
   benchmarks: {
     onShow: startBenchmarks,
     onHide: stopAgentPoll,

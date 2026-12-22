@@ -209,6 +209,32 @@ export function onMore(root, handler) {
   });
 }
 
+// ------------------------------------------------------------ long tables
+
+/// The filter each long table was last given: it outlives a redraw.
+const filtered = new Map();
+
+/// A filter field for a table of `n` rows, once that is more than a screen
+/// (#415). Put it right before the table; `applyFilter` after each draw.
+export function filterField(key, n) {
+  return n > 20
+    ? `<input type="search" class="tfilter" data-filter="${esc(key)}" value="${esc(filtered.get(key) || "")}" placeholder="Filter ${n} rows" aria-label="Filter the table">` : "";
+}
+
+export function applyFilter(input) {
+  const text = input.value.trim().toLowerCase();
+  filtered.set(input.dataset.filter, input.value);
+  for (const row of input.nextElementSibling?.querySelectorAll("tbody tr") || []) {
+    row.hidden = !!text && !row.textContent.toLowerCase().includes(text);
+  }
+}
+
+export function applyFilters(root) {
+  for (const input of root?.querySelectorAll?.(".tfilter") || []) applyFilter(input);
+}
+
+doc?.addEventListener?.("input", (e) => { if (e.target.matches?.(".tfilter")) applyFilter(e.target); });
+
 // ------------------------------------------------------------- a page's tabs
 
 /// A page's sections as tabs (#415): `ids` in order, the first the default and

@@ -53,7 +53,7 @@ export const state = {
   environmentError: null,
   dependencies: null,       // selected scope's /api/dependencies report
   dependenciesError: null,
-  dependenciesSegment: "sbom",
+  dependenciesSegment: null,  // the tab a link asked for
   dependenciesFocus: null,  // a service row to highlight, when a link (the Metrics tab's, #333) asked for one
   infrastructure: null,   // last /api/infrastructure answer: { host, daemon, providers, unassigned }
   infrastructureError: null,

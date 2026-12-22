@@ -9,6 +9,7 @@ import {
   pathLabel,
   scanLabel,
 } from "./dependencies-model.js";
+import { layerLink } from "./ui.js";
 
 function ratingLabel(rating) {
   return [rating.source, rating.method, rating.score, rating.vector]
@@ -27,13 +28,24 @@ function vexLabel(finding) {
     .join(" · ");
 }
 
-export function findingCard(finding) {
+/// One finding as a row of a list; its card opens over the page (#415).
+export function findingRow(finding, scope) {
+  return `<div class="dep-row">
+    ${statusBadge(finding.status)}
+    <span class="dep-severity sev-${esc(finding.severity)}">${esc(finding.severity)}</span>
+    ${layerLink(["evidence", scope, finding.id, finding.affected.bom_ref], finding.id)}
+    <span class="dep-row-what">${esc(affectedLabel(finding.affected))}</span>
+    <span class="sub">${esc(finding.state)}</span>
+  </div>`;
+}
+
+export function findingCard(finding, { open = false } = {}) {
   const signals = exploitSignals(finding);
   const ratings = (finding.ratings || []).map((rating) =>
     `<li>${[rating.severity, ratingLabel(rating)].filter(Boolean).map(esc).join(" · ")}</li>`
   ).join("");
   const vex = vexLabel(finding);
-  return `<details class="dep-finding">
+  return `<details class="dep-finding"${open ? " open" : ""}>
     <summary>
       ${statusBadge(finding.status)}
       <span class="dep-severity sev-${esc(finding.severity)}">${esc(finding.severity)}</span>

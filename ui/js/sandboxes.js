@@ -7,7 +7,7 @@
 import { $, api, esc, state } from "./core.js";
 import { inScope } from "./scopes.js";
 import { dateBadges } from "./dates.js";
-import { pageHelp, relPath } from "./ui.js";
+import { agentLink, applyFilters, filterField, pageHelp, pageTabs, scopeLink } from "./ui.js";
 import { stat } from "./infra-model.js";
 
 /// Narrow the sandbox rows to the rail's inclusive scope selection, the same
@@ -83,24 +83,20 @@ function sandboxState(row) {
   return stat(row.enforced ? "ok" : "warn", row.sandbox) + sandboxTag(row) + readinessTag(row);
 }
 
-function sandboxSet(rows) {
-  const row = rows[0];
-  const agents = rows.map(r => `<span class="sb-agent">${esc(r.agent)}${r.harness !== r.agent ? ` <span class="sub">${esc(r.harness)}</span>` : ""} ${dateBadges({ scope: r.scope, agent: r.agent })}</span>`).join("");
-  return `<div class="sb-set">
-    <div class="sb-state">${sandboxState(row)}</div>
-    <div class="sb-agents">${agents}</div>
-    <div class="sub sb-how">${esc(row.runtime)} · ${esc(row.lifetime)} · ${row.worktree_capable ? "own worktree possible" : "no worktree"}</div>
-    ${readinessDetail(row.readiness)}
-  </div>`;
+/// One table, one line per set of agents that share a scope's setting.
+function sandboxTable(key, sets, head, cells) {
+  if (!sets.length) return `<div class="empty">None.</div>`;
+  return `${filterField(key, sets.length)}<table class="sb-table"><thead><tr><th>Scope</th><th>Agents</th>${head}</tr></thead>
+    <tbody>${sets.map((rows) => `<tr>
+      <td data-label="Scope">${scopeLink(rows[0].scope)}</td>
+      <td data-label="Agents">${rows.map((r) => `<span class="sb-agent">${agentLink(r.scope, r.agent)}${r.harness !== r.agent ? ` <span class="sub">${esc(r.harness)}</span>` : ""} ${dateBadges({ scope: r.scope, agent: r.agent })}</span>`).join(" ")}</td>
+      ${cells(rows[0])}
+    </tr>`).join("")}</tbody></table>`;
 }
 
-function sandboxScope(group) {
-  const path = relPath(group.path);
-  return `<section class="sb-scope">
-    <header><h3>${esc(group.scope)}</h3><span class="sub">${path === "." ? "instance root" : path}</span></header>
-    ${group.sets.map(sandboxSet).join("")}
-  </section>`;
-}
+const how = (row) => `<td data-label="Runtime" class="sub">${esc(row.runtime)} · ${esc(row.lifetime)} · ${row.worktree_capable ? "own worktree possible" : "no worktree"}</td>`;
+
+export const sandboxTabs = pageTabs(["sandboxed", "unsandboxed", "evidence"], "Sandboxes");
 
 export function renderSandboxes() {
   // True whether or not the fetch worked, so an error goes in an element of
@@ -117,7 +113,30 @@ export function renderSandboxes() {
   const body = $("sandboxes");
   if (!body) return;
   const rows = state.environmentError ? [] : visibleSandboxes(state.environment && state.environment.sandboxes);
-  body.innerHTML = groupSandboxes(rows).map(sandboxScope).join("");
+  const sets = groupSandboxes(rows).flatMap((group) => group.sets);
+  const off = (set) => !set[0].sandbox || set[0].sandbox === "none";
+  const on = sets.filter((set) => !off(set));
+  const unlimited = sets.filter(off);
+  const judged = on.filter((set) => set[0].readiness);
+  const agents = (list) => list.reduce((n, set) => n + set.length, 0);
+  const panel = (id, html) => `<div class="tab-panel${sandboxTabs.current === id ? "" : " tab-off"}" data-panel="${id}">${html}</div>`;
+  body.innerHTML = rows.length ? [
+    panel("sandboxed", sandboxTable("sandboxed", on, "<th>Sandbox</th><th>Runtime</th>",
+      (row) => `<td data-label="Sandbox">${sandboxState(row)}</td>${how(row)}`)),
+    panel("unsandboxed", unlimited.length
+      ? `<p class="sub">These run on this Mac without limits.</p>${sandboxTable("unsandboxed", unlimited, "<th>Runtime</th>", how)}`
+      : `<div class="empty">Every agent here has a sandbox declared.</div>`),
+    panel("evidence", judged.length
+      ? sandboxTable("evidence", judged, "<th>Readiness</th>",
+        (row) => `<td data-label="Readiness">${readinessTag(row)}${readinessDetail(row.readiness)}</td>`)
+      : `<div class="empty">No sandbox prerequisite has been judged here.</div>`),
+  ].join("") : "";
+  applyFilters(body);
+  sandboxTabs.apply($("sandboxes-tabs"), [
+    { id: "sandboxed", label: "Sandboxed", count: agents(on), els: [body.querySelector?.('[data-panel="sandboxed"]')] },
+    { id: "unsandboxed", label: "Not sandboxed", count: agents(unlimited), els: [body.querySelector?.('[data-panel="unsandboxed"]')] },
+    { id: "evidence", label: "Evidence", count: judged.length, els: [body.querySelector?.('[data-panel="evidence"]')] },
+  ]);
   const empty = $("noSandboxes");
   if (empty) empty.hidden = rows.length !== 0 || !!state.environmentError;
 }

@@ -13,7 +13,7 @@ import {
   expiryClass, expiryShort, expiryText, formValues, metadataBody, presenceText, resolutionText, stateText, useText,
   validDate, visibleUndeclared,
 } from "./secrets-model.js";
-import { pageHelp, timeText, toast } from "./ui.js";
+import { agentLink, pageHelp, pageTabs, scopeLink, timeText, toast } from "./ui.js";
 import { disclose, stat } from "./infra-model.js";
 
 // The one line always in view; the rest is behind the page's "?" (#403).
@@ -90,8 +90,8 @@ function catalogueRow(row) {
 function undeclaredRow(row) {
   const expiry = row.expires ? expiryShort(row) : "no expires: on the provider";
   return `<tr>
-    <td data-label="Scope">${esc(row.scope)}</td>
-    <td data-label="Agent">${esc(row.agent)}</td>
+    <td data-label="Scope">${scopeLink(row.scope)}</td>
+    <td data-label="Agent">${agentLink(row.scope, row.agent)}</td>
     <td data-label="Provider">${esc(row.provider)}</td>
     <td data-label="Source"><code>${esc(row.source)}</code></td>
     <td data-label="State">${stat("warn", "undeclared")}<div class="sub"${row.expires ? ` title="${esc(expiryText(row))}"` : ""}>${esc(expiry)}</div></td>
@@ -123,14 +123,21 @@ function renderCatalogue() {
   const undeclared = visibleUndeclared(env?.undeclared, inScope);
   const ubody = $("secrets-undeclared");
   if (ubody) ubody.innerHTML = undeclared.map(undeclaredRow).join("");
-  const usection = $("secrets-undeclared-section");
-  if (usection) usection.hidden = undeclared.length === 0;
+  const nothing = $("noUndeclared");
+  if (nothing) nothing.hidden = undeclared.length !== 0;
 
   const changes = env?.secret_changes || [];
   const list = $("secrets-changes");
   if (list) list.innerHTML = changes.slice().reverse().map(changeRow).join("");
-  const csection = $("secrets-changes-section");
-  if (csection) csection.hidden = changes.length === 0;
+  const still = $("noSecretChanges");
+  if (still) still.hidden = changes.length !== 0;
+
+  secretTabs.apply($("secrets-tabs"), [
+    { id: "declared", label: "Declared", count: rows.length, els: [$("secrets-declared-section")] },
+    { id: "undeclared", label: "Undeclared", count: undeclared.length, dot: undeclared.length > 0, els: [$("secrets-undeclared-section")] },
+    { id: "locations", label: "Locations", els: [$("secrets-locations-section")] },
+    { id: "changes", label: "Changes", count: changes.length, els: [$("secrets-changes-section")] },
+  ]);
 }
 
 /// The one write: a declared secret's expiry, renew line and note. Nothing
@@ -203,6 +210,8 @@ let refreshAfterSave = null;
 export function onSecretSaved(fn) {
   refreshAfterSave = fn;
 }
+
+export const secretTabs = pageTabs(["declared", "undeclared", "locations", "changes"], "Secrets");
 
 export function renderSecrets() {
   const reach = $("secrets-reach");

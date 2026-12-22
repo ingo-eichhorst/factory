@@ -714,7 +714,8 @@
       <button class="btn" id="environment-refresh">Refresh</button>
     </div>
     <p class="env-note bad" id="sandboxes-error" hidden></p>
-    <div class="sb-list" id="sandboxes"></div>
+    <div id="sandboxes-tabs"></div>
+    <div id="sandboxes"></div>
     <div class="empty" id="noSandboxes" hidden>No agents declared yet.</div>
   </div>
 
@@ -733,28 +734,27 @@
     <!-- The declared catalogue (#244): the instance root's secrets:, each
          entry's presence, whether it resolves, its expiry and who names it.
          Edit changes metadata only (expires, renew, note). -->
-    <section>
-      <h3>Declared secrets</h3>
+    <div id="secrets-tabs"></div>
+    <section id="secrets-declared-section">
       <table class="stack">
         <thead><tr><th>Secret</th><th>Present</th><th>Resolves</th><th>Expiry</th><th>Renew</th><th>Used by</th><th></th></tr></thead>
         <tbody id="secrets-catalogue"></tbody>
       </table>
       <div class="empty" id="noCatalogue" hidden>No secrets declared. Add a <code>secrets:</code> block to the instance root's <code>.factory/config.yaml</code>.</div>
     </section>
-    <section id="secrets-undeclared-section" hidden>
-      <h3>Undeclared credentials</h3>
+    <section id="secrets-undeclared-section" class="tab-off">
+      <div class="empty" id="noUndeclared" hidden>No credential is written inline in a scope's config.</div>
       <p class="sub">OpenShell providers whose credential is still written inline in a scope's config. They work; move each into the catalogue and name it with <code>credential: { secret: &lt;name&gt; }</code>.</p>
       <table>
         <thead><tr><th>Scope</th><th>Agent</th><th>Provider</th><th>Source</th><th>State</th></tr></thead>
         <tbody id="secrets-undeclared"></tbody>
       </table>
     </section>
-    <section id="secrets-changes-section" hidden>
-      <h3>Changes</h3>
+    <section id="secrets-changes-section" class="tab-off">
+      <div class="empty" id="noSecretChanges" hidden>No metadata change recorded.</div>
       <ul id="secrets-changes"></ul>
     </section>
-    <section>
-      <h3>Well-known locations</h3>
+    <section id="secrets-locations-section" class="tab-off">
       <table class="stack">
         <thead><tr><th>Integration</th><th>Label</th><th>Path</th><th>Present</th></tr></thead>
         <tbody id="secrets"></tbody>
@@ -769,10 +769,6 @@
       <h2>Dependencies</h2>
       <span class="sub" id="dependencies-counts"></span>
       <span class="sp"></span>
-      <fieldset class="seg" id="dependencies-seg" aria-label="SBOM or services">
-        <button type="button" data-seg="sbom" class="on">SBOM</button>
-        <button type="button" data-seg="services">Services</button>
-      </fieldset>
       <button class="btn" id="dependencies-refresh">Refresh</button>
     </div>
     <p class="scope-line" id="dependencies-note"></p>
@@ -780,30 +776,35 @@
     <template data-help="dependencies"><p>Dependencies are scoped to one product. Status is derived from immutable scan attachments and authored VEX; it cannot be set here.</p></template>
     <p class="env-note bad" id="dependencies-error" hidden></p>
 
-    <div id="dependencies-pane-sbom">
-      <h3 class="dep-heading">Newest documents by lifecycle</h3>
-      <div class="dep-documents" id="dependencies-documents"></div>
-      <div class="empty" id="no-dependency-documents" hidden>No SBOM has been attached for this scope.</div>
+    <div id="dependencies-panes">
+      <div id="dependencies-tabs"></div>
 
-      <h3 class="dep-heading">Findings</h3>
-      <div class="dep-findings" id="dependencies-findings"></div>
-      <div class="empty" id="no-dependency-findings" hidden>No findings.</div>
-    </div>
+      <div id="dependencies-pane-documents">
+        <p class="sub">The newest document of each lifecycle.</p>
+        <div class="dep-documents" id="dependencies-documents"></div>
+        <div class="empty" id="no-dependency-documents" hidden>No SBOM has been attached for this scope.</div>
+      </div>
 
-    <div id="dependencies-pane-services" hidden>
-      <section>
+      <div id="dependencies-pane-findings" class="tab-off">
+        <div class="dep-findings" id="dependencies-findings"></div>
+        <div class="empty" id="no-dependency-findings" hidden>No findings.</div>
+      </div>
+
+      <section id="dependencies-pane-services" class="tab-off">
         <table>
           <thead><tr><th>Service</th><th>Transport</th><th>Endpoint / path</th><th>Access</th><th>Data</th><th>Credential location</th><th>Observed endpoint access</th></tr></thead>
           <tbody id="dependencies-services"></tbody>
         </table>
         <div class="empty" id="no-dependency-services" hidden>No services declared in this scope.</div>
-        <h3 class="dep-heading">Sandbox enforcement observations</h3>
-        <div class="dep-documents" id="dependencies-observations"></div>
       </section>
+
+      <div id="dependencies-pane-enforcement" class="tab-off">
+        <div class="dep-documents" id="dependencies-observations"></div>
+      </div>
     </div>
   </div>
 
-  <div id="view-benchmarks" hidden>
+<div id="view-benchmarks" hidden>
     <div class="bar">
       <h2>Benchmarks</h2>
       <span class="sub" id="benchmarks-count"></span>

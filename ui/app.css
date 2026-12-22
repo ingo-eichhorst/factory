@@ -91,6 +91,7 @@
 /* A `display` on a class beats the browser's own `[hidden]` rule, so anything
    given a layout has to be told again that hidden means hidden. */
 [hidden] { display: none !important; }
+.tfilter { max-width: 320px; margin-bottom: var(--sp-3); }
 /* What another tab of the page holds (#415). */
 .tab-off { display: none !important; }
 body {
@@ -3134,3 +3135,5 @@ td.mono, .ops-sched td.mono { font: 400 var(--fs-1)/1.5 var(--mono); white-space
   .pages-table th:nth-child(6), .pages-table td:nth-child(6) { display: none; }
 }
 .scn-findings .scn-light { display: inline-block; margin-right: var(--sp-1); }
+.dep-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2) var(--sp-3); padding: var(--sp-2) 0; border-bottom: 1px solid var(--line-soft); }
+.dep-row-what { overflow-wrap: anywhere; }
