@@ -2334,7 +2334,7 @@ section.qa-section { padding: 12px 14px; }
 /* `fixed` so the nine columns are equal whatever their titles' lengths --
    a wider cell would read as a weightier characteristic. The floor keeps a
    cell legible on a phone, where the box scrolls sideways instead. */
-.qa-heatmap { border-collapse: separate; border-spacing: 4px; width: 100%; min-width: 700px; table-layout: fixed; }
+.qa-heatmap { border-collapse: separate; border-spacing: 4px; width: 100%; min-width: 840px; table-layout: fixed; }
 .qa-heatmap th, .qa-heatmap td { padding: 0; border: 0; }
 .qa-hm-corner { vertical-align: bottom; width: 170px; padding: 0 8px 4px 4px !important; }
 .qa-hm-col { vertical-align: bottom; text-align: center; padding: 0 2px 4px !important; }

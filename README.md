@@ -1711,8 +1711,11 @@ to start.
 
 The Knowledge tab asks the same provider from the Search form above the
 graph: the ranked answer is listed with each page's reason, and the hits stay
-lit in the graph until the answer is cleared. The filter box in the graph's
-own toolbar is unchanged -- it matches labels in the browser and asks nobody.
+lit in the graph until the answer is cleared. It is the only search field:
+while it is being typed in it narrows the graph by label in the browser, which
+asks nobody, and Enter asks the provider. The graph's toggles are under
+**Graph options**, and labels keep one size at any width or zoom, hidden
+where they would lie over one another.
 
 ## Memory and skills
 
@@ -2133,9 +2136,10 @@ each scope left unselected or marked `n/a`. `compliance.<framework>` and
 `open_controls.<framework>` at `S` are this same aggregate rollup.
 
 **The L6 Policy tab** is a list and a detail. The list is every policy in
-the subtree selected on the rail — one row per (scope, framework), labelled
-with the scope that owns it, with its non-zero status counts and whether it
-is compliant — so a parent scope's list is the aggregate of its
+the subtree selected on the rail, grouped by framework with how many scopes
+hold it and how many are compliant, and under each group one row per scope
+with its non-zero status counts and whether it is compliant (folded away when
+there are more than five) — so a parent scope's list is the aggregate of its
 descendants'. A row opens that policy's own page,
 `#<scope>/dir/policy/<owner>/<framework>`: its controls, open and stale
 first, each with what would close it and a "Create task" button; its `n/a`
@@ -6758,17 +6762,26 @@ the file a session is editing is not read at all, and is not drawn.
 (`#<scope>/imp/benchmarks/datasets/<name>`, `.../runs/<id>`,
 `.../configurations`) that boots directly and survives reload and
 back/forward. **Datasets** lists every dataset, company-wide; selecting one
-shows its cases, findings, and *New dataset*, *Add case*, *From tasks…*,
-*Import…* and *Run…* — the last starts a bench run and switches to **Runs**.
-**Runs** lists every bench run and, for the selected one, a results table per
-configuration, an attempts matrix of case × configuration whose verdict chips
-link to each attempt's task, and a small scatter of resolve rate against mean
-wall-clock; it updates live on `bench_run_updated` and offers *Cancel* and,
-once a run has finished, *Remove worktrees*. The rail narrows a selected
-dataset's own cases and a selected run's attempts matrix; it never narrows the
-company-wide dataset list or the aggregated results table, which stays the
-daemon's own numbers for the whole run. **Configurations** is v1's cards,
-unchanged.
+shows its cases and findings, with *Add case* and *Run…* (which starts a bench
+run and switches to **Runs**) beside a `…` menu for *Add from tasks…*,
+*Import…* and *Delete dataset…*. **Runs** lists every bench run and, for the
+selected one, a results table per configuration, an attempts matrix of case ×
+configuration whose verdict chips link to each attempt's task, and a small
+scatter of resolve rate against mean wall-clock; it updates live on
+`bench_run_updated` and offers *Cancel run* while it is going and *Remove
+worktrees…* once it has finished. The rail narrows a selected dataset's own
+cases and a selected run's attempts matrix; it never narrows the company-wide
+dataset list or the aggregated results table, which stays the daemon's own
+numbers for the whole run. **Configurations** is v1's cards.
+
+The rest of L5 and L6 show one thing first. **Goals** leads with the vision;
+its map is the north star and its inputs, then each objective with its key
+results as rows with a progress bar. **Budget** is one table of spent, limit,
+remaining and month-end pace per scope, then the selected spend. **Scenarios**
+lists its signposts, triggered ones first, above the board. **Quality** leads
+with the heatmap. **Suggestions** is one compact list, open and tasked first,
+with dismissed and done behind the state filter. **Metrics** shows each value
+and its direction, with freshness in one line and consumers folded.
 
 ## Architecture: six levels, commands down, facts up
 
