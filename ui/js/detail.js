@@ -47,15 +47,15 @@ export function applyLayer(layer) {
 /// The plain kind of detail: one pane, drawn from what its view holds.
 /// `draw(args, pane, view)` runs on opening and on every `render()`; it fetches
 /// what it lacks, since a link can open it over any page. `focus` for one that
-/// takes typing, `closed` to forget what it was about.
-export function pageDetail(kind, what, draw, { closed } = {}) {
+/// takes typing. With several `panes` the draw fills each and names its tabs.
+export function pageDetail(kind, what, draw, { panes = [{ id: "one", label: what }] } = {}) {
   let open = null;
   const live = () => open && state.layer?.kind === kind && open.view?.el.isConnected !== false;
-  const render = () => { if (live()) draw(open.args, open.view.pane("one"), open.view); };
+  const render = () => { if (live()) draw(open.args, open.view.pane(panes[0].id), open.view); };
   registerDetail(kind, {
     open(args) {
       const view = openDetail({
-        kind, what, panes: [{ id: "one", label: what }], args: () => open.args,
+        kind, what, panes, args: () => open.args,
         init: () => { open = { args, view: null }; },
       });
       open.view = view;
@@ -63,7 +63,7 @@ export function pageDetail(kind, what, draw, { closed } = {}) {
     },
     apply: (args) => live() && args.join("/") === open.args.join("/"),
   });
-  return { render, show: (...args) => showLayer([kind, ...args.filter((a) => a !== undefined && a !== null)]), get args() { return live() ? open.args : null; }, closed };
+  return { render, show: (...args) => showLayer([kind, ...args.filter((a) => a !== undefined && a !== null)]) };
 }
 
 /// The segments of what is open, for the URL.
@@ -121,7 +121,7 @@ export function openDetail({ kind, args, init, what, panes, tab, onTab }) {
     head(title, sub) { setHtml($("m-title"), title); setHtml($("m-sub"), sub); },
     tabs(next) {
       list = next;
-      if (list.length > 1) setHtml($("m-tabs"), tabsHtml(list, current, what));
+      setHtml($("m-tabs"), list.length > 1 ? tabsHtml(list, current, what) : "");
     },
     show(id) {
       current = pickTab(panes, id);

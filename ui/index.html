@@ -322,6 +322,7 @@
       <button class="btn" id="policy-refresh">Refresh</button>
     </div>
     <p class="env-note bad" id="policy-error" hidden></p>
+    <div id="policy-tabs"></div>
 
     <div id="policy-list-view">
       <p class="sub pol-scope-note" id="policy-scope-note"></p>
@@ -332,12 +333,9 @@
         <thead><tr><th>Scope</th><th>Controls</th><th>Status</th></tr></thead>
         <tbody id="policy-list"></tbody>
       </table>
+    </div>
 
-      <details class="pol-more" id="policy-more" hidden>
-        <summary>More <span class="sub" id="policy-more-count"></span></summary>
-
-        <section>
-          <h3 class="pol-sub-head">Reporting clock</h3>
+    <section id="policy-deadlines" class="tab-off">
           <p class="sub pol-note">The CRA Art. 14 24-hour early warning and 72-hour notification, for every exploited
             dependency finding and confirmed security report. The 14-day vulnerability final report runs from evidenced
             corrective-measure availability, recorded with <code>factory policy attest --corrective-item</code>.
@@ -350,6 +348,7 @@
           <div class="empty" id="policy-no-clock" hidden>Nothing on the reporting clock over this subtree.</div>
         </section>
 
+        <div id="policy-coverage" class="tab-off">
         <section id="policy-applicability-section" hidden>
           <h3 class="pol-sub-head">Scopes without a policy</h3>
           <p class="sub pol-note">Nothing is inherited: a scope without its own policy for a framework another scope here
@@ -371,22 +370,20 @@
           </table>
           <div class="empty" id="policy-no-templates" hidden>No templates on disk.</div>
         </section>
+        </div>
 
-        <section>
-          <h3 class="pol-sub-head">Findings</h3>
+        <section id="policy-findings-section" class="tab-off">
           <div id="policy-findings"></div>
           <div class="empty" id="policy-no-findings" hidden>No findings.</div>
         </section>
 
+        <div id="policy-enforcement" class="tab-off">
+        <div class="empty" id="policy-no-enforcement" hidden>No injected workflow step goes unrequired here.</div>
         <section id="policy-workflow-section" hidden>
-          <h3 class="pol-sub-head">Workflow enforcement</h3>
           <p class="sub pol-note">Injected workflow steps no policy above requires, and the workflows' own ordering gaps.</p>
           <div id="policy-workflow-enforcement"></div>
         </section>
-      </details>
-    </div>
-
-    <div id="policy-detail" hidden></div>
+        </div>
 
     <!-- In the markup, not the fetched answer, so it survives a failed fetch
          -- the sentence ADR 0004 asks this tab to say in so many words. -->

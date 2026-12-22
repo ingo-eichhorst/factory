@@ -10,7 +10,8 @@ import { readHash, setRouter } from "../js/scopes.js";
 // view is imported, the same requirement `roles.test.js` documents.
 const bare = { addEventListener() {}, getElementById: () => null };
 globalThis.document = bare;
-const { loadPolicy, renderPolicy, policyTailNow, readPolicyTailNow } = await import("../js/policy.js");
+const { loadPolicy, renderPolicy, policyPanes } = await import("../js/policy.js");
+const { policyDetail } = await import("../js/policy-model.js");
 
 const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const wiring = readFileSync(new URL("../js/app.js", import.meta.url), "utf8");
@@ -24,7 +25,7 @@ test("L6 Direction is live: the level button carries no disabled/title, and the 
   // Not anchored at the closing bracket: `dir` grows a trailing "scenarios"
   // (#100) after this pair.
   assert.match(wiring, /dir:\s*\["goals",\s*"budget",\s*"policy"/);
-  assert.match(wiring, /policy:\s*\{\s*onShow:\s*loadPolicy,\s*tail:\s*\{\s*write:\s*policyTailNow,\s*read:\s*readPolicyTailNow\s*\}\s*\}/);
+  assert.match(wiring, /policy:\s*\{\s*onShow:\s*loadPolicy,\s*tail:\s*policyRoute\s*\}/);
 });
 
 test("a policy_changed event and the refresh button both go through the same loader", () => {
@@ -59,16 +60,14 @@ test("a link with a level segment and an old bare link both land on the Policy p
   delete globalThis.location;
 });
 
-test("the tab is a list and a detail, with the subtree's own sections folded away beneath the list", () => {
+test("the tab is the list and one tab for each thing about the subtree", () => {
   assert.match(page, /<tbody id="policy-list"><\/tbody>/);
   assert.match(page, /<th>Scope<\/th><th>Controls<\/th><th>Status<\/th>/);
-  assert.match(page, /<div id="policy-detail" hidden><\/div>/);
-  assert.match(page, /<details class="pol-more" id="policy-more" hidden>/);
-  const more = page.slice(page.indexOf('<details class="pol-more"'), page.indexOf("</details>", page.indexOf('<details class="pol-more"')));
+  assert.match(page, /<div id="policy-tabs"><\/div>/);
   for (const id of ["policy-clock", "policy-applicability", "policy-templates", "policy-findings", "policy-workflow-enforcement"]) {
-    assert.match(more, new RegExp(`id="${id}"`), `${id} sits inside the folded section`);
+    assert.match(page, new RegExp(`id="${id}"`), id);
   }
-  assert.doesNotMatch(page, /id="policy-cards"|id="policy-gaps"/);
+  assert.doesNotMatch(page, /id="policy-cards"|id="policy-gaps"|id="policy-detail"/);
 });
 
 function element(extra = {}) {
@@ -161,8 +160,6 @@ test("the list draws one row per policy over the subtree", async () => {
     "policy-list-table": element({ hidden: true }),
     "policy-list": element(),
     "policy-detail": element(),
-    "policy-more": element({ hidden: true }),
-    "policy-more-count": element(),
     "policy-applicability": element(),
     "policy-applicability-section": element({ hidden: true }),
     "policy-templates": element(),
@@ -175,26 +172,21 @@ test("the list draws one row per policy over the subtree", async () => {
   globalThis.document = { ...bare, getElementById: (id) => elements[id] || null };
   const requested = answering(subtreeReport);
   state.scope = "projects";
-  readPolicyTailNow([], false);
 
   await loadPolicy();
   assert.deepEqual([...requested].sort(), ["/api/policy/clock?scope=projects", "/api/policy?scope=projects"]);
   assert.equal(elements["policy-count"].textContent, "2 policies in 2 scopes");
-  assert.equal(elements["policy-list-view"].hidden, false);
   assert.equal(elements["policy-list-table"].hidden, false);
   assert.equal(elements["policy-empty"].hidden, true);
-  assert.equal(elements["policy-detail"].hidden, true, "no policy open, no detail");
   const list = elements["policy-list"].innerHTML;
-  assert.match(list, /href="#projects\/policy\/alpha\/cra"/, "a row links to its policy's own page");
-  assert.match(list, /href="#projects\/policy\/beta\/dsgvo"/);
+  assert.match(list, /href="#projects[^"]*\/policy\/alpha\/cra"/, "a row links to its policy");
+  assert.match(list, /href="#projects[^"]*\/policy\/beta\/dsgvo"/);
   assert.match(list, /2 open/);
   assert.match(list, /1 not selected/);
   assert.match(list, /not compliant/);
   assert.match(list, /pol-compliant">compliant/);
   assert.doesNotMatch(list, /annex-i-2-1/, "the list names policies, never their controls");
 
-  assert.equal(elements["policy-more"].hidden, false);
-  assert.equal(elements["policy-more-count"].textContent, "2 findings · 2 scopes miss a policy · 1 template");
   assert.match(elements["policy-applicability"].innerHTML, /beta, gamma/);
   assert.match(elements["policy-templates"].innerHTML, /Cyber Resilience Act/);
   assert.match(elements["policy-findings"].innerHTML, /names a control nothing defines/);
@@ -209,31 +201,12 @@ test("the list draws one row per policy over the subtree", async () => {
   state.scope = null;
 });
 
-test("a policy's own page lists its controls, gaps first, with its task link, rationale and unselected controls", async () => {
-  const elements = {
-    "policy-error": element({ hidden: true }),
-    "policy-count": element(),
-    "policy-list-view": element(),
-    "policy-list": element(),
-    "policy-detail": element({ hidden: true }),
-    "policy-more": element({ hidden: true }),
-  };
-  globalThis.document = { ...bare, getElementById: (id) => elements[id] || null };
-  answering(subtreeReport);
+test("a policy lists its controls, gaps first, with its task link, rationale and unselected controls", () => {
   state.scope = "projects";
-
-  readPolicyTailNow(["alpha", "cra"], false);
-  assert.deepEqual(policyTailNow(), ["alpha", "cra"], "the URL names the open policy");
-  await loadPolicy();
-
-  assert.equal(elements["policy-list-view"].hidden, true, "the list gives way to the detail");
-  assert.equal(elements["policy-detail"].hidden, false);
-  const detail = elements["policy-detail"].innerHTML;
-  assert.match(detail, /href="#projects\/policy">← All policies/);
-  assert.match(detail, /Cyber Resilience Act/);
-  assert.match(detail, /policy of <b>alpha<\/b>/);
+  const panes = policyPanes(policyDetail(subtreeReport, "alpha", "cra"));
+  const detail = panes.controls + panes.unselected + panes.enforcement;
   assert.ok(detail.indexOf("cra/annex-i-2-1") < detail.indexOf("cra/annex-i-2-4"), "open controls before n/a");
-  assert.match(detail, /data-open-control="cra\/annex-i-2-1"[^>]*data-open-scope="alpha"/, "a control opens the detail modal");
+  assert.match(detail, /data-layer="\[&quot;policy&quot;,&quot;alpha&quot;,&quot;cra&quot;,&quot;cra\/annex-i-2-1&quot;\]"/, "a control opens over the policy");
   assert.match(detail, /data-remediate="cra\/annex-i-2-1"[^>]*data-remediate-scope="alpha"/);
   assert.match(detail, /<a class="pol-task-created" href="#alpha\/tasks\/task\/task-open-3">Task open →<\/a>/);
   assert.doesNotMatch(detail, /data-remediate="cra\/annex-i-2-3"/, "#98: no second task beside an open one");
@@ -242,41 +215,6 @@ test("a policy's own page lists its controls, gaps first, with its task link, ra
   assert.match(detail, /cra\/annex-i-2-5/, "the unselected template control is listed");
   assert.match(detail, /release<\/code> · review <b>review<\/b> on publish/, "the workflow this policy requires");
 
-  delete globalThis.fetch;
-  globalThis.document = bare;
-  state.scope = null;
-  readPolicyTailNow([], false);
-});
-
-test("a policy the new subtree does not hold falls back to the list, and the URL is corrected", async () => {
-  const elements = {
-    "policy-error": element({ hidden: true }),
-    "policy-list-view": element({ hidden: true }),
-    "policy-list-table": element({ hidden: true }),
-    "policy-list": element(),
-    "policy-detail": element(),
-  };
-  globalThis.document = { ...bare, getElementById: (id) => elements[id] || null };
-  setRouter({ pages: ["dashboard", "policy"], redirects: {}, tailOf: () => policyTailNow() });
-  const writes = [];
-  globalThis.location = { hash: "#beta/policy/alpha/cra" };
-  globalThis.history = { replaceState: (_s, _t, url) => writes.push(url) };
-  state.tab = "policy";
-  answering({ ...subtreeReport, scope: "beta", rows: [subtreeReport.rows[1]] });
-  state.scope = "beta";
-
-  readPolicyTailNow(["alpha", "cra"], false);
-  await loadPolicy();
-  assert.deepEqual(policyTailNow(), []);
-  assert.equal(elements["policy-list-view"].hidden, false);
-  assert.equal(elements["policy-detail"].hidden, true);
-  assert.equal(writes.length, 1, "replaced, not pushed");
-  assert.match(writes[0], /\/policy$/);
-
-  delete globalThis.fetch;
-  delete globalThis.location;
-  delete globalThis.history;
-  globalThis.document = bare;
   state.scope = null;
 });
 
@@ -284,7 +222,6 @@ test("a failed fetch clears the last answer rather than leaving it stale", async
   const elements = {
     "policy-error": element({ hidden: true }),
     "policy-list": element({ innerHTML: "<tr>old</tr>" }),
-    "policy-detail": element({ innerHTML: "old" }),
     "policy-count": element({ textContent: "1 policy" }),
   };
   globalThis.document = { ...bare, getElementById: (id) => elements[id] || null };
@@ -297,7 +234,6 @@ test("a failed fetch clears the last answer rather than leaving it stale", async
   assert.equal(elements["policy-error"].textContent, "no such scope: gone");
   assert.equal(elements["policy-error"].hidden, false);
   assert.equal(elements["policy-list"].innerHTML, "");
-  assert.equal(elements["policy-detail"].innerHTML, "");
   assert.equal(elements["policy-count"].textContent, "");
 
   delete globalThis.fetch;
@@ -305,13 +241,11 @@ test("a failed fetch clears the last answer rather than leaving it stale", async
   renderPolicy(); // no throw with document stubbed back to the bare shim
 });
 
-test("the reporting clock section renders a deadline row and an excluded row, in the folded section, independent of the report (#157/#170 phase 2)", async () => {
+test("the reporting clock section renders a deadline row and an excluded row, in its tab, independent of the report (#157/#170 phase 2)", async () => {
   const elements = {
     "policy-error": { textContent: "", hidden: true },
     "policy-count": { textContent: "" },
     "policy-list": { innerHTML: "", querySelectorAll: () => [] },
-    "policy-more": { hidden: true },
-    "policy-more-count": { textContent: "" },
     "policy-clock": { innerHTML: "" },
     "policy-no-clock": { hidden: false },
   };
@@ -358,7 +292,6 @@ test("the reporting clock section renders a deadline row and an excluded row, in
   assert.match(html, /CVE-2026-1234/);
   assert.match(html, /excluded: not_affected/);
   assert.equal(elements["policy-no-clock"].hidden, true, "two rows on screen -> the empty state is hidden");
-  assert.equal(elements["policy-more-count"].textContent, "2 reporting deadlines", "the folded section says it holds them");
 
   globalThis.fetch = async () => { throw new Error("offline"); };
   await loadPolicy();

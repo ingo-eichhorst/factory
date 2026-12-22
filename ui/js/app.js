@@ -36,7 +36,7 @@ import { refreshMac, renderMac, wireMac } from "./mac.js";
 import { refreshDates, wireDates, loadDateBadges } from "./dates.js";
 import { refreshEnvironments, wireEnvironments } from "./environments.js";
 import { isEnvironmentsEvent } from "./environments-model.js";
-import { loadPolicy, policyTailNow, readPolicyTailNow, reloadPolicy, wirePolicy } from "./policy.js";
+import { loadPolicy, policyRoute, reloadPolicy, wirePolicy } from "./policy.js";
 import { goalsTabs, loadGoals, reloadGoals, wireGoals } from "./goals.js";
 import { loadQuality, reloadQuality, wireQuality } from "./quality.js";
 import { loadSuggestions, reloadSuggestions, wireSuggestions, suggestionsTail, readSuggestionsTail } from "./suggestions.js";
@@ -76,7 +76,7 @@ const VIEWS = {
   // already follows for the same reason.
   // A policy's own page is the tab's tail (`#…/policy/<owner>/<framework>`):
   // the list and one policy's controls are one view, two screens.
-  policy: { onShow: loadPolicy, tail: { write: policyTailNow, read: readPolicyTailNow } },
+  policy: { onShow: loadPolicy, tail: policyRoute },
   // Same reasoning as Policy: two small YAML files and a handful of already-
   // cached metric computations, re-read on every request, and a change only
   // ever arrives as `goals_changed` (a check-in), not on a clock.
