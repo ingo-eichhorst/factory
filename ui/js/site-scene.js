@@ -11,7 +11,7 @@
 //! says why.
 
 import { ROAD, DRIVE, placeLabels } from "./site-model.js";
-import { Batch, building, hueOf } from "./site-kinds.js";
+import { Batch, building } from "./site-kinds.js";
 
 const STILL = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 const TRAVEL_MS = 750;
@@ -19,7 +19,7 @@ const TRAVEL_MS = 750;
 /// all but a floor plan; from the side is low, a little off the south.
 const VIEWS = {
   above: { pol: 0.0015, az: 0, fov: 14 },
-  side: { pol: 0.8, az: -0.13, fov: 24 },
+  side: { pol: 1.09, az: -0.14, fov: 24 },
 };
 
 async function loadThree() {
@@ -42,7 +42,7 @@ function readPalette(T) {
   const number = (name) => Number.parseFloat(text(name));
   const pal = { evening: text("evening") === "1" };
   for (const name of ["table", "ground", "area1", "area2", "area3", "kerb", "road", "line", "drive", "yard",
-    "wall", "stone", "door", "pane", "glass", "lit", "deck", "paper", "edge", "mark", "sky", "bounce", "sun"]) pal[name] = colour(name);
+    "wall", "stone", "door", "pane", "glass", "zinc", "slate", "timber", "copper", "lit", "deck", "deckfloor", "paper", "edge", "mark", "sky", "bounce", "sun"]) pal[name] = colour(name);
   for (const name of ["saturation", "accent", "floor", "sun-strength", "sky-strength", "edge-strength"]) pal[name] = number(name);
   return pal;
 }
@@ -142,8 +142,15 @@ export async function createScene({ canvas, labels, onSelect }) {
       const wide = road ? ROAD : DRIVE;
       const flatRun = Math.abs(a.y - b.y) < 0.002;
       const length = Math.abs(flatRun ? b.x - a.x : b.y - a.y);
-      const cx = (a.x + b.x) / 2, cz = (a.y + b.y) / 2;
-      const strip = (w, grow, h, color) => flat(cx, cz, flatRun ? length + grow : w, flatRun ? w : length + grow, h, color, { edges: false });
+      // A strip reaches half its width past each end to close the corners,
+      // but not past a street's end, which is rounded off instead.
+      const first = flatRun ? (a.x < b.x ? a : b) : (a.y < b.y ? a : b);
+      const second = first === a ? b : a;
+      const strip = (w, grow, h, color) => {
+        const before = first.end ? 0 : grow / 2, after = second.end ? 0 : grow / 2;
+        const mid = (flatRun ? (a.x + b.x) / 2 : (a.y + b.y) / 2) + (after - before) / 2;
+        flat(flatRun ? mid : a.x, flatRun ? a.y : mid, flatRun ? length + before + after : w, flatRun ? w : length + before + after, h, color, { edges: false });
+      };
       if (road) {
         strip(wide + 0.28, wide + 0.28, y + 0.012, pal.kerb);
         strip(wide, wide, y + 0.022, pal.road);
@@ -165,7 +172,7 @@ export async function createScene({ canvas, labels, onSelect }) {
     // A street ends rounded off, never cut off in nothing.
     for (const node of site.nodes.values()) {
       if (!node.end) continue;
-      const owner = areas.get(site.edges.find((e) => e.b === node.id).owner);
+      const owner = areas.get(site.edges.find((e) => e.kind === "road" && (e.a === node.id || e.b === node.id)).owner);
       const y = levelOf(owner);
       batch.cylinder(node.x, y - 0.3, node.y, ROAD / 2 + 0.14, 0.311, pal.kerb, { edges: false, segments: 28 });
       batch.cylinder(node.x, y - 0.3, node.y, ROAD / 2, 0.3215, pal.road, { edges: false, segments: 28 });
@@ -173,7 +180,25 @@ export async function createScene({ canvas, labels, onSelect }) {
     // The road on past the main gate, out of the picture: it must not be
     // seen to stop.
     const main = site.nodes.get("main");
-    if (main) flat(main.x, main.y + 300, ROAD, 600, 0.03, pal.road, { edges: false });
+    if (main) {
+      flat(main.x, main.y + 300, ROAD + 0.28, 600, 0.012, pal.kerb, { edges: false });
+      flat(main.x, main.y + 300, ROAD, 600, 0.022, pal.road, { edges: false });
+      for (let at = main.y; at < main.y + 40; at += 0.9) flat(main.x, at, 0.08, 0.45, 0.028, pal.line, { edges: false });
+    }
+    // Lamps along the south kerb of the main street and west of its spine,
+    // where no driveway crosses.
+    for (const edge of site.edges) {
+      if (edge.kind !== "road" || edge.owner !== site.tree.id) continue;
+      const a = site.nodes.get(edge.a), b = site.nodes.get(edge.b);
+      const flatRun = Math.abs(a.y - b.y) < 0.002;
+      const from = Math.min(flatRun ? a.x : a.y, flatRun ? b.x : b.y), to = Math.max(flatRun ? a.x : a.y, flatRun ? b.x : b.y);
+      const y = levelOf(areas.get(edge.owner));
+      for (let at = from + 1.6; at < to - 0.8; at += 4.6) {
+        const x = flatRun ? at : a.x - ROAD / 2 - 0.3, z = flatRun ? a.y + ROAD / 2 + 0.3 : at;
+        batch.box(x, y, z, 0.07, 0.95, 0.07, pal.stone, { edges: false });
+        batch.box(x, y + 0.95, z, 0.2, 0.12, 0.2, pal.evening ? pal.lit : pal.paper, { glass: pal.evening, edges: false });
+      }
+    }
     // Yards: a paved plot with posts, open to the sky.
     for (const yard of site.yards) {
       const y = levelOf(areas.get(yard.id));
@@ -243,55 +268,51 @@ export async function createScene({ canvas, labels, onSelect }) {
     const own = (node) => node.children.forEach((c) => { parentArea.set(c.id, node.id); own(c); });
     own(site.tree);
 
-    const hues = neighbourHues(site.buildings);
     for (const b of site.buildings) {
       const y = levelOf(areas.get(parentArea.get(b.id)));
-      const parts = building(T, { id: b.id, kind: data.kinds.get(b.id), w: b.w, d: b.h, floors: b.floors }, pal, materials, hues.get(b.id));
+      const parts = building(T, { id: b.id, kind: data.kinds.get(b.id), w: b.w, d: b.h, floors: b.floors }, pal, materials, data.hues.get(b.id));
       const group = new T.Group();
       group.position.set(b.x + b.w / 2, y, b.y + b.h / 2);
       group.add(parts.walls, parts.fixtures, parts.roof);
       world.add(group);
-      const open = buildings.get(b.id)?.open || (selected === b.id && view === "side" ? 1 : 0);
+      const open = buildings.get(b.id)?.open || (selected === `b:${b.id}` && view === "side" ? 1 : 0);
       buildings.set(b.id, { group, parts, open, box: b, y });
-      pickBox(b.id, b.x + b.w / 2, y, b.y + b.h / 2, b.w, parts.height, b.h, 2);
+      pickBox(`b:${b.id}`, b.x + b.w / 2, y, b.y + b.h / 2, b.w, parts.height, b.h, 2);
     }
-    for (const yard of site.yards) pickBox(yard.id, yard.x + yard.w / 2, levelOf(areas.get(yard.id)), yard.y + yard.h / 2, yard.w, 0.4, yard.h, 1);
-    for (const a of site.areas) if (a.id != null) pickBox(a.id, a.x + a.w / 2, levelOf(a) - 0.3, a.y + a.h / 2, a.w, 0.3, a.h, 0);
+    for (const yard of site.yards) pickBox(`y:${yard.id}`, yard.x + yard.w / 2, levelOf(areas.get(yard.id)), yard.y + yard.h / 2, yard.w, 0.4, yard.h, 1);
+    for (const a of site.areas) if (a.id != null) pickBox(`a:${a.id}`, a.x + a.w / 2, levelOf(a) - 0.3, a.y + a.h / 2, a.w, 0.3, a.h, 0);
 
     ring = new T.Group();
     world.add(ring);
     scene.add(world);
-    makeLabels(areas);
+    makeLabels();
     drawRing();
     renderer.shadowMap.needsUpdate = true;
   }
 
-  /// Two buildings of one row must not wear the same colour: where the hashed
-  /// hues land close, the later one is turned part of the way round.
-  function neighbourHues(list) {
-    const out = new Map();
-    const sorted = list.slice().sort((a, b) => Math.round(a.y + a.h - b.y - b.h) || a.x - b.x);
-    let previous = null;
-    for (const b of sorted) {
-      let hue = hueOf(b.id);
-      if (previous !== null && Math.abs(hue - previous) < 30) hue = 105 + ((hue - 105 + 75) % 210);
-      out.set(b.id, hue);
-      previous = hue;
+  /// What a selection key (`b:` building, `y:` yard, `a:` area) stands on.
+  function placeOf(key) {
+    if (key == null) return null;
+    const type = key[0], id = key.slice(2);
+    if (type === "b") {
+      const b = buildings.get(id);
+      return b && { type, id, box: b.box, y: b.y, top: b.parts.top, height: b.parts.height };
     }
-    return out;
+    const box = (type === "y" ? data.site.yards : data.site.areas).find((p) => p.id === id);
+    if (!box) return null;
+    const area = type === "a" ? box : data.site.areas.find((a) => a.id === id);
+    return { type, id, box, y: levelOf(area), top: type === "y" ? 1 : 2, height: 0.5 };
   }
 
   function drawRing() {
     if (!ring) return;
     ring.children.forEach((c) => c.geometry.dispose());
     ring.clear();
-    if (selected == null) return;
-    const site = data.site;
-    const box = buildings.get(selected)?.box || site.areas.find((a) => a.id === selected);
-    if (!box) return;
-    const isArea = !buildings.has(selected);
-    const y = isArea ? levelOf(box) + 0.16 : buildings.get(selected).y + 0.04;
-    const m = isArea ? 0 : 0.28, t = 0.13;
+    const place = placeOf(selected);
+    if (!place) return;
+    const { box } = place;
+    const y = place.type === "a" ? place.y + 0.16 : place.y + 0.04;
+    const m = place.type === "a" ? 0 : 0.28, t = 0.13;
     const material = new T.MeshBasicMaterial({ color: pal.mark.clone().convertLinearToSRGB() });
     const x = box.x - m, z = box.y - m, w = box.w + m * 2, d = box.h + m * 2;
     for (const [cx, cz, sw, sd] of [[x + w / 2, z, w + t, t], [x + w / 2, z + d, w + t, t], [x, z + d / 2, t, d], [x + w, z + d / 2, t, d]]) {
@@ -303,43 +324,35 @@ export async function createScene({ canvas, labels, onSelect }) {
 
   // -------------------------------------------------------------------- labels
 
-  function makeLabels(areas) {
+  function makeLabels() {
     const keep = new Map();
     for (const item of data.labels) {
-      const key = `${item.type}:${item.id}`;
+      const key = item.key;
       let tag = tags.get(key);
       if (!tag) {
         const el = document.createElement("button");
         el.type = "button";
-        el.addEventListener("click", () => onSelect(tag.id));
+        el.addEventListener("click", () => onSelect(key));
         const show = (on) => { hovered = on ? key : hovered === key ? null : hovered; request(); };
         el.addEventListener("pointerenter", () => show(true));
         el.addEventListener("pointerleave", () => show(false));
         el.addEventListener("focus", () => show(true));
         el.addEventListener("blur", () => show(false));
         labels.appendChild(el);
-        tag = { el, id: item.id };
+        tag = { el };
       }
       tags.delete(key);
-      tag.type = item.type;
+      const place = placeOf(key);
+      if (!place) { tag.el.remove(); continue; }
+      tag.place = place;
       tag.rank = item.rank;
-      tag.el.className = `site-label ${item.type}${selected === item.id ? " on" : ""}`;
+      tag.el.className = `site-label ${item.type}${selected === key ? " on" : ""}`;
       if (tag.el.textContent !== item.text) {
         tag.el.textContent = item.text;
         tag.size = null;
       }
       tag.el.setAttribute("aria-label", item.aria);
       tag.el.title = item.aria;
-      if (item.type === "building") {
-        const b = buildings.get(item.id);
-        if (!b) continue;
-        tag.roof = { x: b.box.x + b.box.w / 2, y: b.y + b.parts.top, z: b.box.y + b.box.h / 2 };
-        tag.plan = { x: b.box.x + b.box.w / 2, y: b.y, z: b.box.y };
-      } else {
-        const a = areas.get(item.id);
-        tag.corner = { x: a.x + 0.35, y: levelOf(a), z: a.y + 0.35 };
-        tag.near = { x: a.x + a.w - 0.5, y: levelOf(a), z: a.y + a.h - 0.4 };
-      }
       keep.set(key, tag);
     }
     for (const tag of tags.values()) tag.el.remove();
@@ -347,40 +360,41 @@ export async function createScene({ canvas, labels, onSelect }) {
   }
 
   const point = new T.Vector3();
-  function screen(p) {
-    point.set(p.x, p.y, p.z).project(camera);
-    return { x: ((point.x + 1) / 2) * width, y: ((1 - point.y) / 2) * height, behind: point.z > 1 };
+  function screen(x, y, z) {
+    point.set(x, y, z).project(camera);
+    return { x: ((point.x + 1) / 2) * width, y: ((1 - point.y) / 2) * height };
+  }
+
+  /// Where a label points. From above: an area's north-west corner, the north
+  /// wall of a building. From the side: an area's own gate on its front edge,
+  /// the body of a building -- never the tip of a tower or chimney.
+  function anchor(tag, w, h) {
+    const { type, id, box, y, height: tall } = tag.place;
+    const mix = (a, b) => ({ x: a.x * (1 - side) + b.x * side, y: a.y * (1 - side) + b.y * side });
+    if (type === "a") {
+      const gate = data.site.nodes.get(`gate:${id}`);
+      const north = screen(box.x + 0.35, y, box.y + 0.35), front = screen(gate.x + ROAD / 2 + 0.35, y, box.y + box.h);
+      return mix({ x: north.x + w / 2, y: north.y + h }, { x: front.x + w / 2, y: front.y + h / 2 });
+    }
+    const cx = box.x + box.w / 2;
+    const north = screen(cx, y, box.y);
+    // An open building has no roof to stand on: the label moves to the back.
+    const eased = type === "b" ? buildings.get(id).open : 0;
+    const body = screen(cx, y + tall * (1 - 0.6 * eased) + 0.25, box.y + box.h / 2 - (box.h / 2) * eased);
+    return mix({ x: north.x, y: north.y + h * 0.4 }, body);
   }
 
   function layLabels() {
+    const narrow = width < 500;
     const items = [];
     for (const [key, tag] of tags) {
       tag.size ||= { w: tag.el.offsetWidth, h: tag.el.offsetHeight };
       const { w, h } = tag.size;
-      let at;
-      if (tag.type === "area") {
-        // In the band kept for it at the north-west corner of the floor plan;
-        // from the side that corner is behind the buildings, so the label
-        // lies at the near corner instead.
-        const north = screen(tag.corner), south = screen(tag.near);
-        at = {
-          x: (north.x + w / 2) * (1 - side) + (south.x - w / 2) * side,
-          y: (north.y + h) * (1 - side) + (south.y - 2) * side,
-        };
-      } else {
-        // Over the roof from the side; on the north wall of the floor plan.
-        // An open building has no roof to stand on: the label moves to the
-        // back wall, out of the way of the floor.
-        const b = buildings.get(tag.id), eased = b.open;
-        const roof = screen({
-          x: tag.roof.x,
-          y: tag.roof.y + (b.y + b.parts.height * 0.4 - tag.roof.y) * eased,
-          z: tag.roof.z + (b.box.y - tag.roof.z) * eased,
-        });
-        const plan = screen(tag.plan);
-        at = { x: roof.x * side + plan.x * (1 - side), y: (roof.y - 4) * side + (plan.y + h * 0.4) * (1 - side) };
-      }
-      const rank = key === hovered ? [9] : [tag.rank[0], tag.id === selected ? 1 : 0, tag.rank[1], tag.type === "area" ? 1 : 0, tag.rank[2]];
+      const [trouble, work, size] = tag.rank;
+      // A phone has room for what matters and the areas' names, no more.
+      if (narrow && tag.place.type !== "a" && !trouble && !work && key !== selected && key !== hovered) continue;
+      const at = anchor(tag, w, h);
+      const rank = key === hovered ? [9] : [trouble, key === selected ? 1 : 0, work, tag.place.type === "a" ? 1 : 0, size];
       items.push({ key, x: at.x, y: at.y, w, h, rank });
     }
     const placed = placeLabels(items, { width, height });
@@ -415,9 +429,8 @@ export async function createScene({ canvas, labels, onSelect }) {
   }
 
   /// The camera that shows the box `x0..x1, z0..z1` (up to `top`) in `kind`.
-  function frame(kind, x0, z0, x1, z1, top) {
+  function frame(kind, x0, z0, x1, z1, top, margin = { x: 0.97, y: 0.93 }) {
     const c = { ...VIEWS[kind], tx: (x0 + x1) / 2, tz: (z0 + z1) / 2, span: Math.max(z1 - z0, ((x1 - x0) * height) / width, 6) };
-    const margin = { x: 0.97, y: 0.95 };
     for (let i = 0; i < 14; i++) {
       aim(c);
       let left = 1e9, right = -1e9, low = 1e9, high = -1e9;
@@ -442,15 +455,15 @@ export async function createScene({ canvas, labels, onSelect }) {
     return frame(kind, 0, 0, site.width, main ? main.y + 0.6 : site.height, kind === "side" ? 2.5 : 0.2);
   }
 
-  function frameOf(kind, id) {
-    const b = buildings.get(id);
-    if (b) {
-      const { x, y, w, h } = b.box;
-      const pad = 3.4;
-      return frame(kind, x - pad, y - pad, x + w + pad, y + h + pad, kind === "side" ? b.parts.top : 0.2);
-    }
-    const a = data.site.areas.find((area) => area.id === id);
-    return a ? frame(kind, a.x, a.y, a.x + a.w, a.y + a.h, kind === "side" ? 2 : 0.2) : frameSite(kind);
+  /// A selected building takes under half the canvas, so that its street and
+  /// neighbours stay in view; an area fills it.
+  function frameOf(kind, key) {
+    const place = placeOf(key);
+    if (!place) return frameSite(kind);
+    const { x, y, w, h } = place.box;
+    const top = kind === "side" ? place.top : 0.2;
+    const margin = place.type === "a" ? undefined : { x: 0.52, y: 0.52 };
+    return frame(kind, x, y, x + w, y + h, top, margin);
   }
 
   function travel(to, sideTo = view === "side" ? 1 : 0) {
@@ -489,7 +502,7 @@ export async function createScene({ canvas, labels, onSelect }) {
       else again = true;
     }
     for (const [id, b] of buildings) {
-      const goal = selected === id && view === "side" ? 1 : 0;
+      const goal = selected === `b:${id}` && view === "side" ? 1 : 0;
       if (b.open !== goal) {
         b.open = STILL() ? goal : Math.max(0, Math.min(1, b.open + Math.sign(goal - b.open) * dt * 2.6));
         renderer.shadowMap.needsUpdate = true;
@@ -594,9 +607,8 @@ export async function createScene({ canvas, labels, onSelect }) {
     const here = local(e);
     const was = pointers.get(e.pointerId);
     if (!was) {
-      const id = pickAt(here.x, here.y);
-      const key = id == null ? null : `${buildings.has(id) ? "building" : "area"}:${id}`;
-      canvas.style.cursor = id == null ? "" : "pointer";
+      const key = pickAt(here.x, here.y);
+      canvas.style.cursor = key == null ? "" : "pointer";
       if (key !== hovered) { hovered = key; request(); }
       return;
     }
@@ -668,7 +680,7 @@ export async function createScene({ canvas, labels, onSelect }) {
     /// New facts. The model is only rebuilt when something it is made of
     /// changed; a run starting just relabels it.
     setData(next) {
-      const sig = JSON.stringify([next.site.areas, next.site.buildings, next.site.yards, [...next.kinds]]);
+      const sig = JSON.stringify([next.site.areas, next.site.buildings, next.site.yards, [...next.kinds], [...next.hues]]);
       const first = !data;
       data = next;
       resize();
@@ -680,7 +692,7 @@ export async function createScene({ canvas, labels, onSelect }) {
           cam = selected == null ? frameSite(view) : frameOf(view, selected);
         }
       } else {
-        makeLabels(new Map(data.site.areas.map((a) => [a.id, a])));
+        makeLabels();
       }
       request();
     },
@@ -698,7 +710,7 @@ export async function createScene({ canvas, labels, onSelect }) {
       const changed = id !== selected;
       selected = id;
       if (!data) return;
-      for (const tag of tags.values()) tag.el.classList.toggle("on", tag.id === id);
+      for (const [key, tag] of tags) tag.el.classList.toggle("on", key === id);
       drawRing();
       if (focus && changed) {
         moved = false;

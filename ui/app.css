@@ -1123,27 +1123,29 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 :root,
 :root[data-theme="foundry-dark"] {
   --site-evening: 1;
-  --site-table: #0d1215; --site-ground: #1d262c; --site-area1: #232e35; --site-area2: #2a363e; --site-area3: #313e47;
-  --site-kerb: #4d5a63; --site-road: #0e1316; --site-line: #6f7f89; --site-drive: #3a454d; --site-yard: #36424a;
-  --site-wall: #a9b4bb; --site-stone: #828f97; --site-door: #1c252b; --site-pane: #384b59; --site-glass: #52748a;
-  --site-lit: #f1ead6; --site-deck: #5f5a50; --site-paper: #c6ccce; --site-edge: #070a0c; --site-mark: #8cc4e9;
+  --site-table: #0f1418; --site-ground: #1b2328; --site-area1: #212a30; --site-area2: #263138; --site-area3: #2b3740;
+  --site-kerb: #93a3ae; --site-road: #47545f; --site-line: #dbe3e8; --site-drive: #3b4650; --site-yard: #313c44;
+  --site-wall: #a9b4bb; --site-stone: #8b959c; --site-door: #1c252b; --site-pane: #384b59; --site-glass: #52748a;
+  --site-zinc: #66757f; --site-slate: #4d5761; --site-timber: #82776a; --site-copper: #5d7a73;
+  --site-lit: #f1ead6; --site-deck: #5f5a50; --site-deckfloor: #3d474e; --site-paper: #c6ccce; --site-edge: #070a0c; --site-mark: #8cc4e9;
   --site-sky: #b4c2e0; --site-bounce: #3b3d42; --site-sun: #cfd9ff;
-  --site-sun-strength: .55; --site-sky-strength: .72; --site-edge-strength: .55;
-  --site-saturation: .28; --site-accent: .52; --site-floor: .34;
+  --site-sun-strength: .55; --site-sky-strength: .74; --site-edge-strength: .55;
+  --site-saturation: .42; --site-accent: .56; --site-floor: .42;
 }
 :root[data-theme="foundry-light"] {
   --site-evening: 0;
-  --site-table: #c9d0d4; --site-ground: #e2e3de; --site-area1: #cfd5cd; --site-area2: #bcc5bc; --site-area3: #adb7ad;
-  --site-kerb: #f7f7f3; --site-road: #6f787f; --site-line: #eef0ec; --site-drive: #a3a9ab; --site-yard: #e9e7df;
+  --site-table: #c9d0d4; --site-ground: #e2e3de; --site-area1: #d3d8d0; --site-area2: #c5cdc4; --site-area3: #b7c0b6;
+  --site-kerb: #f9f9f5; --site-road: #646d74; --site-line: #f4f5f1; --site-drive: #9aa1a4; --site-yard: #e9e7df;
   --site-wall: #f1f0ea; --site-stone: #cbcac3; --site-door: #46525a; --site-pane: #7593a8; --site-glass: #9cc0d4;
-  --site-lit: #fdf9ea; --site-deck: #b5ab9a; --site-paper: #fbfaf6; --site-edge: #273238; --site-mark: #12557e;
+  --site-zinc: #a9b4ba; --site-slate: #7e8a93; --site-timber: #c4b59c; --site-copper: #94b0a6;
+  --site-lit: #fdf9ea; --site-deck: #b5ab9a; --site-deckfloor: #e4e1d8; --site-paper: #fbfaf6; --site-edge: #273238; --site-mark: #12557e;
   --site-sky: #fbfcff; --site-bounce: #c0c0bc; --site-sun: #fffaf0;
   --site-sun-strength: .42; --site-sky-strength: .68; --site-edge-strength: .36;
-  --site-saturation: .27; --site-accent: .53; --site-floor: .76;
+  --site-saturation: .42; --site-accent: .46; --site-floor: .6;
 }
 .site-wrap { display: flex; gap: 12px; align-items: flex-start; }
 .stage {
-  position: relative; flex: 1; min-width: 0; height: max(460px, calc(100vh - var(--chrome-h, 120px) - 140px)); max-height: 860px;
+  position: relative; flex: 1; min-width: 0; aspect-ratio: 17 / 10; max-height: max(460px, calc(100vh - var(--chrome-h, 120px) - 140px));
   background: var(--site-table); border: 1px solid var(--line); border-radius: var(--r-1); overflow: hidden;
 }
 .stage canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
@@ -1194,14 +1196,14 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
    silently computes to 0px. */
 @media (max-width: 1180px) {
   .site-wrap { flex-direction: column; }
-  .stage { align-self: stretch; flex: 0 0 auto; height: max(380px, 62vh); }
+  .stage { align-self: stretch; flex: 0 0 auto; }
   .rail { flex: 1 1 auto; max-width: none; }
   .site-wrap > .rail, .site-text { max-height: none; align-self: stretch; }
 }
 /* A phone is taller than the site is: the stage takes the site's shape, and
    the labels get small enough to leave the buildings visible. */
 @media (max-width: 600px) {
-  .stage { height: max(300px, 92vw); }
+  .stage { aspect-ratio: 1; }
   .site-label { font-size: var(--fs-1); padding: 1px 4px; }
   .site-label.area { font-size: var(--fs-1); }
 }

@@ -21,9 +21,8 @@ const PAD = 0.8;        // area edge to what is inside it
 const HEAD = 1.4;       // the band at the north edge where an area's name lies
 const GAP = 0.9;        // between neighbours in a row, and between rows
 const SETBACK = 0.8;    // from a front door to the kerb
-const CAP = 1.1;        // how far a row street runs past its last door
 const EXIT = 2.6;       // the road outside the main gate
-export const YARD = { w: 5.6, d: 4.4 };
+export const YARD = { w: 6.8, d: 5.2 };
 
 /// A building's footprint and height from the shape the daemon serves. Both
 /// grow with the repository, as `building.rs` decides; the floor is raised so
@@ -39,6 +38,20 @@ export function sizeOf(shape) {
 const round = (v) => Math.round(v * 1000) / 1000;
 
 // ----------------------------------------------------------------------- tree
+
+/// The layout's input from `/api/agents` and the tasks. A scope has something
+/// of its own -- which gives an area its yard -- when its config declares an
+/// agent or it has tasks. The bare default harness `/api/agents` lists for
+/// every scope (`declared: false`) is nobody (#413).
+export function modelScopes(scopes, tasks, shapeOf = () => null) {
+  const withTasks = new Set(tasks.map((t) => t.scope));
+  return scopes.map((s) => ({
+    name: s.name,
+    path: s.path,
+    own: s.agents.some((a) => a.declared) || withTasks.has(s.name),
+    size: sizeOf(shapeOf(s.name)),
+  }));
+}
 
 const partsOf = (path) => String(path || "").split("/").filter((p) => p && p !== ".");
 
@@ -76,6 +89,41 @@ export function buildTree(scopes) {
 }
 
 const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+// ----------------------------------------------------------------------- hues
+
+/// The accents a building can have. The warm third of the wheel is left out:
+/// amber and red say "trouble" on this page and nothing else does.
+export const HUES = [108, 135, 162, 189, 216, 243, 270, 297];
+
+function hash(text) {
+  let h = 2166136261;
+  for (const c of String(text)) h = Math.imul(h ^ c.codePointAt(0), 16777619);
+  return h >>> 0;
+}
+
+/// One accent per scope, from its name, stepping on to the next free one among
+/// its siblings in declared order, so that neighbours never wear the same.
+export function huesOf(scopes) {
+  const tree = buildTree(scopes);
+  const order = new Map(scopes.map((s, i) => [s.name, i]));
+  const out = new Map();
+  const visit = (node) => {
+    let used = new Set(), previous = null;
+    for (const child of node.children.slice().sort((a, b) => order.get(a.id) - order.get(b.id))) {
+      if (used.size === HUES.length) used = new Set([previous]);
+      let slot = hash(child.id) % HUES.length;
+      while (used.has(slot)) slot = (slot + 1) % HUES.length;
+      used.add(slot);
+      previous = slot;
+      out.set(child.id, HUES[slot]);
+      visit(child);
+    }
+  };
+  if (tree.id != null) out.set(tree.id, HUES[hash(tree.id) % HUES.length]);
+  visit(tree);
+  return out;
+}
 
 // --------------------------------------------------------------------- layout
 
@@ -216,7 +264,7 @@ function arrange(list, beside, x0) {
 }
 
 /// The whole site: areas, buildings, yards and the street graph.
-export function layoutSite(scopes, { aspect = 1.5 } = {}) {
+export function layoutSite(scopes, { aspect = 1.15 } = {}) {
   const tree = buildTree(scopes);
   const site = { tree, areas: [], buildings: [], yards: [], nodes: new Map(), edges: [], width: 0, height: 0 };
   if (!tree.children.length) return site;
@@ -260,10 +308,9 @@ export function layoutSite(scopes, { aspect = 1.5 } = {}) {
         if (item.kind === "yard") site.yards.push(box);
         else site.buildings.push({ ...box, floors: item.node.size.floors });
       }
-      // A street ends at a turning place a little past its last door.
-      const last = site.nodes.get(along);
-      const end = node(`j${junction++}`, Math.min(last.x + CAP + ROAD / 2, ox + packed.w - PAD / 2), streetY, { end: true });
-      edge(along, end, "road", area.id);
+      // A street goes no further than its last door or gate, and is rounded
+      // off there.
+      site.nodes.get(along).end = true;
     }
     edge(previous, gate, "road", area.id);
     return gate;

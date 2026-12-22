@@ -97,7 +97,13 @@ export function demoSite(state = "quiet") {
     scopes: SCOPES.map(([name, folder]) => ({
       id: `id-${name}`, name, path: folder ? `${ROOT}/${folder}` : ROOT, default_agent: "claude-code",
       runtime: "herdr", task_store: "sqlite",
-      agents: (AGENTS[name] || []).map((agent) => {
+      // The daemon lists the scope's default harness in every scope, declared
+      // or not (`scope_views.rs`), exactly like this.
+      agents: [{
+        name: "claude-code", adapter: "claude-code", description: "", source: "builtin", lifetime: "task",
+        role: "worker", sandbox: "none", autostart: false, state: "task", is_default: true, declared: false,
+        deletable: false, active: [],
+      }, ...(AGENTS[name] || []).map((agent) => {
         const failed = trouble && name === "telemetry";
         const standing = agent === "foreman" || failed;
         return {
@@ -110,7 +116,7 @@ export function demoSite(state = "quiet") {
             started_at: ago(r[7]),
           })),
         };
-      }),
+      })],
     })),
     roles: [], scope_roles: {}, available: ["claude-code", "shell"],
   };
@@ -153,9 +159,8 @@ export function demoSite(state = "quiet") {
 
   return {
     now: new Date(NOW).toISOString(),
-    scopes: SCOPES.map(([name, folder, , width, floors]) => ({
-      name, path: folder ? `${ROOT}/${folder}` : ROOT, own: true, shape: { width_tenths: width, floors },
-    })),
+    // The shapes the layout takes, by scope name.
+    shapes: Object.fromEntries(SCOPES.map(([name, , , width, floors]) => [name, { width_tenths: width, floors }])),
     status: { instance: "Meadowbrook (demo)", root: ROOT, scopes: SCOPES.map((s) => s[0]), version: "demo" },
     agents,
     site,

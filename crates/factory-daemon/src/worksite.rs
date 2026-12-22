@@ -238,21 +238,53 @@ async fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     output.status.success().then_some(output.stdout)
 }
 
-/// What a worktree changed since its branch was cut: committed, uncommitted
-/// and untracked (not ignored), under the scope's own folder only.
-async fn worktree_changes(root: &Path, branch: &str, prefix: &Path) -> Option<RunChanges> {
+/// The commit a run's own changes are counted from. Normally where its branch
+/// was cut. An agent that merges the default branch in, or rebases onto it,
+/// moves past that: everything others landed would count as the run's work,
+/// so then the merge base with the default branch is taken instead.
+async fn diff_base(root: &Path, branch: &str) -> Option<String> {
     // The oldest reflog entry of the branch is the commit it was created at.
-    let log = git(
-        root,
-        &[
-            "reflog",
-            "show",
-            "--format=%H",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .await?;
-    let base = String::from_utf8(log).ok()?.lines().last()?.to_string();
+    let reference = format!("refs/heads/{branch}");
+    let log = git(root, &["reflog", "show", "--format=%H", &reference]).await?;
+    let cut = String::from_utf8(log).ok()?.lines().last()?.to_string();
+    let Some(shared) = shared_with_default(root).await else {
+        return Some(cut);
+    };
+    let newer = shared != cut && is_ancestor(root, &cut, &shared).await;
+    Some(if newer || !is_ancestor(root, &cut, "HEAD").await {
+        shared
+    } else {
+        cut
+    })
+}
+
+async fn is_ancestor(root: &Path, older: &str, newer: &str) -> bool {
+    git(root, &["merge-base", "--is-ancestor", older, newer])
+        .await
+        .is_some()
+}
+
+/// The merge base of HEAD and the remote's default branch. A repository with
+/// no remote has only its local `main` or `master` to compare with.
+async fn shared_with_default(root: &Path) -> Option<String> {
+    for name in [
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/master",
+        "refs/heads/main",
+        "refs/heads/master",
+    ] {
+        if let Some(out) = git(root, &["merge-base", "HEAD", name]).await {
+            return Some(String::from_utf8(out).ok()?.trim().to_string());
+        }
+    }
+    None
+}
+
+/// What a worktree changed since `diff_base`: committed, uncommitted and
+/// untracked (not ignored), under the scope's own folder only.
+async fn worktree_changes(root: &Path, branch: &str, prefix: &Path) -> Option<RunChanges> {
+    let base = diff_base(root, branch).await?;
     let spec = if prefix.as_os_str().is_empty() {
         ".".to_string()
     } else {
@@ -495,5 +527,48 @@ mod tests {
         assert_eq!(ask("workflow", &[]).as_deref(), Some("research"));
         assert_eq!(ask("schedule", &[creator]), None);
         assert_eq!(ask("manual", &[]), None);
+    }
+
+    /// A run that merges the default branch in, or rebases onto it, has not
+    /// thereby changed everything others landed there.
+    #[tokio::test]
+    async fn a_merge_or_rebase_of_the_default_branch_is_not_the_runs_work() {
+        for how in ["merge", "rebase"] {
+            let base = std::env::temp_dir().join(format!("factory-worksite-{}", uuid::Uuid::new_v4()));
+            let origin = base.join("origin");
+            std::fs::create_dir_all(&origin).unwrap();
+            run_git(&origin, &["init", "-q", "-b", "main"]);
+            write(&origin, "src/a.rs", "a");
+            run_git(&origin, &["add", "."]);
+            run_git(&origin, &["commit", "-qm", "base"]);
+            let repo = base.join("repo");
+            run_git(&base, &["clone", "-q", origin.to_str().unwrap(), "repo"]);
+            run_git(&repo, &["config", "user.email", "t@example.com"]);
+            run_git(&repo, &["config", "user.name", "t"]);
+            let tree = base.join("tree");
+            run_git(&repo, &["worktree", "add", "-q", "-b", "task", tree.to_str().unwrap()]);
+            write(&tree, "mine/m.rs", "mine");
+            run_git(&tree, &["add", "."]);
+            run_git(&tree, &["commit", "-qm", "mine"]);
+            write(&origin, "theirs/t.rs", "theirs");
+            run_git(&origin, &["add", "."]);
+            run_git(&origin, &["commit", "-qm", "theirs"]);
+            run_git(&repo, &["fetch", "-q"]);
+
+            let names = |changes: RunChanges| {
+                changes.folders.into_iter().map(|f| f.name).collect::<Vec<_>>()
+            };
+            // Fetched but not taken in: still only the run's own.
+            let before = worktree_changes(&tree, "task", Path::new("")).await.unwrap();
+            assert_eq!(names(before), ["mine"], "{how}");
+            if how == "merge" {
+                run_git(&tree, &["merge", "-q", "--no-edit", "origin/main"]);
+            } else {
+                run_git(&tree, &["rebase", "-q", "origin/main"]);
+            }
+            let after = worktree_changes(&tree, "task", Path::new("")).await.unwrap();
+            assert_eq!(names(after), ["mine"], "{how}");
+            let _ = std::fs::remove_dir_all(&base);
+        }
     }
 }

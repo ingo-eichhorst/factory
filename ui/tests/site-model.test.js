@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  buildTree, layoutSite, route, lanePath, joinAttention, placeLabels, sizeOf, nodeOf, ROAD, DRIVE,
+  buildTree, layoutSite, modelScopes, huesOf, route, lanePath, joinAttention, placeLabels, sizeOf, nodeOf, ROAD, DRIVE,
 } from "../js/site-model.js";
 import { demoSite } from "./fixtures/site-demo.js";
 
@@ -36,6 +36,8 @@ function scopesFor(seed) {
     size: sizeOf({ width_tenths: 28 + Math.floor(rnd() * 78), floors: 1 + Math.floor(rnd() * 8) }),
   }));
 }
+
+const demoScopes = (d) => modelScopes(d.agents.scopes, d.tasks, (name) => d.shapes[name]);
 
 const TREES = Array.from({ length: 250 }, (_, i) => scopesFor(i + 1));
 // Coordinates are rounded to thousandths.
@@ -139,7 +141,7 @@ test("the layout depends on the scopes and their sizes and on nothing else", () 
 });
 
 test("the site is packed: near the canvas shape and mostly used", () => {
-  const site = layoutSite(demoSite("quiet").scopes.map((s) => ({ ...s, size: sizeOf(s.shape) })));
+  const site = layoutSite(demoScopes(demoSite("quiet")));
   const aspect = site.width / site.height;
   assert.ok(aspect > 1.15 && aspect < 2.1, `aspect ${aspect}`);
   const built = [...site.buildings, ...site.yards].reduce((sum, b) => sum + b.w * b.h, 0);
@@ -185,4 +187,44 @@ test("labels never overlap, and trouble wins the space", () => {
   boxes.forEach((a, i) => boxes.slice(i + 1).forEach((b) => {
     assert.ok(!(a.left < b.left + b.w && b.left < a.left + a.w && a.top < b.top + b.h && b.top < a.top + a.h));
   }));
+});
+
+test("the default harness listed for every scope gives no area a yard", () => {
+  const demo = demoSite("quiet");
+  assert.ok(demo.agents.scopes.every((s) => s.agents.some((a) => !a.declared && a.is_default)), "served as the daemon does");
+  const site = layoutSite(demoScopes(demo));
+  assert.deepEqual(site.yards.map((y) => y.id).sort(), ["field", "meadowbrook"]);
+  const bare = [{ name: "r", path: "/r", agents: [{ declared: false }] }, { name: "a", path: "/r/a", agents: [] }];
+  assert.equal(layoutSite(modelScopes(bare, [])).yards.length, 0);
+  assert.equal(layoutSite(modelScopes(bare, [{ scope: "r" }])).yards.length, 1);
+});
+
+test("siblings never share a hue while there are enough, nor follow their own", () => {
+  for (const scopes of TREES) {
+    const hues = huesOf(scopes);
+    const tree = buildTree(scopes);
+    const order = new Map(scopes.map((s, i) => [s.name, i]));
+    const visit = (node) => {
+      const list = node.children.slice().sort((a, b) => order.get(a.id) - order.get(b.id)).map((c) => hues.get(c.id));
+      list.forEach((hue, i) => {
+        if (i) assert.notEqual(hue, list[i - 1]);
+        assert.ok(hue >= 105 && hue < 315);
+      });
+      if (list.length <= 8) assert.equal(new Set(list).size, list.length);
+      node.children.forEach(visit);
+    };
+    visit(tree);
+  }
+});
+
+test("no street runs on past its last door or gate", () => {
+  for (const scopes of TREES) {
+    const site = layoutSite(scopes);
+    const degree = new Map();
+    for (const { a, b } of site.edges) for (const id of [a, b]) degree.set(id, (degree.get(id) || 0) + 1);
+    for (const node of site.nodes.values()) {
+      if (node.main || node.door != null) continue;
+      assert.ok((degree.get(node.id) || 0) >= 2, `${node.id} leads nowhere`);
+    }
+  }
 });

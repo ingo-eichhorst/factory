@@ -25,7 +25,7 @@ import { inScope, writeHash } from "./scopes.js";
 import { fold, num, relPath } from "./ui.js";
 import { inboxItems } from "./operations-model.js";
 import { notStarted } from "./pending-model.js";
-import { layoutSite, sizeOf, joinAttention } from "./site-model.js";
+import { layoutSite, modelScopes, huesOf, joinAttention } from "./site-model.js";
 import { createScene } from "./site-scene.js";
 
 /// Every scope's `/api/site` answer by name, and `null` until one has come.
@@ -35,7 +35,7 @@ let scene = null;          // the drawing, once it has loaded
 let sceneFailed = false;
 let loading = null;        // the drawing being loaded
 let model = null;          // { site, attention }
-let selected = null;       // the scope the panel is about
+let selected = null;       // what is selected: `b:`, `y:` or `a:` and a name
 let followed = null;       // the rail selection last applied
 let view = "above";
 let wired = false;
@@ -67,15 +67,10 @@ const tasksOf = (scope) => [...state.tasks.values()].filter((t) => t.scope === s
 /// whether they have anything of their own reach the layout.
 function buildModel() {
   if (!footprint || !state.scopes.length) return null;
-  const withTasks = new Set([...state.tasks.values()].map((t) => t.scope));
-  const site = layoutSite(state.scopes.map((s) => ({
-    name: s.name,
-    path: s.path,
-    own: s.agents.length > 0 || withTasks.has(s.name),
-    size: sizeOf(footprint.get(s.name)?.shape),
-  })));
+  const scopes = modelScopes(state.scopes, [...state.tasks.values()], (name) => footprint.get(name)?.shape);
+  const site = layoutSite(scopes);
   const rows = inboxItems(report, (Date.now() - reportAt) / 1000);
-  return { site, attention: joinAttention(site, rows) };
+  return { site, hues: huesOf(scopes), attention: joinAttention(site, rows) };
 }
 
 // ----------------------------------------------------------------- the drawing
@@ -88,23 +83,22 @@ const kindOf = (name) => footprint.get(name)?.building?.kind || "office";
 /// then size.
 function labelItems({ site, attention }) {
   const items = [];
+  const place = (type, id, text, what, rank) => items.push({ key: `${type[0] === "y" ? "y" : type[0]}:${id}`, type, text, aria: what, rank });
+  const needs = (n) => (n ? `, ${n} need attention` : "");
   for (const b of site.buildings) {
     const trouble = attention.at.get(b.id)?.length || 0;
     const runs = working(scopeNamed(b.id));
-    items.push({
-      type: "building", id: b.id, text: b.id,
-      aria: `${b.id}, ${kindOf(b.id)} building${runs ? `, ${runs} working` : ""}${trouble ? `, ${trouble} need attention` : ""}`,
-      rank: [trouble, runs, b.w * b.h],
-    });
+    place("building", b.id, b.id, `${b.id}, ${kindOf(b.id)} building${runs ? `, ${runs} working` : ""}${needs(trouble)}`, [trouble, runs, b.w * b.h]);
+  }
+  for (const y of site.yards) {
+    const trouble = attention.at.get(y.id)?.length || 0;
+    const runs = working(scopeNamed(y.id));
+    place("yard", y.id, `${y.id} · yard`, `${y.id}, yard: the area's own work${runs ? `, ${runs} working` : ""}${needs(trouble)}`, [trouble, runs, y.w * y.h]);
   }
   for (const a of site.areas) {
     if (a.id == null) continue;
     const trouble = attention.within.get(a.id) || 0;
-    items.push({
-      type: "area", id: a.id, text: a.id,
-      aria: `${a.id}, area${trouble ? `, ${trouble} need attention inside` : ""}`,
-      rank: [trouble, working(scopeNamed(a.id)), a.w * a.h],
-    });
+    place("area", a.id, a.id, `${a.id}, area${trouble ? `, ${trouble} need attention inside` : ""}`, [trouble, 0, a.w * a.h]);
   }
   return items;
 }
@@ -125,6 +119,7 @@ function draw() {
     scene.setData({
       site: model.site,
       kinds: new Map(model.site.buildings.map((b) => [b.id, kindOf(b.id)])),
+      hues: model.hues,
       labels: labelItems(model),
     });
     scene.select(selected);
@@ -137,8 +132,9 @@ function draw() {
 function followRail() {
   if (state.scope === followed) return;
   followed = state.scope;
-  const known = !state.scope || scopeNamed(state.scope);
-  if (known) select(state.scope, true);
+  if (!state.scope) select(null, true);
+  else if (model?.site.buildings.some((b) => b.id === state.scope)) select(`b:${state.scope}`, true);
+  else if (model?.site.areas.some((a) => a.id === state.scope)) select(`a:${state.scope}`, true);
 }
 
 function select(id, focus = false) {
@@ -172,7 +168,7 @@ function about(name) {
 
 function renderRail() {
   const el = $("site-rail");
-  const scope = selected == null ? null : scopeNamed(selected);
+  const scope = selected == null ? null : scopeNamed(selected.slice(2));
   if (!scope) {
     el.innerHTML = `<div class="empty">Select a building or an area.</div>`;
     return;
@@ -201,8 +197,10 @@ function renderRail() {
       ${soon.length > 8 ? `<div class="sub">and ${num(soon.length - 8)} more</div>` : ""}
       ${rest ? `<div class="sub">${rest}</div>` : ""}</div>`;
   }
-  if (scope.agents.length) {
-    html += `<div class="agent"><div class="line"><span class="nm">Agents</span></div>${scope.agents.map((a) => `
+  // The bare default harness is shown only while it is actually working.
+  const agents = scope.agents.filter((a) => a.declared || a.active.length);
+  if (agents.length) {
+    html += `<div class="agent"><div class="line"><span class="nm">Agents</span></div>${agents.map((a) => `
       <div class="line"><span>${esc(a.name)}</span>${a.lifetime !== "task" ? statusBadge(a.state) : ""}${agentTags(a)}</div>
       ${a.error ? `<div class="err">${fold(a.error)}</div>` : ""}`).join("")}</div>`;
   }
@@ -229,7 +227,10 @@ function renderText() {
       ? `<ul>${problems.map((p) => `<li>${esc(p.scope || "")} — ${esc(p.label)}: ${esc(p.title || p.agent || "")}</li>`).join("")}</ul>`
       : `<p class="sub">Nothing is stuck.</p>`}
     <h3>Areas and buildings</h3><ul>${nest(model.site.tree)}</ul>`;
-  for (const row of el.querySelectorAll("[data-scope]")) row.onclick = () => select(row.dataset.scope);
+  for (const row of el.querySelectorAll("[data-scope]")) {
+    const area = model.site.areas.some((a) => a.id === row.dataset.scope);
+    row.onclick = () => select(`${area ? "a" : "b"}:${row.dataset.scope}`);
+  }
 }
 
 // ------------------------------------------------------------------- lifecycle
