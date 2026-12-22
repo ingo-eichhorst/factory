@@ -76,9 +76,9 @@ const NEEDS = [
   "A context hash — the guide is regenerated on every call and never hashed (v3, after the above).",
 ];
 
-/// The configurations a person has folded away, so a re-render leaves them
-/// folded. Open is the default: the "not recorded" rows are the point.
-const closedCards = new Set();
+/// What a person has unfolded on a card, so a re-render leaves it open. The
+/// summary line already says what is recorded (#415).
+const openParts = new Set();
 
 /// Narrows configurations to the rail's inclusive scope selection, and each
 /// kept configuration's own agent list the same way -- without mutating the
@@ -116,14 +116,14 @@ export function configCard(config) {
       <div class="bench-flags">${flagsLine}</div>
       <div>sandbox <strong>${esc(config.sandbox)}</strong> <span class="sub">declared, not enforced</span></div>
     </div>
-    <details class="bench-details"${closedCards.has(key) ? "" : " open"} data-bench-config="${esc(key)}">
+    <details class="bench-details"${openParts.has(key) ? " open" : ""} data-bench-config="${esc(key)}">
       <summary>Every field, recorded or not</summary>
       <dl class="bench-fields">${TUPLE_LABELS.map((l) => fieldRow(config, l)).join("")}</dl>
     </details>
-    <div class="bench-agents">
-      <h4>Declared by</h4>
+    <details class="bench-details bench-agents"${openParts.has(`agents:${key}`) ? " open" : ""} data-bench-config="${esc(`agents:${key}`)}">
+      <summary>Declared by ${(config.agents || []).length} agent${(config.agents || []).length === 1 ? "" : "s"}</summary>
       <ul>${(config.agents || []).map(agentRow).join("")}</ul>
-    </div>
+    </details>
   </div>`;
 }
 
@@ -251,7 +251,7 @@ export function renderBenchmarks() {
   if (cards) {
     cards.innerHTML = configs.map(configCard).join("");
     for (const d of cards.querySelectorAll?.("details[data-bench-config]") || []) {
-      d.ontoggle = () => (d.open ? closedCards.delete(d.dataset.benchConfig) : closedCards.add(d.dataset.benchConfig));
+      d.ontoggle = () => (d.open ? openParts.add(d.dataset.benchConfig) : openParts.delete(d.dataset.benchConfig));
     }
   }
 
