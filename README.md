@@ -4941,7 +4941,10 @@ not override static dependencies outside workflows or the run's control plan.
 Parent outputs are still bound at dispatch, not upfront creation, and rebound
 for each feedback run.
 
-The web UI exposes **Workflows** beside **Tasks**. Its canvas supports moving,
+The web UI exposes **Workflows** beside **Tasks**: the definitions and their
+recent runs, the canvas, and an inspector, side by side from 1000 px up and
+stacked below that. The toolbar shows only what applies to the current
+selection; duplicating and deleting are in `…` menus. Its canvas supports moving,
 connecting, duplicating and deleting task nodes, with pan/zoom, zoom/fit
 controls, and a properties inspector. A Design/Run toggle switches between
 editing the live definition and viewing one specific run: Run mode renders
@@ -6585,11 +6588,30 @@ blocked amber, done green, failed red. Green, amber and red also mean ok, warn
 and bad where the page speaks of health rather than of a state. There are six
 text sizes, none below 11 px outside a drawing.
 
-**Tasks** is the list; clicking one opens it in a modal with its
-runs, the selected run's journal, and its terminal. The terminal is shown from
-the moment a run exists — live from the session while it runs, and the
-transcript kept at the end once it does not — so there is never a button to
-press to find out what an agent is doing.
+**Tasks** is a board or a table (`#403`), with one filter field over title,
+scope and agent. The board's columns are Blocked, In progress, Due and waiting
+(a slot that has come due, a queued retry, a wait for a `max_sessions` slot),
+Scheduled, Manual and Closed; they are equally wide, fill the window and scroll
+by themselves, and each shows its newest 20 until "Show all". A card says the
+title, the scope and agent, and the one thing that matters now: its age, its
+schedule in words, or why it failed.
+
+Clicking a task opens it in a dialog: title and status, then what it failed on
+or produced, once; then its instructions, runs, journal, terminal and usage,
+with ids, worktree path, branch and the rest under **Details**. Run or Cancel
+is the one primary button, and Close and Delete are in the `…` menu (Delete
+asks first). The terminal is shown from the moment a run exists — live from the
+session while it runs, and the transcript kept at the end once it does not — so
+there is never a button to press to find out what an agent is doing.
+
+**New task** asks for a title, instructions, a scope, an agent and **When**
+(now, manually or on a schedule); worktree, knowledge hints, estimates,
+timeouts and labels are under **More options**, which opens by itself when an
+edited task uses any of them.
+
+**Intake** is the same board over the four stages of the quality gate. A
+dialog opens per item; closing it as won't fix and flagging it as a security
+report are in its `…` menu.
 
 Both pages show a terminal, and it is a real one. The daemon asks the runtime
 for whole frames -- the grid herdr has already rendered, roughly four times a
