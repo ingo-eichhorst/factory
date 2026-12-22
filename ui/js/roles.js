@@ -306,7 +306,7 @@ const roleOverlay = pageDetail("role", "Role", async ([name], pane, view) => {
     setHtml(actions, roleActions(role, opts).map(a => `<button type="button" class="btn${a.danger ? " danger" : ""}" data-overlay-act="${a.act}">${esc(a.label)}</button>`).join(""));
     actions.onclick = (e) => {
       const button = e.target.closest("[data-overlay-act]");
-      if (button) roleAction(button.dataset.overlayAct, role.name);
+      if (button) roleAction(button.dataset.overlayAct, role.name, { overlay: true });
     };
   }
   setHtml(pane, roleBody(role, board.grants, opts));
@@ -390,7 +390,7 @@ function findRole(name) {
   return (state.roleBoard?.roles || []).find(r => r.name === name);
 }
 
-async function roleAction(act, name) {
+async function roleAction(act, name, { overlay = false } = {}) {
   if (act === "edit") return openRoleForm("edit", findRole(name));
   if (act === "override") return openRoleForm("override", findRole(name));
   if (act === "delete") {
@@ -404,6 +404,8 @@ async function roleAction(act, name) {
     if (!sure) return;
     try {
       await api("/api/roles", { method: "DELETE", body: JSON.stringify({ scope, name }) });
+      // Its own page has nothing left to show (#415).
+      if (overlay) closeModal();
     } catch (e) {
       toast(e.message, "bad");
     }
