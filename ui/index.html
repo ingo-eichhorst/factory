@@ -812,11 +812,7 @@
       <button class="btn" id="benchmarks-refresh">Refresh</button>
     </div>
     <div class="bench-tools">
-      <div class="seg" id="bench-seg" role="group" aria-label="Datasets, runs or configurations">
-        <button type="button" data-seg="datasets" class="on">Datasets</button>
-        <button type="button" data-seg="runs">Runs</button>
-        <button type="button" data-seg="configurations">Configurations</button>
-      </div>
+      <div id="bench-seg"></div>
       <span class="sp"></span>
       <button class="btn primary" id="dataset-new">New dataset</button>
       <button class="btn primary" id="bench-new-run" hidden>New run…</button>
@@ -833,9 +829,36 @@
         <div class="empty" id="no-datasets" hidden>No datasets yet.</div>
       </section>
 
-      <section id="dataset-detail" hidden style="margin-top:12px">
+    </div>
+
+    <!-- ----------------------------------------------------------- runs -->
+    <div id="bench-pane-runs" hidden>
+      <p class="env-note bad" id="bench-runs-error" hidden></p>
+      <section>
+        <table>
+          <thead><tr><th>Dataset</th><th>Agents</th><th>Started</th><th>Status</th><th>Progress</th></tr></thead>
+          <tbody id="bench-run-rows"></tbody>
+        </table>
+        <div class="empty" id="no-bench-runs" hidden>No bench runs yet. Start one from a dataset.</div>
+      </section>
+
+    </div>
+
+    <!-- --------------------------------------------------- configurations -->
+    <div id="bench-pane-configurations" hidden>
+      <p class="env-note bad" id="benchmarks-error" hidden></p>
+      <div class="bench-cards" id="benchmarks-cards"></div>
+      <div class="empty" id="noBenchmarks" hidden>No agents declared yet.</div>
+      <details class="bench-need">
+        <summary>What a score would need</summary>
+        <ul id="benchmarks-needs"></ul>
+      </details>
+    </div>
+  </div>
+
+  <template id="tpl-dataset">
+      <section id="dataset-detail">
         <div class="bench-head">
-          <h3 id="dataset-detail-name"></h3>
           <span class="sub" id="dataset-detail-revision"></span>
           <span class="sp"></span>
           <button class="btn" id="dataset-add-case">Add case</button>
@@ -852,20 +875,10 @@
         </table>
         <div class="empty" id="no-cases" hidden>No cases yet.</div>
       </section>
-    </div>
+  </template>
 
-    <!-- ----------------------------------------------------------- runs -->
-    <div id="bench-pane-runs" hidden>
-      <p class="env-note bad" id="bench-runs-error" hidden></p>
-      <section>
-        <table>
-          <thead><tr><th>Dataset</th><th>Agents</th><th>Started</th><th>Status</th><th>Progress</th></tr></thead>
-          <tbody id="bench-run-rows"></tbody>
-        </table>
-        <div class="empty" id="no-bench-runs" hidden>No bench runs yet. Start one from a dataset.</div>
-      </section>
-
-      <section id="bench-run-detail" hidden style="margin-top:12px">
+  <template id="tpl-bench-run">
+      <section id="bench-run-detail">
         <div class="bench-head">
           <h3 id="bench-run-title"></h3>
           <span class="sub" id="bench-run-status"></span>
@@ -895,19 +908,7 @@
           aria-label="Scatter of resolve rate against mean wall-clock, one point per configuration. Cost is not recorded and cannot be plotted."></svg>
         <p class="sub" id="bench-scatter-caption" style="margin:0 14px 12px"></p>
       </section>
-    </div>
-
-    <!-- --------------------------------------------------- configurations -->
-    <div id="bench-pane-configurations" hidden>
-      <p class="env-note bad" id="benchmarks-error" hidden></p>
-      <div class="bench-cards" id="benchmarks-cards"></div>
-      <div class="empty" id="noBenchmarks" hidden>No agents declared yet.</div>
-      <details class="bench-need">
-        <summary>What a score would need</summary>
-        <ul id="benchmarks-needs"></ul>
-      </details>
-    </div>
-  </div>
+  </template>
 
   <div id="view-knowledge" hidden>
     <div class="bar">

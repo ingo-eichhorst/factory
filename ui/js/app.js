@@ -25,8 +25,8 @@ import { loadEnvironment, renderSandboxes, sandboxTabs } from "./sandboxes.js";
 import { onSecretSaved, renderSecrets, secretTabs } from "./secrets.js";
 import { dependencyTabs, loadDependencies, wireDependencies } from "./dependencies.js";
 import { benchTail, loadBenchmarks, readBenchTail, renderBenchmarks, wireBenchmarkSegments } from "./benchmarks.js";
-import { loadDatasets, renderDatasetsSegment, wireDatasets } from "./datasets.js";
-import { acceptBenchRunEvent, loadBenchRuns, renderBenchRunsSegment, wireBenchRuns } from "./bench-runs.js";
+import { loadDatasets, openDataset, renderDatasetsSegment, wireDatasets } from "./datasets.js";
+import { acceptBenchRunEvent, loadBenchRuns, openBenchRun, renderBenchRunsSegment } from "./bench-runs.js";
 import { loadKnowledge, renderKnowledge, knowledgeTail, readKnowledgeTail } from "./knowledge.js";
 import { loadInfrastructure, renderInfrastructure } from "./infrastructure.js";
 import { refreshDoctor, renderDoctor, wireDoctor } from "./doctor.js";
@@ -149,6 +149,10 @@ const VIEWS = {
       // (see workflows.js's own note on `onShow` and `tail.read` overlapping).
       read: (tail) => {
         readBenchTail(tail);
+        // The old address of a dataset or a run opens it over the list.
+        const { benchDatasetName: name, benchRunId: run } = state;
+        if (name) queueMicrotask(() => openDataset(name));
+        if (run) queueMicrotask(() => openBenchRun(run));
         startBenchmarks();
       },
     },
@@ -652,7 +656,6 @@ async function boot() {
   };
   wireBenchmarkSegments(onBenchSegmentSwitch);
   wireDatasets();
-  wireBenchRuns();
   $("knowledge-refresh").onclick = () => loadKnowledge();
   $("infrastructure-refresh").onclick = () => refreshInfrastructure();
   wireDoctor();

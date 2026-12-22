@@ -12,10 +12,11 @@
 //! lit -- since that only ever touches `state.benchSegment` and the DOM, no
 //! import of the other two segments required.
 
+import { tabsHtml } from "./ui-model.js";
 import { $, api, esc, state } from "./core.js";
 import { inScope, writeHash } from "./scopes.js";
 import { benchmarksTail, readBenchmarksTail } from "./bench-model.js";
-import { pageHelp } from "./ui.js";
+import { pageHelp, setHtml } from "./ui.js";
 
 const NOTE =
   "A score without its configuration is not a measurement — the same model scores differently under a " +
@@ -131,7 +132,8 @@ export function configCard(config) {
 /// The tail this view writes, for `app.js`'s router -- which segment is
 /// showing, and the selection within it.
 export function benchTail() {
-  return benchmarksTail(state.benchSegment, state.benchDatasetName, state.benchRunId);
+  // A chosen dataset or run is a layer of the address, not part of the view's.
+  return benchmarksTail(state.benchSegment, null, null);
 }
 
 /// The inverse, applied from a hash on boot, reload or back/forward. Sets
@@ -187,7 +189,7 @@ function renderSegmentChrome() {
   const seg = state.benchSegment || "datasets";
   const bar = $("bench-seg");
   if (bar) {
-    for (const b of bar.querySelectorAll("button")) b.classList.toggle("on", b.dataset.seg === seg);
+    setHtml(bar, tabsHtml([{ id: "datasets", label: "Datasets" }, { id: "runs", label: "Runs" }, { id: "configurations", label: "Configurations" }], seg, "Benchmarks"));
   }
   const panes = { datasets: "bench-pane-datasets", runs: "bench-pane-runs", configurations: "bench-pane-configurations" };
   for (const [key, id] of Object.entries(panes)) {
@@ -218,12 +220,12 @@ export function setBenchSegment(seg) {
 export function wireBenchmarkSegments(onSwitch) {
   const bar = $("bench-seg");
   if (!bar) return;
-  for (const b of bar.querySelectorAll("button")) {
-    b.onclick = () => {
-      const changed = setBenchSegment(b.dataset.seg);
-      if (changed && onSwitch) onSwitch(b.dataset.seg);
-    };
-  }
+  bar.onclick = (e) => {
+    const button = e.target.closest("[data-tab]");
+    if (!button) return;
+    const changed = setBenchSegment(button.dataset.tab);
+    if (changed && onSwitch) onSwitch(button.dataset.tab);
+  };
 }
 
 export function renderBenchmarks() {

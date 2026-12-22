@@ -15,11 +15,12 @@
 //! is never imported by a Node test; the pure shaping it renders from lives
 //! in `bench-model.js`.
 
+import { pageDetail } from "./detail.js";
 import { $, api, esc, shortSpan, state, statusBadge } from "./core.js";
 import { writeHash } from "./scopes.js";
 import { openTask } from "./tasks.js";
 import { attemptState, attemptsByCell, matrixColumns, progress, scatterPoints, visibleCases } from "./bench-model.js";
-import { confirmDialog, menu, onMenu, pageHelp, timeText, toast } from "./ui.js";
+import { confirmDialog, layerLink, menu, onMenu, pageHelp, timeText, toast } from "./ui.js";
 import { renderBenchCount } from "./benchmarks.js";
 
 const FIXED_NOTE =
@@ -46,7 +47,7 @@ export async function loadBenchRuns() {
     state.benchRunsError = error.message;
   }
   const list = state.benchRunsError ? [] : (state.benchRuns && state.benchRuns.runs) || [];
-  if (state.benchRunId && !list.some((r) => r.id === state.benchRunId)) {
+  if (state.layer?.kind !== "bench" && state.benchRunId && !list.some((r) => r.id === state.benchRunId)) {
     state.benchRunId = null;
     state.benchRun = null;
     state.benchRunError = null;
@@ -76,15 +77,24 @@ export async function loadBenchRunDetail(id) {
   renderBenchRunsSegment();
 }
 
-function selectBenchRun(id) {
-  if (id === state.benchRunId) return;
-  state.benchRunId = id;
-  state.benchRun = null;
-  state.benchRunError = null;
+/// A run over the page: results, attempts and the scatter.
+const runOverlay = pageDetail("bench", "Benchmark run", async ([id], pane, view) => {
+  if (pane.dataset.key === id) return;
+  pane.dataset.key = id;
+  if (state.benchRunId !== id || state.benchRun?.run.id !== id) {
+    state.benchRunId = id;
+    state.benchRun = null;
+    state.benchRunError = null;
+  }
+  view.head(esc(id.slice(0, 8)), "");
+  pane.innerHTML = "";
+  pane.append($("tpl-bench-run").content.cloneNode(true));
+  wireRunPane();
   renderBenchRunsSegment();
-  writeHash();
-  loadBenchRunDetail(id);
-}
+  await loadBenchRunDetail(id);
+});
+
+export function openBenchRun(id) { runOverlay.show(id); }
 
 // ------------------------------------------------------------------ render
 
@@ -96,7 +106,7 @@ function benchRunRow(r) {
   const { settled, total } = progress(r.attempts);
   const on = r.id === state.benchRunId ? ` aria-current="true"` : "";
   return `<tr class="row" data-id="${esc(r.id)}"${on}>
-    <td><button type="button" class="linklike bench-name">${esc(r.dataset)}@${esc(r.dataset_revision)}</button></td>
+    <td>${layerLink(["bench", r.id], `${r.dataset}@${r.dataset_revision}`, { cls: "bench-name" })}</td>
     <td class="sub">${esc((r.agents || []).join(", "))}</td>
     <td class="sub">${timeText(r.started_at, { relative: true })}</td>
     <td>${statusBadge(r.status)}${composedTag(r)}</td>
@@ -262,7 +272,7 @@ export function renderBenchRunsSegment() {
   if (rows) {
     rows.innerHTML = list.map(benchRunRow).join("");
     for (const tr of rows.querySelectorAll("tr[data-id]")) {
-      tr.onclick = () => selectBenchRun(tr.dataset.id);
+      tr.onclick = (e) => { if (!e.target.closest("a")) openBenchRun(tr.dataset.id); };
     }
   }
   renderBenchCount();
@@ -306,7 +316,7 @@ async function cleanRun(id) {
   }
 }
 
-export function wireBenchRuns() {
+function wireRunPane() {
   $("bench-run-cancel").onclick = () => {
     if (state.benchRunId) cancelRun(state.benchRunId);
   };
