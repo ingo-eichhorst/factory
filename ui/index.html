@@ -32,7 +32,7 @@
        holds are each button's tooltip. Which view tabs belong to each primary
        entry is `LEVEL_VIEWS` in app.js. -->
   <nav class="levels" id="levels" aria-label="Primary menu">
-    <button id="lv-dash" class="lvl on" data-level="dash" title="Overview · Pages, site, activity and inbox">Dashboard</button>
+    <button id="lv-dash" class="lvl on" data-level="dash" title="Dashboard, pages, site plan, activity and inbox">Overview</button>
     <button id="lv-dir" class="lvl" data-level="dir" data-lv="6" title="L6 · Goals, budget, policy, scenarios">Direction</button>
     <button id="lv-imp" class="lvl" data-level="imp" data-lv="5" title="L5 · Benchmarks, knowledge and quality">Improvement</button>
     <button id="lv-proc" class="lvl" data-level="proc" data-lv="4" title="L4 · Tasks, intake, workflows, line">Process</button>
@@ -137,8 +137,11 @@
   <div id="view-inbox" hidden>
     <div class="bar">
       <h2>Inbox</h2>
-      <span class="sub">Work waiting for a person</span>
+      <span class="sub" id="inbox-count"></span>
     </div>
+    <template data-help="inbox"><p>Work waiting for a person: runs blocked on a question, tasks out of retries,
+      lost standing agents, reporting deadlines and proposed skill changes. Items that stopped for the same
+      reason are grouped.</p></template>
     <section><div class="inbox-list" id="inbox">loading…</div></section>
     <section id="inbox-signposts" hidden></section>
   </div>
@@ -437,18 +440,15 @@
         <button data-k="runtime_">Runtime</button>
       </div>
     </div>
-    <section>
-      <div class="bar" style="margin:10px 14px 0 14px">
-        <input id="activity-q" type="text" placeholder="Filter — scope, task, message…" style="flex:1">
-        <span class="sub" id="activity-count"></span>
-      </div>
-      <table>
-        <thead><tr><th style="width:76px">Time</th><th style="width:130px">Event</th><th>Detail</th></tr></thead>
-        <tbody id="activity-rows"></tbody>
-      </table>
-      <div class="empty" id="activity-empty">Nothing seen yet. Only events received while this page has been open
-        are shown here — Factory keeps no separate event history to look back through.</div>
-    </section>
+    <div class="act-filter">
+      <input id="activity-q" type="text" placeholder="Filter — scope, task, message…" aria-label="Filter events">
+      <span class="sub" id="activity-count"></span>
+    </div>
+    <table class="act-table">
+      <tbody id="activity-rows"></tbody>
+    </table>
+    <button type="button" class="btn show-all" id="activity-more" hidden></button>
+    <div class="empty" id="activity-empty">Nothing yet. This shows live events only: what happens while this page is open.</div>
   </div>
 
   <div id="view-site" hidden>
@@ -457,31 +457,30 @@
       <span class="err" id="site-render-err"></span>
       <span class="sp"></span>
     </div>
+    <!-- One row above the drawing, so nothing sits on top of it (#403). -->
+    <div class="site-tools">
+      <div class="seg" id="site-rmode"><button class="on" data-rm="0">Plan</button><button data-rm="1">Render</button></div>
+      <span class="site-layers">
+        <button class="hbtn on" data-layer="agents" aria-pressed="true">Agents</button>
+        <button class="hbtn on" data-layer="flow" aria-pressed="true">Flow</button>
+        <button class="hbtn on" data-layer="zones" aria-pressed="true">Zones</button>
+        <button class="hbtn on" data-layer="labels" aria-pressed="true">Labels</button>
+      </span>
+      <span class="sp"></span>
+      <button class="hbtn" id="site-roof">Open roof</button>
+      <button class="hbtn sq" id="site-zout" title="Zoom out" aria-label="Zoom out">&minus;</button>
+      <button class="hbtn sq" id="site-zin" title="Zoom in" aria-label="Zoom in">+</button>
+      <button class="hbtn" id="site-zfit">Fit site</button>
+      <span class="zoomlv" id="site-zoom">zoom 0.60×</span>
+    </div>
     <div class="site-wrap" id="site-wrap">
       <div class="stage" id="site-stage">
         <canvas id="site-plan-cv" tabindex="0" role="img"
           aria-label="Isometric site plan. Halls are scopes, sized by their codebase; figures are agents, not bays. The same facts are available as text in the Dashboard, Occupancy and Roster views."></canvas>
         <canvas id="site-render-cv" class="off" tabindex="0" role="img"
           aria-label="Lit three-dimensional render of the same site. A lit window marks a bay an agent is occupying; the amber beacon marks a hall with a run waiting on a human. The same facts are available as text in the Dashboard, Occupancy and Roster views."></canvas>
-        <div class="hud tl">
-          <div class="seg" id="site-rmode"><button class="on" data-rm="0">Plan</button><button data-rm="1">Render</button></div>
-          <button class="hbtn on" data-layer="agents">Agents</button>
-          <button class="hbtn on" data-layer="flow">Flow</button>
-          <button class="hbtn on" data-layer="zones">Zones</button>
-          <button class="hbtn on" data-layer="labels">Labels</button>
-        </div>
-        <div class="hud tr">
-          <div class="zoomlv" id="site-zoom">zoom 0.60×</div>
-          <button class="hbtn" id="site-roof">Open roof</button>
-          <div style="display:flex;gap:6px">
-            <button class="hbtn sq" id="site-zout" title="Zoom out">&minus;</button>
-            <button class="hbtn sq" id="site-zin" title="Zoom in">+</button>
-            <button class="hbtn" id="site-zfit">Fit site</button>
-          </div>
-        </div>
-        <div class="hud bl">
-          <div class="slegend" id="site-legend"></div>
-        </div>
+        <div class="site-loading" id="site-loading" role="status" hidden>Reading the footprint… the first time can take a while.</div>
+        <details class="hud bl slegend-box"><summary>Legend</summary><div class="slegend" id="site-legend"></div></details>
         <div class="hud br render-only" id="site-tod-wrap">
           <div class="tod">
             <div class="chint">drag to orbit &middot; shift-drag to pan &middot; wheel to zoom</div>

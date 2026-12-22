@@ -722,3 +722,55 @@ export function entryTone(entry) {
   if (ENTRY_KINDS[entry.kind]) return "ask";
   return "";
 }
+
+// ------------------------------------------------------------ one cause (#403)
+
+/// What two failure texts have to share to count as one cause: the text
+/// without the parts that only say *which* attempt, run or minute it was.
+/// Other numbers stay -- "exited 1" and "exited 2" are different failures.
+export function reasonKey(reason) {
+  return String(reason ?? "")
+    .toLowerCase()
+    .replace(/\battempt \d+ (failed|ended):?/g, "")
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "id")
+    .replace(/\d{4}-\d{2}-\d{2}([t ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(z|[+-]\d{2}:?\d{2})?)?/g, "date")
+    .replace(/\b\d{1,2}(:\d{2})?\s?(am|pm)\b/g, "time")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/// `items` as the lists draw them: those stopped by the same kind of trouble
+/// for the same reason under one group, everything else on its own, in the
+/// order each group's first member came. An item with a question of its own
+/// to answer (options, a diff) is never grouped -- its text is what a person
+/// decides on.
+export function groupByReason(items) {
+  const groups = new Map();
+  const out = [];
+  for (const [i, item] of (items || []).entries()) {
+    const why = reasonKey(item.reason);
+    const own = !why || item.observation || item.diff || (item.options || []).length;
+    const key = own ? `own:${i}` : `${item.kind}|${item.label}|${why}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, items: [] };
+      groups.set(key, group);
+      out.push(group);
+    }
+    group.items.push(item);
+  }
+  return out;
+}
+
+/// The first `limit` rows of `groups`, each group keeping its full `total`
+/// so its heading never claims fewer than there are.
+export function capGroups(groups, limit) {
+  let left = limit;
+  const out = [];
+  for (const g of groups) {
+    if (left <= 0) break;
+    out.push({ ...g, total: g.items.length, items: g.items.slice(0, left) });
+    left -= g.items.length;
+  }
+  return out;
+}

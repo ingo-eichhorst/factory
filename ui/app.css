@@ -728,7 +728,8 @@ section > .dep-documents { padding: 0 14px var(--sp-3); }
 .entry .who { font-weight: 600; }
 
 /* ------------------------------------------------- dashboard editor (#160) */
-.de-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.de-cols { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 18px; }
+@media (max-width: 720px) { .de-cols { grid-template-columns: minmax(0, 1fr); } }
 .de-cols h3 { margin: 0 0 6px; font: 600 var(--fs-2)/1.3 var(--sans); color: var(--faint); }
 #de-tiles, #de-results { max-height: 320px; overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-1); }
 .de-tile, .de-result {
@@ -736,9 +737,9 @@ section > .dep-documents { padding: 0 14px var(--sp-3); }
   border-bottom: 1px solid var(--line-soft); font-size: var(--fs-2);
 }
 .de-tile:last-child, .de-result:last-child { border-bottom: 0; }
-.de-tile-name, .de-result-name { flex: 1; }
+.de-tile-name, .de-result-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .de-result-sub { color: var(--faint); font-size: var(--fs-1); }
-.de-tile select { font-size: var(--fs-2); }
+.de-tile select { font-size: var(--fs-2); flex: 0 0 96px; width: 96px; }
 .de-tile button.small, .de-result button.small { padding: 2px 8px; font-size: var(--fs-1); }
 #de-search { width: 100%; margin-bottom: 8px; box-sizing: border-box; }
 
@@ -959,6 +960,22 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
      scroll, because nothing ever overflows. */
   .rail-row, .rail-row.group { width: auto; flex: 0 0 auto; padding: 5px 9px; }
 }
+/* ------------------------------------------------------------- activity */
+.act-filter { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-2); }
+.act-filter input { flex: 1; max-width: 420px; }
+.act-table { width: 100%; border-collapse: collapse; font-size: var(--fs-2); }
+.act-table td { padding: 6px 8px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+.act-time { white-space: nowrap; color: var(--faint); width: 1%; }
+.act-event { white-space: nowrap; color: var(--ink); width: 1%; padding-right: var(--sp-4); }
+.act-detail { color: var(--ink-2); overflow-wrap: anywhere; }
+.act-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; border: 1px solid var(--idle); }
+.act-dot.queued { background: var(--st-queued); border-color: var(--st-queued); }
+.act-dot.running { background: var(--st-running); border-color: var(--st-running); }
+.act-dot.blocked { background: var(--st-blocked); border-color: var(--st-blocked); }
+.act-dot.done { background: var(--st-done); border-color: var(--st-done); }
+.act-dot.failed { background: var(--st-failed); border-color: var(--st-failed); }
+@media (max-width: 520px) { .act-event { white-space: normal; } .act-time { white-space: normal; } }
+
 /* ------------------------------------------------------------- site plan
    Two canvases over one stage, only one shown at a time -- Plan is a flat
    2D isometric draw, Render is the lit three.js scene. Both read the hall
@@ -973,9 +990,20 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .stage canvas.drag { cursor: grabbing; }
 .stage canvas.off { display: none !important; }
 .hud { position: absolute; pointer-events: none; }
-.hud.tl { top: 10px; left: 10px; display: flex; gap: 6px; flex-wrap: wrap; pointer-events: auto; }
-.hud.tr { top: 10px; right: 10px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; pointer-events: auto; }
-.hud.bl { bottom: 10px; left: 10px; }
+.hud.bl { bottom: 10px; left: 10px; pointer-events: auto; }
+.site-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.site-tools .sp { flex: 1; }
+.site-layers { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.site-loading {
+  position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; padding: var(--sp-4);
+  text-align: center; color: var(--muted); font-size: var(--fs-3); background: var(--ground2);
+}
+.slegend-box > summary {
+  cursor: pointer; display: inline-block; padding: 5px 9px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--r-1); font: 500 var(--fs-1)/1 var(--sans); color: var(--muted); list-style: none;
+}
+.slegend-box > summary::-webkit-details-marker { display: none; }
+.slegend-box .slegend { position: absolute; bottom: calc(100% + 6px); left: 0; width: max-content; max-width: min(320px, 70vw); }
 .hud.br { bottom: 10px; right: 10px; display: flex; gap: 6px; align-items: flex-end; pointer-events: auto; }
 .render-only { display: none !important; }
 .stage.rm3 .render-only { display: flex !important; }
@@ -984,7 +1012,7 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
   font: 500 var(--fs-1)/1 var(--sans); color: var(--ink-2); display: flex; align-items: center; gap: 6px; cursor: pointer;
 }
 .hbtn:hover { border-color: var(--signal); color: var(--signal); }
-.hbtn.on { background: var(--signal); border-color: var(--signal); color: var(--on-signal); }
+.hbtn.on { background: var(--signal-wash); border-color: var(--signal); color: var(--ink); }
 .hbtn.sq { width: 28px; height: 28px; justify-content: center; padding: 0; font: 500 var(--fs-4)/1 var(--mono); }
 .hbtn:disabled { opacity: .4; cursor: default; }
 .zoomlv {
@@ -1027,6 +1055,15 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
    hall is a second door into the same facts, not a different data model. */
 .rail { flex: 0 0 300px; max-width: 340px; display: flex; flex-direction: column; gap: 10px; }
 .rail .scope, .rail .agent { font-size: var(--fs-2); }
+/* The panel scrolls with the drawing rather than growing past it, and a long
+   title wraps to two lines, never cut off mid-word (#403). */
+.site-wrap > .rail { max-height: max(460px, min(64vh, 720px)); overflow-y: auto; }
+.site-wrap .scope { flex: 0 0 auto; }
+.site-wrap .job .jt {
+  flex: 1 1 120px; min-width: 0; overflow: hidden; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+}
+.site-wrap .scope > .head { flex-wrap: wrap; overflow-wrap: anywhere; }
 .rail .empty { padding: 14px; }
 /* In a column flex container, `align-items: flex-start` on .site-wrap governs
    the cross axis -- width, now -- so without an explicit stretch here .stage
@@ -1038,18 +1075,23 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
   .site-wrap { flex-direction: column; }
   .stage { align-self: stretch; }
   .rail { flex: 1 1 auto; max-width: none; }
+  .site-wrap > .rail { max-height: none; align-self: stretch; }
 }
 
 /* --------------------------------------------------------------- dashboard */
 .dash { display: flex; flex-direction: column; gap: 14px; }
-.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+/* Six figures on one row wherever there is room beside the rail; otherwise
+   three or two, so none is ever left alone on a second row (#403). */
+.kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 960px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .kpi {
   border: 1px solid var(--line); border-radius: var(--r-1); background: var(--panel); padding: 10px 12px 11px;
   display: flex; flex-direction: column; gap: 3px; min-width: 0;
 }
 .kpi .k { font: 600 var(--fs-1)/1 var(--sans); color: var(--faint); }
 .kpi .v { font: 500 var(--fs-6)/1.15 var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
-.kpi .v small { font-size: var(--fs-1); color: var(--muted); font-weight: 400; }
+.kpi .v small { font-size: var(--fs-5); color: var(--muted); font-weight: 400; margin-left: 1px; }
 .kpi .d { font: 400 var(--fs-1)/1.4 var(--sans); color: var(--muted); }
 /* `--cols` (#162): `dashboard-model.js`'s `rowTemplate` sets it inline, per
    row, to a span-weighted `grid-template-columns` -- the fallback below is
@@ -1064,25 +1106,61 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .dcard { border: 1px solid var(--line); border-radius: var(--r-1); background: var(--panel); padding: 12px 14px 14px; min-width: 0; }
 .dcard h3 {
   margin: 0 0 11px; font: 600 var(--fs-3)/1.3 var(--sans); color: var(--ink);
-  display: flex; align-items: baseline; flex-wrap: wrap; gap: 9px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 9px;
 }
 /* A card already has its own padding; a heading inside it adds none (#403). */
 .dcard > h3 { padding: 0 0 var(--sp-2); }
-.dcard h3 .r { margin-left: auto; font: 400 var(--fs-1)/1 var(--mono); color: var(--faint); }
+.dcard h3 .r { margin-left: auto; font: 400 var(--fs-1)/1.2 var(--sans); color: var(--faint); }
+.dcard h3 .seg { margin-left: var(--sp-2); align-self: center; }
+/* A card with nothing to show is its heading and one line. */
+.dcard.ops-idle > h3 { margin: 0; padding-bottom: 0; border-bottom: 0; }
+.dcard.ops-idle .r { margin-left: var(--sp-2); }
+
+/* The `?` beside a card heading (`hint`): its text on hover or focus. */
+.hint {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; align-self: center;
+  width: 16px; height: 16px; border: 1px solid var(--line); border-radius: 50%; cursor: help;
+  font: 600 var(--fs-1)/1 var(--sans); color: var(--muted);
+}
+.hint:hover, .hint:focus { color: var(--signal-ink); border-color: var(--signal); }
+.hint-pop {
+  display: none; position: absolute; z-index: 6; top: calc(100% + 6px); left: -40px; width: max-content; max-width: min(320px, 70vw);
+  padding: var(--sp-2) var(--sp-3); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-2);
+  box-shadow: var(--shadow); font: 400 var(--fs-2)/1.55 var(--sans); color: var(--ink-2); text-align: left; white-space: normal;
+}
+.hint:hover > .hint-pop, .hint:focus > .hint-pop { display: block; }
+
+/* Rows that are one exception each (`itemRow`): the Inbox, Line's attention
+   list and the dashboard's Inbox tile. A title line, the folded reason, the
+   age, then what can be done. */
+.item { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--sp-1) var(--sp-3); padding: var(--sp-3) 0; border-bottom: 1px solid var(--line-soft); }
+.item:last-child { border-bottom: 0; }
+.item[data-task], .item[data-href] { cursor: pointer; }
+.item:focus-visible { outline-offset: -2px; }
+.item > .it-dot, .group-head > .it-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; margin-top: 7px; }
+.item > .it-t { flex: 1 1 240px; min-width: 0; }
+.it-head { color: var(--muted); overflow-wrap: anywhere; }
+.it-head b { font-weight: 500; color: var(--ink); }
+.item[data-task]:hover .it-head b, .item[data-href]:hover .it-head b { color: var(--signal); }
+.it-scope { color: var(--faint); font-size: var(--fs-2); }
+.it-head .it-scope { margin-left: var(--sp-2); }
+.it-reason { font-size: var(--fs-2); color: var(--ink-2); margin-top: 2px; }
+.item > .it-age { flex: 0 0 auto; color: var(--faint); font: 400 var(--fs-1)/1.9 var(--mono); }
+.it-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-2); max-width: 100%; }
+.it-acts .btn { padding: 4px 10px; font-size: var(--fs-2); }
+.item-group { border-bottom: 1px solid var(--line-soft); }
+.item-group:last-child { border-bottom: 0; }
+.group-head { display: flex; gap: var(--sp-3); padding: var(--sp-3) 0 var(--sp-1); }
+.group-head > .it-t { flex: 1; min-width: 0; }
+.item-group > .item { margin-left: 19px; padding: var(--sp-2) 0; }
+.item-group > .item > .it-dot { display: none; }
+.show-all { margin-top: var(--sp-2); margin-bottom: var(--sp-2); }
+@media (max-width: 520px) { .it-acts { flex-basis: 100%; justify-content: flex-start; padding-left: 19px; } }
 .dcard table { font-size: var(--fs-2); }
 .dcard.wide { grid-column: 1 / -1; }
-.inbox-list { padding: 7px 14px; }
-.inbox-item {
-  display: flex; align-items: baseline; gap: 9px; padding: 7px 0; border-bottom: 1px solid var(--line-soft);
-  font-size: var(--fs-2); cursor: pointer;
-}
-.inbox-item:last-child { border-bottom: 0; }
-.inbox-item:hover .it-t { color: var(--signal); }
-.inbox-item .it-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; margin-top: 3px; }
-.inbox-item .it-t { flex: 1; min-width: 0; color: var(--ink-2); }
-.inbox-item .it-t b { color: var(--ink); font-weight: 500; }
-.inbox-item .it-t .sub { display: block; }
-.inbox-item .it-age { flex: 0 0 auto; color: var(--faint); font: 400 var(--fs-1)/1.4 var(--mono); }
+.inbox-list { padding: 0 14px; }
+.inbox-list > p.sub, .inbox-list > .empty { padding: var(--sp-3) 0; margin: 0; }
+.dcard .inbox-list { padding: 0; }
 /* A proposed skill change's diff (#339), opened in place. */
 .inbox-item .inbox-diff { margin-top: 4px; }
 .inbox-item .inbox-diff summary { cursor: pointer; color: var(--faint); font: 400 var(--fs-1)/1.4 var(--mono); }
@@ -1103,14 +1181,16 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
    KPI sparklines, the throughput chart, the on-the-line breakdown and the
    production-year grid. No rule above this line is touched. */
 
-.kpi .d.up { color: var(--run); }
-.kpi .d.down { color: var(--fault); }
-.kpi .d.flat { color: var(--faint); }
-.kpi svg { margin-top: 2px; width: 100%; height: 26px; display: block; }
+.kpi svg { margin-top: auto; width: 100%; height: 26px; display: block; }
 
 .dnote { margin: 10px 0 0; font: 400 var(--fs-1)/1.55 var(--sans); color: var(--faint); }
 
-.bigchart { width: 100%; height: auto; display: block; }
+/* The chart takes whatever height its row has, so Throughput and On the
+   line end level with nothing empty under either (#403). */
+.dcard.tput { display: flex; flex-direction: column; }
+.bigchart { width: 100%; flex: 1 1 0; min-height: 160px; display: block; }
+.bc-hit { fill: transparent; }
+.chx { display: flex; justify-content: space-between; margin-top: 4px; font: 400 var(--fs-1)/1 var(--mono); color: var(--faint); }
 .bc-run { fill: var(--run); }
 .bc-rework { fill: var(--wait); }
 .bc-mean { stroke: var(--faint); stroke-width: 1; stroke-dasharray: 3 3; }
@@ -1126,6 +1206,7 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 }
 .stngrp:first-of-type { margin-top: 0; padding-top: 0; border-top: 0; }
 .stn { display: flex; align-items: center; gap: 9px; padding: 4px 0; font-size: var(--fs-2); }
+.stn.zero .nm, .stn.zero .c { color: var(--faint); }
 .stn .nm { flex: 0 0 92px; color: var(--ink-2); }
 .stn .track { flex: 1; height: 7px; background: var(--sunk); border-radius: var(--r-1); overflow: hidden; min-width: 0; }
 .stn .track i { display: block; height: 100%; border-radius: var(--r-1); }
@@ -1135,14 +1216,17 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
    53 weeks ending today. A tile before the earliest recorded run is drawn as
    "no record", not as a zero -- see `dashboard.js`'s `calTile`. */
 .calwrap { overflow-x: auto; padding-bottom: 2px; }
-.calmon { display: flex; gap: 3px; margin: 0 0 4px 34px; min-width: 640px; }
-.calmon span { flex: 0 0 11px; min-width: 0; font: 500 var(--fs-1)/1 var(--mono); color: var(--faint); white-space: nowrap; overflow: visible; }
-.calbody { display: flex; gap: 5px; min-width: 640px; }
+.calmon { display: flex; gap: 3px; margin: 0 0 4px 34px; min-width: max-content; }
+.calmon span { flex: 0 0 var(--cal, 11px); min-width: 0; font: 500 var(--fs-1)/1 var(--mono); color: var(--faint); white-space: nowrap; overflow: visible; }
+.calbody { display: flex; gap: 5px; min-width: max-content; }
 .caldow { display: flex; flex-direction: column; gap: 3px; flex: 0 0 29px; }
-.caldow span { height: 11px; font: 400 var(--fs-1)/11px var(--mono); color: var(--faint); text-align: right; }
+.caldow span { height: var(--cal, 11px); font: 400 var(--fs-1)/var(--cal, 11px) var(--mono); color: var(--faint); text-align: right; }
 .calgrid { display: flex; gap: 3px; }
 .cw { display: flex; flex-direction: column; gap: 3px; }
-.cw i { width: 11px; height: 11px; border-radius: 2px; display: block; background: var(--sunk); }
+.cw i { width: var(--cal, 11px); height: var(--cal, 11px); border-radius: 2px; display: block; background: var(--sunk); }
+/* A young instance's chart is a few weeks wide; bigger squares keep it from
+   being a speck. */
+.calwrap.few { --cal: 16px; }
 .calwrap i.future { background: transparent; }
 .calwrap i.no-record { background: transparent; box-shadow: inset 0 0 0 1px var(--line-soft); }
 .calwrap i.l0, .calwrap i.s0 { background: var(--sunk); }
@@ -1161,7 +1245,14 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .calleg { display: flex; align-items: center; gap: 14px; margin-top: 11px; flex-wrap: wrap; font: 400 var(--fs-1)/1 var(--mono); color: var(--faint); }
 .calleg .k { display: inline-flex; align-items: center; gap: 5px; }
 .calleg i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
-.calfoot { margin: 12px 0 0; font: 400 var(--fs-1)/1.6 var(--sans); color: var(--ink-2); max-width: 96ch; }
+.byscope { width: 100%; border-collapse: collapse; }
+.byscope th, .byscope td { padding: 6px 8px; border-bottom: 1px solid var(--line-soft); text-align: left; }
+.byscope tr:last-child td { border-bottom: 0; }
+.byscope th.n, .byscope td.n { text-align: right; width: 12%; font-variant-numeric: tabular-nums; }
+.byscope td.name { overflow-wrap: anywhere; }
+.byscope td.zero { color: var(--faint); }
+.byscope td.bad { color: var(--fault); }
+.dstart p { margin: 0; color: var(--ink-2); }
 
 /* ===== workflow canvas ==================================================
    Node cards, ports and edges follow the mockup's shape (a kind label, a
@@ -2546,37 +2637,13 @@ a.goal-kr-source:hover { color: var(--signal); text-decoration: underline; }
    inline SVG stretched to their box (`preserveAspectRatio="none"`), which
    would squash text and circles, so every label and dot is HTML placed by
    percentage over the SVG instead. */
-.ops-since {
-  margin: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r-1);
-  background: var(--panel-2); font-size: var(--fs-2); color: var(--ink-2);
-}
+.ops-since { margin: 0; font-size: var(--fs-2); color: var(--muted); }
 .ops-since b { font: 500 var(--fs-2)/1 var(--mono); color: var(--ink); }
 .ops-card { min-width: 0; }
 .ops-card h3 { flex-wrap: wrap; row-gap: 6px; }
 .ops-card h3 .seg { margin-left: 12px; }
 .ops-bulkrow { margin: -2px 0 8px; }
-.ops-list { display: flex; flex-direction: column; }
-.ops-row {
-  display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 10px;
-  padding: 9px 2px; border-bottom: 1px solid var(--line-soft); cursor: pointer;
-}
-.ops-row:last-child { border-bottom: 0; }
-.ops-row:hover .ops-head b, .ops-row:focus-visible .ops-head b { color: var(--signal); }
-.ops-row:focus-visible { outline-offset: -2px; }
-.ops-row .it-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; margin-top: 5px; }
-.ops-main { flex: 1 1 260px; min-width: 0; }
-.ops-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
-.ops-head b { font-weight: 500; color: var(--ink); overflow-wrap: anywhere; }
-.ops-kind { font: 600 var(--fs-1)/1.3 var(--sans); }
-.ops-kind.k-high { color: var(--fault); }
-.ops-kind.k-medium { color: var(--wait); }
-.ops-kind.k-low { color: var(--muted); }
 .ops-suspect { font: italic 400 var(--fs-1)/1.3 var(--sans); color: var(--muted); }
-.ops-reason { color: var(--ink-2); font-size: var(--fs-2); margin-top: 2px; overflow-wrap: anywhere; white-space: pre-line; }
-.ops-row .it-age { flex: 0 0 auto; color: var(--faint); font: 400 var(--fs-1)/1.6 var(--mono); }
-.ops-acts { display: flex; flex-wrap: wrap; gap: 5px; }
-.ops-row .ops-acts { flex: 0 0 auto; }
-.ops-acts .btn { padding: 4px 9px; font-size: var(--fs-1); }
 .ops-calm { font-size: var(--fs-3); color: var(--ink-2); padding: 14px 2px; }
 .ops-calm .sub { display: block; margin-top: 4px; }
 
@@ -2650,14 +2717,16 @@ td.mono, .ops-sched td.mono { font: 400 var(--fs-1)/1.5 var(--mono); white-space
 .chleg i.pace-none { border: 1px solid var(--idle); }
 
 /* Health: small multiples, the previous window as a ghost behind each. */
-.ops-mults { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+/* Ten figures: two rows of five, never seven and three. */
+.ops-mults { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 800px) { .ops-mults { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .ops-mult { border: 1px solid var(--line-soft); border-radius: var(--r-1); padding: 8px 10px; background: var(--panel-2); min-width: 0; }
 .ops-mult .k { font: 600 var(--fs-1)/1.2 var(--sans); color: var(--faint); }
 .ops-mult .v { font: 500 var(--fs-5)/1.3 var(--mono); font-variant-numeric: tabular-nums; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
 .ops-mult .d { font: 400 var(--fs-1)/1.3 var(--sans); color: var(--muted); }
-.ops-mult .d.up { color: var(--run); }
-.ops-mult .d.down { color: var(--fault); }
-.ops-mult .d.flat { color: var(--faint); }
+.ops-mult .d.t-up { color: var(--run); }
+.ops-mult .d.t-down { color: var(--fault); }
+.ops-mult .d.t-flat { color: var(--faint); }
 .ops-mult svg { display: block; width: 100%; height: 44px; margin-top: 4px; overflow: visible; }
 .ops-mult polyline, .ops-mult circle { fill: none; vector-effect: non-scaling-stroke; }
 .ops-mult .cur { stroke: var(--signal); stroke-width: 1.6; }
@@ -2694,9 +2763,7 @@ td.mono, .ops-sched td.mono { font: 400 var(--fs-1)/1.5 var(--mono); white-space
 .entry.e-fault { border-left: 2px solid var(--fault); padding-left: 8px; }
 
 @media (max-width: 520px) {
-  .ops-row .ops-acts { flex-basis: 100%; padding-left: 17px; }
   .ops-card .stn .nm { flex-basis: 110px; }
-  .ops-mults { grid-template-columns: 1fr 1fr; }
 }
 /* A six-column schedule table does not fit a narrow screen; each row
    becomes a small card instead of a strip to scroll sideways. */
@@ -2784,3 +2851,10 @@ td.mono, .ops-sched td.mono { font: 400 var(--fs-1)/1.5 var(--mono); white-space
 .page-tile .page-frame { margin-top: 2px; }
 .dcard h3 .r a { color: var(--signal-ink); text-decoration: none; }
 .dcard h3 .r a:hover { text-decoration: underline; }
+/* On a phone the list keeps what tells pages apart; size and count are on the
+   page's own view (#403). */
+@media (max-width: 560px) {
+  .pages-table th:nth-child(3), .pages-table td:nth-child(3),
+  .pages-table th:nth-child(4), .pages-table td:nth-child(4),
+  .pages-table th:nth-child(6), .pages-table td:nth-child(6) { display: none; }
+}

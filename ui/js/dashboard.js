@@ -77,8 +77,8 @@
 
 import { $, esc, api, state } from "./core.js";
 import { inScope, routeHref, scopeLabel } from "./scopes.js";
-import { ACTION_LABELS, actionRequest, fmtAge, inboxItems } from "./operations-model.js";
-import { openActionDialog } from "./operations.js";
+import { ACTION_LABELS, actionRequest, capGroups, fmtAge, groupByReason, inboxItems } from "./operations-model.js";
+import { openActionDialog, itemRow, groupedRows, hint, showAllButton, LIST_LIMIT } from "./operations.js";
 import { inboxClockRows } from "./clock-model.js";
 import { signpostObservations } from "./signposts-model.js";
 import { fetchDates } from "./dates.js";
@@ -118,7 +118,7 @@ import {
   canReset,
   rootScopeName,
 } from "./dashboard-editor-model.js";
-import { promptDialog, toast } from "./ui.js";
+import { promptDialog, relPath, toast } from "./ui.js";
 
 /// The three presets the window selector offers. `bin` travels with every
 /// request rather than being guessed from `minutes` server-side, so a caller
@@ -368,6 +368,10 @@ export function renderDashboard() {
   // the page rather than block on it.
   const prod = production === undefined ? null : production;
   const everFinished = !!(prod && prod.earliest_run);
+  // An instance nothing has ever run on has no figure worth drawing: say how
+  // to begin instead of six zeros and empty boxes (#403). A layout somebody
+  // configured is drawn as configured.
+  const fresh = !layoutTiles && prod && !prod.earliest_run && !tasks.length;
 
   // `#dash` is rebuilt from scratch below, which replaces `.calwrap` with a
   // fresh element at `scrollLeft: 0` -- the oldest 53 weeks, not the one
@@ -380,7 +384,8 @@ export function renderDashboard() {
   const calWasAtEdge = !oldCal || oldCal.scrollLeft >= oldCal.scrollWidth - oldCal.clientWidth - 2;
   const calScrollLeft = oldCal ? oldCal.scrollLeft : 0;
 
-  patchDash(el, renderTiles(resolveDashboard(layoutTiles), { tasks, scopes, prod, everFinished }));
+  const ctx = { tasks, scopes, prod, everFinished };
+  patchDash(el, fresh ? startCard(ctx) : renderTiles(resolveDashboard(layoutTiles), ctx));
   wirePageFrames(el);
 
   wireCalToggle();
@@ -398,6 +403,15 @@ export function renderDashboard() {
   if (newCal) {
     newCal.scrollLeft = calWasAtEdge ? newCal.scrollWidth - newCal.clientWidth : calScrollLeft;
   }
+}
+
+/// What a fresh instance, or a scope with no task yet, shows instead of the
+/// default layout.
+function startCard(ctx) {
+  return `<section class="dcard dstart">
+      <h3>Nothing has run yet</h3>
+      <p>Create a task with <b>New task</b>. Its runs and what gets done appear here.</p>
+    </section>${VIEW_RENDERERS.by_scope(ctx)}`;
 }
 
 // ---------------------------------------------------------------- tiles (#163)
@@ -420,14 +434,14 @@ export function renderDashboard() {
 /// renderer never wraps itself in `.drow`.
 const VIEW_RENDERERS = {
   kpis: (ctx) => `<div class="kpis">${kpis(ctx.tasks, ctx.scopes, ctx.prod, ctx.everFinished).join("")}</div>`,
-  throughput: (ctx) => `<section class="dcard">
-        <h3>Throughput<span class="r">${esc(WINDOWS[windowKey].label.toLowerCase())} · finished per ${esc(WINDOWS[windowKey].bin)} · reworked share at the base</span></h3>
+  throughput: (ctx) => `<section class="dcard tput">
+        <h3>Throughput${hint("Runs finished per bar, with the reworked share at its base. A faded bar covers only part of its time span: it has not finished collecting, or the window cuts it off, so a short one is not a slow period.")}<span class="r">${esc(WINDOWS[windowKey].label.toLowerCase())} · per ${esc(WINDOWS[windowKey].bin)}</span></h3>
         ${throughput(ctx.prod, ctx.everFinished)}
       </section>`,
   on_the_line: (ctx) => onTheLine(ctx.tasks, ctx.prod, ctx.everFinished),
   production_year: (ctx) => productionYear(ctx.prod, ctx.everFinished),
   by_scope: (ctx) => `<section class="dcard wide">
-        <h3>By scope<span class="r">${ctx.scopes.length} scope${ctx.scopes.length === 1 ? "" : "s"}</span></h3>
+        <h3>By scope<span class="r">${ctx.scopes.length}</span></h3>
         ${byScopeTable(ctx.tasks, ctx.scopes)}
       </section>`,
   // #162 (phase 3): the rest of #150's view catalogue, each off the one
@@ -477,7 +491,7 @@ function pageTile(tile) {
       <div class="empty">Not published yet — declared by ${esc(page.scope)}.</div></section>`;
   }
   return `<section class="dcard page-tile" data-page-key="${esc(pageKey(page.scope, page.name, v.sha256))}">
-      <h3>${esc(v.title || page.title)}<span class="r">${esc(page.scope)} · ${esc(shortSha(v.sha256))} · ${link}</span></h3>
+      <h3>${esc(v.title || page.title)}<span class="r" title="version ${esc(shortSha(v.sha256))}">${esc(page.scope)} · ${link}</span></h3>
       ${frameHtml(page, v, tileFrameClass(tile.size))}
     </section>`;
 }
@@ -559,10 +573,10 @@ function renderTiles(tiles, ctx) {
 // -------------------------------------------------------------------- KPIs
 
 function kpi(k, v, sub, opts) {
-  const { unit, tone, spark } = opts || {};
-  return `<div class="kpi"><span class="k">${esc(k)}</span>
+  const { unit, spark, tip } = opts || {};
+  return `<div class="kpi"${tip ? ` title="${esc(tip)}"` : ""}><span class="k">${esc(k)}</span>
     <span class="v">${esc(v)}${unit ? `<small>${esc(unit)}</small>` : ""}</span>
-    <span class="d${tone ? ` ${tone}` : ""}">${esc(sub)}</span>${spark || ""}</div>`;
+    <span class="d">${esc(sub)}</span>${spark || ""}</div>`;
 }
 
 function sum(buckets, field) {
@@ -572,9 +586,10 @@ function sum(buckets, field) {
 /// A small trend line under a KPI. Deliberately not drawn for a KPI with no
 /// historical series of its own -- "in flight" and "due" are what is true
 /// this instant, and the daemon keeps no series of what that number was an
-/// hour ago, so a sparkline there would have to be invented.
+/// hour ago, so a sparkline there would have to be invented. One point above
+/// zero is not a trend either, only a spike at the edge of the tile.
 function sparkline(values, colour) {
-  if (!values || values.length < 2) return "";
+  if (!values || values.filter((v) => v).length < 2) return "";
   const w = 100, h = 26;
   const max = Math.max(...values, 0);
   const min = Math.min(...values, 0);
@@ -605,26 +620,32 @@ function kpis(tasks, scopes, prod, everFinished) {
   const finishedSpark = everFinished ? sparkline(buckets.map((b) => b.finished), "run") : "";
   const scrapSpark = everFinished ? sparkline(buckets.map((b) => (b.finished ? (b.scrapped / b.finished) * 100 : 0)), "fault") : "";
   const reworkSpark = everFinished ? sparkline(buckets.map((b) => (b.finished ? (b.reworked / b.finished) * 100 : 0)), "wait") : "";
+  const rate = (n) => (finished ? round1((n / finished) * 100) : "—");
 
   return [
-    kpi("In flight", holding.length + blocked.length, `${holding.length} holding an agent · ${blocked.length} blocked`),
+    kpi("In flight", holding.length + blocked.length, `${holding.length} running · ${blocked.length} blocked`,
+      { tip: "Tasks holding an agent: running, being dispatched or blocked." }),
     // Due, not "queued": there is no queue behind a pending task (`#124`).
     // This is the count Operations calls `flow.queue_depth` -- a scheduled
     // slot that has come and not been dispatched yet -- and the manual tasks
     // that nothing will ever start on its own are named beside it, not
     // added into it.
-    kpi("Due", waiting.due.length, notStartedSub(waiting)),
-    kpi("Finished", finished, `${winLabel}${scrapped ? ` · ${scrapped} scrapped` : ""}`, { spark: finishedSpark }),
-    kpi("Scrap rate", finished ? round1(scrapped / finished * 100) : "—", finished ? `of finished, ${winLabel}` : "nothing finished yet", { unit: finished ? "%" : "", spark: scrapSpark }),
-    kpi("Reworked", finished ? round1(reworked / finished * 100) : "—", finished ? `of finished, ${winLabel}` : "nothing finished yet", { unit: finished ? "%" : "", spark: reworkSpark }),
-    kpi("Scopes · agents", `${scopes.length} · ${agentCount}`, `${standingUp} standing agent${standingUp === 1 ? "" : "s"} up`),
+    kpi("Due", waiting.due.length, notStartedSub(waiting),
+      { tip: "Scheduled slots that have come and not been dispatched. Nothing starts a manual task on its own." }),
+    kpi("Finished", finished, scrapped ? `${scrapped} scrapped` : winLabel, { spark: finishedSpark, tip: `Runs finished, ${winLabel}.` }),
+    kpi("Scrap rate", rate(scrapped), finished ? `of finished` : "nothing finished",
+      { unit: finished ? "%" : "", spark: scrapSpark, tip: `Share of the runs finished, ${winLabel}, that ended failed or cancelled.` }),
+    kpi("Reworked", rate(reworked), finished ? `of finished` : "nothing finished",
+      { unit: finished ? "%" : "", spark: reworkSpark, tip: `Share of the runs finished, ${winLabel}, that tried again after one that did not succeed.` }),
+    kpi("Agents", agentCount, `${scopes.length} scope${scopes.length === 1 ? "" : "s"} · ${standingUp} up`,
+      { tip: "Agents declared in the selected scopes; “up” counts standing agents whose session is ready or starting." }),
   ];
 }
 
 function notStartedSub(w) {
-  const parts = [`${w.manual.length} manual, not run`];
-  if (w.later.length) parts.push(`${w.later.length} scheduled later`);
-  if (w.waiting.length) parts.push(`${w.waiting.length} waiting for a slot`);
+  const parts = [`${w.manual.length} manual`];
+  if (w.later.length) parts.push(`${w.later.length} later`);
+  if (w.waiting.length) parts.push(`${w.waiting.length} waiting`);
   return parts.join(" · ");
 }
 
@@ -640,24 +661,25 @@ function round1(n) {
 /// language from the rest of it.
 function dmy(iso) {
   const d = new Date(iso);
-  return `${d.getUTCDate()}.${d.getUTCMonth() + 1}.${d.getUTCFullYear()}`;
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
 
 function bucketLabel(b, bin) {
   const d = new Date(b.from);
   if (bin === "hour") return `${String(d.getHours()).padStart(2, "0")}:00`;
-  return `${d.getDate()}.${d.getMonth() + 1}.`;
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
 }
 
 function partialWords(b) {
   const ms = new Date(b.to) - new Date(b.from);
   const hrs = ms / 3600000;
-  if (hrs < 1) return `${Math.round(ms / 60000)}m old`;
-  if (hrs < 48) return `${hrs.toFixed(1)}h old`;
-  return `${Math.round(hrs / 24)}d old`;
+  if (hrs < 1) return `${Math.round(ms / 60000)}m`;
+  if (hrs < 48) return `${hrs.toFixed(1)}h`;
+  return `${Math.round(hrs / 24)}d`;
 }
 
 function throughput(prod, everFinished) {
+  if (production === undefined) return `<div class="empty">Loading…</div>`;
   if (!prod) return `<div class="err">Run history is not available right now.</div>`;
   if (!everFinished) return `<div class="empty">Nothing has finished in this instance yet.</div>`;
 
@@ -683,8 +705,10 @@ function throughput(prod, everFinished) {
     const hRework = b.finished ? (b.reworked / b.finished) * hTotal : 0;
     const yTop = padT + innerH - hTotal;
     const yReworkTop = padT + innerH - hRework;
-    const title = `${bucketLabel(b, prod.bin)} — ${b.finished} finished${b.reworked ? `, ${b.reworked} reworked` : ""}${b.scrapped ? `, ${b.scrapped} scrapped` : ""}${b.partial ? ` · still filling, ${partialWords(b)}` : ""}`;
+    const title = `${bucketLabel(b, prod.bin)} — ${b.finished} finished${b.reworked ? `, ${b.reworked} reworked` : ""}${b.scrapped ? `, ${b.scrapped} scrapped` : ""}${b.partial ? ` · partial: covers only ${partialWords(b)}` : ""}`;
     bars += `<g${b.partial ? ' class="bc-partial"' : ""}><title>${esc(title)}</title>`;
+    // The whole column answers to the pointer, an empty bar included.
+    bars += `<rect x="${x.toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H}" class="bc-hit"/>`;
     if (hTotal > 0.2) {
       bars += `<rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${hTotal.toFixed(1)}" class="bc-run"/>`;
       if (hRework > 0.2) bars += `<rect x="${x.toFixed(1)}" y="${yReworkTop.toFixed(1)}" width="${bw.toFixed(1)}" height="${hRework.toFixed(1)}" class="bc-rework"/>`;
@@ -693,16 +717,11 @@ function throughput(prod, everFinished) {
   });
 
   const meanLine = full.length ? `<line x1="${padL}" y1="${y(mean).toFixed(1)}" x2="${W - padR}" y2="${y(mean).toFixed(1)}" class="bc-mean"/>` : "";
-  const last = buckets[buckets.length - 1];
-  const partialNote = last.partial
-    ? `<div class="dnote">The last bar covers ${esc(partialWords(last))} of a full ${esc(prod.bin)} — it has not finished collecting yet, so a short bar there is not a slow period.</div>`
-    : "";
-
   return `<svg class="bigchart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img"
       aria-label="Runs finished per ${esc(prod.bin)}, reworked share at the base of each bar.">${bars}${meanLine}</svg>
+    <div class="chx"><span>${esc(bucketLabel(buckets[0], prod.bin))}</span><span>${esc(bucketLabel(buckets[n - 1], prod.bin))}</span></div>
     <div class="chleg"><span><i class="l-run"></i>finished</span><span><i class="l-rework"></i>reworked</span>
-      ${full.length ? `<span style="margin-left:auto">mean ${round1(mean)} / ${esc(prod.bin)}</span>` : ""}</div>
-    ${partialNote}`;
+      ${full.length ? `<span style="margin-left:auto">mean ${round1(mean)} / ${esc(prod.bin)}</span>` : ""}</div>`;
 }
 
 // -------------------------------------------------------------- on the line
@@ -711,9 +730,9 @@ function stnGroup(title) {
   return `<div class="stngrp">${esc(title)}</div>`;
 }
 
-function stnRow(label, count, total, colour) {
+function stnRow(label, count, total, colour, tip) {
   const pct = total ? (count / total) * 100 : 0;
-  return `<div class="stn"><span class="nm">${esc(label)}</span>
+  return `<div class="stn${count ? "" : " zero"}"${tip ? ` title="${esc(tip)}"` : ""}><span class="nm">${esc(label)}</span>
     <span class="track"><i style="width:${pct.toFixed(1)}%;background:var(--${colour})"></i></span>
     <span class="c">${count}</span></div>`;
 }
@@ -734,38 +753,30 @@ function onTheLine(tasks, prod, everFinished) {
   const scrappedToday = today ? today.scrapped : 0;
 
   let todayRows;
-  let todayNote;
+  let partial = "";
   if (!prod) {
-    todayRows = `<div class="empty">Run history is not available right now.</div>`;
-    todayNote = "";
+    todayRows = `<div class="empty">${production === undefined ? "Loading…" : "Run history is not available right now."}</div>`;
   } else if (!everFinished) {
-    todayRows = `<div class="empty">Nothing has finished in this instance yet.</div>`;
-    todayNote = "";
+    todayRows = `<div class="empty">Nothing has finished yet.</div>`;
   } else {
     todayRows =
       stnRow("Shipped", shipped, today.finished, "st-done") +
       stnRow("Scrapped", scrappedToday, today.finished, "st-failed");
-    todayNote = today.partial
-      ? ` Today is ${esc(partialWords(today))} — more may still land before it ends.`
-      : "";
+    partial = today.partial ? ` Today is only ${partialWords(today)} old — more may still land before it ends.` : "";
   }
 
   return `<section class="dcard">
-    <h3>On the line<span class="r">right now</span></h3>
+    <h3>On the line${hint(`Work holding an agent and work not started are the In flight and Due figures, split out. Due work is what the scheduler will fire. Nothing starts a manual task on its own: run it with factory task run <id> or its Run button.${partial}`)}<span class="r">now</span></h3>
     ${stnGroup("Holding an agent")}
     ${stnRow("Running", running.length, holding || 1, "st-running")}
     ${stnRow("Blocked", blocked.length, holding || 1, "st-blocked")}
-    ${stnGroup("Not started · no run yet")}
+    ${stnGroup("Not started")}
     ${stnRow("Due", waiting.due.length, pending || 1, "st-queued")}
     ${stnRow("Scheduled later", waiting.later.length, pending || 1, "st-queued")}
-    ${stnRow("Manual, not run", waiting.manual.length, pending || 1, "st-queued")}
+    ${stnRow("Manual, not run", waiting.manual.length, pending || 1, "st-queued", "Nothing starts these on its own.")}
     ${stnRow("Waiting for a slot", waiting.waiting.length, pending || 1, "st-queued")}
-    ${stnGroup(`Left the line today${today ? ` · against ${today.finished} finished` : ""}`)}
+    ${stnGroup(`Left the line today${today && everFinished ? ` · ${today.finished} finished` : ""}`)}
     ${todayRows}
-    <p class="dnote">${holding} above hold an agent — the same count the In flight KPI shows. ${pending} more
-      ${pending === 1 ? "has" : "have"} not started: ${waiting.due.length} due, which the scheduler will fire — the Due KPI
-      and the Operations queue. Nothing starts a manual task on its own; run it with
-      <code>factory task run &lt;id&gt;</code> or its Run button.${todayNote}</p>
   </section>`;
 }
 
@@ -827,37 +838,43 @@ function calTile(day, maxFinished, earliestRun) {
   return `<i class="${cls}${bad ? " bad" : ""}" title="${esc(title)}"></i>`;
 }
 
+/// The year from the first month with a record: a chart mostly of months
+/// before this instance existed says nothing (#403).
+function sinceFirstMonth(daily, earliest) {
+  if (!earliest) return daily;
+  const from = `${earliest.slice(0, 7)}-01`;
+  return daily.filter((d) => dateOf(d) >= from);
+}
+
 function productionYear(prod, everFinished) {
   if (!prod) {
-    return `<section class="dcard"><h3>The production year<span class="r">one tile per day</span></h3>
-      <div class="err">Run history is not available right now.</div></section>`;
+    return `<section class="dcard"><h3>The production year</h3>
+      <div class="${production === undefined ? "empty" : "err"}">${production === undefined ? "Loading…" : "Run history is not available right now."}</div></section>`;
   }
   if (!everFinished) {
-    return `<section class="dcard"><h3>The production year<span class="r">one tile per day</span></h3>
-      <div class="empty">Nothing has finished in this instance yet — every tile would read "no record".</div></section>`;
+    return `<section class="dcard"><h3>The production year</h3>
+      <div class="empty">No runs recorded yet.</div></section>`;
   }
-  const daily = prod.daily;
+  const earliest = prod.earliest_run;
+  const daily = sinceFirstMonth(prod.daily, earliest);
   const weeks = buildWeeks(daily);
   const maxFinished = Math.max(1, ...daily.map((d) => d.finished));
   const months = monthLabels(weeks);
-  const earliest = prod.earliest_run;
 
   const grid = weeks
     .map((week) => `<div class="cw">${week.map((d) => calTile(d, maxFinished, earliest)).join("")}</div>`)
     .join("");
 
-  // 371 days is 53 weeks exactly; the grid pads a partial leading week so
-  // every column lines up on a Monday, which can add a 54th column of mostly
-  // blank cells. Said as "53 weeks" regardless -- that padding is chrome for
-  // alignment, not a 54th week of data.
+  const whole = daily.length === prod.daily.length;
+  const about = `One square per day. Colour is ${calMode === "runs" ? "how many runs finished" : "what share was scrapped"} that day. A hatch marks a day where more than 15% of what finished was scrapped.${earliest ? ` The earliest recorded run is ${dmy(earliest)}; that is a lower bound on how long this instance has existed, not its birthday, so days before it read "no record".` : ""}`;
   return `<section class="dcard">
-    <h3>The production year<span class="r">one tile per day · 53 weeks</span>
-      <span class="seg" id="cal-seg" style="margin-left:12px">
+    <h3>The production year${hint(about)}<span class="r">${whole ? "53 weeks" : `since ${esc(dmy(earliest))}`}</span>
+      <span class="seg" id="cal-seg">
         <button data-c="runs" class="${calMode === "runs" ? "on" : ""}">Runs</button>
         <button data-c="scrap" class="${calMode === "scrap" ? "on" : ""}">Scrap share</button>
       </span>
     </h3>
-    <div class="calwrap">
+    <div class="calwrap${weeks.length <= 26 ? " few" : ""}">
       <div class="calmon">${months.map((m) => `<span>${esc(m)}</span>`).join("")}</div>
       <div class="calbody">
         <div class="caldow">${DOW.map((d) => `<span>${esc(d)}</span>`).join("")}</div>
@@ -868,10 +885,6 @@ function productionYear(prod, everFinished) {
         <span class="k"><i class="l3 bad"></i>&gt; 15% scrapped</span>
       </div>
     </div>
-    <p class="calfoot">Colour is ${calMode === "runs" ? "how many runs finished" : "what share was scrapped"} that day. A
-      hatch marks any day where more than 15% of what finished was scrapped — a busy day producing rework can look
-      like a good day on volume alone, and the hatch is what tells the two apart.
-      ${earliest ? `The earliest recorded run is ${dmy(earliest)}; that is a lower bound on how long this instance has existed, not its birthday, so days before it read "no record".` : ""}</p>
   </section>`;
 }
 
@@ -885,16 +898,14 @@ function byScopeTable(tasks, scopes) {
     const active = ts.filter((t) => (t.status === "running" || t.status === "dispatching" || t.status === "verifying" || t.status === "blocked") && !hasFailed(t)).length;
     // Blocked by a failure since #122; a legacy `failed` row counts too.
     const failed = ts.filter(hasFailed).length;
+    const cell = (n, cls) => `<td class="n${n ? cls || "" : " zero"}">${n}</td>`;
     return `<tr>
-      <td><div class="title">${esc(s.name)}</div><div class="sub">${esc(s.path)}</div></td>
-      <td class="sub">${s.agents.length}</td>
-      <td class="sub">${active}</td>
-      <td class="sub">${ts.length}</td>
-      <td class="sub">${failed}</td>
+      <td class="name" title="${relPath(s.path)}">${esc(s.name)}</td>
+      ${cell(s.agents.length)}${cell(active)}${cell(ts.length)}${cell(failed, " bad")}
     </tr>`;
   }).join("");
-  return `<table>
-    <thead><tr><th>Scope</th><th>Agents</th><th>Active</th><th>Tasks</th><th>Failed</th></tr></thead>
+  return `<table class="byscope">
+    <thead><tr><th>Scope</th><th class="n">Agents</th><th class="n">Active</th><th class="n">Tasks</th><th class="n">Failed</th></tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
 }
@@ -1105,7 +1116,7 @@ function renderSignposts() {
     host.hidden = signpostReport !== null && rows.length === 0;
     host.innerHTML = signpostReport === null
       ? '<p class="sub">Scenario observations are unavailable; process attention is separate.</p>'
-      : '<h3>Scenario observations</h3><p class="sub">Read-only signposts; no automatic action.</p><div class="inbox-list">' + rows.map(inboxItemRow).join("") + "</div>";
+      : '<h3>Scenario observations</h3><p class="sub">Read-only signposts; no automatic action.</p><div class="inbox-list">' + rows.map((row) => inboxItemRow(row)).join("") + "</div>";
     wireInboxRows(host);
   }
 }
@@ -1175,13 +1186,16 @@ export async function loadInbox() {
 
 /// The actions an Inbox row offers as buttons of its own. `answer` opens the
 /// same dialog the Operations tab does: a blocked run's question, or one a
-/// failed run was still waiting on, is answered where it is seen.
-const INBOX_ACTIONS = ["answer", "approve", "reject", "accept_rework"];
+/// failed run was still waiting on, is answered where it is seen. `run_again`
+/// opens its confirmation there too, as it spends a model call.
+const INBOX_ACTIONS = ["answer", "run_again", "approve", "reject", "accept_rework"];
 
 /// One attention item's row -- shared by the Inbox nav view (`renderInbox`,
 /// the whole list) and the dashboard's own `inbox` tile (`inboxTile`, top
-/// few), so there is one markup for it, not two that could drift apart.
-function inboxItemRow(it) {
+/// few), and the same row the Line tab draws (`itemRow`), so there is one
+/// markup for it, not three that could drift apart. `grouped` rows leave out
+/// the label and reason their group's heading already says.
+function inboxItemRow(it, grouped) {
   // `it.href`: a row with no task of its own but somewhere to go anyway --
   // today only a reporting-clock finding, pointed at Dependencies
   // (`clockFindingHref`, `inboxRows`). `liveness_lost` is the older,
@@ -1194,25 +1208,35 @@ function inboxItemRow(it) {
   // the owner decides on, so it opens right here rather than elsewhere.
   const diff = it.diff ? `<details class="inbox-diff"><summary>diff</summary><pre>${esc(it.diff)}</pre></details>` : "";
   const labels = { ...ACTION_LABELS, ...SKILL_ACTION_LABELS };
-  return `<div class="inbox-item"${it.task_id ? ` data-task="${esc(it.task_id)}"` : ""}${it.run_id ? ` data-run="${esc(it.run_id)}"` : ""}${it.proposal ? ` data-proposal="${esc(it.proposal)}"` : ""}${href ? ` data-href="${esc(href)}"` : ""}>
-      <span class="it-dot" style="background:var(--${it.tone})"></span>
-      <span class="it-t"><b>${esc(it.title || it.agent || "")}</b> — ${esc(it.label)}${it.suspicion ? ` <span class="ops-suspect">suspicion</span>` : ""}
-        <span class="sub">${esc(it.reason)}${it.scope ? ` · ${esc(it.scope)}` : ""}</span>${diff}
-      </span>
-      <span class="it-age">${esc(fmtAge(it.age))}</span>
-      ${(it.options || []).map((o, i) => `<button type="button" class="btn inbox-action" data-option="${i}" title="Answer with this">${esc(o)}</button>`).join("")}
-      ${(it.actions || []).filter(a => INBOX_ACTIONS.includes(a) || isSkillAction(a)).map(a => `<button type="button" class="btn inbox-action" data-action="${esc(a)}">${esc(labels[a] || a)}</button>`).join("")}
-    </div>`;
+  const acts = (it.options || []).map((o, i) => `<button type="button" class="btn inbox-action" data-option="${i}" title="Answer with this">${esc(o)}</button>`).join("")
+    + (it.actions || []).filter(a => INBOX_ACTIONS.includes(a) || isSkillAction(a)).map(a => `<button type="button" class="btn inbox-action" data-action="${esc(a)}">${esc(labels[a] || a)}</button>`).join("");
+  const open = `${it.task_id ? ` data-task="${esc(it.task_id)}"` : ""}${it.run_id ? ` data-run="${esc(it.run_id)}"` : ""}${it.proposal ? ` data-proposal="${esc(it.proposal)}"` : ""}${href ? ` data-href="${esc(href)}"` : ""}`;
+  return itemRow({
+    cls: "inbox-item",
+    attrs: `${open.trim()}${it.task_id || href ? ' tabindex="0"' : ""}`,
+    tone: it.tone,
+    title: it.title || it.agent || "",
+    label: grouped ? "" : it.label,
+    flag: it.suspicion ? ` <span class="ops-suspect">suspicion</span>` : "",
+    scope: it.scope,
+    reason: grouped ? "" : it.reason,
+    foldKey: `inbox:${it.run_id || it.task_id || it.title}`,
+    extra: diff,
+    age: fmtAge(it.age),
+    acts,
+  });
 }
 
 /// Wires every `.inbox-item` under `host` the same way, whichever of the two
 /// places drew them.
 function wireInboxRows(host) {
   for (const row of host.querySelectorAll(".inbox-item")) {
-    row.onclick = () => {
+    const go = () => {
       if (row.dataset.task) openTask(row.dataset.task, row.dataset.run);
       else if (row.dataset.href) location.hash = row.dataset.href;
     };
+    row.onclick = (e) => { if (!e?.target?.closest?.("button, a, summary")) go(); };
+    row.onkeydown = (e) => { if (e.key === "Enter" && e.target === row) go(); };
   }
   // Reading a skill change's diff is not opening its run.
   for (const details of host.querySelectorAll(".inbox-diff")) {
@@ -1244,8 +1268,8 @@ function wireInboxRows(host) {
         const items = inboxItems(inboxReport, (Date.now() - inboxReceivedAt) / 1000);
         const item = items.find(it => it.run_id === row?.dataset.run);
         if (!item) return;
-        if (action === "answer") {
-          openActionDialog("answer", item, async () => {
+        if (action === "answer" || action === "run_again") {
+          openActionDialog(action, item, async () => {
             await loadInbox();
             if (state.tab === "dashboard") renderDashboard();
           });
@@ -1274,19 +1298,26 @@ function wireInboxRows(host) {
   }
 }
 
+let inboxAll = false;
+
 export function renderInbox() {
   const host = $("inbox");
   if (!host) return;
+  const count = $("inbox-count");
   if (inboxReport === undefined) { host.innerHTML = "loading…"; return; }
   const items = inboxRows((Date.now() - inboxReceivedAt) / 1000);
+  if (count) count.textContent = items.length ? `${items.length} waiting` : "";
   if (!items.length) {
     host.innerHTML = inboxReport && renewalReport ? `<div class="empty">Nothing waiting on a person right now.</div>` : `<div class="err">Some attention sources are unavailable; the list may be incomplete.</div>`;
     return;
   }
-  host.innerHTML = items.map(inboxItemRow).join("");
+  const groups = capGroups(groupByReason(items), inboxAll ? items.length : LIST_LIMIT);
+  host.innerHTML = groupedRows(groups, inboxItemRow) + (inboxAll ? "" : showAllButton(items.length, "inbox-all"));
   if (!inboxReport) host.innerHTML += `<p class="sub">Process attention is unavailable; this list may omit process warnings.</p>`;
   if (!renewalReport) host.innerHTML += `<p class="sub">Renewal metadata is unavailable; this list may omit expiry warnings.</p>`;
   wireInboxRows(host);
+  const all = items.length > LIST_LIMIT ? $("inbox-all") : null;
+  if (all) all.onclick = () => { inboxAll = true; renderInbox(); };
 }
 
 /// The dashboard's own `inbox` view tile: a count and the top few items off
@@ -1305,7 +1336,7 @@ function inboxTile() {
   if (inboxReport === undefined) return dcard("Inbox", "", `<div class="inbox-list"><div class="empty">loading…</div></div>`);
   const items = inboxRows((Date.now() - inboxReceivedAt) / 1000).filter((it) => it.kind === "renewal" && it.scopes.length ? it.scopes.some(inScope) : !it.scope || inScope(it.scope));
   if (!items.length) return dcard("Inbox", "", `<div class="inbox-list"><div class="empty">${inboxReport && renewalReport ? "Nothing waiting on a person right now." : "Some attention sources are unavailable; the list may be incomplete."}</div></div>`);
-  const top = items.slice(0, 5).map(inboxItemRow).join("");
+  const top = items.slice(0, 5).map((row) => inboxItemRow(row)).join("");
   return dcard("Inbox", `${items.length} waiting`, `<div class="inbox-list">${top}</div>`);
 }
 
@@ -1431,17 +1462,18 @@ function renderEditorTiles() {
     return;
   }
   const sizes = Object.keys(SIZES);
+  const sizeWords = { s: "Small", m: "Medium", l: "Large", xl: "Full" };
   host.innerHTML = editorTiles
     .map(
       (tile, i) => `
     <div class="de-tile">
-      <span class="de-tile-name">${esc(editorTileLabel(tile))}</span>
-      <select class="de-tile-size" data-i="${i}" title="size">
-        ${sizes.map((s) => `<option value="${s}"${tile.size === s ? " selected" : ""}>${s}</option>`).join("")}
+      <span class="de-tile-name" title="${esc(editorTileLabel(tile))}">${esc(editorTileLabel(tile))}</span>
+      <select class="de-tile-size" data-i="${i}" title="size" aria-label="Size of ${esc(editorTileLabel(tile))}">
+        ${sizes.map((s) => `<option value="${s}"${tile.size === s ? " selected" : ""}>${sizeWords[s] || s}</option>`).join("")}
       </select>
-      <button class="btn small" data-act="up" data-i="${i}"${i === 0 ? " disabled" : ""} title="move up">&uarr;</button>
-      <button class="btn small" data-act="down" data-i="${i}"${i === editorTiles.length - 1 ? " disabled" : ""} title="move down">&darr;</button>
-      <button class="btn small danger" data-act="remove" data-i="${i}">Remove</button>
+      <button class="btn small" data-act="up" data-i="${i}"${i === 0 ? " disabled" : ""} title="move up" aria-label="Move ${esc(editorTileLabel(tile))} up">&uarr;</button>
+      <button class="btn small" data-act="down" data-i="${i}"${i === editorTiles.length - 1 ? " disabled" : ""} title="move down" aria-label="Move ${esc(editorTileLabel(tile))} down">&darr;</button>
+      <button class="btn small de-remove" data-act="remove" data-i="${i}" title="remove" aria-label="Remove ${esc(editorTileLabel(tile))}">&times;</button>
     </div>`
     )
     .join("");
@@ -1478,7 +1510,7 @@ function renderEditorResults() {
     .map(
       (e) => `
     <div class="de-result">
-      <span class="de-result-name">${esc(e.title)}<span class="de-result-sub"> · ${esc(e.subtitle)}</span></span>
+      <span class="de-result-name" title="${esc(`${e.title} · ${e.subtitle}`)}">${esc(e.title)}<span class="de-result-sub"> · ${esc(e.subtitle)}</span></span>
       <button class="btn small" data-kind="${e.kind}" data-id="${esc(e.id)}">Add</button>
     </div>`
     )
