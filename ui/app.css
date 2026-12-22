@@ -1801,6 +1801,7 @@ tr.sys-failed td:first-child { box-shadow: inset 3px 0 0 var(--fault); }
 .s-stale { color: var(--wait); border-color: transparent; background: var(--wait-wash); }
 .s-open { color: var(--fault); border-color: transparent; background: var(--fault-wash); }
 .s-not_applicable { color: var(--muted); }
+.badge.s-not_applicable::first-letter { text-transform: none; }
 .pol-compliant { color: var(--run); border-color: transparent; background: var(--run-wash); }
 .pol-not-compliant { color: var(--fault); border-color: transparent; background: var(--fault-wash); }
 
@@ -1808,7 +1809,15 @@ tr.sys-failed td:first-child { box-shadow: inset 3px 0 0 var(--fault); }
    policy's own page; its counts inline, only the non-zero ones. */
 .pol-scope-note { margin: 0 0 10px; }
 .pol-list td { vertical-align: middle; }
-.pol-list .pol-name { color: var(--ink); font-weight: 500; font-size: var(--fs-3); text-decoration: none; margin-right: 6px; }
+.pol-list { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); }
+.pol-list .pol-name { color: var(--ink); font-size: var(--fs-3); text-decoration: none; margin-right: var(--sp-2); }
+/* The framework is the heading; its scopes are compact rows under it (#403). */
+.pol-group-row th { padding: var(--sp-4) 14px var(--sp-2); border-bottom: 1px solid var(--line); font-weight: 400; }
+.pol-framework { font: 600 var(--fs-4)/1.3 var(--sans); color: var(--ink); }
+.pol-group-row .sub { margin-left: var(--sp-2); }
+.pol-fold { float: right; font-size: var(--fs-2); }
+.pol-scope-row td { padding-top: 5px; padding-bottom: 5px; }
+.pol-scope-row td:first-child { padding-left: 28px; }
 .pol-list tr.row:hover .pol-name { color: var(--signal); text-decoration: underline; }
 .pol-counts.pol-counts-inline { margin-top: 0; }
 .pol-more { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 10px; }
@@ -1827,6 +1836,9 @@ tr.sys-failed td:first-child { box-shadow: inset 3px 0 0 var(--fault); }
 .pol-detail-head h3 { margin: 0; font: 600 var(--fs-4)/1.3 var(--sans); color: var(--ink); }
 .pol-controls button.linklike { display: block; color: var(--ink); text-decoration: none; }
 .pol-controls code.id { display: block; }
+/* Four columns of prose do not fit a narrow window: the table scrolls. */
+#policy-detail { overflow-x: auto; }
+.pol-controls td:nth-child(3) { min-width: 220px; }
 .pol-controls button.linklike:hover .title { color: var(--signal); text-decoration: underline; }
 .pol-controls .title { margin-bottom: 2px; }
 .pol-not-selected .title { color: var(--muted); font-weight: 400; }

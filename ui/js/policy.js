@@ -42,9 +42,11 @@ import {
   describeCheck,
   findingLabel,
   findingsByKind,
+  groupSummary,
   kindLabel,
   policyClockRows,
   policyDetail,
+  policyGroups,
   policyRows,
   policySummary,
   policyTail,
@@ -59,6 +61,7 @@ import {
   unclaimedWorkflowEnforcement,
 } from "./policy-model.js";
 import { nowFromClock } from "./clock-model.js";
+import { fold, timeText } from "./ui.js";
 
 /// Answers can arrive out of order when the rail moves quickly; only the
 /// newest request is allowed to draw -- the same guard `roles.js`'s
@@ -85,6 +88,11 @@ let selected = null;
 let openControl = null;
 let controlAsked = 0;
 
+/// Frameworks a person has unfolded or folded by hand: a re-render keeps it.
+const groupOpen = new Map();
+/// A framework over this many scopes starts folded.
+const GROUP_FOLD = 5;
+
 // ------------------------------------------------------------------ badges
 
 function statusBadge(kind) {
@@ -102,12 +110,6 @@ function verdictBadge(verdict) {
   return `<span class="badge ${cls}">${label}</span>`;
 }
 
-function countsChips(counts) {
-  return ["satisfied", "attested", "stale", "open", "not_applicable"]
-    .map((k) => `<span class="pol-count s-${k}">${counts[k]} ${esc(statusLabel(k))}</span>`)
-    .join("");
-}
-
 /// The list row's short form: only what is there, gaps first.
 function countsLine(counts) {
   const parts = countParts(counts);
@@ -123,21 +125,32 @@ function policyHref(policy) {
   return `${routeHref(state.scope, "policy")}/${tail}`;
 }
 
-function listRow(policy) {
+function listRow(policy, folded) {
   const counted = policy.countedTotal ? policy.counts : policy.bestPractice;
   const extra = [
-    policy.kind ? esc(kindLabel(policy.kind)) : "",
     policy.countedTotal && policy.bestPracticeTotal ? `${policy.bestPracticeTotal} best practice, not counted` : "",
     policy.notSelected ? `${policy.notSelected} not selected` : "",
   ].filter(Boolean).join(" · ");
-  return `<tr class="row" data-policy-href="${esc(policyHref(policy))}">
-    <td><a class="pol-name" href="${esc(policyHref(policy))}">${esc(policy.title)}</a>
-      <code class="id">${esc(policy.framework)}</code>
-      ${extra ? `<div class="sub">${extra}</div>` : ""}</td>
-    <td>${esc(policy.scope)}</td>
+  return `<tr class="row pol-scope-row" data-policy-href="${esc(policyHref(policy))}" data-pol-group="${esc(policy.framework)}"${folded ? " hidden" : ""}>
+    <td><a class="pol-name" href="${esc(policyHref(policy))}">${esc(policy.scope)}</a>
+      ${extra ? `<span class="sub">${extra}</span>` : ""}</td>
     <td><div class="pol-counts pol-counts-inline">${countsLine(counted)}</div></td>
     <td>${verdictBadge(policy.verdict)}</td>
   </tr>`;
+}
+
+/// A framework's heading, then its scopes. More than a handful start folded,
+/// with the count in the heading saying what is inside.
+function groupRows(group) {
+  const many = group.rows.length > GROUP_FOLD;
+  const open = groupOpen.get(group.framework) ?? !many;
+  const toggle = many
+    ? `<button type="button" class="linklike pol-fold" data-pol-toggle="${esc(group.framework)}" aria-expanded="${open}">${open ? "Hide scopes" : `Show ${group.rows.length} scopes`}</button>` : "";
+  return `<tr class="pol-group-row"><th colspan="3" scope="colgroup">
+      <span class="pol-framework">${esc(group.title)}</span> <code class="id">${esc(group.framework)}</code>
+      <span class="sub">${[group.kind ? esc(kindLabel(group.kind)) : "", esc(groupSummary(group))].filter(Boolean).join(" · ")}</span>
+      ${toggle}
+    </th></tr>${group.rows.map((row) => listRow(row, !open)).join("")}`;
 }
 
 // ------------------------------------------------------------------- detail
@@ -146,13 +159,14 @@ function controlRow(policy, row) {
   const gap = row.status === "open" || row.status === "stale";
   const links = gap ? closingLinks(policy.scope, row.reasons) : [];
   const why = row.status === "not_applicable" && row.rationale ? [row.rationale] : row.reasons;
+  const whyText = why.join("\n");
   return `<tr>
     <td><button type="button" class="linklike" data-open-control="${esc(row.control)}" data-open-scope="${esc(policy.scope)}">
       <div class="title">${esc(row.title)}</div></button>
       <code class="id">${esc(row.control)}</code>
       ${row.kind === "best-practice" ? `<div class="sub">best practice, never counted</div>` : ""}</td>
     <td>${statusBadge(row.status)}</td>
-    <td class="sub">${why.map(esc).join("; ")}</td>
+    <td class="sub">${whyText ? fold(whyText, 2, `pol:${policy.scope}:${row.control}`) : ""}</td>
     <td>
       ${links.length ? `<div class="pol-links">${links.map((l) => `<a href="${esc(l.href)}">${esc(l.label)}</a>`).join("")}</div>` : ""}
       ${remediateHtml(row.control, policy.scope, remediateAction(row.status, row.openTask))}
@@ -177,10 +191,10 @@ function detailHtml(policy) {
       ${verdictBadge(policy.verdict)}
     </div>
     <div class="sub">${policy.kind ? `${esc(kindLabel(policy.kind))} · ` : ""}policy of <b>${esc(policy.scope)}</b></div>
-    <div class="pol-counts">${countsChips(policy.counts)}</div>
+    <div class="pol-counts">${countsLine(policy.counts)}</div>
     ${policy.bestPracticeTotal
       ? `<div class="sub pol-bp">best practice (shown, never counted)</div>
-         <div class="pol-counts">${countsChips(policy.bestPractice)}</div>`
+         <div class="pol-counts">${countsLine(policy.bestPractice)}</div>`
       : ""}
 
     <h3 class="pol-sub-head">Controls</h3>
@@ -325,9 +339,9 @@ function clockTableRow(row) {
     <td><a href="${esc(row.href)}">${esc(row.itemText)}</a></td>
     <td>${esc(row.scope)}</td>
     <td>${esc(row.label)}</td>
-    <td class="sub">${esc(when(row.dueAt))}</td>
+    <td class="sub">${timeText(row.dueAt)}</td>
     <td><span class="badge s-${esc(row.state)}">${esc(row.stateLabel)}</span></td>
-    <td class="sub">${esc(row.text)}${row.submission ? ` — ${esc(row.submission.by)}, ${esc(when(row.submission.at))}` : ""}</td>
+    <td class="sub">${esc(row.text)}${row.submission ? ` — ${esc(row.submission.by)}, ${timeText(row.submission.at)}` : ""}</td>
   </tr>`;
 }
 
@@ -408,7 +422,13 @@ export function renderPolicy() {
   if (table) table.hidden = rows.length === 0;
   const listBody = $("policy-list");
   if (listBody) {
-    listBody.innerHTML = rows.map(listRow).join("");
+    listBody.innerHTML = policyGroups(rows).map(groupRows).join("");
+    for (const b of listBody.querySelectorAll("[data-pol-toggle]")) {
+      b.onclick = () => {
+        groupOpen.set(b.dataset.polToggle, b.getAttribute("aria-expanded") !== "true");
+        renderPolicy();
+      };
+    }
     for (const tr of listBody.querySelectorAll("[data-policy-href]")) {
       // The title is the link; the rest of the row follows it, so the whole
       // row is the target without a second, competing navigation.
@@ -555,17 +575,13 @@ function checksHtml(scope, control, checks) {
     .join("")}</ul>`;
 }
 
-function when(iso) {
-  return new Date(iso).toLocaleString();
-}
-
 function attestationRow(a) {
   const w = a.withdrawn;
   return `<tr class="${w ? "pol-withdrawn" : ""}">
     <td>${esc(a.attested_by)}</td>
     <td>${esc(a.evidence)}${a.note ? `<div class="sub">${esc(a.note)}</div>` : ""}</td>
-    <td class="sub">${esc(when(a.attested_at))}</td>
-    <td class="sub">${esc(when(a.expires_at))}</td>
+    <td class="sub">${timeText(a.attested_at)}</td>
+    <td class="sub">${timeText(a.expires_at)}</td>
     <td>${w
       ? `<span class="sub" title="${esc(w.reason || "")}">withdrawn by ${esc(w.by)}</span>`
       : `<button type="button" class="btn danger" data-withdraw="${esc(a.id)}">Withdraw</button>`}</td>
