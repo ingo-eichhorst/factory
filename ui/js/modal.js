@@ -53,7 +53,8 @@ export function scrim(inner, kind) {
 /// the task it edits -- where a URL written in between would name a page nobody
 /// was ever on and cost a Back press to get past.
 export function dropModal() {
-  for (const el of document.querySelectorAll(".scrim")) el.remove();
+  // `onDrop` takes back what a page lent the box.
+  for (const el of document.querySelectorAll(".scrim")) { el.onDrop?.(); el.remove(); }
   state.open = null; state.runs = []; state.run = null;
   state.layer = null;
   stopTerminal();
@@ -75,7 +76,8 @@ const NOT_TEXT = ["checkbox", "radio", "range", "button", "submit", "file", "sea
 /// Has something been typed into a field of `box` that closing would lose?
 function typedInto(box) {
   return [...(box?.querySelectorAll?.("textarea, input") || [])]
-    .some((i) => !NOT_TEXT.includes(i.type) && i.id !== "t-term" && !i.readOnly && i.value !== i.defaultValue);
+    // `data-live` marks fields that write into a draft as they are typed: closing loses nothing.
+    .some((i) => !NOT_TEXT.includes(i.type) && i.id !== "t-term" && !i.readOnly && i.value !== i.defaultValue && !i.closest?.("[data-live]"));
 }
 
 /// A click beside the box or Escape: easy to do by accident, so what was typed

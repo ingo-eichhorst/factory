@@ -53,7 +53,9 @@ import {
   workflowNodeKindLabel,
   workflowRouteTail,
 } from "./workflow-model.js";
-import { confirmDialog, menu, onMenu, shortId, timeText, whyDisabled } from "./ui.js";
+import { confirmDialog, menu, onMenu, setHtml, shortId, taskLink, timeText, whyDisabled } from "./ui.js";
+import { tabsHtml } from "./ui-model.js";
+import { pageDetail } from "./detail.js";
 
 const uid = prefix =>
   `${prefix}-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
@@ -129,6 +131,38 @@ function closeWorkflow() {
   runs = []; inspectorRenderedFor = null;
   clearDirty();
 }
+
+// ---------------------------------------------------------------- overlays
+
+/// Lend an element of the page to the overlay, ids, listeners and all, and take
+/// it back when the box goes.
+function lend(id, home, pane, view) {
+  const el = $(id);
+  if (!el) return;
+  pane.append(el);
+  view.el.onDrop = () => $(home)?.append(el);
+}
+
+/// A node of the open workflow: its fields, editing the draft as they are typed.
+const nodeOverlay = pageDetail("node", "Workflow node", ([id], pane, view) => {
+  const node = current && activeGraph().nodes.find((item) => item.id === id);
+  if (!node) {
+    view.head(esc(id), "");
+    if (!pane.firstElementChild) pane.textContent = "loading…";
+    return;
+  }
+  if (selectedNode !== id) focusNode(id);
+  view.head(esc(node.task.title || "Untitled task"), mode === "run" ? "as the run had it · read only" : "changes are part of the draft until you save");
+  if (!pane.querySelector?.("#workflow-node-fields")) { pane.textContent = ""; lend("workflow-node-fields", "workflow-properties", pane, view); }
+});
+
+/// One run of the open workflow; the canvas behind is painted with it.
+const runOverlay = pageDetail("wfrun", "Workflow run", ([id], pane, view) => {
+  if (currentRun?.id !== id && runs.some((run) => run.id === id)) selectRun(id);
+  view.head(shortId(id), esc(current?.name || ""));
+  if (currentRun?.id !== id) { if (!pane.firstElementChild) pane.textContent = "loading…"; return; }
+  if (!pane.querySelector?.("#workflow-run-meta")) { pane.textContent = ""; lend("workflow-run-meta", "workflow-run-panel", pane, view); }
+});
 
 // ---------------------------------------------------------------- routing
 
@@ -257,6 +291,7 @@ function renderEditor() {
   $("workflow-shell").classList.toggle("wf-running", has && mode === "run");
   $("workflow-empty").hidden = has;
   $("workflow-mode").hidden = !has;
+  if (!has) setHtml($("workflow-mode"), "");
   $("workflow-node-fields").hidden = !has || !selectedNode;
   $("workflow-run-panel").hidden = !has || mode !== "run";
   if (!has) {
@@ -270,10 +305,7 @@ function renderEditor() {
     return;
   }
   $("workflow-revision").textContent = current.revision ? `definition revision ${current.revision}` : "not saved yet";
-  for (const button of $("workflow-mode").querySelectorAll("[data-mode]")) {
-    button.classList.toggle("on", button.dataset.mode === mode);
-    button.disabled = button.dataset.mode === "run" && !currentRun;
-  }
+  renderModeTabs();
   $("workflow-canvas").classList.toggle("wf-run-mode", mode === "run");
   renderCanvas();
   renderInspector();
@@ -283,6 +315,8 @@ function renderEditor() {
   renderProblems();
   renderRunsList();
   fitIfWanted();
+  nodeOverlay.render();
+  runOverlay.render();
 }
 
 /// Take the owed fit, if the canvas is there to be measured.
@@ -602,14 +636,15 @@ function focusNode(id) {
 function activateNode(id) {
   if (connectFrom) { completeConnect(id); return; }
   focusNode(id);
+  nodeOverlay.show(id);
 }
 
 /// Selecting from the accessible summary (U8) rather than the card itself:
 /// nothing there already has DOM focus on the card, so it is moved there
 /// explicitly once the selection (or a completed connection) has settled.
 function selectFromSummary(id) {
-  activateNode(id);
   $("workflow-nodes").querySelector(`[data-node="${CSS.escape(id)}"]`)?.focus();
+  activateNode(id);
 }
 
 function completeConnect(toId) {
@@ -871,7 +906,12 @@ function renderRunPanel() {
       <dt>Revision</dt><dd>${esc(currentRun.revision)}</dd>
       ${currentRun.failure_node_id ? `<dt>Failed node</dt><dd>${esc(failedTitle || currentRun.failure_node_id)}</dd>` : ""}
       ${currentRun.error ? `<dt>Error</dt><dd>${esc(currentRun.error)}</dd>` : ""}
-    </dl>${inputs.length ? `
+    </dl>
+    <h3>Steps</h3>
+    <ul class="wf-steps">${currentRun.nodes.map(step => {
+      const title = currentRun.definition.nodes.find(node => node.id === step.node_id)?.task.title || step.node_id;
+      return `<li><span class="wf-badge ${nodeStatusClass(step.status)}">${esc(step.status)}</span> ${step.task_id ? taskLink(step.task_id, null, { label: title }) : esc(title)}</li>`;
+    }).join("")}</ul>${inputs.length ? `
     <h3 id="workflow-run-inputs-h">Inputs</h3>
     <dl aria-labelledby="workflow-run-inputs-h">
       ${inputs.map(([name, value]) => `<dt>${esc(name)}</dt><dd>${esc(value)}</dd>`).join("")}
@@ -935,6 +975,13 @@ function paintSummaryStatuses() {
 }
 
 // --------------------------------------------------------- buttons/errors
+
+/// Design and, once there is one to look at, Runs.
+function renderModeTabs() {
+  setHtml($("workflow-mode"), currentRun
+    ? tabsHtml([{ id: "design", label: "Design" }, { id: "run", label: "Runs", count: runs.length || undefined }], mode, "Workflow")
+    : "");
+}
 
 function renderButtons() {
   const buttons = editorButtons({
@@ -1036,7 +1083,7 @@ function renderRunsList() {
       <span class="sub">${timeText(run.created_at)}</span>
     </button>`).join("") : `<div class="empty">No runs yet.</div>`;
   for (const button of $("workflow-runs").querySelectorAll("[data-run]")) {
-    button.onclick = () => selectRun(button.dataset.run);
+    button.onclick = () => { selectRun(button.dataset.run); runOverlay.show(button.dataset.run); };
   }
 }
 
@@ -1282,15 +1329,13 @@ function applyRunEvent(run) {
   const index = runs.findIndex(item => item.id === run.id);
   if (index < 0) runs.unshift(run); else runs[index] = run;
   renderRunsList();
+  if (!currentRun) queueMicrotask(renderModeTabs);
   if (!currentRun || currentRun.id === run.id) {
     const firstSighting = !currentRun;
     currentRun = run;
     if (mode === "run") {
       if (firstSighting) renderCanvas(); else paintStatuses();
       renderRunPanel();
-      for (const button of $("workflow-mode").querySelectorAll("[data-mode]")) {
-        if (button.dataset.mode === "run") button.disabled = false;
-      }
     } else {
       renderRunStatusChip();
     }
@@ -1317,11 +1362,12 @@ export function wireWorkflows() {
   $("workflow-zoom-out").onclick = () => zoomBy(1 / 1.2);
   $("workflow-zoom-reset").onclick = zoomReset;
   $("workflow-fit").onclick = fitToContent;
-  for (const button of $("workflow-mode").querySelectorAll("[data-mode]")) {
-    button.onclick = () => setMode(button.dataset.mode);
-  }
+  $("workflow-mode").onclick = (event) => {
+    const tab = event.target.closest("[data-tab]");
+    if (tab) setMode(tab.dataset.tab);
+  };
   for (const id of ["workflow-name", "workflow-description", "workflow-node-title", "workflow-node-instructions", "workflow-node-agent", "workflow-node-worktree", "workflow-node-session", "workflow-node-estimate", "workflow-node-ack", "workflow-node-timeout", "workflow-node-blocked"]) {
-    $(id).oninput = () => { readEditor(); markDirty(); renderCanvas(); renderSummary(); renderNodeUses(); };
+    $(id).oninput = () => { readEditor(); markDirty(); renderCanvas(); renderSummary(); renderNodeUses(); nodeOverlay.render(); };
   }
   const canvas = $("workflow-canvas");
   canvas.onkeydown = event => {
