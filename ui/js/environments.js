@@ -47,6 +47,7 @@ import {
   samplesQuery,
   tierLabel,
   uptimeLevel,
+  recipeReason,
 } from "./environments-model.js";
 
 // The rail can move while a request is in flight; only the newest answer
@@ -238,7 +239,7 @@ function cardPromotion(card) {
   if (card.promotion_ready && card.current) {
     action = promotionButton({ source: card.name, target: card.promotes_to, deployment: card.current.id });
   } else {
-    action = `<span class="sub">${esc(card.promotion_reason || "Promotion is not available on this daemon.")}</span>`;
+    action = `<span class="sub">${esc(recipeReason(card.promotion_reason) || "Promotion is not available on this daemon.")}</span>`;
   }
   return `<div class="sys-promotion">${action}<p class="sub">Creates a release workflow; deployment waits for owner approval.</p></div>`;
 }
@@ -292,7 +293,12 @@ function fact(label, value, level) {
 }
 
 function recoveryButton(card) {
-  if (!card.recovery_ready) return card.recovery_reason ? `<p class="sub">Recovery: ${esc(card.recovery_reason)}</p>` : "";
+  if (!card.recovery_ready) {
+    const reason = card.recovery_reason;
+    if (!reason) return "";
+    const plain = recipeReason(reason);
+    return `<p class="sub">${esc(plain === reason ? `Recovery: ${reason}` : plain)}</p>`;
+  }
   const disabled = recovering.has(card.name) ? " disabled" : "";
   return `<p><button type="button" class="btn" data-environment-recover="${esc(card.name)}"${disabled}>Recover installed system</button></p>`;
 }

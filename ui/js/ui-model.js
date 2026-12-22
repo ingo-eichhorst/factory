@@ -105,11 +105,19 @@ export function menuHtml(items, { label = "More actions" } = {}) {
     + `<span class="menu-list" role="menu" hidden>${rows}</span></span>`;
 }
 
+/// `text` as markup whose blank lines take no room while the fold is closed:
+/// a clamp that ends on one would show a lone "…". Only hidden, never removed,
+/// so the opened text is the original to the character (#403).
+function withoutGaps(text) {
+  const parts = String(text ?? "").split(/(^(?:[ \t]*\r?\n)+|(?<=\n)(?:[ \t]*\r?\n)+|\s+$)/);
+  return parts.map((part, i) => (i % 2 ? `<span class="fold-gap">${esc(part)}</span>` : esc(part))).join("");
+}
+
 /// A clamped block and its "Show more" button, hidden until `ui.js` has seen
 /// that the text really overflows. An `open` one is drawn open.
 export function foldHtml(text, lines, key, open) {
   const n = Math.max(1, Math.floor(Number(lines) || 2));
   return `<div class="fold${open ? " open" : ""}" data-fold-key="${esc(key)}">`
-    + `<div class="fold-text" style="--fold:${n}">${esc(text)}</div>`
+    + `<div class="fold-text" style="--fold:${n}">${withoutGaps(text)}</div>`
     + `<button type="button" class="fold-btn" aria-expanded="${open ? "true" : "false"}"${open ? "" : " hidden"}>${open ? "Show less" : "Show more"}</button></div>`;
 }

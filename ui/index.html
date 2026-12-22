@@ -530,6 +530,7 @@
         <button type="button" data-mode="run">Run</button>
       </div>
       <span class="sp"></span>
+      <span class="sub" id="workflow-new-why" hidden></span>
       <button class="btn" id="workflow-new">New workflow</button>
       <button class="btn" id="workflow-save">Save</button>
       <button class="btn primary" id="workflow-run">Run</button>
@@ -634,8 +635,8 @@
       <h2>Intake</h2>
       <span class="sub" id="intake-summary"></span>
       <span class="sp"></span>
-      <button class="btn primary" id="intake-add">Hand in work</button>
-      <button class="btn quiet" id="intake-refresh">Refresh</button>
+      <span class="bar-acts"><button class="btn" id="intake-refresh">Refresh</button>
+      <button class="btn primary" id="intake-add">Hand in work</button></span>
     </div>
     <p class="env-note bad" id="intake-error" hidden></p>
     <div id="intake">loading…</div>
@@ -694,8 +695,9 @@
     <div class="bar">
       <h2>Roles</h2>
       <span class="sp"></span>
-      <button class="btn" id="roles-refresh">Refresh</button>
-      <button class="btn primary" id="roles-new" disabled>New role…</button>
+      <span class="sub" id="roles-new-why" hidden></span>
+      <span class="bar-acts"><button class="btn" id="roles-refresh">Refresh</button>
+      <button class="btn primary" id="roles-new" disabled>New role…</button></span>
     </div>
     <!-- In the markup, not the fetched answer, so it goes on being said when
          the request fails. A page that lays grants out like permissions is
@@ -1125,9 +1127,9 @@
     <div class="bar">
       <h2>Backup</h2>
       <span class="sp"></span>
+      <span class="bar-acts"><button class="btn" id="backup-verify" disabled>Verify newest</button>
       <button class="btn" id="backup-refresh">Refresh</button>
-      <button class="btn" id="backup-verify" disabled>Verify newest</button>
-      <button class="btn primary" id="backup-run" disabled>Back up now</button>
+      <button class="btn primary" id="backup-run" disabled>Back up now</button></span>
     </div>
     <!-- In the markup, not the fetched answer, so it goes on being said when
          the request fails. -->

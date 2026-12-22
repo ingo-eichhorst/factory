@@ -15,15 +15,16 @@ export { parseSchedule, scheduleText };
 export function openCreate(prefill) {
   dropModal();
   prefill = prefill || {};
-  const scheduled = !!(prefill.scheduleText || prefill.scheduleZone);
+  // One button, and it follows "When": Now runs what it creates (#403).
+  const scheduled = !!(prefill.when ? prefill.when !== "now" : prefill.scheduleText || prefill.scheduleZone);
   scrim(`
     <header><div><h2>New task</h2></div><button class="x" id="c-close" aria-label="Close">&times;</button></header>
     <div class="body">
       ${taskFields(prefill)}
       <div class="err" id="c-err"></div>
       <div class="row-btns f-foot">
-        <button class="btn${scheduled ? "" : " primary"}" id="c-createrun">Create and run</button>
-        <button class="btn${scheduled ? " primary" : ""}" id="c-create">Create</button>
+        <button class="btn primary" id="c-createrun"${scheduled ? " hidden" : ""}>Create and run</button>
+        <button class="btn primary" id="c-create"${scheduled ? "" : " hidden"}>Create task</button>
       </div>
     </div>`, "narrow");
   $("c-close").onclick = closeModal;
@@ -153,15 +154,15 @@ export function usesMoreOptions(v) {
     || v.timeout_seconds != null || v.labelText);
 }
 
-/// "When" shows the schedule boxes only for a schedule, and the primary
-/// button follows it: a manual or scheduled task is not run by creating it.
+/// "When" shows the schedule boxes only for a schedule, and the one button
+/// follows it: a manual or scheduled task is not run by creating it.
 function wireWhen() {
   for (const radio of document.querySelectorAll('input[name="c-when"]')) {
     radio.onchange = () => {
       $("c-when-schedule").hidden = radio.value !== "schedule";
       if ($("c-createrun")) {
-        $("c-createrun").classList.toggle("primary", radio.value === "now");
-        $("c-create").classList.toggle("primary", radio.value !== "now");
+        $("c-createrun").hidden = radio.value !== "now";
+        $("c-create").hidden = radio.value === "now";
       }
       if (radio.value === "schedule") $("c-schedule").focus();
     };

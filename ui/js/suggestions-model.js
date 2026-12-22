@@ -191,7 +191,8 @@ export function listPlan(report, { query = "", filter = "", all = false } = {}) 
       const rows = groupSuggestions(report, group)
         .filter((s) => inFilter(s.state, filter))
         .sort((a, b) => (RANK[a.state] ?? 9) - (RANK[b.state] ?? 9));
-      return { group, rows, taskable: rows.filter(canTask).map((s) => s.id) };
+      // One task for the group covers what has none yet (#403).
+      return { group, rows, taskable: rows.filter((s) => s.state === "open").map((s) => s.id) };
     })
     .filter((g) => g.rows.length)
     .sort((a, b) => best(a.rows) - best(b.rows));

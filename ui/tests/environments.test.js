@@ -21,6 +21,8 @@ import {
   isEnvironmentsEvent,
   lastCheckText,
   promotionChoices,
+  recipeReason,
+  releaseName,
   recoveryStatus,
   samplesSelection,
   samplesQuery,
@@ -96,6 +98,19 @@ test("status reads as a colour and a word, with how long", () => {
   assert.equal(statusText({ ...PRODUCTION, paused: true, status: "unknown" }, NOW), "Unknown · checks paused");
 });
 
+test("missing recipes, commit-only release names and overspend read plainly (#403)", () => {
+  assert.equal(recipeReason("invalid request: the target has no deploy recipe"), "No deploy recipe declared");
+  assert.equal(recipeReason("invalid request: no recovery recipe is declared"), "No recovery recipe declared");
+  assert.equal(recipeReason("invalid request: the target is busy"), "invalid request: the target is busy");
+  const commit = "3eaec55b30aa11";
+  assert.equal(releaseText({ commit, describe: "3eaec55" }), "3eaec55b30");
+  assert.equal(releaseText({ commit, describe: "3eaec55-dirty", dirty: true }), "3eaec55b30 (dirty)");
+  assert.equal(releaseName({ commit, describe: "v0.2-3-g3eaec55" }), "v0.2-3-g3eaec55");
+  assert.equal(releaseName({ commit, version: "v0.2" }), "v0.2");
+  assert.equal(budgetText(-13.2479), "overspent by 1325%");
+  assert.equal(budgetText(-0.001), "overspent by <1%", "overspent is never rounded to nothing");
+});
+
 test("a missing figure is missing, never 0% and never 100%", () => {
   assert.equal(fmtPct(null), MISSING);
   assert.equal(fmtPct(undefined), MISSING);
@@ -109,7 +124,7 @@ test("a missing figure is missing, never 0% and never 100%", () => {
   assert.equal(uptimeLevel(0.995, STAGING.slo), "ok");
   assert.equal(budgetText(null), MISSING);
   assert.equal(budgetLevel(null), "none");
-  assert.equal(budgetText(-0.5), "overspent by 50.0%");
+  assert.equal(budgetText(-0.5), "overspent by 50%");
   assert.equal(budgetLevel(-0.5), "bad");
   assert.equal(budgetLevel(0.1), "warn");
   assert.equal(budgetText(0.6), "60.0% left");
@@ -228,7 +243,7 @@ test("the page draws cards in the report's order, the timeline and the catalogue
   assert.ok(!el.environments.hidden);
   const order = ["review13", "staging", "production"].map(n => html.indexOf(`id="sys-${n}"`));
   assert.ok(order.every(i => i >= 0) && order[0] < order[1] && order[1] < order[2], "promotion order");
-  for (const words of ["Deployments", "Releases", "Deploying", "overspent by 50.0%", "Not declared in any scope", "rolled back", "Lead time p50"]) {
+  for (const words of ["Deployments", "Releases", "Deploying", "overspent by 50%", "Not declared in any scope", "rolled back", "Lead time p50"]) {
     assert.ok(html.includes(words), words);
   }
   assert.equal((html.match(/class="sys-slot"/g) || []).length, 3);

@@ -6611,7 +6611,9 @@ there is never a button to press to find out what an agent is doing.
 **New task** asks for a title, instructions, a scope, an agent and **When**
 (now, manually or on a schedule); worktree, knowledge hints, estimates,
 timeouts and labels are under **More options**, which opens by itself when an
-edited task uses any of them.
+edited task uses any of them. Its one button follows **When**: *Create and run*
+for now, *Create task* otherwise. Closing any dialog puts the keyboard back
+where it was.
 
 **Intake** is the same board over the four stages of the quality gate. A
 dialog opens per item; closing it as won't fix and flagging it as a security
@@ -6824,7 +6826,8 @@ results as rows with a progress bar. **Budget** is one table of spent, limit,
 remaining and month-end pace per scope, then the selected spend. **Scenarios**
 lists its signposts, triggered ones first, above the board. **Quality** leads
 with the heatmap. **Suggestions** is one compact list, open and tasked first,
-with dismissed and done behind the state filter. **Metrics** shows each value
+with dismissed and done behind the state filter; a suggestion that already has
+a task offers *Open task*, and another one is in its `…` menu. **Metrics** shows each value
 and its direction, with freshness in one line and consumers folded.
 
 ## Architecture: six levels, commands down, facts up

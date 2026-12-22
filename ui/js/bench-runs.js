@@ -28,8 +28,8 @@ const FIXED_NOTE =
   "and no configuration is pinned.";
 
 const SCOPE_NOTE =
-  "The results table below covers every case in this run; the rail beside this page narrows only the attempts " +
-  "matrix further down, never the aggregated results.";
+  "A run's results table covers every case in it; the scope list narrows only its attempts matrix, never the " +
+  "aggregated results.";
 
 // ------------------------------------------------------------------ loading
 

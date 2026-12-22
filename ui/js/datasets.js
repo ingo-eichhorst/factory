@@ -34,7 +34,7 @@ import {
 import { confirmDialog, menu, onMenu, pageHelp, toast } from "./ui.js";
 
 const NOTE_TEXT =
-  "The dataset list is company-wide — the rail beside this page narrows only a selected dataset's own cases, " +
+  "The dataset list is company-wide — the scope list narrows only a selected dataset's own cases, " +
   "never which datasets are listed. gate and reset run as shell commands, as the owner, inside each attempt's " +
   "own git worktree — the same trust the shell agent already carries.";
 

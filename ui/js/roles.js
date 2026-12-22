@@ -12,7 +12,7 @@
 import { $, api, esc, state } from "./core.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { routeHref } from "./scopes.js";
-import { confirmDialog, menu, onMenu, pageHelp, toast } from "./ui.js";
+import { confirmDialog, menu, onMenu, pageHelp, toast, whyDisabled } from "./ui.js";
 import { disclose } from "./infra-model.js";
 
 /// Answers can arrive out of order when the rail moves quickly; only the
@@ -259,10 +259,7 @@ export function renderRoles() {
   if (!el) return;
   const newButton = $("roles-new");
   if (newButton) {
-    newButton.disabled = state.scope === null;
-    newButton.title = state.scope === null
-      ? "Select one scope in the rail to define a role in it"
-      : `Define a role in ${state.scope}`;
+    whyDisabled(newButton, state.scope === null ? "Select one scope first" : "", `Define a role in ${state.scope}`);
   }
   if (state.roleBoardError) {
     el.innerHTML = `<div class="err runtime-load-error">${esc(state.roleBoardError)}</div>`;

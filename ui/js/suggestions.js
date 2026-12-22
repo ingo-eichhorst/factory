@@ -104,6 +104,7 @@ export function wireSuggestions() {
 
 async function act(action, id) {
   if (action === "done") return markDone(id);
+  if (action === "task") return createImprovementTask([id]);
   const title = suggestionById(report, id)?.summary || id;
   if (action === "dismiss") {
     const reason = await promptDialog({ title: `Dismiss "${title}"?`, label: "Why?", action: "Dismiss", required: true, danger: true });
@@ -123,6 +124,11 @@ function filterOptions(counts) {
     .join("");
 }
 
+/// What the list shows by default: what is open and what already has a task.
+function countText({ open, tasked }) {
+  return tasked ? `${open} open · ${tasked} with a task` : `${open} open`;
+}
+
 export function renderSuggestions() {
   const failed = $("suggestions-error");
   if (failed) {
@@ -134,7 +140,7 @@ export function renderSuggestions() {
   const count = $("suggestions-count");
   const counts = stateCounts(report?.suggestions);
   const total = report?.suggestions.length || 0;
-  if (count) count.textContent = report ? `${counts.open} open of ${total}` : "";
+  if (count) count.textContent = report ? countText(counts) : "";
   const filter = $("suggestions-state");
   if (filter && report) filter.innerHTML = filterOptions(counts);
   if (empty) empty.hidden = !report ? !!failure : total > 0;
@@ -169,6 +175,8 @@ function groupHtml({ group, rows, size, taskable }) {
 function rowHtml(s, alone) {
   const entry = ["dismiss", "ask", "task", "done"].map((a) => pending.get(`${a}:${s.id}`)).find(Boolean);
   const busy = entry?.phase === "pending";
+  // A row that has its task leads there; another one is a rare wish (#403).
+  const live = canTask(s) && s.improvement_task_id;
   const meta = [
     alone ? `<span class="sug-target">${esc(s.target)}</span> (${esc(kindLabel(s.kind))})` : "",
     `<a href="${esc(suggestionRunHref(s.scope, s.task_id, s.run_id))}">${esc(s.scope)}/${esc(s.agent)}</a>`,
@@ -176,10 +184,11 @@ function rowHtml(s, alone) {
     s.wasted_tokens ? `~${esc(formatTokens(s.wasted_tokens))} tokens claimed` : "",
     esc(formatCost(s.usage?.cost_usd) || ""),
     shortId(s.id),
-    s.improvement_task_id ? `<a href="${esc(suggestionTaskHref(s.scope, s.improvement_task_id))}">improvement task →</a>` : "",
+    s.improvement_task_id && !live ? `<a href="${esc(suggestionTaskHref(s.scope, s.improvement_task_id))}">improvement task →</a>` : "",
   ].filter(Boolean).join(" · ");
   const items = [
     canDone(s) && { label: "Mark done", action: "done", data: { id: s.id }, disabled: busy },
+    live && { label: "Create another task", action: "task", data: { id: s.id }, disabled: busy },
     canAsk(s) && { label: "Ask the agent…", action: "ask", data: { id: s.id }, disabled: busy },
     canDismiss(s) && { label: "Dismiss…", action: "dismiss", data: { id: s.id }, danger: true, disabled: busy },
   ].filter(Boolean);
@@ -196,7 +205,8 @@ function rowHtml(s, alone) {
       ${entry?.phase === "error" ? `<div class="sub sug-err">${esc(entry.message)}</div>` : ""}
     </div>
     <div class="sug-actions">
-      ${canTask(s) ? `<button type="button" class="btn" data-sug-task="${esc(s.id)}"${busy ? " disabled" : ""}>Create task</button>` : ""}
+      ${live ? `<a class="btn" href="${esc(suggestionTaskHref(s.scope, s.improvement_task_id))}">Open task</a>` : ""}
+      ${canTask(s) && !live ? `<button type="button" class="btn" data-sug-task="${esc(s.id)}"${busy ? " disabled" : ""}>Create task</button>` : ""}
       ${items.length ? menu(items, { label: `More actions for ${s.summary}` }) : ""}
     </div>
   </article>`;

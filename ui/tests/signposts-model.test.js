@@ -20,6 +20,11 @@ test("signposts preserve authored order as separate observations with no actions
   }
   assert.deepEqual(inboxItems({ attention: rows }), [], "observations never become waiting work");
 });
+test("a signpost reads as the Scenarios page writes it, not as a raw figure (#403)", () => {
+  const [row] = signpostObservations({ triggered: [{ scenario: "slow year", metric: "scrap_rate", reason: "0.09761904761904762 is above 0.05" }] });
+  assert.equal(row.reason, "9.8%, above 5%");
+  assert.equal(row.label, "Scrap rate");
+});
 test("missing malformed and empty signpost facts do not invent observations", () => {
   for (const fact of [undefined, null, {}, { triggered: [] }, { triggered: "no" }, { triggered: [null, {}, { scenario: "x", metric: 9, reason: "x" }] }]) {
     assert.deepEqual(signpostObservations(fact), []);

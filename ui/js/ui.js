@@ -44,6 +44,18 @@ export function fold(text, lines = 2, key) {
   return foldHtml(text, lines, k, openFolds.has(k));
 }
 
+/// Disable `button` and say why, in words beside it (`#<id>-why`) that a
+/// screen reader hears with the button. An empty `reason` enables it (#403).
+export function whyDisabled(button, reason, title = "") {
+  if (!button) return;
+  button.disabled = !!reason;
+  button.title = reason || title;
+  const why = $(`${button.id}-why`);
+  if (why) { why.textContent = reason; why.hidden = !reason; }
+  if (reason && why) button.setAttribute?.("aria-describedby", why.id);
+  else button.removeAttribute?.("aria-describedby");
+}
+
 // ------------------------------------------------------------------- toast
 
 /// Say something without taking the page away. `tone`: "info" (default),

@@ -1116,7 +1116,9 @@ function renderSignposts() {
     host.hidden = signpostReport !== null && rows.length === 0;
     host.innerHTML = signpostReport === null
       ? '<p class="sub">Scenario observations are unavailable; process attention is separate.</p>'
-      : '<h3>Scenario observations</h3><p class="sub">Read-only signposts; no automatic action.</p><div class="inbox-list">' + rows.map((row) => inboxItemRow(row)).join("") + "</div>";
+      // The note sits inside the list, so it and the rows share the left edge
+      // of every other group (#403).
+      : '<h3>Scenario observations</h3><div class="inbox-list"><p class="sub">Read-only signposts; no automatic action.</p>' + rows.map((row) => inboxItemRow(row)).join("") + "</div>";
     wireInboxRows(host);
   }
 }
@@ -1222,7 +1224,8 @@ function inboxItemRow(it, grouped) {
     reason: grouped ? "" : it.reason,
     foldKey: `inbox:${it.run_id || it.task_id || it.title}`,
     extra: diff,
-    age: fmtAge(it.age),
+    // An observation has no age; a dash would claim one is missing.
+    age: it.observation ? "" : fmtAge(it.age),
     acts,
   });
 }
