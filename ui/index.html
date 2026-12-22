@@ -926,6 +926,7 @@
       <button class="btn" type="button" id="knowledge-ask-clear" hidden>Clear</button>
     </form>
     <section class="know-results" id="knowledge-results" aria-live="polite" hidden></section>
+    <div id="knowledge-tabs"></div>
     <div class="know-shell" id="knowledge-shell">
       <section class="know-graph-wrap">
         <div class="know-toolbar" id="knowledge-toolbar">
@@ -960,52 +961,52 @@
       </section>
       <aside class="know-inspector" id="knowledge-inspector" aria-label="Selected item"></aside>
     </div>
-    <section class="know-pages">
-      <h3>Pages</h3>
+    <section class="know-pages tab-off" id="knowledge-pane-pages">
+      <div id="knowledge-pages-filter"></div>
       <div class="know-scroll"><table>
         <thead><tr>
           <th>Title</th><th>Status</th><th>Backlinks</th><th>Links</th><th>Tags</th>
         </tr></thead>
         <tbody id="knowledge-pages"></tbody>
       </table></div>
-      <button type="button" class="btn quiet" id="knowledge-pages-all" hidden></button>
+      <div id="knowledge-pages-more"></div>
       <div class="empty" id="knowledge-no-pages" hidden>No pages indexed.</div>
     </section>
-    <details class="know-more">
-      <summary>Tags <span class="sub" id="knowledge-tags-count"></span></summary>
+    <section class="know-more tab-off" id="knowledge-pane-tags">
+      <div id="knowledge-tags-filter"></div>
       <table>
         <thead><tr><th>Tag</th><th>Pages</th></tr></thead>
         <tbody id="knowledge-tags"></tbody>
       </table>
       <div class="empty" id="knowledge-no-tags" hidden>No tags.</div>
-    </details>
-    <details class="know-more">
-      <summary>Documents <span class="sub" id="knowledge-documents-count"></span></summary>
-      <div class="know-scroll"><table>
-        <thead><tr><th>Path</th><th>Type</th><th>Size</th><th>Referenced by</th></tr></thead>
-        <tbody id="knowledge-documents"></tbody>
-      </table></div>
-      <div class="empty" id="knowledge-no-documents" hidden>No documents.</div>
-    </details>
-    <details class="know-more">
-      <summary>Gaps <span class="sub" id="knowledge-gaps-count"></span></summary>
-      <table>
-        <thead><tr><th>Target</th><th>Pointed at by</th></tr></thead>
-        <tbody id="knowledge-gaps"></tbody>
-      </table>
-      <div class="empty" id="knowledge-no-gaps" hidden>No gaps — every link resolves.</div>
-    </details>
-    <details class="know-more">
-      <summary>Findings <span class="sub" id="knowledge-findings-count"></span></summary>
-      <div id="knowledge-findings"></div>
-      <div class="empty" id="knowledge-no-findings" hidden>No findings.</div>
-    </details>
-    <div class="know-add">
+    </section>
+    <section class="know-more tab-off" id="knowledge-pane-documents">
+  <div class="know-add">
       <input type="file" id="knowledge-upload" class="vh" multiple aria-label="Add documents to the knowledge vault">
       <label class="btn" for="knowledge-upload">Add documents…</label>
       <span class="sub">Files you choose are copied into the vault; nothing on this page edits or deletes one.</span>
       <div class="err" id="knowledge-upload-errors" hidden></div>
     </div>
+      <div id="knowledge-documents-filter"></div>
+      <div class="know-scroll"><table>
+        <thead><tr><th>Path</th><th>Type</th><th>Size</th><th>Referenced by</th></tr></thead>
+        <tbody id="knowledge-documents"></tbody>
+      </table></div>
+      <div class="empty" id="knowledge-no-documents" hidden>No documents.</div>
+    </section>
+    <section class="know-more tab-off" id="knowledge-pane-gaps">
+      <div id="knowledge-gaps-filter"></div>
+      <table>
+        <thead><tr><th>Target</th><th>Pointed at by</th></tr></thead>
+        <tbody id="knowledge-gaps"></tbody>
+      </table>
+      <div class="empty" id="knowledge-no-gaps" hidden>No gaps — every link resolves.</div>
+    </section>
+    <section class="know-more tab-off" id="knowledge-pane-findings">
+      <div id="knowledge-findings"></div>
+      <div class="empty" id="knowledge-no-findings" hidden>No findings.</div>
+    </section>
+
   </div>
 
   <div id="view-suggestions" hidden>

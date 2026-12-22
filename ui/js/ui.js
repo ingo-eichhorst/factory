@@ -224,7 +224,11 @@ export function filterField(key, n) {
 export function applyFilter(input) {
   const text = input.value.trim().toLowerCase();
   filtered.set(input.dataset.filter, input.value);
-  for (const row of input.nextElementSibling?.querySelectorAll("tbody tr") || []) {
+  const next = input.nextElementSibling || input.parentElement?.nextElementSibling;
+  const table = next?.matches("table") ? next : next?.querySelector("table");
+  // Rows a long list holds back are searched too.
+  table?.classList.toggle("filtering", !!text);
+  for (const row of table?.querySelectorAll("tbody tr") || []) {
     row.hidden = !!text && !row.textContent.toLowerCase().includes(text);
   }
 }

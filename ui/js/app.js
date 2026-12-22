@@ -27,7 +27,7 @@ import { dependencyTabs, loadDependencies, wireDependencies } from "./dependenci
 import { benchTail, loadBenchmarks, readBenchTail, renderBenchmarks, wireBenchmarkSegments } from "./benchmarks.js";
 import { loadDatasets, openDataset, renderDatasetsSegment, wireDatasets } from "./datasets.js";
 import { acceptBenchRunEvent, loadBenchRuns, openBenchRun, renderBenchRunsSegment } from "./bench-runs.js";
-import { loadKnowledge, renderKnowledge, knowledgeTail, readKnowledgeTail } from "./knowledge.js";
+import { knowledgeTabs, loadKnowledge, renderKnowledge, knowledgeTail, readKnowledgeTail } from "./knowledge.js";
 import { loadInfrastructure, renderInfrastructure } from "./infrastructure.js";
 import { refreshDoctor, renderDoctor, wireDoctor } from "./doctor.js";
 import { refreshBackup, renderBackup, wireBackup } from "./backup.js";
@@ -160,7 +160,7 @@ const VIEWS = {
   knowledge: {
     onShow: startKnowledge,
     onHide: stopAgentPoll,
-    tail: { write: knowledgeTail, read: readKnowledgeTail },
+    tail: knowledgeTabs.tail({ write: knowledgeTail, read: readKnowledgeTail }),
   },
   infrastructure: { onShow: startInfrastructure, onHide: stopAgentPoll },
   // L1 Operations (`#185`): the environments the systems Factory builds run

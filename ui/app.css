@@ -92,6 +92,8 @@
    given a layout has to be told again that hidden means hidden. */
 [hidden] { display: none !important; }
 .tfilter { max-width: 320px; margin-bottom: var(--sp-3); }
+table tr.over { display: none; }
+table.filtering tr.over { display: table-row; }
 /* What another tab of the page holds (#415). */
 .tab-off { display: none !important; }
 body {
