@@ -5793,6 +5793,7 @@ mod tests {
                 turn_ended_at: None,
                 turn_end_reason: None,
                 turn_ended_session_id: None,
+                timeout_warned_at: None,
                 required_steps: Vec::new(),
                 usage: cost.map(known_cost),
             }

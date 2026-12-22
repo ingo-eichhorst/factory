@@ -270,7 +270,7 @@ impl L4Service<'_> {
         }
     }
 
-    async fn patch_run(&self, run: &Run, patch: RunPatch) -> Option<Run> {
+    pub(crate) async fn patch_run(&self, run: &Run, patch: RunPatch) -> Option<Run> {
         match self.state.store.update_run(&run.id, &patch).await {
             Ok(updated) => {
                 self.wiring.bus().publish(Event::RunUpdated { run: updated.clone() });
@@ -836,6 +836,7 @@ mod tests {
             turn_ended_at: None,
             turn_end_reason: None,
             turn_ended_session_id: None,
+            timeout_warned_at: None,
             required_steps: Vec::new(),
             usage: None,
             queued_at: None,

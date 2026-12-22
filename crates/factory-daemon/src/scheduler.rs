@@ -2,9 +2,10 @@
 //! quiet.
 
 use chrono::{DateTime, Utc};
+use factory_agents::dispatch::Assignments;
 use factory_core::adapter::runtime::RuntimeStatus;
-use factory_core::run::{FailKind, Run, RunStatus, Trigger};
-use factory_core::task::Task;
+use factory_core::run::{FailKind, Run, RunPatch, RunStatus, Trigger};
+use factory_core::task::{Task, TaskEntry};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -163,6 +164,7 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
             {
                 continue;
             }
+            engine.l4_service().warn_if_nearly_overdue(&run, now, defaults).await;
 
             // A session that is gone will never report. Give it a grace period
             // so a pane that is still coming up is not mistaken for a corpse.
@@ -202,21 +204,15 @@ impl L4Service<'_> {
     ) -> bool {
         let task = self.state.store.get(&run.task_id).await.ok().flatten();
         let ack_secs = self.ack_timeout_for(task.as_ref(), run, defaults.ack) as i64;
-        let timeout_secs = task
-            .as_ref()
-            .and_then(|t| t.timeout_seconds)
-            .unwrap_or(defaults.timeout) as i64;
+        let timeout_secs = timeout_for(task.as_ref(), defaults);
         let blocked_secs = task
             .as_ref()
             .and_then(|t| t.blocked_timeout_seconds)
             .unwrap_or(defaults.blocked) as i64;
 
-        // The run's clock, less every block that has ended: time spent
-        // waiting on a person is the blocked timeout's, never the run's.
-        let working_since = run.started_at + chrono::Duration::seconds(run.blocked_secs as i64);
         let Some((kind, why)) = overdue(
             run.status,
-            working_since,
+            working_since(run),
             run.blocked_since,
             now,
             ack_secs,
@@ -233,6 +229,34 @@ impl L4Service<'_> {
         }
         self.fail_run(&run.id, kind, &why).await;
         true
+    }
+
+    /// Type one warning into `run`'s session once most of its timeout is
+    /// used, so the agent can push and report before `fail_if_overdue` ends
+    /// the run. A session that cannot take it now -- it sits on a prompt, or
+    /// the runtime did not answer -- is tried again on the next tick. An
+    /// error is not retried: the text may have arrived, and a tick is five
+    /// seconds.
+    pub(crate) async fn warn_if_nearly_overdue(&self, run: &Run, now: DateTime<Utc>, defaults: Patience) {
+        let task = self.state.store.get(&run.task_id).await.ok().flatten();
+        let timeout_secs = timeout_for(task.as_ref(), defaults);
+        if left_to_warn_of(run, now, timeout_secs).is_none() {
+            return;
+        }
+        // The tick's list may be old by now: never type at a run that has
+        // since reported, or started waiting for a person.
+        let Ok(run) = self.require_run(&run.id).await else { return };
+        let (Some(left), Some(session)) = (left_to_warn_of(&run, now, timeout_secs), &run.session) else {
+            return;
+        };
+        let text = factory_agents::adapter::timeout_warning(timeout_secs, left);
+        let said = match self.wiring.l3().port().message(session, &text).await {
+            Ok(false) => return,
+            Ok(true) => format!("{left}s left of the run's {timeout_secs}s timeout; told the agent to save its work and report"),
+            Err(e) => format!("{left}s left of the run's {timeout_secs}s timeout, and the agent could not be warned: {e}"),
+        };
+        self.patch_run(&run, RunPatch { timeout_warned_at: Some(now), ..Default::default() }).await;
+        self.entry(&run.task_id, TaskEntry::new("daemon", "timeout_warning", said).in_run(&run.id)).await;
     }
 
     /// How long `run` may stay `Dispatching` before it is failed as an
@@ -258,6 +282,30 @@ impl L4Service<'_> {
             })
             .unwrap_or(default)
     }
+}
+
+/// The run's own cap on working time: its task's, else the daemon's.
+fn timeout_for(task: Option<&Task>, defaults: Patience) -> i64 {
+    task.and_then(|t| t.timeout_seconds).unwrap_or(defaults.timeout) as i64
+}
+
+/// Where the run's timeout counts from: its start, moved on by every block
+/// that has ended. Time spent waiting on a person is the blocked timeout's,
+/// never the run's.
+fn working_since(run: &Run) -> DateTime<Utc> {
+    run.started_at + chrono::Duration::seconds(run.blocked_secs as i64)
+}
+
+/// The seconds `run` has left, once it has used 80% of `timeout_secs` and
+/// has not been warned. On the same clock as `overdue`, and only for a run
+/// that clock is running for: `Blocked` suspends it, `Verifying` is past it,
+/// and `Dispatching` answers to the ack timeout.
+fn left_to_warn_of(run: &Run, now: DateTime<Utc>, timeout_secs: i64) -> Option<i64> {
+    if run.status != RunStatus::Running || run.timeout_warned_at.is_some() {
+        return None;
+    }
+    let left = timeout_secs - (now - working_since(run)).num_seconds();
+    (left >= 0 && left <= timeout_secs / 5).then_some(left)
 }
 
 /// How many ticks in a row a session must read `Gone` before its run is
@@ -378,6 +426,45 @@ mod tests {
         // And it still has a cap: an hour of work after the block fails it.
         let (kind, _) = overdue(RunStatus::Running, working_since, None, at(blocked_secs + 3601), 100, 3600, 86_400).unwrap();
         assert_eq!(kind, FailKind::RunTimeout);
+    }
+
+    /// A run started at 0 that has spent `blocked` seconds waiting on a person.
+    fn run_in(status: &str, blocked: u64) -> Run {
+        serde_json::from_value(serde_json::json!({
+            "id": "r1", "task_id": "t1", "attempt": 1, "status": status, "trigger": "manual",
+            "agent": "builder", "runtime": "herdr", "started_at": at(0), "blocked_secs": blocked,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_run_is_warned_from_80_percent_of_its_timeout_until_it_is_overdue() {
+        let run = run_in("running", 0);
+        assert_eq!(left_to_warn_of(&run, at(2879), 3600), None);
+        assert_eq!(left_to_warn_of(&run, at(2880), 3600), Some(720));
+        assert_eq!(left_to_warn_of(&run, at(3600), 3600), Some(0));
+        assert_eq!(left_to_warn_of(&run, at(3601), 3600), None, "overdue by then");
+        let warned = Run { timeout_warned_at: Some(at(2880)), ..run };
+        assert_eq!(left_to_warn_of(&warned, at(2885), 3600), None, "once");
+    }
+
+    #[test]
+    fn the_warning_leaves_out_blocked_time_exactly_as_the_timeout_does() {
+        // Ten hours blocked, then back at work: both count from the tenth hour.
+        let waited = 10 * 3600;
+        let run = run_in("running", waited as u64);
+        assert_eq!(left_to_warn_of(&run, at(waited + 2879), 3600), None);
+        assert_eq!(left_to_warn_of(&run, at(waited + 2880), 3600), Some(720));
+        let judged = |secs| overdue(run.status, working_since(&run), None, at(waited + secs), 100, 3600, 86_400);
+        assert_eq!(judged(3600), None);
+        assert!(judged(3601).is_some());
+    }
+
+    #[test]
+    fn only_a_running_run_is_warned() {
+        for status in ["dispatching", "blocked", "verifying", "done", "failed"] {
+            assert_eq!(left_to_warn_of(&run_in(status, 0), at(3000), 3600), None, "{status}");
+        }
     }
 
     #[test]

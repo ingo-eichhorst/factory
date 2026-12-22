@@ -310,6 +310,13 @@ pub trait AgentRuntime: Send + Sync {
     /// sitting on without leaving the page.
     async fn send_keys(&self, session: &SessionRef, keys: &[String]) -> Result<()>;
 
+    /// Whether text submitted to this session reaches an agent's input box.
+    /// `false`, the default, is the safe answer of a runtime that cannot
+    /// tell: a bare shell would run the text as a command. Asked before
+    /// Factory types something nobody at the session asked for.
+    fn takes_messages(&self, _session: &SessionRef) -> bool {
+        false
+    }
     /// The command a person types to get into this session themselves, when
     /// the runtime can name one. `None` is an honest answer -- better than a
     /// command that will not work.

@@ -307,6 +307,11 @@ pub struct Run {
     /// the previous run's usage snapshots never recorded one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_ended_session_id: Option<String>,
+    /// When the daemon warned this run's session that its timeout is near.
+    /// Set once and never cleared: a run gets one warning, and a daemon
+    /// restart must not send a second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_warned_at: Option<DateTime<Utc>>,
     /// The steps this run must pass before `done` counts, fixed at dispatch
     /// from its task's control plan (`#118`) -- a catalogue edited while the
     /// run works does not change what it is held to. Empty for a run with
@@ -445,6 +450,9 @@ pub struct RunPatch {
     /// payload that carried one; never cleared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_ended_session_id: Option<String>,
+    /// See `Run::timeout_warned_at`. Never cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_warned_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

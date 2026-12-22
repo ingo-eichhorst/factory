@@ -688,6 +688,14 @@ mod tests {
         keys_fail: std::sync::atomic::AtomicBool,
         /// Say every session is gone, as herdr does for a closed pane.
         gone: std::sync::atomic::AtomicBool,
+        /// Every session sits on a prompt that Enter would answer.
+        prompting: std::sync::atomic::AtomicBool,
+        /// Every session is a bare shell, with no agent to read a message.
+        shell: std::sync::atomic::AtomicBool,
+        /// Submitting types the text and then fails.
+        submit_fails: std::sync::atomic::AtomicBool,
+        /// What was submitted, apart from what was typed key by key.
+        submitted: Mutex<Vec<String>>,
     }
 
     #[async_trait::async_trait]
@@ -698,12 +706,21 @@ mod tests {
         async fn start(&self, req: &StartRequest) -> Result<SessionRef> {
             Ok(SessionRef { runtime: "quiet".into(), handle: req.id.clone(), meta: Default::default() })
         }
-        async fn submit(&self, _: &SessionRef, _: &str) -> Result<()> {
+        async fn submit(&self, _: &SessionRef, text: &str) -> Result<()> {
+            self.submitted.lock().unwrap().push(text.to_string());
+            if self.submit_fails.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(FactoryError::Other(anyhow::anyhow!("no answer after typing")));
+            }
             Ok(())
+        }
+        fn takes_messages(&self, _: &SessionRef) -> bool {
+            !self.shell.load(std::sync::atomic::Ordering::SeqCst)
         }
         async fn status(&self, _: &SessionRef) -> Result<factory_core::adapter::RuntimeStatus> {
             Ok(if self.gone.load(std::sync::atomic::Ordering::SeqCst) {
                 factory_core::adapter::RuntimeStatus::Gone
+            } else if self.prompting.load(std::sync::atomic::Ordering::SeqCst) {
+                factory_core::adapter::RuntimeStatus::Blocked
             } else {
                 factory_core::adapter::RuntimeStatus::Working
             })
@@ -1243,6 +1260,103 @@ mod tests {
             .unwrap();
         let skipped = engine.l4_service().skip_next(&task.id, None, &owner("stale")).await.unwrap();
         assert!(skipped.next_run_at.unwrap() > Utc::now(), "from now, not from the overdue slot");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    // -- the warning before a run's timeout ----------------------------------
+
+    /// A run at work in a live session, on a task with a 1000 s timeout.
+    async fn working_run(engine: &Engine) -> Run {
+        let task = task_in(engine, "demo", "long work", None).await;
+        let patch = factory_core::task::TaskPatch { timeout_seconds: Some(1000), ..Default::default() };
+        engine.l4.store.update(&task.id, &patch).await.unwrap();
+        let run = run_of(engine, &task.id).await;
+        let patch = RunPatch { status: Some(RunStatus::Running), session: Some(session(&run)), ..Default::default() };
+        engine.l4.store.update_run(&run.id, &patch).await.unwrap()
+    }
+
+    /// One watchdog look at `run`, `secs` after it started. The daemon's own
+    /// timeout is far off, so only the task's can be what is measured.
+    async fn warn_at(engine: &Engine, run: &Run, secs: i64) {
+        let defaults = crate::scheduler::Patience { ack: 180, timeout: 1_000_000, blocked: 86_400 };
+        engine.l4_service().warn_if_nearly_overdue(run, run.started_at + chrono::Duration::seconds(secs), defaults).await;
+    }
+
+    async fn warnings(engine: &Engine, run: &Run) -> Vec<String> {
+        let entries = engine.l4.store.run_entries(&run.id, 50).await.unwrap();
+        entries.into_iter().filter(|e| e.kind == "timeout_warning").map(|e| e.message).collect()
+    }
+
+    #[tokio::test]
+    async fn a_run_near_its_timeout_is_warned_in_its_own_session_once() {
+        let (engine, runtime, root) = test_engine();
+        let run = working_run(&engine).await;
+
+        warn_at(&engine, &run, 799).await;
+        assert!(runtime.submitted.lock().unwrap().is_empty(), "not before 80%");
+
+        // `run` is the row as it was before the warning each time, as a tick
+        // holding an old list has it: the stored row is what says "once".
+        for secs in [800, 805, 990] {
+            warn_at(&engine, &run, secs).await;
+        }
+        let submitted = runtime.submitted.lock().unwrap().clone();
+        assert_eq!(submitted.len(), 1, "{submitted:?}");
+        assert!(submitted[0].contains("In about 3 minutes it ends as failed"), "{}", submitted[0]);
+        let stored = engine.l4_service().require_run(&run.id).await.unwrap();
+        assert_eq!(stored.timeout_warned_at, Some(run.started_at + chrono::Duration::seconds(800)));
+        assert_eq!(stored.status, RunStatus::Running, "a warning changes no status");
+        assert_eq!(warnings(&engine, &run).await.len(), 1);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_session_on_a_prompt_is_warned_only_once_the_prompt_is_gone() {
+        let (engine, runtime, root) = test_engine();
+        let run = working_run(&engine).await;
+        runtime.prompting.store(true, std::sync::atomic::Ordering::SeqCst);
+        warn_at(&engine, &run, 800).await;
+        assert!(runtime.submitted.lock().unwrap().is_empty(), "Enter would have answered the prompt");
+        assert!(warnings(&engine, &run).await.is_empty());
+
+        runtime.prompting.store(false, std::sync::atomic::Ordering::SeqCst);
+        warn_at(&engine, &run, 805).await;
+        assert_eq!(runtime.submitted.lock().unwrap().len(), 1);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_shell_is_never_typed_at() {
+        let (engine, runtime, root) = test_engine();
+        let run = working_run(&engine).await;
+        runtime.shell.store(true, std::sync::atomic::Ordering::SeqCst);
+        warn_at(&engine, &run, 900).await;
+        assert!(runtime.submitted.lock().unwrap().is_empty(), "it would run the text as a command");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_run_that_blocked_since_the_tick_listed_it_is_not_warned() {
+        let (engine, runtime, root) = test_engine();
+        let listed = working_run(&engine).await;
+        let blocked = RunPatch { status: Some(RunStatus::Blocked), blocked_since: Some(Utc::now()), ..Default::default() };
+        engine.l4.store.update_run(&listed.id, &blocked).await.unwrap();
+        warn_at(&engine, &listed, 900).await;
+        assert!(runtime.submitted.lock().unwrap().is_empty(), "it is waiting for a person");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_warning_that_failed_to_send_is_journaled_and_not_typed_again() {
+        let (engine, runtime, root) = test_engine();
+        let run = working_run(&engine).await;
+        runtime.submit_fails.store(true, std::sync::atomic::Ordering::SeqCst);
+        warn_at(&engine, &run, 800).await;
+        warn_at(&engine, &run, 805).await;
+        assert_eq!(runtime.submitted.lock().unwrap().len(), 1, "the text may have arrived");
+        let said = warnings(&engine, &run).await;
+        assert_eq!(said.len(), 1);
+        assert!(said[0].contains("could not be warned"), "{}", said[0]);
         std::fs::remove_dir_all(root).ok();
     }
 

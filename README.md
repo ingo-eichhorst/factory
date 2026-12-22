@@ -5427,6 +5427,14 @@ Three timeouts catch the rest:
   policy never retries: the task stays blocked on that attempt until someone
   acts on it.
 
+A run gets one warning before `task_timeout_seconds` ends it. Once it has used
+80% of that time, on the same clock, the daemon types a message into its session:
+save your work and report now. It is sent once per run, a restart of the daemon
+included (`timeout_warned_at` on the run), and journaled as `timeout_warning`. A
+session that sits on a prompt is not typed at, because Enter would answer the
+prompt; the daemon tries again on each tick until the prompt is gone or the time
+is up. A `shell` run is never warned: its pane would run the text as a command.
+
 All three are daemon-wide, and a task may set any of them for itself
 (`--ack-timeout`, `--timeout`, `--blocked-timeout`). An agent may set its own
 `ack_timeout_seconds` too, in its declaration next to `harness` and `args`
