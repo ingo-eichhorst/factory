@@ -78,6 +78,14 @@ let selectedNode = null;
 let selectedEdge = null;
 let connectFrom = null;
 let view = { x: 40, y: 40, zoom: 1 };
+/// The view follows the graph until a person zooms or pans; then it is theirs
+/// until another workflow is opened.
+let userView = false;
+/// A fit is owed and is taken once the editor is laid out. While an opening is
+/// still fetching (`opening`), neither the fit nor the graph is shown yet.
+let fitWanted = false;
+let opening = 0;
+let unseen = false;
 let saving = false;
 let pendingLoads = 0; // R12: how many overlapping setBusy(true) calls have not yet matched setBusy(false)
 let clientErrors = [];
@@ -202,19 +210,25 @@ function guardDirty(proceed) {
 }
 
 async function open(workflow, navigate = true, runId) {
+  if (current?.id !== workflow.id) { userView = false; unseen = true; }
   current = structuredClone(workflow);
   inspectorRenderedFor = null; // re-opening the same workflow keeps the key
   currentRun = null;
   selectedNode = null; selectedEdge = null; connectFrom = null;
   clearDirty(); notice = null; clientErrors = []; serverError = null; pendingDiscard = null;
   mode = "design";
-  // The editor is out of the layout while nothing is open, and fitting a
-  // canvas that has no size would guess: show it first.
-  $("workflow-shell").classList.remove("wf-closed");
-  const canvas = $("workflow-canvas");
-  view = fitView(current.nodes, canvas?.clientWidth || 800, canvas?.clientHeight || 500);
-  renderWorkflows();
-  await loadRuns(runId);
+  fitWanted = !userView;
+  // The canvas has its final size only once the whole editor is drawn (the
+  // empty-state note still holds a grid column until then), and the runs can
+  // change both the graph and the toolbar: fit after all of it (#403).
+  opening += 1;
+  try {
+    renderWorkflows();
+    await loadRuns(runId);
+  } finally {
+    opening -= 1;
+    fitIfWanted();
+  }
   if (navigate) writeHash();
 }
 
@@ -227,6 +241,7 @@ function newWorkflow() {
     currentRun = null; mode = "design"; notice = null; clientErrors = []; serverError = null;
     runs = []; inspectorRenderedFor = null; // R3: a brand new workflow has no runs to inherit
     clearDirty();
+    userView = false; fitWanted = true;
     renderWorkflows();
     writeHash();
   });
@@ -267,6 +282,16 @@ function renderEditor() {
   renderButtons();
   renderProblems();
   renderRunsList();
+  fitIfWanted();
+}
+
+/// Take the owed fit, if the canvas is there to be measured.
+function fitIfWanted() {
+  const canvas = $("workflow-canvas");
+  if (!fitWanted || opening || !current || !canvas?.clientWidth) return;
+  view = fitView(activeGraph().nodes, canvas.clientWidth, canvas.clientHeight);
+  fitWanted = false; unseen = false;
+  renderCanvas();
 }
 
 function runNode(id) { return overlayFor(id); }
@@ -286,6 +311,8 @@ function renderCanvas() {
   const graph = activeGraph();
   const focused = document.activeElement?.dataset?.node;
   $("workflow-world").style.transform = `translate(${view.x}px,${view.y}px) scale(${view.zoom})`;
+  // A graph not fitted yet is not shown, so it never jumps into place.
+  $("workflow-world").style.visibility = unseen && (opening || fitWanted) ? "hidden" : "";
   $("workflow-zoom-reset").textContent = `${Math.round(view.zoom * 100)}%`;
   const roots = new Set(rootIds(graph.nodes, graph.edges));
 
@@ -1018,6 +1045,7 @@ function selectRun(id) {
   if (!run) return;
   currentRun = run;
   mode = "run";
+  fitWanted = !userView; // another run may be another graph
   renderEditor();
   writeHash();
 }
@@ -1188,14 +1216,18 @@ function deleteEdge(id) {
   renderEditor();
 }
 
+function chooseView() { userView = true; fitWanted = false; unseen = false; }
+
 function zoomBy(factor) {
   if (!current) return;
+  chooseView();
   view.zoom = Math.max(.25, Math.min(2, view.zoom * factor));
   renderCanvas();
 }
 
 function zoomReset() {
   if (!current) return;
+  chooseView();
   view.zoom = 1;
   renderCanvas();
 }
@@ -1205,6 +1237,7 @@ function fitToContent() {
   const graph = activeGraph();
   const canvas = $("workflow-canvas");
   view = fitView(graph.nodes, canvas.clientWidth || 800, canvas.clientHeight || 500);
+  userView = false; fitWanted = false; unseen = false;
   renderCanvas();
 }
 
@@ -1213,6 +1246,7 @@ function setMode(next) {
   mode = next;
   selectedNode = null; selectedEdge = null; connectFrom = null;
   inspectorRenderedFor = null;
+  fitWanted = !userView;
   renderEditor();
   writeHash();
 }
@@ -1296,6 +1330,7 @@ export function wireWorkflows() {
   };
   canvas.onwheel = event => {
     event.preventDefault();
+    chooseView();
     view.zoom = Math.max(.25, Math.min(2, view.zoom * (event.deltaY > 0 ? .9 : 1.1)));
     renderCanvas();
   };
@@ -1308,6 +1343,7 @@ export function wireWorkflows() {
       const at = { x: move.clientX, y: move.clientY };
       if (!dragging && !isDrag(start, at)) return; // R1: the same incidental pointermove, on the background
       dragging = true;
+      chooseView();
       view.x = start.vx + at.x - start.x; view.y = start.vy + at.y - start.y; renderCanvas();
     };
     canvas.onpointerup = () => {
