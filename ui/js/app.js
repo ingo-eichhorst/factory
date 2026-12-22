@@ -10,7 +10,7 @@ import { LAYERS } from "./ui-model.js";
 import { openTask, renderTasks, renderModal, loadJournal, retimeTerminal, applyTasksView, currentTasksView, setTasksView, loadTaskUsage } from "./tasks.js";
 import { loadAgents, renderAgents, renderAgent, wireRoster, rosterTail, readRosterTail } from "./agents.js";
 import { loadOccupancy, renderOccupancy, wireOccupancy } from "./occupancy.js";
-import { legacyAgentRoute, loadRuntimeConnections, renderRuntimeConnections } from "./agent-runtime.js";
+import { legacyAgentRoute, loadRuntimeConnections, renderRuntimeConnections, runtimeTabs } from "./agent-runtime.js";
 import { loadRoles, rolesTabs, wireRoles } from "./roles.js";
 import { openCreate } from "./task-form.js";
 import { acceptWorkflowEvent, loadWorkflows, readWorkflowTail, renderWorkflows, wireWorkflows, workflowTail } from "./workflows.js";
@@ -128,7 +128,7 @@ const VIEWS = {
     onHide: stopAgentPoll,
   },
   roster: { onShow: startRoster, onHide: stopAgentPoll, tail: { write: rosterTail, read: readRosterTail } },
-  "agent-runtime": { onShow: startAgentRuntime, onHide: stopAgentPoll },
+  "agent-runtime": { onShow: startAgentRuntime, onHide: stopAgentPoll, tail: runtimeTabs.tail() },
   roles: { onShow: startRoles, onHide: stopAgentPoll, tail: rolesTabs.tail() },
   sandboxes: { onShow: startEnvironment, onHide: stopAgentPoll, tail: sandboxTabs.tail() },
   secrets: { onShow: startEnvironment, onHide: stopAgentPoll, tail: secretTabs.tail() },

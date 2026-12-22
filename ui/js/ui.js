@@ -251,8 +251,10 @@ export function pageTabs(ids, label) {
   const show = () => {
     if (!last) return;
     const [bar, defs] = last;
-    setHtml(bar, defs.length > 1 ? tabsHtml(defs, current, label) : "");
-    for (const def of defs) for (const el of def.els || []) el?.classList?.toggle("tab-off", def.id !== current);
+    // A tab named by the address may have nothing to hold today.
+    const shown = pickTab(defs, current);
+    setHtml(bar, defs.length > 1 ? tabsHtml(defs, shown, label) : "");
+    for (const def of defs) for (const el of def.els || []) el?.classList?.toggle("tab-off", def.id !== shown);
   };
   return {
     get current() { return current; },
@@ -277,7 +279,8 @@ export function pageTabs(ids, label) {
         write: () => [...(current === ids[0] ? [] : [current]), ...(own?.write() || [])],
         read: (segments, again) => {
           const rest = [...segments];
-          current = ids.includes(rest[0]) ? rest.shift() : ids[0];
+          // `ids` that are only known once data is in are taken as written.
+          current = !ids.length || ids.includes(rest[0]) ? rest.shift() : ids[0];
           own?.read(rest, again);
           if (again) show();
         },

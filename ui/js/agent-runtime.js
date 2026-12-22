@@ -1,6 +1,7 @@
 //! The connection behind the agents: one adapter-neutral card per effective
 //! runtime, with concrete details supplied by the adapter that owns them.
 
+import { pageTabs, scopeLink } from "./ui.js";
 import { $, api, esc, since, state } from "./core.js";
 import { inScope } from "./scopes.js";
 import { disclose, stat } from "./infra-model.js";
@@ -73,12 +74,25 @@ export function runtimeConnectionCard(runtime) {
       ${session}${endpoint}
       ${row("Capabilities", capabilities)}
     </dl>
-    ${disclose(`runtime-scopes:${runtime.runtime}`, `${count} scope${count === 1 ? "" : "s"}`, runtime.scopes.map(esc).join(" · "))}
+    ${disclose(`runtime-scopes:${runtime.runtime}`, `${count} scope${count === 1 ? "" : "s"}`, runtime.scopes.map((name) => scopeLink(name)).join(" · "))}
   </article>`;
+}
+
+/// One tab to a runtime, once there are several (#415).
+const runtimeIds = [];
+export const runtimeTabs = pageTabs(runtimeIds, "Runtimes");
+
+function tabRuntimes(runtimes) {
+  runtimeIds.splice(0, runtimeIds.length, ...runtimes.map((r) => r.runtime));
+  const cards = [...($("agent-runtime").children || [])];
+  runtimeTabs.apply($("runtime-tabs"), runtimes.map((r, n) => ({
+    id: r.runtime, label: r.runtime, dot: r.state !== "healthy", els: [cards[n]],
+  })));
 }
 
 export function renderRuntimeConnections() {
   if (state.runtimeConnectionError) {
+    tabRuntimes([]);
     $("agent-runtime").innerHTML = `<div class="err runtime-load-error">${esc(state.runtimeConnectionError)}</div>`;
     return;
   }
@@ -86,6 +100,7 @@ export function renderRuntimeConnections() {
   $("agent-runtime").innerHTML = runtimes.length
     ? runtimes.map(runtimeConnectionCard).join("")
     : `<div class="empty">No runtime connection is used by this scope.</div>`;
+  tabRuntimes(runtimes);
 }
 
 export async function loadRuntimeConnections() {
