@@ -240,7 +240,9 @@ impl Client {
     }
 }
 
-/// One `POST /api/rpc`, HTTP/1.1 with `Connection: close`, read to the end.
+/// One `POST /api/rpc`, HTTP/1.1 with `Connection: close`, read to the end of
+/// the answer -- not of the connection: an OpenShell sandbox's proxy can keep
+/// that open long after the daemon has answered and hung up.
 /// Hand-rolled rather than a dependency: the CLI is cross-built as a static
 /// Linux binary for sandbox images, and this is the entire HTTP it needs.
 async fn send_http(url: &HttpUrl, envelope: &Envelope) -> Result<Response> {
@@ -257,11 +259,102 @@ async fn send_http(url: &HttpUrl, envelope: &Envelope) -> Result<Response> {
     stream.write_all(&body).await?;
     stream.flush().await?;
     let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .await
-        .with_context(|| format!("reading the daemon's answer from {url}"))?;
+    let mut answer = Answer::default();
+    while !answer.is_whole(&raw) {
+        let read = stream
+            .read_buf(&mut raw)
+            .await
+            .with_context(|| format!("reading the daemon's answer from {url}"))?;
+        if read == 0 {
+            break;
+        }
+    }
     parse_http_response(&raw).with_context(|| format!("the answer from {url}"))
+}
+
+/// What an answer's head says about itself.
+struct Head {
+    status_line: String,
+    /// Where the body starts.
+    body: usize,
+    chunked: bool,
+    length: Option<usize>,
+}
+
+/// `None` while the blank line that ends a head has not arrived.
+fn parse_head(raw: &[u8]) -> Option<Head> {
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let text = String::from_utf8_lossy(&raw[..split]);
+    let mut lines = text.split("\r\n");
+    let mut head = Head {
+        status_line: lines.next().unwrap_or_default().to_string(),
+        body: split + 4,
+        chunked: false,
+        length: None,
+    };
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else { continue };
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("transfer-encoding") && value.eq_ignore_ascii_case("chunked") {
+            head.chunked = true;
+        } else if name.eq_ignore_ascii_case("content-length") {
+            head.length = value.parse().ok();
+        }
+    }
+    Some(head)
+}
+
+/// How much of an answer has been looked at while it arrives, so a long one
+/// is not searched from its start again after every read.
+#[derive(Default)]
+struct Answer {
+    head: Option<Head>,
+    /// Where the next chunk's size line starts, in a chunked answer.
+    chunk: usize,
+}
+
+impl Answer {
+    /// Whether `raw` holds the whole answer, so nothing more needs reading.
+    /// An answer that names no length ends with its connection, and one whose
+    /// chunk sizes make no sense is as whole as it will get: parsing says why.
+    fn is_whole(&mut self, raw: &[u8]) -> bool {
+        if self.head.is_none() {
+            self.head = parse_head(raw);
+            self.chunk = self.head.as_ref().map_or(0, |head| head.body);
+        }
+        let Some(head) = &self.head else { return false };
+        if !head.chunked {
+            return head.length.is_some_and(|n| raw.len() - head.body >= n);
+        }
+        while let Some(rest) = raw.get(self.chunk..) {
+            match chunk_size(rest) {
+                None => return false,
+                Some(Err(_)) | Some(Ok((_, 0))) => return true,
+                // The size line, the chunk itself, and the line end after it.
+                Some(Ok((line, size))) => {
+                    self.chunk = self
+                        .chunk
+                        .saturating_add(line)
+                        .saturating_add(size)
+                        .saturating_add(2)
+                }
+            }
+        }
+        false
+    }
+}
+
+/// The size line `body` starts with: how long the line is, its line end
+/// included, and the size it names. `None` while it has not all arrived.
+fn chunk_size(body: &[u8]) -> Option<Result<(usize, usize)>> {
+    let line_end = body.windows(2).position(|w| w == b"\r\n")?;
+    let text = String::from_utf8_lossy(&body[..line_end]);
+    let text = text.split(';').next().unwrap_or_default().trim();
+    Some(
+        usize::from_str_radix(text, 16)
+            .map(|size| (line_end + 2, size))
+            .map_err(|_| anyhow!("a chunked body has a bad chunk size {text:?}")),
+    )
 }
 
 /// The daemon's answer out of a raw HTTP/1.1 response. Every status the
@@ -269,25 +362,14 @@ async fn send_http(url: &HttpUrl, envelope: &Envelope) -> Result<Response> {
 /// a `Response` body, so the body is what decides; a body that is not one
 /// (a proxy's own refusal, say) is reported with its status line.
 fn parse_http_response(raw: &[u8]) -> Result<Response> {
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
+    let Head {
+        status_line,
+        body,
+        chunked,
+        length,
+    } = parse_head(raw)
         .ok_or_else(|| anyhow!("the connection closed before a complete HTTP response arrived"))?;
-    let head = String::from_utf8_lossy(&raw[..split]);
-    let mut body = raw[split + 4..].to_vec();
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next().unwrap_or_default().to_string();
-    let mut chunked = false;
-    let mut length: Option<usize> = None;
-    for line in lines {
-        let Some((name, value)) = line.split_once(':') else { continue };
-        let value = value.trim();
-        if name.eq_ignore_ascii_case("transfer-encoding") && value.eq_ignore_ascii_case("chunked") {
-            chunked = true;
-        } else if name.eq_ignore_ascii_case("content-length") {
-            length = value.parse().ok();
-        }
-    }
+    let mut body = raw[body..].to_vec();
     if chunked {
         body = dechunk(&body)?;
     } else if let Some(n) = length {
@@ -306,15 +388,9 @@ fn parse_http_response(raw: &[u8]) -> Result<Response> {
 fn dechunk(mut body: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     loop {
-        let line_end = body
-            .windows(2)
-            .position(|w| w == b"\r\n")
-            .ok_or_else(|| anyhow!("a chunked body ended mid-chunk"))?;
-        let size_text = String::from_utf8_lossy(&body[..line_end]);
-        let size_text = size_text.split(';').next().unwrap_or_default().trim().to_string();
-        let size = usize::from_str_radix(&size_text, 16)
-            .map_err(|_| anyhow!("a chunked body has a bad chunk size {size_text:?}"))?;
-        body = &body[line_end + 2..];
+        let (line, size) =
+            chunk_size(body).ok_or_else(|| anyhow!("a chunked body ended mid-chunk"))??;
+        body = &body[line..];
         if size == 0 {
             return Ok(out);
         }
@@ -381,6 +457,19 @@ mod tests {
         );
     }
 
+    /// The head, then exactly `Content-Length` bytes of body.
+    async fn read_request(stream: &mut TcpStream) -> String {
+        let mut seen = Vec::new();
+        loop {
+            let n = stream.read_buf(&mut seen).await.unwrap();
+            if n == 0
+                || parse_head(&seen).is_some_and(|h| seen.len() >= h.body + h.length.unwrap_or(0))
+            {
+                return String::from_utf8_lossy(&seen).to_string();
+            }
+        }
+    }
+
     /// A one-shot fake daemon: accepts one connection, hands the raw
     /// request to the test, and answers with `reply`.
     async fn fake_daemon(reply: String) -> (HttpUrl, tokio::task::JoinHandle<String>) {
@@ -388,30 +477,10 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let handle = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut seen = Vec::new();
-            let mut buf = [0u8; 4096];
-            // Read the head, then exactly Content-Length bytes of body.
-            loop {
-                let n = stream.read(&mut buf).await.unwrap();
-                seen.extend_from_slice(&buf[..n]);
-                if let Some(split) = seen.windows(4).position(|w| w == b"\r\n\r\n") {
-                    let head = String::from_utf8_lossy(&seen[..split]).to_string();
-                    let len: usize = head
-                        .lines()
-                        .find_map(|l| l.strip_prefix("Content-Length: "))
-                        .and_then(|v| v.trim().parse().ok())
-                        .unwrap_or(0);
-                    if seen.len() >= split + 4 + len {
-                        break;
-                    }
-                }
-                if n == 0 {
-                    break;
-                }
-            }
+            let seen = read_request(&mut stream).await;
             stream.write_all(reply.as_bytes()).await.unwrap();
             stream.shutdown().await.ok();
-            String::from_utf8_lossy(&seen).to_string()
+            seen
         });
         (HttpUrl { host: "127.0.0.1".into(), port }, handle)
     }
@@ -491,6 +560,108 @@ mod tests {
         let client = Client { endpoint: Endpoint::Http(HttpUrl { host: "127.0.0.1".into(), port }), token: None };
         let e = format!("{:#}", client.send(Request::Status).await.unwrap_err());
         assert!(e.contains(&format!("http://127.0.0.1:{port}")), "{e}");
+    }
+
+    /// A daemon behind something that does not hang up: it answers in
+    /// `pieces` and then keeps the connection open, as an OpenShell sandbox's
+    /// proxy does. Dropping the handle's sender closes it.
+    async fn daemon_that_does_not_hang_up(
+        pieces: Vec<String>,
+    ) -> (HttpUrl, tokio::sync::oneshot::Sender<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (hang_up, held) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_request(&mut stream).await;
+            for piece in pieces {
+                stream.write_all(piece.as_bytes()).await.unwrap();
+                stream.flush().await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            held.await.ok();
+        });
+        (
+            HttpUrl {
+                host: "127.0.0.1".into(),
+                port,
+            },
+            hang_up,
+        )
+    }
+
+    async fn answer_in_time(url: HttpUrl) -> Result<Payload> {
+        let client = Client {
+            endpoint: Endpoint::Http(url),
+            token: None,
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.send(Request::Status),
+        )
+        .await
+        .expect("the answer was all there, and the client still waited for the connection to close")
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_all_there_is_not_kept_waiting_for_the_connection_to_close() {
+        let whole = reply(OK, "200 OK");
+        let (head, body) = whole.split_at(whole.find("\r\n\r\n").unwrap() + 2);
+        for pieces in [
+            vec![whole.clone()],
+            // Cut inside the blank line that ends the head, and inside the body.
+            vec![
+                head.to_string(),
+                body[..9].to_string(),
+                body[9..].to_string(),
+            ],
+        ] {
+            let (url, _open) = daemon_that_does_not_hang_up(pieces).await;
+            assert!(matches!(answer_in_time(url).await, Ok(Payload::Ok)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chunked_answer_ends_at_its_last_chunk_not_with_the_connection() {
+        let head = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n".to_string();
+        let (url, _open) = daemon_that_does_not_hang_up(vec![
+            format!("{head}9\r\n{{\"sta"),
+            "tus\"\r\n1".into(),
+            "b\r\n:\"ok\",\"data\":{\"kind\":\"ok\"}}\r".into(),
+            "\n0\r\n\r\n".into(),
+        ])
+        .await;
+        assert!(matches!(answer_in_time(url).await, Ok(Payload::Ok)));
+        // A size that is not one never gets better by waiting.
+        let (url, _open) = daemon_that_does_not_hang_up(vec![format!("{head}zz\r\n")]).await;
+        let e = format!("{:#}", answer_in_time(url).await.unwrap_err());
+        assert!(e.contains("bad chunk size"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_names_no_length_is_read_until_the_connection_closes() {
+        let (url, open) = daemon_that_does_not_hang_up(vec![
+            format!("HTTP/1.1 200 OK\r\n\r\n{}", &OK[..12]),
+            OK[12..].to_string(),
+        ])
+        .await;
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            drop(open);
+        });
+        assert!(matches!(answer_in_time(url).await, Ok(Payload::Ok)));
+    }
+
+    #[tokio::test]
+    async fn an_answer_cut_off_before_its_length_is_an_error() {
+        let (url, _) = fake_daemon(format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{}",
+            OK.len(),
+            &OK[..12]
+        ))
+        .await;
+        let e = format!("{:#}", answer_in_time(url).await.unwrap_err());
+        assert!(e.contains("200 OK"), "{e}");
     }
 
     #[test]
