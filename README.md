@@ -2592,10 +2592,12 @@ never taken as free, and with none left the value is `None` with a reason.
 `estimate_accuracy` follows the same rule for a run with no `original_estimate`
 at all -- left out of the share, never scored as a miss. `ids` empty means every non-parameterised metric
 (available or not) plus whatever the loaded goals and policy catalogues
-themselves name. Only the three production-based metrics carry a history
-today: one point per day over the daily grid's own 53 weeks, each point
-that metric's own trailing-window definition evaluated as of that day — the
-series' own last point always equals the metric's current value.
+themselves name. Two kinds of metric carry a history (`series`), one point
+per UTC day. The three production-based metrics have one over the daily
+grid's own 53 weeks, each point that metric's own trailing-window definition
+evaluated as of that day. A `reported.*` metric has one when the scope's
+document gives it a `history` (below). Either way the series' own last point
+equals the metric's current value whenever there is one.
 A value's `as_of` is when the data behind it is from, not when it was asked
 for: `first_pass_yield`/`scrap_rate` are as of the end of the newest day in
 their window that finished anything (and have no value at all, with the
@@ -2681,12 +2683,32 @@ business-factory repository, not this one):
 {
   "as_of": "2026-10-05T09:00:00Z",
   "metrics": [
-    { "id": "beleg_coverage", "value": 0.9 },
+    { "id": "beleg_coverage", "value": 0.9,
+      "history": [["2026-10-02", 0.82], ["2026-10-03", 0.85]] },
     { "id": "unresolved_transactions", "value": 3 },
     { "id": "booking_lag_p95_days", "value": null, "reason": "no booking date recorded before 2026-11" }
   ]
 }
 ```
+
+**Past values.** `history` is optional: `["YYYY-MM-DD", value]` pairs, one per
+UTC day. Factory keeps no history of a reported metric itself — no table, no
+cache, no sampling — so the document stays the only store, and a metric
+without `history` has a value and no trend. With one, the pairs come back as
+that metric's `series` in `factory metrics --json` and `GET /api/metrics`,
+and the Goals tab draws them. The series ends with the current `value` on the
+day of the metric's own `as_of` (above: 2026-10-05, not the day it was read);
+an entry for that day or a later one gives way to it. A `null` value adds no
+point and leaves the past ones standing.
+
+Nothing in `history` can fail the document or the current value. An entry that
+is not such a pair, a number too large to represent and a day after today are
+skipped; the order does not matter, the last entry for a day wins, and the
+newest 371 points (53 weeks) are kept. A day left out stays a gap: write no
+entry, or `null`, rather than a guess. Only text that is not JSON at all still
+fails the whole document, and a bare `NaN`, which Python's `json.dumps` writes
+for a missing number, is not JSON. A source outside the selected subtree
+returns no series, as it returns no value.
 
 **A source read from a declared service (`#333`).** Where a scope's figures
 already live in a running system — the business-factory `finance` scope's
@@ -2767,6 +2789,24 @@ promise, green only once fully met; an **aspirational** one is a stretch,
 green once it is clearly winning (`≥ 0.7`). A key result nothing has
 computed yet — no metric value, no check-in — carries `score: None`, never
 a manufactured `0.0`: "unscored" and "scored red" are different facts.
+A percentage of a score never claims more than is true, in the UI and in
+`factory goals`: short of the target it reads `>99%`, not `100%`, and with
+anything reached it reads `<1%`, not `0%`. A `ratio` value follows the same
+rule at one decimal (`31.7%`).
+
+**Progress over time.** Above its objectives the Goals tab draws one chart
+with a line per key result: how much of its target the value of each day had
+reached, graded by the same `score`, so key results with different units
+compare. The number at the end of a line is its number in the legend, which
+also says since when values exist and opens the key result. Its overlay draws
+the same values in the metric's own unit, from `baseline` to `target`, with
+the target as a line; the pointer or the arrow keys read out each day's exact
+value. The values are what is already recorded: a manual key result's
+check-ins (the last one of a UTC day), and otherwise the metric's own
+`series` — the three production metrics and every `reported.*` metric whose
+document has a `history`. Days are placed by date. A day without a value is a
+gap in the line, a day between two gaps is a dot, and a key result with no
+past values says so instead of drawing a line.
 
 **Check-ins.** A manual key result's value moves only through an
 append-only check-in — `value`, `confidence` (`0..=10`), an optional note —
@@ -6886,11 +6926,11 @@ dataset list or the aggregated results table, which stays the daemon's own
 numbers for the whole run. **Configurations** is one line each, the recorded
 and unrecorded fields and the declaring agents in its overlay.
 
-The rest of L5 and L6 are tabbed by question. **Goals**: objectives (map,
-roadmap, orbit or table), strategy, findings. **Budget**: limits (one row of
-spent, limit, remaining and month-end pace per scope) and spend. **Policies**:
-the list, deadlines, coverage, templates, enforcement and findings; a policy and its
-controls open over it. **Scenarios**: board, compare, drivers, policy what-if,
+The rest of L5 and L6 are tabbed by question. **Goals**: objectives (map
+with the progress over time, roadmap, orbit or table), strategy, findings.
+**Budget**: limits (one row of spent, limit, remaining and month-end pace per
+scope) and spend. **Policies**: the list, deadlines, coverage, templates,
+enforcement and findings; a policy and its controls open over it. **Scenarios**: board, compare, drivers, policy what-if,
 signposts and findings. **Quality** leads with the heatmap. **Knowledge**:
 graph, pages, tags, documents, gaps and findings. **Suggestions** tabs open,
 tasked and closed; a suggestion with a task offers *Open task*. **Metrics**

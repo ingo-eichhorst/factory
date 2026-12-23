@@ -22,18 +22,20 @@
 //! `KrResult.kr` and `KrResult.metric` are themselves already those strings,
 //! never a nested `{objective, kr}` pair on the wire.
 //!
-//! ## Sparklines are honest, not invented
+//! ## A trend is recorded, never invented
 //!
-//! `/api/goals` carries no time series at all. `/api/metrics` only computes
-//! one for the three production-based metrics (`throughput_week`,
-//! `first_pass_yield`, `scrap_rate` -- confirmed against `factory-daemon`'s
-//! `metrics.rs`, whose own doc comment says so). So a manual key result's
-//! sparkline comes from its own check-in history (`report.checkins`), a
-//! production-metric key result's from `/api/metrics`' `series`, and every
-//! other metric-backed key result (`compliance.*`, `bench.*`,
-//! `goal_tasks_done.*`) gets none -- `dashboard.js`'s own sparkline is the
-//! precedent for refusing to invent one ("a sparkline there would have to be
-//! invented").
+//! `/api/goals` carries no time series at all. A key result's past values
+//! come from one of three places, all one value per UTC day: its own check-in
+//! history (`report.checkins`) when it is manual, and otherwise the metric's
+//! `series` in `/api/metrics` -- which the daemon has for the three
+//! production metrics (`throughput_week`, `first_pass_yield`, `scrap_rate`)
+//! and for a `reported.*` metric whose scope writes a `history` into its
+//! document. Every other metric (`compliance.*`, `bench.*`,
+//! `goal_tasks_done.*`) has none, and says so instead of drawing a line.
+//!
+//! Every trend here is placed by date: a day without a value is space on the
+//! axis and a break in the line, never a value read off its neighbours, and a
+//! day with no neighbour is a dot.
 
 import { routeHref } from "./scopes.js";
 
@@ -63,7 +65,7 @@ export function defaultCycleId(cycles) {
 /// client-recomputed figure, is the one definition this page uses
 /// everywhere a cycle's score is shown.
 export function cycleOptionLabel(cycleSummary) {
-  const score = cycleSummary.score === null || cycleSummary.score === undefined ? "unscored" : `${Math.round(cycleSummary.score * 100)}% score`;
+  const score = cycleSummary.score === null || cycleSummary.score === undefined ? "unscored" : `${percentText(cycleSummary.score)} score`;
   return `${cycleSummary.id} — ${cycleSummary.status} — ${score}`;
 }
 
@@ -83,7 +85,8 @@ export function cycleOptionLabel(cycleSummary) {
 /// one asked-about cycle), so it can never be the one consistent
 /// definition across the whole switcher.
 ///
-/// The bar draws `scorePct` as its fill and `elapsedPct` as a thin
+/// The bar draws `scorePct` as its fill, names `score` in words
+/// (`percentText`), and draws `elapsedPct` as a thin
 /// "expected by now" marker: a committed key result is meant to close
 /// linearly over the cycle (`KrResult::on_pace`'s own rule), so the marker
 /// says where the fill would sit if every key result were exactly on pace.
@@ -95,8 +98,8 @@ export function cycleProgress(cycleReport) {
   const objectiveScores = (cycleReport.objectives || [])
     .map((o) => o.score)
     .filter((s) => s !== null && s !== undefined);
-  const scorePct = objectiveScores.length ? pct(objectiveScores.reduce((a, b) => a + b, 0) / objectiveScores.length) : null;
-  return { elapsedPct, scorePct };
+  const score = objectiveScores.length ? objectiveScores.reduce((a, b) => a + b, 0) / objectiveScores.length : null;
+  return { elapsedPct, score, scorePct: score === null ? null : pct(score) };
 }
 
 /// How many of the cycle's own key results carry a score at all -- a plain
@@ -119,6 +122,28 @@ export function krScoredCount(cycleReport) {
 
 function pct(fraction) {
   return Math.round(Math.max(0, Math.min(1, fraction)) * 1000) / 10;
+}
+
+/// A fraction as a percentage that never claims more than is true: short of
+/// the whole it reads ">99%" rather than "100%", and anything above nothing
+/// reads "<1%" rather than "0%". The `factory` command's `percent_text` is
+/// the same rule.
+export function percentText(fraction, digits = 0) {
+  const shown = (fraction * 100).toFixed(digits);
+  const step = 10 ** -digits;
+  if (fraction < 1 && Number(shown) >= 100) return `>${(100 - step).toFixed(digits)}%`;
+  if (fraction > 0 && Number(shown) <= 0) return `<${step.toFixed(digits)}%`;
+  return `${shown}%`;
+}
+
+/// How much of the way from `baseline` to `target` a value is, `0..1` --
+/// `factory_core::goals::score`, so a past value is graded exactly as the
+/// daemon grades today's.
+export function krScore(baseline, target, value) {
+  const span = target - baseline;
+  if (span === 0) return 1;
+  const raw = (value - baseline) / span;
+  return raw > 0 ? Math.min(1, raw) : 0;
 }
 
 // ---------------------------------------------------------------- bands
@@ -167,40 +192,175 @@ export function ringDashArray(kind, circumference) {
   return `${(unit * 0.6).toFixed(1)} ${(unit * 0.4).toFixed(1)}`;
 }
 
-// -------------------------------------------------------------- sparklines
+// ---------------------------------------------------------------- trends
 
-/// A polyline's own `points` attribute for a small trend line, `null` when
-/// there are fewer than two values to draw between -- the exact formula
-/// `dashboard.js`'s own `sparkline()` uses, so the two draw identically
-/// rather than two slightly different implementations of the same idea.
-export function sparklinePointsAttr(values, w = 100, h = 26) {
-  if (!values || values.length < 2) return null;
-  const max = Math.max(...values);
-  const min = Math.min(...values);
-  const span = max - min || 1;
-  const step = w / (values.length - 1);
-  return values.map((v, i) => `${(i * step).toFixed(1)},${(h - ((v - min) / span) * h).toFixed(1)}`).join(" ");
+const DAY_MS = 86400000;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// `[[when, value], …]` as `[{day, value}]`, `day` counted in whole UTC days
+/// since the epoch: sorted, one per day (the last one given for it), and
+/// nothing that is not a finite number on a real date.
+function byDay(pairs) {
+  const days = new Map();
+  for (const [when, value] of pairs) {
+    const day = Math.floor(Date.parse(when) / DAY_MS);
+    if (Number.isFinite(day) && Number.isFinite(value)) days.set(day, value);
+  }
+  return [...days].map(([day, value]) => ({ day, value })).sort((a, b) => a.day - b.day);
 }
 
-/// The values behind a key result's own sparkline, oldest first -- from its
-/// check-in history for a manual key result, from `/api/metrics`' series for
-/// the three production metrics, or `null` (no history, never invented) for
-/// anything else. `checkinsByRef` is `report.checkins` (keyed by the same
-/// `"objective/kr"` string `kr.kr` already is); `seriesById` maps a metric id
-/// to its `MetricSeries`.
-export function krHistoryValues(kr, checkinsByRef, seriesById) {
-  if (kr.manual) {
-    const history = (checkinsByRef && checkinsByRef[kr.kr]) || [];
-    return history.length >= 2 ? history.map((c) => c.value) : null;
+/// A `MetricSeries`' own points by day, `[]` for a metric without one.
+export function seriesPoints(series) {
+  return byDay((series && series.points) || []);
+}
+
+/// A key result's past values by day, oldest first: its check-ins when it is
+/// manual, its metric's series otherwise, and `[]` when neither exists.
+/// `checkinsByRef` is `report.checkins` (keyed by the same `"objective/kr"`
+/// string `kr.kr` already is, each list oldest first); `seriesById` maps a
+/// metric id to its `MetricSeries`.
+export function krPoints(kr, checkinsByRef, seriesById) {
+  if (kr.manual) return byDay(((checkinsByRef && checkinsByRef[kr.kr]) || []).map((c) => [c.at, c.value]));
+  return seriesPoints(kr.metric && seriesById ? seriesById[kr.metric] : null);
+}
+
+/// "22 Dec 2026" for a day, without the year when it is `year`. UTC, since
+/// that is what a day of a series is.
+export function dayText(day, year) {
+  const d = new Date(day * DAY_MS);
+  const own = d.getUTCFullYear();
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}${own === year ? "" : ` ${own}`}`;
+}
+
+/// Since when a trend has values, in one short line; `scored` is whether the
+/// key result has a value today.
+export function sinceText(points, scored) {
+  if (!points.length) return scored ? "no past values recorded" : "no values yet";
+  const since = dayText(points[0].day);
+  return points.length === 1 ? `first value on ${since}, none before` : `values since ${since}`;
+}
+
+/// How many colours `--chart-1`..`--chart-8` give a chart. The ninth line
+/// repeats the first one's: the number at its end and in the legend is what
+/// names a line, its colour only helps to follow it.
+const CHART_COLORS = 8;
+export function chartColorVar(index) {
+  return `var(--chart-${(index % CHART_COLORS) + 1})`;
+}
+
+/// One line per key result for the chart above the objectives, in the order
+/// the list below shows them and numbered from 1: `points` hold the `value`
+/// recorded that day and the `score` it stands for, which is what is drawn.
+/// A key result without values keeps its number, its colour and an empty
+/// line, so nothing else changes colour when its first value arrives.
+export function progressLines(goalsReport, seriesById) {
+  const cycleReport = goalsReport && goalsReport.report;
+  if (!cycleReport) return [];
+  return objectiveLayers(cycleReport.objectives)
+    .flat()
+    .flatMap((o) => o.key_results || [])
+    .map((kr, i) => ({
+      kr: kr.kr,
+      n: i + 1,
+      title: kr.title,
+      metric: kr.metric || null,
+      score: kr.score ?? null,
+      color: chartColorVar(i),
+      points: krPoints(kr, goalsReport.checkins, seriesById).map((p) => ({ ...p, score: krScore(kr.baseline, kr.target, p.value) })),
+    }));
+}
+
+/// Round tick values around `lo..hi`, about `count` of them, the outer two at
+/// or beyond its ends.
+export function valueTicks(lo, hi, count = 4) {
+  const span = hi - lo || Math.abs(hi) || 1;
+  const size = 10 ** Math.floor(Math.log10(span / count));
+  const step = size * [1, 2, 2.5, 5, 10].find((m) => span / (size * m) <= count);
+  const from = Math.floor(lo / step + 1e-9);
+  const to = Math.max(Math.ceil(hi / step - 1e-9), from + 1);
+  return Array.from({ length: to - from + 1 }, (_, i) => Number(((from + i) * step).toPrecision(12)));
+}
+
+const DAY_STEPS = [1, 2, 3, 7, 14, 28, 56, 91, 182, 364];
+/// The days to name under a time axis, at most `count`: evenly spaced back
+/// from the newest, which is always one of them.
+export function dayTicks(first, last, count) {
+  const step = DAY_STEPS.find((s) => Math.floor((last - first) / s) < count) || last - first + 1;
+  const days = [];
+  for (let day = last; day >= first; day -= step) days.unshift(day);
+  return days;
+}
+
+/// Move labels apart that would sit on each other: `ys` in, one position per
+/// label out, at least `gap` apart in the same order and inside
+/// `top..bottom` -- closer together only when they cannot all fit.
+export function spreadLabels(ys, gap, top, bottom) {
+  const order = ys.map((_, i) => i).sort((a, b) => ys[a] - ys[b] || a - b);
+  const room = order.length > 1 ? Math.min(gap, (bottom - top) / (order.length - 1)) : gap;
+  const at = [];
+  order.forEach((i, k) => { at[i] = Math.max(ys[i], k ? at[order[k - 1]] + room : top); });
+  for (let k = order.length - 1; k >= 0; k--) {
+    at[order[k]] = Math.min(at[order[k]], k === order.length - 1 ? bottom : at[order[k + 1]] - room);
   }
-  const series = kr.metric && seriesById && seriesById[kr.metric];
-  if (!series || !series.points || series.points.length < 2) return null;
-  return series.points.map(([, v]) => v);
+  return at;
+}
+
+const LABEL_GAP = 12;
+/// A line chart's geometry in a `width × height` box, dates on the x axis.
+/// `lines` are `[{points: [{day, …}]}]` and `of(point)` is the number drawn;
+/// `ticks` name the value axis from its low end to its high end.
+///
+/// Per line, `runs` holds one list of `{x, y}` per unbroken run of days -- a
+/// missing day ends a run, and a lone day is a run of one -- and `end` where
+/// its label goes: beside its newest point, moved off its neighbours'. `days`
+/// are the days with any value, which is what a pointer or an arrow key steps
+/// through. A single day sits in the middle of the axis. `null` when no line
+/// has a point.
+export function lineChart(lines, of, ticks, { width, height, left = 0, right = 0, top = 0, bottom = 0 }) {
+  const days = [...new Set(lines.flatMap((l) => l.points.map((p) => p.day)))].sort((a, b) => a - b);
+  if (!days.length) return null;
+  const first = days[0];
+  const last = days.at(-1);
+  const plot = { x0: left, x1: width - right, y0: height - bottom, y1: top };
+  const lo = ticks[0];
+  const hi = ticks.at(-1);
+  const x = (day) => r1(first === last ? (plot.x0 + plot.x1) / 2 : plot.x0 + ((day - first) / (last - first)) * (plot.x1 - plot.x0));
+  const y = (v) => r1(plot.y0 - ((Math.min(Math.max(v, lo), hi) - lo) / (hi - lo || 1)) * (plot.y0 - plot.y1));
+  const drawn = lines.map((line) => {
+    const runs = [];
+    line.points.forEach((p, i) => {
+      if (!i || p.day - line.points[i - 1].day > 1) runs.push([]);
+      runs.at(-1).push({ x: x(p.day), y: y(of(p)) });
+    });
+    return { runs, end: null };
+  });
+  // Lines that end near each other share one column of labels.
+  const ends = drawn
+    .filter((l) => l.runs.length)
+    .map((line) => ({ line, ...line.runs.at(-1).at(-1) }))
+    .sort((a, b) => a.x - b.x);
+  while (ends.length) {
+    const column = [ends.shift()];
+    while (ends.length && ends[0].x - column.at(-1).x < 16) column.push(ends.shift());
+    const at = spreadLabels(column.map((e) => e.y), LABEL_GAP, plot.y1, plot.y0);
+    column.forEach((e, i) => { e.line.end = { x: e.x, y: e.y, labelX: r1(column.at(-1).x + 10), labelY: r1(at[i]) }; });
+  }
+  return { width, height, plot, days, first, last, x, y, lines: drawn };
+}
+
+/// A chart tall enough for as many labels as can end on one side.
+export function chartHeight(lineCount) {
+  return Math.max(200, lineCount * LABEL_GAP + 60);
+}
+
+/// The one of `days` drawn nearest to `x`.
+export function nearestDay(chart, x) {
+  return chart.days.reduce((best, day) => (Math.abs(chart.x(day) - x) < Math.abs(chart.x(best) - x) ? day : best));
 }
 
 // -------------------------------------------------------------- metrics
 
-/// The three metrics `factory-daemon` ever computes a series for -- see the
+/// The three metrics `factory-daemon` computes a series for itself -- see the
 /// module doc comment. Always fetched, whether or not any key result reads
 /// one this cycle, so the header's north-star/input tiles can carry a trend
 /// too.
@@ -245,7 +405,8 @@ export function seriesIndex(metricsAnswer) {
 /// for `null` -- display only, never used in a computation. `unit` is `null`
 /// for a manual key result (no registry entry backs it) or when the registry
 /// has not answered yet; either way this falls back to a trimmed plain
-/// number rather than guessing a unit. `hours` is #150/#162's `agent_hours`/
+/// number rather than guessing a unit. A `ratio` follows `percentText`: it
+/// never rounds up to 100.0% nor down to 0.0%. `hours` is #150/#162's `agent_hours`/
 /// `blocked_hours`: one decimal, the same precision the dashboard's own
 /// agent-hours tiles show, never rounded to a whole hour. `days` is #154's
 /// `backup_verified_age_days`: the same one-decimal precision as `hours`,
@@ -255,7 +416,7 @@ export function formatUnitValue(value, unit) {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
   switch (unit) {
     case "ratio":
-      return `${(value * 100).toFixed(1)}%`;
+      return percentText(value, 1);
     case "count":
       return Number.isInteger(value) ? String(value) : value.toFixed(1);
     case "per_week":
@@ -270,6 +431,22 @@ export function formatUnitValue(value, unit) {
       return value > 0 && value < 0.005 ? "<$0.01" : `$${value.toFixed(2)}`;
     default:
       return String(Math.round(value * 100) / 100);
+  }
+}
+
+/// The same value unrounded, for reading one point off a chart and for the
+/// values its axis names: "88.89%", "3.25h", "$0.004".
+export function exactUnitValue(value, unit) {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const n = (v) => String(Number(v.toPrecision(10)));
+  switch (unit) {
+    case "ratio": return `${n(value * 100)}%`;
+    case "per_week": return `${n(value)}/wk`;
+    case "seconds": return `${n(value)}s`;
+    case "hours": return `${n(value)}h`;
+    case "days": return `${n(value)}d`;
+    case "usd": return `$${n(value)}`;
+    default: return n(value);
   }
 }
 

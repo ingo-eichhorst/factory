@@ -785,13 +785,16 @@ pub fn score(baseline: f64, target: f64, value: f64) -> f64 {
         return 1.0;
     }
     let raw = (value - baseline) / span;
-    if raw.is_nan() {
+    // `<=` catches `-0.0` as well -- what a value still at its baseline
+    // divides to when the target is below it -- so nothing reached is a
+    // plain zero, never printed as "-0%".
+    if raw.is_nan() || raw <= 0.0 {
         return 0.0;
     }
-    // `clamp` itself handles a non-NaN infinity correctly -- a `value` that
-    // overshoots the target without bound still scores the same `1.0` a
-    // merely-large overshoot does.
-    raw.clamp(0.0, 1.0)
+    // `min` handles infinity correctly -- a `value` that overshoots the
+    // target without bound still scores the same `1.0` a merely-large
+    // overshoot does.
+    raw.min(1.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2120,6 +2123,18 @@ mod tests {
             0.0,
             "worse than baseline clamps to 0.0"
         );
+    }
+
+    #[test]
+    fn a_score_of_nothing_reached_is_never_negative_zero() {
+        for (baseline, target, value) in [(4.0, 0.0, 4.0), (4.0, 0.0, 9.0), (0.0, 5.0, -0.0)] {
+            let reached = score(baseline, target, value);
+            assert_eq!(reached, 0.0);
+            assert!(
+                reached.is_sign_positive(),
+                "{baseline} to {target} at {value}"
+            );
+        }
     }
 
     #[test]

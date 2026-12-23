@@ -37,6 +37,10 @@
      `--ly1`..`--ly6`, which are an unrelated ramp below. */
   --lvl1: #5FA8DC; --lvl2: #57BDBD; --lvl3: #3EB183;
   --lvl4: #D9A445; --lvl5: #B98AD0; --lvl6: #D97158;
+  /* Lines of one chart that have to be told apart, in this order: neighbours
+     stay apart for a colour-blind reader too, in both themes. Never a state. */
+  --chart-1: #338CED; --chart-2: #E76624; --chart-3: #00A888; --chart-4: #D28E05;
+  --chart-5: #E24D8B; --chart-6: #0AAC23; --chart-7: #9887EF; --chart-8: #EB6263;
 }
 
 :root[data-theme="foundry-light"] {
@@ -55,6 +59,8 @@
   --shadow: 0 16px 44px rgba(16,22,25,.22);
   --lvl1: #12557E; --lvl2: #0E7A7A; --lvl3: #1B7A55;
   --lvl4: #9C6806; --lvl5: #6B3F94; --lvl6: #9E3A2B;
+  --chart-1: #1D5FBF; --chart-2: #B4530F; --chart-3: #007F68; --chart-4: #8A6100;
+  --chart-5: #B5316F; --chart-6: #2F7A1E; --chart-7: #5B3FC4; --chart-8: #B32D2E;
 }
 
 /* The sixteen ANSI colours, so a terminal frame is coloured by the theme
@@ -2327,6 +2333,43 @@ tr.sys-failed td:first-child { box-shadow: inset 3px 0 0 var(--fault); }
 a.goal-kr-source { color: var(--signal-ink); text-decoration: none; }
 a.goal-kr-source:hover { text-decoration: underline; }
 .goal-spark { display: block; width: 74px; height: 20px; }
+.goal-spark polyline { fill: none; stroke: var(--c); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+
+/* Progress over time: every key result above the objectives, one in its
+   overlay. Drawn at the host's own width, so its text keeps its size. */
+.goal-trend { padding-bottom: var(--sp-3); }
+.goal-trend > p, .goal-since { margin: 0 0 var(--sp-2); }
+.goal-chart { min-width: 0; }
+.goal-chart-plot { position: relative; touch-action: pan-y; border-radius: var(--r-1); }
+.goal-chart-plot svg { display: block; max-width: 100%; }
+.goal-chart-grid { stroke: var(--line); stroke-width: 1; }
+.goal-chart-tick { font: 400 11px/1 var(--sans); fill: var(--muted); font-variant-numeric: tabular-nums; }
+.goal-chart-target { stroke: var(--ink-2); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.goal-chart-target-text, .goal-line-n {
+  font: 600 11px/1 var(--sans); fill: var(--ink-2);
+  paint-order: stroke; stroke: var(--canvas); stroke-width: 3px; stroke-linejoin: round;
+}
+.goal-line polyline, .goal-line path { fill: none; stroke: var(--c); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.goal-line path { stroke-width: 1; }
+.goal-line circle, .goal-chart-at circle { fill: var(--c); stroke: var(--canvas); stroke-width: 1.5; }
+.goal-chart-at line { stroke: var(--faint); stroke-width: 1; }
+.goal-chart-tip {
+  position: absolute; top: 0; z-index: 2; max-width: min(320px, 80%); pointer-events: none;
+  padding: var(--sp-2) var(--sp-3); background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-1);
+  font-size: var(--fs-2); color: var(--ink-2);
+}
+.goal-tip-row { display: flex; align-items: baseline; gap: var(--sp-2); }
+.goal-tip-row b { color: var(--ink); font-variant-numeric: tabular-nums; min-width: 3.2em; }
+.goal-chart-legend {
+  list-style: none; margin: var(--sp-2) 0 0; padding: 0; font-size: var(--fs-2);
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: var(--sp-1) var(--sp-5);
+}
+.goal-chart-legend li { display: flex; align-items: baseline; gap: var(--sp-2); min-width: 0; }
+.goal-key { flex: 0 0 14px; height: 3px; border-radius: 2px; background: var(--c); align-self: center; }
+.goal-chart-legend .goal-key { align-self: flex-start; margin-top: 8px; }
+.goal-key.none { background: none; border-top: 2px dotted var(--faint); }
+.goal-key-n { flex: 0 0 auto; min-width: 1.2em; text-align: right; font-weight: 600; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.d-pane .goal-chart-target-text, .d-pane .goal-line circle, .d-pane .goal-chart-at circle { stroke: var(--panel); }
 
 /* Bands: the four scores a key result's ring and badge can carry -- an
    extension of the shared `.badge.s-*` convention (`.s-satisfied` etc.,

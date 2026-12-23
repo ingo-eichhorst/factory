@@ -2596,8 +2596,9 @@ pub struct QualityReport {
     /// or not any scope declares it.
     pub catalogue: Vec<CharacteristicView>,
     /// The history of every metric a listed scenario measures by that has
-    /// one (today the three production metrics), for a sparkline beside
-    /// the scenario. A metric appears once however many scenarios read it.
+    /// one (the three production metrics, and a `reported.*` one whose
+    /// document carries a `history`), for a sparkline beside the scenario.
+    /// A metric appears once however many scenarios read it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub series: Vec<factory_assurance::metrics::MetricSeries>,
 }

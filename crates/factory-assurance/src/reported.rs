@@ -19,16 +19,24 @@
 //! - [`value_for`]: turning one asked `(source, metric)` pair, the
 //!   [`Catalogue`], already-read [`Document`]s and a scope-coverage flag
 //!   into the [`MetricValue`] `metrics_service::compute_one` hands back --
-//!   the one place every `None` reason this family can give is decided.
+//!   the one place every `None` reason this family can give is decided;
+//! - [`series_for`]: the same pair's past values, for a metric whose
+//!   document carries a `history` -- one point per UTC day, ending with the
+//!   current value on the day of its own `as_of`.
+//!
+//! The past values live where the current one does: in the document the
+//! scope's own tooling writes. Factory never samples a metric to build a
+//! history of its own, so a metric without `history` has no series at all.
 //!
 //! Nothing here ever reads a file itself unless `metrics_service` asks for
 //! that exact source's `Document` -- there is no cache, no table and no
 //! background read. See `metrics_service.rs`'s own doc comments for how the
-//! three pieces are actually wired into one `metrics_for` call.
-use crate::metrics::{Better, Unit};
-use chrono::{DateTime, Utc};
+//! pieces are actually wired into one `metrics_for` call.
+use crate::metrics::{Better, MetricSeries, Unit};
+use chrono::{DateTime, NaiveDate, Utc};
 use factory_kernel::{is_metric_segment, is_slug, MetricId, MetricValue, ScopeNode};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+use serde_json::value::RawValue;
 use std::{
     collections::BTreeMap,
     io::Read,
@@ -693,6 +701,11 @@ pub const MAX_SOURCE_BYTES: u64 = 256 * 1024;
 /// escaped by the renderer) in the CLI and UI.
 pub const MAX_REASON_CHARS: usize = 500;
 
+/// A metric's series never has more points than this, the current value's
+/// own included -- 53 weeks of days, the span the production metrics' series
+/// cover. The newest are kept.
+pub const MAX_HISTORY_POINTS: usize = 53 * 7;
+
 #[derive(Debug, Clone, Deserialize)]
 struct DocMetric {
     id: String,
@@ -702,6 +715,33 @@ struct DocMetric {
     reason: Option<String>,
     #[serde(default)]
     as_of: Option<DateTime<Utc>>,
+    /// The well-formed `[day, value]` pairs of the metric's `history`, in
+    /// the order written -- [`series_for`] sorts and bounds them. `None`
+    /// when the document gives the metric none.
+    #[serde(default, deserialize_with = "history")]
+    history: Option<Vec<(NaiveDate, f64)>>,
+}
+
+/// `history` read so that nothing in it can fail the document around it:
+/// each entry is taken as raw text first and kept only if it is a
+/// `["YYYY-MM-DD", number]` pair. A number too large for an `f64` (`1e999`)
+/// is why this goes through [`RawValue`]: as a plain JSON value it would be
+/// an error of the whole document.
+fn history<'de, D>(deserializer: D) -> std::result::Result<Option<Vec<(NaiveDate, f64)>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Some(raw) = Option::<Box<RawValue>>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let entries: Vec<&RawValue> = serde_json::from_str(raw.get()).unwrap_or_default();
+    Ok(Some(
+        entries
+            .into_iter()
+            .filter_map(|entry| serde_json::from_str::<(NaiveDate, f64)>(entry.get()).ok())
+            .filter(|(_, value)| value.is_finite())
+            .collect(),
+    ))
 }
 
 /// One source's parsed file. `as_of` is required: a document with no
@@ -1068,6 +1108,58 @@ pub fn value_for(
             reason: None,
         },
     }
+}
+
+/// The past values of one asked metric, or `None` when there are none to
+/// show: the document gives it no `history`, or `value` could not be read
+/// from the document at all (undeclared, outside the selected subtree, an
+/// unreadable source) -- a series is never more visible than its value.
+///
+/// `value` is what [`value_for`] answered for the same id. The series ends
+/// with it, on the day of its own `as_of`: an entry `history` has for that
+/// day gives way to it, and one for a later day is dropped, so the two never
+/// disagree. A `null` value adds no point and leaves the past ones as they
+/// are. An entry dated after today is skipped, the last entry for a day wins,
+/// and only the newest [`MAX_HISTORY_POINTS`] are kept. A day without an
+/// entry stays a gap.
+pub fn series_for(
+    value: &MetricValue,
+    source_id: &str,
+    metric_id: &str,
+    catalogue: &Catalogue,
+    docs: &BTreeMap<String, std::result::Result<Document, String>>,
+    in_subtree: bool,
+    now: DateTime<Utc>,
+) -> Option<MetricSeries> {
+    let declared = catalogue
+        .sources
+        .get(source_id)
+        .is_some_and(|source| source.declared.contains_key(metric_id));
+    if !in_subtree || !declared {
+        return None;
+    }
+    let doc = docs.get(source_id)?.as_ref().ok()?;
+    let entry = doc.metrics.iter().find(|m| m.id == metric_id)?;
+    let mut days: BTreeMap<NaiveDate, f64> = entry
+        .history
+        .as_ref()?
+        .iter()
+        .filter(|(day, _)| *day <= now.date_naive())
+        .copied()
+        .collect();
+    if let Some(current) = value.value {
+        let day = value.as_of.date_naive();
+        days.retain(|past, _| *past < day);
+        days.insert(day, current);
+    }
+    if days.is_empty() {
+        return None;
+    }
+    let surplus = days.len().saturating_sub(MAX_HISTORY_POINTS);
+    Some(MetricSeries {
+        id: value.id.clone(),
+        points: days.into_iter().skip(surplus).collect(),
+    })
 }
 
 /// The one `None` this family gives for a source whose declaring scope is
@@ -1614,6 +1706,7 @@ mod tests {
             value,
             reason: None,
             as_of: None,
+            history: None,
         }
     }
 
@@ -1917,6 +2010,209 @@ mod tests {
         assert_eq!(value.reason.unwrap().len(), MAX_REASON_CHARS);
     }
 
+    // --------------------------------------------------------------- series_for
+
+    fn day(s: &str) -> NaiveDate {
+        s.parse().unwrap()
+    }
+
+    /// The value and the series of `x` in a document whose one metric is
+    /// `metric` (its JSON fields after the id), asked on 2026-10-10.
+    fn read_x(metric: &str) -> (MetricValue, Option<Vec<(NaiveDate, f64)>>) {
+        read_x_covered(metric, true)
+    }
+
+    fn read_x_covered(
+        metric: &str,
+        in_subtree: bool,
+    ) -> (MetricValue, Option<Vec<(NaiveDate, f64)>>) {
+        let catalogue = one_source_catalogue(&[("x", "X", Unit::Ratio)]);
+        let doc: Document = serde_json::from_str(&format!(
+            r#"{{"as_of":"2026-10-05T09:00:00Z","metrics":[{{"id":"x"{metric}}}]}}"#
+        ))
+        .expect("a bad history never fails the document");
+        let docs = BTreeMap::from([("finance".to_string(), Ok(doc))]);
+        let now = "2026-10-10T12:00:00Z".parse().unwrap();
+        let full = id("reported.finance.x");
+        let value = value_for(&full, "finance", "x", &catalogue, &docs, in_subtree, now);
+        let series = series_for(&value, "finance", "x", &catalogue, &docs, in_subtree, now);
+        assert!(series.iter().all(|s| s.id == full));
+        (value, series.map(|s| s.points))
+    }
+
+    #[test]
+    fn a_metric_without_history_has_a_value_and_no_series() {
+        let (value, series) = read_x(r#","value":0.5"#);
+        assert_eq!((value.value, series), (Some(0.5), None));
+        let (value, series) = read_x(r#","value":0.5,"history":null"#);
+        assert_eq!((value.value, series), (Some(0.5), None));
+    }
+
+    #[test]
+    fn a_series_ends_with_the_current_value_on_the_day_of_its_own_as_of_not_today() {
+        let past = r#""history":[["2026-10-01",0.1],["2026-10-02",0.2]]"#;
+        let (_, series) = read_x(&format!(r#","value":0.5,{past}"#));
+        let expected = |last: &str| {
+            vec![
+                (day("2026-10-01"), 0.1),
+                (day("2026-10-02"), 0.2),
+                (day(last), 0.5),
+            ]
+        };
+        assert_eq!(
+            series.unwrap(),
+            expected("2026-10-05"),
+            "the document's own as_of"
+        );
+        let (_, series) = read_x(&format!(
+            r#","value":0.5,"as_of":"2026-10-04T23:59:00Z",{past}"#
+        ));
+        assert_eq!(
+            series.unwrap(),
+            expected("2026-10-04"),
+            "the metric's own as_of wins"
+        );
+    }
+
+    #[test]
+    fn the_current_value_replaces_what_history_says_for_its_day_and_for_later_ones() {
+        let (_, series) = read_x(
+            r#","value":0.5,"history":[["2026-10-04",0.4],["2026-10-05",0.9],["2026-10-07",0.7]]"#,
+        );
+        assert_eq!(
+            series.unwrap(),
+            [(day("2026-10-04"), 0.4), (day("2026-10-05"), 0.5)]
+        );
+    }
+
+    #[test]
+    fn a_null_value_adds_no_point_and_keeps_the_past_ones() {
+        let (value, series) = read_x(
+            r#","value":null,"reason":"not counted today","history":[["2026-10-04",0.4],["2026-10-05",0.5]]"#,
+        );
+        assert_eq!(
+            (value.value, value.reason.as_deref()),
+            (None, Some("not counted today"))
+        );
+        assert_eq!(
+            series.unwrap(),
+            [(day("2026-10-04"), 0.4), (day("2026-10-05"), 0.5)]
+        );
+        let (_, series) = read_x(r#","value":null,"history":[]"#);
+        assert_eq!(series, None, "nothing past and nothing now is no series");
+    }
+
+    #[test]
+    fn an_empty_history_still_carries_the_current_value() {
+        let (_, series) = read_x(r#","value":0.5,"history":[]"#);
+        assert_eq!(series.unwrap(), [(day("2026-10-05"), 0.5)]);
+    }
+
+    #[test]
+    fn bad_points_are_skipped_without_failing_the_document_or_the_value() {
+        for bad in [
+            r#"["2026-10-02"]"#,
+            r#"["2026-10-02",0.2,"extra"]"#,
+            r#"["2026-10-02",null]"#,
+            r#"["2026-10-02","0.2"]"#,
+            r#"["2026-02-30",0.2]"#,
+            r#"["2026-10-02T09:00:00Z",0.2]"#,
+            r#"[20261002,0.2]"#,
+            r#"{"day":"2026-10-02","value":0.2}"#,
+            r#"["2026-10-02",1e999]"#,
+            r#"["2026-10-02",-1e999]"#,
+            r#"["2026-10-11",0.2]"#,
+            "null",
+            "7",
+        ] {
+            let (value, series) = read_x(&format!(
+                r#","value":0.5,"history":[["2026-10-01",0.1],{bad}]"#
+            ));
+            assert_eq!(value.value, Some(0.5), "{bad}");
+            assert_eq!(
+                series.unwrap(),
+                [(day("2026-10-01"), 0.1), (day("2026-10-05"), 0.5)],
+                "{bad}"
+            );
+        }
+        for bad in ["7", r#""a while""#, r#"{"2026-10-01":0.1}"#, "true"] {
+            let (value, series) = read_x(&format!(r#","value":0.5,"history":{bad}"#));
+            assert_eq!(value.value, Some(0.5), "{bad}");
+            assert_eq!(series.unwrap(), [(day("2026-10-05"), 0.5)], "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_future_day_is_skipped_for_a_null_value_too() {
+        let (_, series) =
+            read_x(r#","value":null,"history":[["2026-10-10",0.4],["2026-10-11",0.5]]"#);
+        assert_eq!(
+            series.unwrap(),
+            [(day("2026-10-10"), 0.4)],
+            "today counts, tomorrow does not"
+        );
+    }
+
+    #[test]
+    fn days_are_sorted_and_the_last_entry_for_a_day_wins() {
+        let (_, series) = read_x(
+            r#","value":0.5,"history":[["2026-10-03",0.3],["2026-10-01",0.9],["2026-10-01",0.1]]"#,
+        );
+        assert_eq!(
+            series.unwrap(),
+            [
+                (day("2026-10-01"), 0.1),
+                (day("2026-10-03"), 0.3),
+                (day("2026-10-05"), 0.5)
+            ]
+        );
+    }
+
+    #[test]
+    fn only_the_newest_points_are_kept_past_the_bound() {
+        let last = day("2026-10-04");
+        let points: Vec<String> = (0..MAX_HISTORY_POINTS as i64 + 20)
+            .map(|back| format!(r#"["{}",{back}]"#, last - chrono::Duration::days(back)))
+            .collect();
+        let (_, series) = read_x(&format!(r#","value":0.5,"history":[{}]"#, points.join(",")));
+        let series = series.unwrap();
+        assert_eq!(
+            series.len(),
+            MAX_HISTORY_POINTS,
+            "the current value counts towards the bound"
+        );
+        assert_eq!(series.last(), Some(&(day("2026-10-05"), 0.5)));
+        assert_eq!(
+            series[0].0,
+            day("2026-10-05") - chrono::Duration::days(MAX_HISTORY_POINTS as i64 - 1)
+        );
+    }
+
+    #[test]
+    fn a_metric_outside_the_subtree_has_no_series_either() {
+        let (value, series) =
+            read_x_covered(r#","value":0.5,"history":[["2026-10-01",0.1]]"#, false);
+        assert_eq!((value.value, series), (None, None));
+    }
+
+    #[test]
+    fn a_metric_the_scope_does_not_declare_has_no_series_even_if_the_document_has_one() {
+        let catalogue = one_source_catalogue(&[("other", "Other", Unit::Ratio)]);
+        let mut reported = metric("x", Some(0.5));
+        reported.history = Some(vec![(day("2026-10-01"), 0.1)]);
+        let docs = BTreeMap::from([(
+            "finance".to_string(),
+            Ok(doc("2026-10-05T09:00:00Z", vec![reported])),
+        )]);
+        let now = Utc::now();
+        let full = id("reported.finance.x");
+        let value = value_for(&full, "finance", "x", &catalogue, &docs, true, now);
+        assert_eq!(
+            series_for(&value, "finance", "x", &catalogue, &docs, true, now),
+            None
+        );
+    }
+
     // ------------------------------------------------- service sources (#333)
 
     fn network(name: &str, endpoints: &[&str]) -> RawService {
@@ -2161,6 +2457,14 @@ mod tests {
         assert_eq!(doc.metrics[0].id, "x");
         assert_eq!(doc.metrics[0].value, Some(3.0));
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_service_document_carries_history_like_a_file() {
+        let body = r#"{"as_of":"2026-10-05T09:00:00Z","metrics":[{"id":"x","value":3,"history":[["2026-10-01",1],["nonsense"]]}]}"#;
+        let (target, _) = serve(ok(body)).await;
+        let doc = read_service(&target, QUICK).await.unwrap();
+        assert_eq!(doc.metrics[0].history, Some(vec![(day("2026-10-01"), 1.0)]));
     }
 
     #[tokio::test]

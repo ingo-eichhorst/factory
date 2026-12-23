@@ -12,7 +12,7 @@ use factory_core::dependencies::{AttachmentKind, DependenciesReport};
 use factory_core::event::Event;
 use factory_core::goals::{self as goals_core, Band, CycleStatus, KrRef};
 use factory_core::knowledge::FindingKind;
-use factory_core::metrics::{MetricId, MetricsWindow};
+use factory_core::metrics::{MetricId, MetricsWindow, Unit};
 use factory_core::operations::{self as ops, HealthWindow, OperationsReport};
 use factory_core::policy::{self, ControlRef};
 use factory_core::reporting_clock::{self, ClockDeadlineKind, ClockItemRef, ClockMark};
@@ -26,6 +26,7 @@ use factory_core::task::{
     CloseReason, CronSchedule, NewTask, RetryPolicy, Schedule, Task, TaskFilter, TaskPatch, TaskReport,
     TaskStatus,
 };
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use client::Client;
@@ -4752,6 +4753,41 @@ fn policy_clock_text(clock: &reporting_clock::ReportingClock) -> String {
 
 // ================================================================== metrics
 
+/// A fraction as a percentage that never claims more than is true: short of
+/// the whole it reads `>99%` rather than `100%`, and anything above nothing
+/// reads `<1%` rather than `0%`. `ui/js/goals-model.js`'s `percentText` is
+/// the same rule.
+fn percent_text(fraction: f64, digits: usize) -> String {
+    let percent = fraction * 100.0;
+    let step = 10f64.powi(-(digits as i32));
+    let shown = format!("{percent:.digits$}");
+    let rounded: f64 = shown.parse().unwrap_or(percent);
+    if fraction < 1.0 && rounded >= 100.0 {
+        format!(">{:.digits$}%", 100.0 - step)
+    } else if fraction > 0.0 && rounded <= 0.0 {
+        format!("<{step:.digits$}%")
+    } else {
+        format!("{shown}%")
+    }
+}
+
+/// A key result's, an objective's or a cycle's score, `--` when unscored.
+fn score_text(score: Option<f64>) -> String {
+    score
+        .map(|s| percent_text(s, 0))
+        .unwrap_or_else(|| "--".to_string())
+}
+
+/// A metric's value in its own unit: a ratio as a percentage, as the web UI
+/// shows it, and every other unit, or one nobody could name, as the number.
+fn metric_number(value: Option<f64>, unit: Option<Unit>) -> String {
+    match (value, unit) {
+        (None, _) => "--".to_string(),
+        (Some(v), Some(Unit::Ratio)) => percent_text(v, 1),
+        (Some(v), _) => format!("{v:.4}"),
+    }
+}
+
 /// `factory metrics [ids…] [--json]`: one line per value, its trend if it
 /// has a series, and why it is `--` when it is `None`, plus -- `#278` --
 /// one line per `scope.metrics` declaration this call found wrong.
@@ -4768,10 +4804,7 @@ fn metrics_text(
     for v in values {
         let def = registry.iter().find(|d| d.id == v.id.as_str());
         let title = def.map(|d| d.title.as_str()).unwrap_or(v.id.as_str());
-        let value = match v.value {
-            Some(n) => format!("{n:.4}"),
-            None => "--".to_string(),
-        };
+        let value = metric_number(v.value, def.map(|d| d.unit));
         let trend = series
             .iter()
             .find(|s| s.id == v.id)
@@ -4814,10 +4847,7 @@ fn metrics_listing_text(
         let value = values.iter().find(|v| v.id == row.id);
         let def = registry.iter().find(|d| d.id == row.id.as_str());
         let title = def.map(|d| d.title.as_str()).unwrap_or(row.id.as_str());
-        let shown = match value.and_then(|v| v.value) {
-            Some(n) => format!("{n:.4}"),
-            None => "--".to_string(),
-        };
+        let shown = metric_number(value.and_then(|v| v.value), def.map(|d| d.unit));
         let freshness = match row.freshness {
             Freshness::Fresh => "fresh",
             Freshness::Stale => "stale",
@@ -4904,8 +4934,12 @@ async fn goals_cmd(json: bool, client: &Client, cmd: GoalsCmd) -> Result<()> {
     match cmd {
         GoalsCmd::Status { scope, cycle } => {
             let payload = client.send(Request::Goals { scope, cycle }).await?;
+            let units = match &payload {
+                Payload::Goals { report } if !json => goals_units(client, report).await,
+                _ => BTreeMap::new(),
+            };
             print(&payload, json, |p| match p {
-                Payload::Goals { report } => Some(goals_status_text(report)),
+                Payload::Goals { report } => Some(goals_status_text(report, &units)),
                 _ => None,
             })
         }
@@ -4954,22 +4988,71 @@ fn cycle_status_str(status: CycleStatus) -> &'static str {
     }
 }
 
+/// The unit of every metric `report` shows a value of. The built-in ones are
+/// this binary's own vocabulary; only a scope knows what its `reported.*`
+/// metrics are measured in, so those are asked of the daemon. When it does
+/// not answer, their values are printed without a unit.
+async fn goals_units(client: &Client, report: &GoalsReport) -> BTreeMap<MetricId, Unit> {
+    let ids: BTreeSet<&MetricId> = report
+        .north_star
+        .iter()
+        .map(|n| &n.metric)
+        .chain(report.inputs.iter().map(|i| &i.metric))
+        .chain(
+            report
+                .report
+                .iter()
+                .flat_map(|cycle| &cycle.objectives)
+                .flat_map(|objective| &objective.key_results)
+                .filter_map(|kr| kr.metric.as_ref()),
+        )
+        .collect();
+    let (reported, built_in): (Vec<_>, Vec<_>) = ids
+        .into_iter()
+        .partition(|id| id.as_str().starts_with("reported."));
+    let mut units: BTreeMap<MetricId, Unit> = built_in
+        .into_iter()
+        .filter_map(|id| Some((id.clone(), factory_core::metrics::resolve(id).ok()?.unit)))
+        .collect();
+    if !reported.is_empty() {
+        let ids = reported.into_iter().cloned().collect();
+        let asked = client
+            .send(Request::Metrics {
+                ids,
+                scope: None,
+                window: None,
+            })
+            .await;
+        if let Ok(Payload::Metrics { registry, .. }) = asked {
+            units.extend(
+                registry
+                    .iter()
+                    .filter_map(|d| Some((d.id.parse().ok()?, d.unit))),
+            );
+        }
+    }
+    units
+}
+
 /// `factory goals [status]`: vision/mission, the north star and its inputs,
 /// then per objective its key results (value, target, score, band), then
 /// the roadmap by lane, then findings.
-fn goals_status_text(report: &GoalsReport) -> String {
+fn goals_status_text(report: &GoalsReport, units: &BTreeMap<MetricId, Unit>) -> String {
+    let number = |value: Option<f64>, metric: Option<&MetricId>| {
+        metric_number(value, metric.and_then(|id| units.get(id)).copied())
+    };
     let mut out = String::new();
     if let Some(d) = &report.direction {
         out.push_str(&format!("vision:  {}\nmission: {}\n", d.vision, d.mission));
     }
     if let Some(ns) = &report.north_star {
-        let value = ns.value.value.map(|v| format!("{v:.4}")).unwrap_or_else(|| "--".to_string());
+        let value = number(ns.value.value, Some(&ns.metric));
         out.push_str(&format!("\nnorth star: {} = {value}  ({})\n", ns.metric, ns.why));
     }
     if !report.inputs.is_empty() {
         out.push_str("inputs:\n");
         for i in &report.inputs {
-            let value = i.value.value.map(|v| format!("{v:.4}")).unwrap_or_else(|| "--".to_string());
+            let value = number(i.value.value, Some(&i.metric));
             out.push_str(&format!("  {:<30} {value}\n", i.metric.to_string()));
         }
     }
@@ -4983,10 +5066,10 @@ fn goals_status_text(report: &GoalsReport) -> String {
                 cr.elapsed * 100.0
             ));
             for objective in &cr.objectives {
-                let score = objective.score.map(|s| format!("{:.0}%", s * 100.0)).unwrap_or_else(|| "--".to_string());
+                let score = score_text(objective.score);
                 out.push_str(&format!("  {} ({})  score {score}\n", objective.title, objective.objective));
                 for kr in &objective.key_results {
-                    let value = kr.value.map(|v| format!("{v:.4}")).unwrap_or_else(|| "--".to_string());
+                    let value = number(kr.value, kr.metric.as_ref());
                     let band = kr.band.map(band_str).unwrap_or("unscored");
                     let kind = match kr.kind {
                         goals_core::KrKind::Committed => "committed",
@@ -5043,7 +5126,7 @@ fn goals_cycles_text(report: &GoalsReport) -> String {
         .cycles
         .iter()
         .map(|c| {
-            let score = c.score.map(|s| format!("{:.0}%", s * 100.0)).unwrap_or_else(|| "--".to_string());
+            let score = score_text(c.score);
             format!("{:<12} {}..{}  {:<8} score {score}", c.id, c.from, c.to, cycle_status_str(c.status))
         })
         .collect::<Vec<_>>()
@@ -9800,6 +9883,92 @@ mod tests {
             _ => panic!("summary"),
         }
         assert!(Cli::try_parse_from(["factory", "stats", "--window", "9d"]).is_err());
+    }
+
+    #[test]
+    fn a_percentage_claims_neither_the_whole_nor_nothing_before_it_is_true() {
+        for (fraction, whole, tenth) in [
+            (0.0, "0%", "0.0%"),
+            (0.0004, "<1%", "<0.1%"),
+            (0.004, "<1%", "0.4%"),
+            (0.317, "32%", "31.7%"),
+            (0.996, ">99%", "99.6%"),
+            (0.9996, ">99%", ">99.9%"),
+            (1.0, "100%", "100.0%"),
+            (1.25, "125%", "125.0%"),
+        ] {
+            assert_eq!(percent_text(fraction, 0), whole, "{fraction}");
+            assert_eq!(percent_text(fraction, 1), tenth, "{fraction}");
+        }
+        assert_eq!(score_text(None), "--");
+        assert_eq!(
+            score_text(Some(goals_core::score(4.0, 0.0, 4.0))),
+            "0%",
+            "never -0%"
+        );
+    }
+
+    #[test]
+    fn goals_and_metrics_print_a_ratio_as_a_percentage_and_other_units_as_the_number() {
+        let kr = |id: &str, metric: Option<&str>, value: f64| {
+            serde_json::json!({
+                "kr": format!("keep-trust/{id}"), "title": id, "kind": "committed", "manual": metric.is_none(),
+                "metric": metric, "baseline": 0.0, "target": 1.0, "value": value, "score": 0.996, "band": "yellow",
+                "on_pace": true, "source": "somewhere", "reasons": [], "confidence": null
+            })
+        };
+        let report: GoalsReport = serde_json::from_value(serde_json::json!({
+            "cycles": [{ "id": "2026-q4", "from": "2026-10-01", "to": "2026-12-31", "status": "current", "score": 0.996 }],
+            "report": { "cycle_id": "2026-q4", "status": "current", "elapsed": 0.5, "objectives": [{
+                "objective": "keep-trust", "title": "Keep trust", "score": 0.996, "key_results": [
+                    kr("share", Some("reported.demo.share"), 0.317),
+                    kr("count", Some("reported.demo.count"), 7.0),
+                    kr("by-hand", None, 0.5),
+                ]
+            }] },
+            "findings": [], "inputs": [], "roadmap": [], "checkins": {}
+        }))
+        .unwrap();
+        let units = BTreeMap::from([
+            ("reported.demo.share".parse().unwrap(), Unit::Ratio),
+            ("reported.demo.count".parse().unwrap(), Unit::Count),
+        ]);
+        let text = goals_status_text(&report, &units);
+        for want in ["score >99%", "value=31.7%", "value=7.0000", "value=0.5000"] {
+            assert!(text.contains(want), "missing {want:?} in:\n{text}");
+        }
+        assert!(goals_cycles_text(&report).ends_with("score >99%"));
+
+        let answer: Payload = serde_json::from_value(serde_json::json!({
+            "kind": "metrics",
+            "values": [
+                { "id": "reported.demo.share", "value": 0.317, "as_of": "2026-10-20T09:00:00Z", "reason": null },
+                { "id": "reported.demo.count", "value": 7.0, "as_of": "2026-10-20T09:00:00Z", "reason": null }
+            ],
+            "series": [], "findings": [],
+            "registry": [
+                { "id": "reported.demo.share", "title": "Share", "description": "", "unit": "ratio", "better": "higher",
+                  "source": "", "available": true, "unavailable_reason": null, "coverage": "scope_aware" },
+                { "id": "reported.demo.count", "title": "Count", "description": "", "unit": "count", "better": "higher",
+                  "source": "", "available": true, "unavailable_reason": null, "coverage": "scope_aware" }
+            ]
+        }))
+        .unwrap();
+        let Payload::Metrics {
+            values,
+            series,
+            registry,
+            findings,
+            ..
+        } = answer
+        else {
+            panic!("not metrics")
+        };
+        let text = metrics_text(&values, &series, &registry, &findings);
+        assert!(
+            text.contains(" 31.7%") && text.contains(" 7.0000"),
+            "{text}"
+        );
     }
 
     /// `#333`: the scoped listing names each metric's value, freshness,

@@ -969,18 +969,13 @@ impl<'a, P: Ports> Service<'a, P> {
                     .get(source_id)
                     .is_some_and(|source| members.contains(&source.scope.name)),
             };
-            (
-                reported::value_for(
-                    id,
-                    source_id,
-                    metric_id,
-                    sources.reported.catalogue,
-                    sources.reported.docs,
-                    in_subtree,
-                    now,
-                ),
-                None,
-            )
+            let (catalogue, docs) = (sources.reported.catalogue, sources.reported.docs);
+            let value =
+                reported::value_for(id, source_id, metric_id, catalogue, docs, in_subtree, now);
+            let series = reported::series_for(
+                &value, source_id, metric_id, catalogue, docs, in_subtree, now,
+            );
+            (value, series)
         } else {
             // Every family `metrics::resolve` returns `Ok` for today has
             // a branch above; a future metric added to the registry

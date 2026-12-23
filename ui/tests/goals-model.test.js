@@ -8,32 +8,45 @@ import {
   alignsToEdges,
   bandBadgeClass,
   bandLabel,
+  chartColorVar,
+  chartHeight,
   checkinBody,
   connectorPath,
   cycleOptionLabel,
   cycleProgress,
   danglingAlignsTo,
+  dayText,
+  dayTicks,
   defaultCycleId,
+  exactUnitValue,
   findingLabel,
   findingsByKind,
   formatUnitValue,
   hasDirection,
-  krHistoryValues,
+  krPoints,
+  krScore,
   krScoredCount,
   krSourceLink,
+  lineChart,
   metricIdsForReport,
   metricUnavailableNote,
+  nearestDay,
   normalizeViewMode,
   objectiveColorVar,
   objectiveLayers,
   orbitLayout,
+  percentText,
+  progressLines,
   registryIndex,
   ringDashArray,
   ringGeometry,
   roadmapLanes,
   seriesIndex,
-  sparklinePointsAttr,
+  seriesPoints,
+  sinceText,
+  spreadLabels,
   tableRows,
+  valueTicks,
 } from "../js/goals-model.js";
 
 // A real `GET /api/goals` answer's `.report` (after `api()` unwraps
@@ -263,6 +276,7 @@ test("cycleProgress reads elapsed as a percent, and scores as the mean of every 
   // own "2026-q3" entry in the real fixture this file's header comment
   // describes, confirming this reads the identical number the switcher does.
   assert.equal(progress.scorePct, 47.9);
+  assert.equal(percentText(progress.score, 1), "47.9%");
 });
 
 test("cycleProgress is null with no report", () => {
@@ -271,7 +285,7 @@ test("cycleProgress is null with no report", () => {
 
 test("cycleProgress reads null scorePct when every objective is unscored", () => {
   const cr = { elapsed: 0, objectives: [{ score: null, key_results: [{ score: null }, { score: null }] }] };
-  assert.deepEqual(cycleProgress(cr), { elapsedPct: 0, scorePct: null });
+  assert.deepEqual(cycleProgress(cr), { elapsedPct: 0, score: null, scorePct: null });
 });
 
 test("krScoredCount counts scored key results against every key result, independent of cycleProgress's own aggregate", () => {
@@ -315,38 +329,172 @@ test("ringDashArray is solid (null) for committed and dashed for aspirational", 
   assert.ok(ringDashArray("aspirational", c));
 });
 
-// -------------------------------------------------------------- sparklines
+// ----------------------------------------------------------- percentages
 
-test("sparklinePointsAttr is null under two points, else a polyline points string", () => {
-  assert.equal(sparklinePointsAttr([]), null);
-  assert.equal(sparklinePointsAttr([1]), null);
-  const pts = sparklinePointsAttr([1, 2, 3], 100, 26);
-  assert.equal(pts.split(" ").length, 3);
-  assert.match(pts, /^0\.0,26\.0 50\.0,13\.0 100\.0,0\.0$/);
+test("percentText claims neither 100% before the target is reached nor 0% when something was", () => {
+  for (const [fraction, whole, tenth] of [
+    [0, "0%", "0.0%"],
+    [0.0004, "<1%", "<0.1%"],
+    [0.004, "<1%", "0.4%"],
+    [0.317, "32%", "31.7%"],
+    [0.996, ">99%", "99.6%"],
+    [0.9996, ">99%", ">99.9%"],
+    [1, "100%", "100.0%"],
+    [1.25, "125%", "125.0%"],
+  ]) {
+    assert.equal(percentText(fraction), whole, String(fraction));
+    assert.equal(percentText(fraction, 1), tenth, String(fraction));
+  }
+  assert.equal(cycleOptionLabel({ id: "q", status: "current", score: 0.997 }), "q — current — >99% score");
+  assert.equal(formatUnitValue(0.9999, "ratio"), ">99.9%");
 });
 
-test("krHistoryValues reads a manual key result's own check-in values, oldest first", () => {
-  const kr = report.report.objectives[0].key_results[1]; // dpa-signed, manual
-  assert.deepEqual(krHistoryValues(kr, report.checkins, {}), [3.0, 7.0]);
+test("krScore grades a past value as goals::score does, in either direction, clamped, never -0", () => {
+  assert.equal(krScore(0.2, 1, 0.2), 0);
+  assert.equal(krScore(0, 50, 10), 0.2);
+  assert.equal(krScore(0.2, 0.05, 0.05), 1);
+  assert.equal(krScore(10, 0, 4), 0.6);
+  assert.equal(krScore(0, 1, 3), 1, "overshoot");
+  assert.equal(krScore(1, 1, 0), 1, "a baseline on the target");
+  assert.ok(Object.is(krScore(4, 0, 4), 0), "nothing reached is 0, not -0");
+  assert.ok(Object.is(krScore(4, 0, 9), 0));
 });
 
-test("krHistoryValues is null for a manual key result with fewer than two check-ins", () => {
-  const kr = { manual: true, kr: "no/history" };
-  assert.equal(krHistoryValues(kr, report.checkins, {}), null);
-  assert.equal(krHistoryValues(kr, {}, {}), null);
+// ---------------------------------------------------------------- trends
+
+const day = (iso) => Date.parse(iso) / 86400000;
+
+test("krPoints reads a manual key result's check-ins by UTC day, the last one of a day winning", () => {
+  const kr = report.report.objectives[0].key_results[1]; // dpa-signed, two check-ins on one day
+  assert.deepEqual(krPoints(kr, report.checkins, {}), [{ day: day("2026-09-25"), value: 7 }]);
+  const late = { "a/b": [{ value: 1, at: "2026-10-01T23:59:00Z" }, { value: 2, at: "2026-10-02T00:01:00+00:00" }] };
+  assert.deepEqual(krPoints({ manual: true, kr: "a/b" }, late, {}).map((p) => p.day), [day("2026-10-01"), day("2026-10-02")]);
+  assert.deepEqual(krPoints({ manual: true, kr: "no/history" }, report.checkins, {}), []);
+  assert.deepEqual(krPoints({ manual: true, kr: "no/history" }, null, null), []);
 });
 
-test("krHistoryValues reads a production-metric key result's own series", () => {
-  const kr = report.report.objectives[1].key_results[0]; // fpy-90, first_pass_yield
-  const byId = seriesIndex(metricsAnswer);
-  assert.deepEqual(krHistoryValues(kr, {}, byId), [1.0, 1.0]);
+test("krPoints reads a metric key result's series, and is empty for a metric without one", () => {
+  const byId = { "reported.demo.x": { id: "reported.demo.x", points: [["2026-10-03", 0.3], ["2026-10-01", 0.1]] } };
+  assert.deepEqual(krPoints({ manual: false, kr: "a/b", metric: "reported.demo.x" }, {}, byId), [
+    { day: day("2026-10-01"), value: 0.1 },
+    { day: day("2026-10-03"), value: 0.3 },
+  ]);
+  const cra = report.report.objectives[0].key_results[0]; // compliance.cra
+  assert.deepEqual(krPoints(cra, {}, seriesIndex(metricsAnswer)), []);
+  assert.deepEqual(seriesPoints(undefined), []);
+  assert.deepEqual(seriesPoints({ points: [["not a day", 1], ["2026-10-01", null]] }), []);
 });
 
-test("krHistoryValues is null for a metric with no series (compliance.*, goal_tasks_done.*) -- never invented", () => {
-  const kr = report.report.objectives[0].key_results[0]; // compliance.cra
-  assert.equal(krHistoryValues(kr, {}, seriesIndex(metricsAnswer)), null);
-  const goalTasks = report.report.objectives[1].key_results[2];
-  assert.equal(krHistoryValues(goalTasks, {}, seriesIndex(metricsAnswer)), null);
+test("dayText is the UTC day, with its year unless that is the one named", () => {
+  assert.equal(dayText(day("2026-12-22")), "22 Dec 2026");
+  assert.equal(dayText(day("2026-12-22"), 2026), "22 Dec");
+  assert.equal(dayText(day("2025-12-31"), 2026), "31 Dec 2025");
+});
+
+test("sinceText says since when values exist, or that there are none", () => {
+  const points = [{ day: day("2026-12-21"), value: 1 }, { day: day("2026-12-23"), value: 1 }];
+  assert.equal(sinceText(points, true), "values since 21 Dec 2026");
+  assert.equal(sinceText(points.slice(1), true), "first value on 23 Dec 2026, none before");
+  assert.equal(sinceText([], true), "no past values recorded");
+  assert.equal(sinceText([], false), "no values yet");
+});
+
+/// A report whose key results have a week with a gap, one day, and nothing.
+function trendReport() {
+  const kr = (id, metric, baseline, target, score) => ({ kr: `o/${id}`, title: id, metric, manual: false, baseline, target, score });
+  return {
+    checkins: {},
+    report: {
+      objectives: [
+        { objective: "child", aligns_to: "parent", key_results: [kr("week", "reported.demo.week", 10, 0, 0.5)] },
+        { objective: "parent", key_results: [kr("one-day", "reported.demo.one", 0, 1, 0.5), kr("nothing", "reported.demo.none", 0, 50, null)] },
+      ],
+    },
+  };
+}
+const trendSeries = {
+  "reported.demo.week": { points: [["2026-12-01", 10], ["2026-12-02", 8], ["2026-12-05", 5], ["2026-12-07", 6], ["2026-12-08", 5]] },
+  "reported.demo.one": { points: [["2026-12-08", 0.5]] },
+};
+
+test("progressLines grades every past value against its own target and numbers the lines as the list shows them", () => {
+  const lines = progressLines(trendReport(), trendSeries);
+  assert.deepEqual(lines.map((l) => [l.n, l.kr]), [[1, "o/one-day"], [2, "o/nothing"], [3, "o/week"]], "a parent objective comes first");
+  assert.deepEqual(lines[2].points.map((p) => p.score), [0, 0.2, 0.5, 0.4, 0.5], "falling from 10 towards 0 is progress");
+  assert.deepEqual(lines[2].points.map((p) => p.value), [10, 8, 5, 6, 5]);
+  assert.deepEqual([lines[1].points, lines[1].score], [[], null], "a goal without values stays unscored");
+  assert.equal(new Set(lines.map((l) => l.color)).size, 3);
+  assert.deepEqual(progressLines(trendReport(), {}).map((l) => l.color), lines.map((l) => l.color), "a line keeps its colour when values arrive");
+  assert.deepEqual(progressLines({ report: null }, {}), []);
+  assert.equal(chartColorVar(8), chartColorVar(0));
+});
+
+const box = { width: 520, height: 200, left: 10, right: 10, top: 0, bottom: 0 };
+
+test("lineChart places days by date and breaks the line where one is missing", () => {
+  const lines = progressLines(trendReport(), trendSeries);
+  const chart = lineChart(lines, (p) => p.score, [0, 0.5, 1], box);
+  const week = chart.lines[2];
+  assert.deepEqual(week.runs.map((run) => run.length), [2, 1, 2], "two missing stretches, and a lone day of its own");
+  // 1 to 8 December is seven days over 500px, whatever number of points.
+  assert.deepEqual(week.runs.flat().map((p) => p.x), [10, 81.4, 295.7, 438.6, 510]);
+  assert.deepEqual(week.runs.flat().map((p) => p.y), [200, 160, 100, 120, 100]);
+  assert.deepEqual(chart.days.map((d) => dayText(d, 2026)), ["1 Dec", "2 Dec", "5 Dec", "7 Dec", "8 Dec"]);
+  assert.deepEqual([chart.lines[1].runs, chart.lines[1].end], [[], null], "no values, no line and no label");
+});
+
+test("lineChart draws a single day as one point in the middle, and nothing at all without a value", () => {
+  const one = lineChart([{ points: [{ day: 7, value: 3 }] }], (p) => p.value, [0, 6], box);
+  assert.deepEqual(one.lines[0].runs, [[{ x: 260, y: 100 }]]);
+  assert.deepEqual([one.first, one.last, nearestDay(one, 0)], [7, 7, 7]);
+  assert.equal(lineChart([{ points: [] }], (p) => p.value, [0, 1], box), null);
+  assert.equal(lineChart([], (p) => p.value, [0, 1], box), null);
+});
+
+test("lineChart puts each label at the end of its own line, apart from the ones that end beside it", () => {
+  const at = (last, value) => ({ points: [{ day: 0, value: 1 }, { day: last, value }] });
+  const chart = lineChart([at(100, 1), at(100, 1), at(40, 1), at(100, 0)], (p) => p.value, [0, 1], box);
+  const ends = chart.lines.map((l) => l.end);
+  assert.ok(ends[1].labelY - ends[0].labelY >= 12, "two lines ending on one point keep two readable numbers");
+  assert.equal(ends[2].labelX, 220, "a line that stopped earlier is named where it stopped");
+  assert.equal(ends[3].labelY, 200);
+});
+
+test("spreadLabels keeps the order and the bounds, and closes up only when there is no room", () => {
+  assert.deepEqual(spreadLabels([50, 10], 12, 0, 100), [50, 10]);
+  assert.deepEqual(spreadLabels([0, 0, 0], 12, 0, 100), [0, 12, 24]);
+  assert.deepEqual(spreadLabels([100, 100, 95], 12, 0, 100), [88, 100, 76]);
+  assert.deepEqual(spreadLabels([5, 5, 5, 5, 5], 12, 0, 20), [0, 5, 10, 15, 20]);
+  assert.ok(chartHeight(25) >= 24 * 12, "a chart grows until its labels fit");
+});
+
+test("valueTicks are round and hold the whole range", () => {
+  assert.deepEqual(valueTicks(0, 1), [0, 0.25, 0.5, 0.75, 1]);
+  assert.deepEqual(valueTicks(0, 50), [0, 20, 40, 60]);
+  assert.deepEqual(valueTicks(-3, 9), [-5, 0, 5, 10]);
+  for (const [lo, hi] of [[0.05, 0.2], [0, 0.317], [12, 13], [0, 98765], [5, 5], [0, 0]]) {
+    const ticks = valueTicks(lo, hi);
+    assert.ok(ticks[0] <= lo && ticks.at(-1) >= hi && ticks.length >= 2 && ticks.length <= 6, `${lo}..${hi}: ${ticks}`);
+  }
+});
+
+test("dayTicks always names the newest day and never more days than fit", () => {
+  assert.deepEqual(dayTicks(0, 38, 6), [3, 10, 17, 24, 31, 38]);
+  assert.deepEqual(dayTicks(0, 38, 5), [10, 24, 38]);
+  assert.deepEqual(dayTicks(0, 2, 8), [0, 1, 2]);
+  assert.deepEqual(dayTicks(7, 7, 8), [7]);
+  for (const count of [2, 4, 9]) assert.ok(dayTicks(0, 370, count).length <= count);
+  assert.equal(dayTicks(0, 5000, 3).at(-1), 5000);
+});
+
+test("exactUnitValue reads one point unrounded, in its own unit", () => {
+  assert.equal(exactUnitValue(0.8889, "ratio"), "88.89%");
+  assert.equal(exactUnitValue(0.1 + 0.2, "ratio"), "30%");
+  assert.equal(exactUnitValue(37, "count"), "37");
+  assert.equal(exactUnitValue(3.25, "hours"), "3.25h");
+  assert.equal(exactUnitValue(0.004, "usd"), "$0.004");
+  assert.equal(exactUnitValue(7.5, null), "7.5");
+  assert.equal(exactUnitValue(null, "ratio"), "—");
 });
 
 // -------------------------------------------------------------- metrics
