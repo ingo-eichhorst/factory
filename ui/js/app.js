@@ -27,7 +27,7 @@ import { dependencyTabs, loadDependencies, wireDependencies } from "./dependenci
 import { benchTail, loadBenchmarks, readBenchTail, renderBenchmarks, wireBenchmarkSegments } from "./benchmarks.js";
 import { loadDatasets, openDataset, renderDatasetsSegment, wireDatasets } from "./datasets.js";
 import { acceptBenchRunEvent, loadBenchRuns, openBenchRun, renderBenchRunsSegment } from "./bench-runs.js";
-import { knowledgeTabs, loadKnowledge, renderKnowledge, knowledgeTail, readKnowledgeTail } from "./knowledge.js";
+import { knowledgeTabs, loadKnowledge, knowledgeTail, readKnowledgeTail } from "./knowledge.js";
 import { infrastructureTabs, loadInfrastructure, renderInfrastructure } from "./infrastructure.js";
 import { refreshDoctor, renderDoctor, wireDoctor, doctorTabs } from "./doctor.js";
 import { refreshBackup, renderBackup, wireBackup, backupTabs } from "./backup.js";
@@ -387,10 +387,9 @@ function rerender(route) {
     renderDatasetsSegment();
     renderBenchRunsSegment();
   }
-  // Knowledge answers to no scope -- the knowledge base is company-wide --
-  // so this redraws the same rows every time. Included anyway so the map
-  // above stays a complete list of every tab rather than all-but-one.
-  else if (state.tab === "knowledge") renderKnowledge();
+  // What a scope knows is the daemon's own narrowing (`GET
+  // /api/knowledge?scope=`), so a rail change refetches.
+  else if (state.tab === "knowledge") void loadKnowledge();
   // The host, the daemon and the accounts are the whole instance's, whatever
   // the rail says; what narrows is the agents listed under each account and
   // under Unassigned -- the same split Secrets keeps for the home directory.

@@ -15,7 +15,7 @@ use factory_core::adapter::interface::{Interface, InterfaceContext};
 use factory_core::config::ScopeAgent;
 use factory_core::error::{FactoryError, Result};
 use factory_core::protocol::{
-    Envelope, Payload, ProductionBin, Request, Response, SuggestionKind, SuggestionReport, SuggestionState,
+    Envelope, KnowledgeView, Payload, ProductionBin, Request, Response, SuggestionKind, SuggestionReport, SuggestionState,
 };
 use factory_core::role::RoleSpec;
 use factory_core::task::{NewTask, TaskFilter, TaskPatch, TaskReport};
@@ -655,8 +655,22 @@ async fn backup_verify(State(engine): State<Arc<Engine>>, Query(q): Query<Verify
     run(&engine, Request::BackupVerify { snapshot: q.snapshot, identity: None }).await
 }
 
-async fn knowledge(State(engine): State<Arc<Engine>>) -> AxumResponse {
-    run(&engine, Request::Knowledge).await
+#[derive(serde::Deserialize)]
+struct KnowledgeIndexQuery {
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    own: bool,
+}
+
+/// `GET /api/knowledge?scope=&own=` -- the whole vault, or what one scope and
+/// its subtree (`own`: it alone) own.
+async fn knowledge(State(engine): State<Arc<Engine>>, Query(q): Query<KnowledgeIndexQuery>) -> AxumResponse {
+    run(
+        &engine,
+        Request::Knowledge(Some(KnowledgeView { scope: q.scope.filter(|s| !s.trim().is_empty()), own: q.own })),
+    )
+    .await
 }
 
 #[derive(serde::Deserialize)]
@@ -702,10 +716,12 @@ async fn knowledge_search(
 struct KnowledgeFileQuery {
     path: String,
     #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
     overwrite: bool,
 }
 
-/// `PUT /api/knowledge/files?path=&overwrite=`, the UI's "Add documents"
+/// `PUT /api/knowledge/files?path=&scope=&overwrite=`, the UI's "Add documents"
 /// upload -- the raw body is the file's bytes, since a browser cannot name a
 /// path on the daemon's own disk the way a CLI invocation can. This route
 /// carries its own 50 MiB `DefaultBodyLimit`, applied in `router` rather than
@@ -719,6 +735,7 @@ async fn knowledge_write_file(
         &engine,
         Request::KnowledgeWriteFile {
             path: q.path,
+            scope: q.scope.filter(|s| !s.trim().is_empty()),
             overwrite: q.overwrite,
             bytes: body.to_vec(),
         },

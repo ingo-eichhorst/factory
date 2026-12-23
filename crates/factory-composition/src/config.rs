@@ -1096,8 +1096,8 @@ pub struct DaemonConfig {
     #[serde(default = "default_store")]
     pub task_store: String,
     /// Which knowledge provider answers `factory knowledge search`. One for
-    /// the whole instance, never per scope: the vault is company-wide, and
-    /// so is the search over it.
+    /// the whole instance, never per scope: there is one vault, and a
+    /// scoped search only narrows the pages it may answer.
     #[serde(default = "default_knowledge_provider")]
     pub knowledge_provider: String,
     /// Interfaces the daemon mounts at startup.

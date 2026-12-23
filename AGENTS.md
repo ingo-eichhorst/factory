@@ -456,6 +456,14 @@ something impossible.
   The router hydrates legacy task payloads through People's live L4
   TaskSnapshotFact, never a level service. The sealed Commands relation allows
   exactly five adjacent edges; no callback into Engine supplies creation.
+- Every knowledge page and document belongs to a scope (#423), worked out on
+  each read from the one vault: frontmatter `scope:`, else the deepest
+  scope folder holding the file, else (documents) the one scope whose pages
+  reference it, else the root scope. A scope shows its subtree; a search from
+  it adds its ancestors, never a sibling. L5's `knowledge` module decides
+  this from plain L0 scope identities, resolves links over the whole vault
+  before narrowing, and hands a provider only the allowed page ids
+  (`search_scoped`): a provider knows nothing of scopes.
 - Benchmark/dataset/knowledge behavior and the KnowledgeProvider seam belong
   to L5. Core's configuration adapter projects resolved agents into L5's
   `ConfigurationInput`; it must never serialize or debug-print raw arguments.

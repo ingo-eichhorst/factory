@@ -16,7 +16,7 @@
 import { pageDetail } from "./detail.js";
 import { closeModal } from "./modal.js";
 import { $, api, esc, state } from "./core.js";
-import { writeHash } from "./scopes.js";
+import { hasSubScopes, layerHrefIn, parentScope, routeHref, writeHash } from "./scopes.js";
 import {
   layoutGraph,
   nodeRadius,
@@ -34,9 +34,10 @@ import {
   encodeToolbarFlags,
   decodeToolbarFlags,
   knowledgeSearchUrl,
+  knowledgeUrl,
   visibleLabels,
 } from "./knowledge-graph.js";
-import { pageHelp, applyFilters, filterField, layerLink, onMore, pageTabs, paged, setHtml } from "./ui.js";
+import { pageHelp, applyFilters, filterField, layerLink, onMore, pageTabs, paged, scopeLink, setHtml } from "./ui.js";
 
 // Plain text, escaped where it is put into the page's help below.
 const INDEX_NOTE = (root) =>
@@ -44,8 +45,9 @@ const INDEX_NOTE = (root) =>
   "one. The browser sees titles, tags, links and file metadata, never a page's text or a document's contents.";
 
 const SCOPE_NOTE =
-  "The knowledge base is company-wide — nothing on disk ties a page to a scope today, so the scope list " +
-  "does not filter it. Every page is shown regardless of the current selection.";
+  "Every page and document belongs to a scope: the one its frontmatter names, else the one whose folder it " +
+  "lies in, else, for a document, the one scope that uses it, else the instance root. A scope shows what it " +
+  "and its sub-scopes own; its search also reads what the scopes above it own, never a sibling's.";
 
 // ------------------------------------------------------------------- state
 //
@@ -74,7 +76,7 @@ let graphBuiltFor = null;
 let currentNodes = new Map();
 let currentEdges = [];
 
-const toolbar = { tags: true, documents: true, orphans: true, gaps: true, local: false, depth: 2 };
+const toolbar = { tags: true, documents: true, orphans: true, gaps: true, local: false, depth: 2, sub: true };
 let search = "";
 /// The last provider search asked from the form above the graph: what was
 /// asked, and either the answer (`provider`, `vault`, `hits`) or the error.
@@ -83,6 +85,43 @@ let asked = null;
 const view = { scale: 1, tx: 0, ty: 0 };
 let dragging = null;
 let wired = false;
+
+// ------------------------------------------------------------------- scopes
+
+/// What `state.knowledge` answers (`loaded`), what was last asked (`asking`)
+/// and the number of that fetch: only the newest may be drawn.
+let loaded = null;
+let asking = null;
+let inflight = null;
+let fetches = 0;
+
+const ownOnly = () => state.scope !== null && !toolbar.sub && hasSubScopes(state.scope);
+const viewUrl = () => knowledgeUrl(state.scope, ownOnly());
+
+/// The answer for what is selected now, never one for another selection.
+function shownData() {
+  if (loaded !== null && loaded !== viewUrl()) return null;
+  return state.knowledge;
+}
+
+/// Whether more than one scope is in view, which is when a list says whose
+/// each row is.
+function manyScopes() {
+  if (state.scope === null) return (state.scopes || []).length > 1;
+  return toolbar.sub && hasSubScopes(state.scope);
+}
+
+const outsideOf = (data, id) => (data?.outside || []).find((o) => o.id === id);
+
+/// A page or document another scope holds: a link that opens it there, and
+/// the scope by name.
+function outsideLink(item, label) {
+  const href = layerHrefIn(item.scope ?? null, ["knowledge", item.id]);
+  const where = item.scope ? `in ${scopeLink(item.scope)}` : "in no scope";
+  return `<a class="ref" href="${esc(href)}">${esc(label)}</a> <span class="sub">${where}</span>`;
+}
+
+const scopeCell = (name) => (name ? scopeLink(name) : "—");
 
 // ----------------------------------------------------------------- hash tail
 //
@@ -471,35 +510,39 @@ function wireGraphInteraction() {
 
 // --------------------------------------------------------------- inspector
 
-function goto(id) {
-  return `<button type="button" class="linklike" data-goto="${esc(id)}">`;
+/// One entry of an inspector list: it selects `id` here, or, for what another
+/// scope holds, opens it there.
+function goto(id, label, data) {
+  const other = outsideOf(data, id);
+  if (other) return outsideLink(other, label);
+  return `<button type="button" class="linklike" data-goto="${esc(id)}">${esc(label)}</button>`;
 }
 
 function pageTitle(id, data) {
-  const p = (data.pages || []).find((x) => x.id === id);
+  const p = (data.pages || []).find((x) => x.id === id) || outsideOf(data, id);
   return p ? p.title : id;
 }
 
 function pointsAtList(page, data) {
-  const resolved = (page.links || []).map((id) => `<li>${goto(id)}${esc(pageTitle(id, data))}</button></li>`);
+  const resolved = (page.links || []).map((id) => `<li>${goto(id, pageTitle(id, data), data)}</li>`);
   const gaps = (page.gaps || []).map(
-    (id) => `<li>${goto(id)}${esc(id)}</button> <span class="tag warn">unwritten</span></li>`,
+    (id) => `<li>${goto(id, id, data)} <span class="tag warn">unwritten</span></li>`,
   );
   return resolved.concat(gaps).join("") || `<li class="sub">Nothing.</li>`;
 }
 
 function pointedAtByList(ids, data) {
-  const items = (ids || []).map((id) => `<li>${goto(id)}${esc(pageTitle(id, data))}</button></li>`).join("");
+  const items = (ids || []).map((id) => `<li>${goto(id, pageTitle(id, data), data)}</li>`).join("");
   return items || `<li class="sub">Nothing.</li>`;
 }
 
-function tagListFor(names) {
-  const items = (names || []).map((n) => `<li>${goto(`tag:${n}`)}#${esc(n)}</button></li>`).join("");
+function tagListFor(names, data) {
+  const items = (names || []).map((n) => `<li>${goto(`tag:${n}`, `#${n}`, data)}</li>`).join("");
   return items || `<li class="sub">None.</li>`;
 }
 
-function documentListFor(ids) {
-  const items = (ids || []).map((id) => `<li>${goto(id)}${esc(fileNameOf(id))}</button></li>`).join("");
+function documentListFor(ids, data) {
+  const items = (ids || []).map((id) => `<li>${goto(id, fileNameOf(id), data)}</li>`).join("");
   return items || `<li class="sub">None.</li>`;
 }
 
@@ -515,15 +558,16 @@ function renderPageInspector(page, data) {
     <h3>${esc(page.title)}</h3>
     <dl class="know-facts">
       <div><dt>Id</dt><dd><code>${esc(page.id)}</code></dd></div>
+      <div><dt>Scope</dt><dd>${scopeCell(page.scope)}</dd></div>
       <div><dt>Area</dt><dd>${esc(page.area || "—")}</dd></div>
       <div><dt>Status</dt><dd>${esc(page.status || "—")}</dd></div>
       <div><dt>Updated</dt><dd>${esc(page.updated || "—")}</dd></div>
       <div><dt>Sources</dt><dd>${esc(page.sources)}</dd></div>
     </dl>
     <h4>Tags</h4>
-    <ul class="know-linklist">${tagListFor(page.tags)}</ul>
+    <ul class="know-linklist">${tagListFor(page.tags, data)}</ul>
     <h4>Documents</h4>
-    <ul class="know-linklist">${documentListFor(page.documents)}</ul>
+    <ul class="know-linklist">${documentListFor(page.documents, data)}</ul>
     <h4>Points at</h4>
     <ul class="know-linklist">${pointsAtList(page, data)}</ul>
     <h4>Pointed at by</h4>
@@ -542,6 +586,7 @@ function renderDocumentInspector(doc, data) {
     <h3>${esc(fileNameOf(doc.id))}</h3>
     <dl class="know-facts">
       <div><dt>Path</dt><dd><code>${esc(doc.id)}</code></dd></div>
+      <div><dt>Scope</dt><dd>${scopeCell(doc.scope)}</dd></div>
       <div><dt>Type</dt><dd>${esc(doc.ext || "—")}</dd></div>
       <div><dt>Size</dt><dd>${esc(formatBytes(doc.bytes))}</dd></div>
     </dl>
@@ -588,15 +633,19 @@ function selectNode(id) {
   writeHash();
 }
 
-const nodeLink = (id, label) => layerLink(["knowledge", id], label);
+function nodeLink(id, label, data = shownData()) {
+  const other = outsideOf(data, id);
+  return other ? outsideLink(other, label) : layerLink(["knowledge", id], label);
+}
 
 /// A page, tag, document or gap over the page.
 const knowledgeOverlay = pageDetail("knowledge", "Knowledge", async ([id], pane, view) => {
-  if (!state.knowledge && !state.knowledgeError) await loadKnowledge();
-  const data = state.knowledge;
+  if (asking === viewUrl() && inflight) await inflight;
+  else if (loaded !== viewUrl() || (!state.knowledge && !state.knowledgeError)) await loadKnowledge();
+  const data = shownData();
   if (!data?.present || !knownId(data, id)) {
     view.head(esc(id), "");
-    setHtml(pane, `<p class="empty">${data ? "Nothing of this name is in the knowledge base." : esc(state.knowledgeError || "loading…")}</p>`);
+    setHtml(pane, `<p class="empty">${data ? elsewhereHtml(data, id) : esc(state.knowledgeError || "loading…")}</p>`);
     return;
   }
   const page = (data.pages || []).find((p) => p.id === id);
@@ -642,12 +691,19 @@ function renderResults() {
     el.innerHTML = `${head}<p class="sub">Nothing matched. This provider reads tags, titles and links — not a page's text.</p>`;
     return;
   }
-  el.innerHTML = `${head}<ol class="know-hits">${asked.hits
-    .map(
-      (h) => `<li>${nodeLink(h.page, h.title)} <code>${esc(h.page)}</code>
-        <div class="sub">${esc(h.why)}</div></li>`,
-    )
-    .join("")}</ol>`;
+  el.innerHTML = `${head}<ol class="know-hits">${asked.hits.map(hitRow).join("")}</ol>`;
+}
+
+/// A hit may come from a scope above the one in view; it opens where it is.
+function hitRow(h) {
+  const data = shownData();
+  const inView = (data?.pages || []).some((p) => p.id === h.page);
+  const link = inView || !h.scope
+    ? nodeLink(h.page, h.title, data)
+    : outsideLink({ id: h.page, scope: h.scope }, h.title);
+  const scope = (inView || !h.scope) && h.scope ? ` <span class="sub">in ${scopeLink(h.scope)}</span>` : "";
+  return `<li>${link}${scope} <code>${esc(h.page)}</code>
+    <div class="sub">${esc(h.why)}</div></li>`;
 }
 
 async function ask(text) {
@@ -656,12 +712,17 @@ async function ask(text) {
   if (!text.trim()) {
     asked = null;
   } else {
+    const scope = state.scope;
+    let answer;
     try {
-      const data = await api(knowledgeSearchUrl(text));
-      asked = { text: text.trim(), provider: data.provider, vault: data.vault, hits: data.hits || [] };
+      const data = await api(knowledgeSearchUrl(text, 20, scope));
+      answer = { text: text.trim(), scope, provider: data.provider, vault: data.vault, hits: data.hits || [] };
     } catch (error) {
-      asked = { text: text.trim(), error: error.message };
+      answer = { text: text.trim(), scope, error: error.message };
     }
+    // Another scope has been chosen since: this answer is not for it.
+    if (scope !== state.scope) return;
+    asked = answer;
   }
   renderResults();
   updateGraphHighlight();
@@ -697,6 +758,7 @@ function wireAsk() {
 function pageRow(p, over = false) {
   return `<tr${over ? ' class="over"' : ""}>
     <td><div class="title" title="${esc(p.id)}">${nodeLink(p.id, p.title)}</div>${p.area ? `<div class="sub">${esc(p.area)}</div>` : ""}</td>
+    ${manyScopes() ? `<td>${scopeCell(p.scope)}</td>` : ""}
     <td>${esc(p.status || "—")}</td>
     <td>${(p.backlinks || []).length}</td>
     <td>${(p.links || []).length}</td>
@@ -714,6 +776,7 @@ function tagRow(t) {
 function documentRow(d) {
   return `<tr>
     <td>${nodeLink(d.id, d.id)}</td>
+    ${manyScopes() ? `<td>${scopeCell(d.scope)}</td>` : ""}
     <td>${esc(d.ext || "—")}</td>
     <td>${esc(formatBytes(d.bytes))}</td>
     <td>${(d.referenced_by || []).length}</td>
@@ -795,11 +858,14 @@ function wireUpload() {
     const files = Array.from(input.files || []);
     input.value = ""; // the same file can be picked again later
     if (!files.length) return;
+    // The scope selected when the files were chosen, whatever the rail says
+    // by the time each one is sent.
+    const into = state.scope === null ? "" : `&scope=${encodeURIComponent(state.scope)}`;
     const errors = [];
     for (const file of files) {
       const target = defaultUploadTarget(file.name);
       try {
-        await api(`/api/knowledge/files?path=${encodeURIComponent(target)}&overwrite=false`, {
+        await api(`/api/knowledge/files?path=${encodeURIComponent(target)}${into}&overwrite=false`, {
           method: "PUT",
           headers: {},
           body: file,
@@ -843,6 +909,15 @@ function wireToolbarOnce() {
   bindToggle("knowledge-toggle-gaps", "gaps");
   bindToggle("knowledge-local", "local");
 
+  const subEl = $("knowledge-toggle-subscopes");
+  if (subEl) {
+    subEl.onchange = () => {
+      toolbar.sub = subEl.checked;
+      writeHash();
+      loadKnowledge();
+    };
+  }
+
   const depthEl = $("knowledge-depth");
   if (depthEl) {
     depthEl.value = String(toolbar.depth);
@@ -878,8 +953,25 @@ export function renderKnowledge() {
     failed.hidden = !state.knowledgeError;
   }
 
-  const data = state.knowledgeError ? null : state.knowledge;
+  const data = state.knowledgeError ? null : shownData();
   const present = !!(data && data.present);
+
+  const subWrap = $("knowledge-subscopes-wrap");
+  if (subWrap) subWrap.hidden = state.scope === null || !hasSubScopes(state.scope);
+  const subBox = $("knowledge-toggle-subscopes");
+  if (subBox) subBox.checked = toolbar.sub;
+  for (const id of ["knowledge-pages-scope-col", "knowledge-documents-scope-col"]) {
+    const column = $(id);
+    if (column) column.hidden = !manyScopes();
+  }
+  const where = $("knowledge-add-where");
+  if (where) where.textContent = state.scope === null ? "the vault" : `${state.scope}'s folder of the vault`;
+  const none = $("knowledge-scope-empty");
+  if (none) {
+    const empty = present && state.scope !== null && !(data.pages || []).length && !(data.documents || []).length;
+    none.hidden = !empty;
+    setHtml(none, empty ? emptyScopeHtml(state.scope) : "");
+  }
 
   const empty = $("knowledge-empty");
   if (empty) {
@@ -895,7 +987,7 @@ export function renderKnowledge() {
   if (shell) shell.hidden = !present;
   const askForm = $("knowledge-ask");
   if (askForm) askForm.hidden = !present;
-  if (!present) asked = null;
+  if (!present || (asked && asked.scope !== state.scope)) asked = null;
   renderResults();
 
   const count = $("knowledge-count");
@@ -976,6 +1068,25 @@ export function renderKnowledge() {
   knowledgeOverlay.render();
 }
 
+/// What an empty scope says, and where else there may be something to read.
+export function emptyScopeHtml(scope) {
+  const parent = parentScope(scope);
+  const link = `<a class="ref" href="${esc(routeHref(parent, "knowledge"))}">${
+    parent ? `Knowledge of ${esc(parent)}` : "Knowledge of all scopes"
+  }</a>`;
+  return `${esc(scope)} has no knowledge yet. ${link}`;
+}
+
+/// What a box says about a name the view does not hold: where it is, when the
+/// answer names it, and else, with a scope selected, where to look.
+export function elsewhereHtml(data, id) {
+  const other = outsideOf(data, id);
+  if (other) return `Held outside this view: ${outsideLink(other, other.title)}`;
+  if (state.scope === null) return "Nothing of this name is in the knowledge base.";
+  const all = layerHrefIn(null, ["knowledge", id]);
+  return `${esc(state.scope)} has nothing of this name in view. <a class="ref" href="${esc(all)}">Look in all scopes</a>`;
+}
+
 /// The filter field of a long table, redrawn only when its row count changes
 /// so that typing in it is never interrupted.
 function filterSlot(slot, key, n) {
@@ -1010,28 +1121,39 @@ function knownId(data, id) {
 /// match -- a replace, never a push, the same "settle then correct" shape
 /// `workflows.js`'s `readWorkflowTail` uses for the same reason.
 function settleSelection() {
-  const data = state.knowledgeError ? null : state.knowledge;
+  const data = state.knowledgeError ? null : shownData();
   if (!data || !data.present) return;
   if (selected && !knownId(data, selected)) selected = null;
   if (selected === null) selected = defaultPage(data);
   writeHash(true);
 }
 
-/// Sets `state.knowledge` (or `state.knowledgeError`, never both), settles
-/// the selection against the fresh answer, and renders. Called on every show
-/// and from the Refresh button -- no polling, the same as L2.
-export async function loadKnowledge() {
+/// Sets `state.knowledge` (or `state.knowledgeError`, never both) for what is
+/// selected, settles the selection against the fresh answer, and renders.
+/// Called on every show, on a scope change and from the Refresh button -- no
+/// polling, the same as L2. An answer a later call has overtaken is dropped.
+export function loadKnowledge() {
+  const url = viewUrl();
+  const fetch = ++fetches;
+  asking = url;
   const btn = $("knowledge-refresh");
   if (btn) btn.disabled = true;
-  try {
-    state.knowledge = await api("/api/knowledge");
-    state.knowledgeError = null;
-  } catch (error) {
-    state.knowledge = null;
-    state.knowledgeError = error.message;
-  } finally {
+  inflight = (async () => {
+    let data = null;
+    let failed = null;
+    try {
+      data = await api(url);
+    } catch (error) {
+      failed = error.message;
+    }
+    if (fetch !== fetches) return;
+    inflight = null;
+    loaded = url;
+    state.knowledge = data;
+    state.knowledgeError = failed;
     if (btn) btn.disabled = false;
-  }
-  settleSelection();
-  renderKnowledge();
+    settleSelection();
+    renderKnowledge();
+  })();
+  return inflight;
 }

@@ -356,7 +356,7 @@ impl Engine {
             | Request::EnvironmentSamples(_)
             | Request::ReleaseDetail(_)
             | Request::DependencyDocument { .. }
-            | Request::Knowledge
+            | Request::Knowledge(_)
             | Request::KnowledgeSearch { .. }
             | Request::Benchmarks
             | Request::Datasets
@@ -880,8 +880,9 @@ impl Engine {
                 Reach::Own => Err(deny("manage workflows; that requires scope reach")),
             },
 
-            // The knowledge base is company-wide, like datasets and bench
-            // runs, so its subject is the same fixed one: the root scope.
+            // One vault for the instance, whatever scope a file in it belongs
+            // to (#423): writing to it, like datasets and bench runs, has the
+            // same fixed subject, the root scope.
             Request::KnowledgeImport { .. }
             | Request::KnowledgeAdd { .. }
             | Request::KnowledgeWriteFile { .. } => match def.reach {
@@ -3499,7 +3500,7 @@ mod tests {
     async fn a_subtree_reach_widens_no_company_wide_grant() {
         let e = engine_subtree();
         let requests = [
-            Request::KnowledgeAdd { sources: vec!["notes.md".into()], into: None, overwrite: false },
+            Request::KnowledgeAdd { sources: vec!["notes.md".into()], scope: None, into: None, overwrite: false },
             Request::DatasetCreate { name: "ds".into(), description: None },
             Request::BenchRunStart {
                 dataset: "ds".into(),

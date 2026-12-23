@@ -14,8 +14,10 @@
 //!   loses nothing. It never indexes anything outside the vault, and never
 //!   follows a source path into `data/secrets/`.
 
-use factory_kernel::Result;
+use crate::knowledge;
+use factory_kernel::{FactoryError, Result, ScopeNode};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// How many hits a search returns when the caller does not say.
@@ -44,11 +46,62 @@ pub struct KnowledgeQuery {
     /// it. `None` when nobody in particular is asking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// The only page ids that may be answered, or `None` for any. The daemon
+    /// works it out from `scope` (`search_scoped`); a provider needs no idea
+    /// of scopes, and applies it before ranking, neighbours and the limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages: Option<BTreeSet<String>>,
     /// Already capped at `MAX_SEARCH_LIMIT` by the time a provider sees it.
     pub limit: usize,
 }
 
 pub use factory_kernel::{KnowledgeHints, KnowledgeHit};
+
+/// Ask `provider` on behalf of `query.scope`: only pages of that scope, its
+/// subtree and its ancestors may be answered, and every hit comes back naming
+/// the scope that owns its page. Without an asking scope nothing is left out.
+/// A scope that resolves to nothing is an error, never a wider search.
+pub async fn search_scoped(
+    provider: &dyn KnowledgeProvider,
+    root: &Path,
+    scopes: Vec<ScopeNode>,
+    mut query: KnowledgeQuery,
+) -> Result<Vec<KnowledgeHit>> {
+    let view = match query.scope.as_deref() {
+        Some(scope) => Some(
+            knowledge::search_view(&scopes, scope)
+                .map_err(|e| FactoryError::BadRequest(e.to_string()))?,
+        ),
+        None => None,
+    };
+    let vault_root = root.to_path_buf();
+    let owners: BTreeMap<String, String> = tokio::task::spawn_blocking(move || {
+        let mut index = knowledge::index(&vault_root);
+        knowledge::assign_owners(&mut index, &vault_root, &scopes);
+        index
+            .pages
+            .into_iter()
+            .filter_map(|p| Some((p.id, p.scope?)))
+            .collect()
+    })
+    .await
+    .map_err(|e| FactoryError::Other(anyhow::anyhow!("knowledge index: {e}")))?;
+    query.pages = view.as_ref().map(|view| {
+        owners
+            .iter()
+            .filter(|(_, owner)| view.contains(*owner))
+            .map(|(id, _)| id.clone())
+            .collect()
+    });
+    let mut hits = provider.search(root, &query).await?;
+    if let Some(allowed) = &query.pages {
+        hits.retain(|h| allowed.contains(&h.page));
+    }
+    for hit in &mut hits {
+        hit.scope = owners.get(&hit.page).cloned();
+    }
+    Ok(hits)
+}
 
 #[async_trait::async_trait]
 pub trait KnowledgeProvider: Send + Sync {

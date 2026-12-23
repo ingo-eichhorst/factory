@@ -182,7 +182,15 @@ enum Command {
     /// rebuilt from the files on every call. With no subcommand, prints the
     /// index; `import`/`add` are the only way anything is ever written --
     /// files are copied in, never edited or deleted.
+    #[command(args_conflicts_with_subcommands = true)]
     Knowledge {
+        /// Only what this scope and its sub-scopes own (default: the whole
+        /// vault).
+        #[arg(long)]
+        scope: Option<String>,
+        /// With `--scope`, only what that scope owns itself.
+        #[arg(long, requires = "scope")]
+        own: bool,
         #[command(subcommand)]
         command: Option<KnowledgeCmd>,
     },
@@ -1334,6 +1342,10 @@ enum KnowledgeCmd {
     /// together; nothing already there is ever edited or deleted.
     Import {
         source: PathBuf,
+        /// Add to this scope's folder of the vault; `--into` is then relative
+        /// to it.
+        #[arg(long)]
+        scope: Option<String>,
         /// Where under the vault the tree lands. Defaults to the vault root.
         #[arg(long)]
         into: Option<String>,
@@ -1346,6 +1358,10 @@ enum KnowledgeCmd {
     /// anything else.
     Add {
         files: Vec<PathBuf>,
+        /// Add to this scope's folder of the vault; `--into` is then relative
+        /// to it.
+        #[arg(long)]
+        scope: Option<String>,
         #[arg(long)]
         into: Option<String>,
         #[arg(long)]
@@ -1359,8 +1375,9 @@ enum KnowledgeCmd {
         /// Only pages carrying this tag. Repeat for more; a page needs all.
         #[arg(long = "tag")]
         tags: Vec<String>,
-        /// Weigh pages whose `area` is this scope. An agent's own scope is
-        /// used when it gives none.
+        /// Search what this scope, its sub-scopes and the scopes above it own,
+        /// and weigh pages whose `area` is it. An agent's own scope is used
+        /// when it gives none; without one, everything is searched.
         #[arg(long)]
         scope: Option<String>,
         /// How many pages at most (default 10, never more than 50).
@@ -2369,10 +2386,12 @@ async fn main() -> Result<()> {
             })
         }
 
-        Command::Knowledge { command: None } => {
-            let payload = client.send(Request::Knowledge).await?;
+        Command::Knowledge { scope, own, command: None } => {
+            // Nothing at all for the whole vault, which an older daemon reads too.
+            let view = scope.map(|scope| factory_core::protocol::KnowledgeView { scope: Some(scope), own });
+            let payload = client.send(Request::Knowledge(view)).await?;
             print(&payload, cli.json, |p| match p {
-                Payload::Knowledge { root, present, legacy, pages, tags, documents, gaps, findings } => {
+                Payload::Knowledge { root, present, legacy, pages, tags, documents, gaps, findings, outside } => {
                     if !*present {
                         return Some(match legacy {
                             Some(old) => format!(
@@ -2393,9 +2412,10 @@ async fn main() -> Result<()> {
                         out.push_str("\nPAGES\n");
                         for p in pages {
                             out.push_str(&format!(
-                                "  {:<28} {:<28} area={:<12} status={:<10} sources={:<3} links={:<3} backlinks={:<3} tags={:<3} documents={}\n",
+                                "  {:<28} {:<28} scope={:<12} area={:<12} status={:<10} sources={:<3} links={:<3} backlinks={:<3} tags={:<3} documents={}\n",
                                 p.id,
                                 p.title,
+                                p.scope.as_deref().unwrap_or("-"),
                                 p.area.as_deref().unwrap_or("-"),
                                 p.status.as_deref().unwrap_or("-"),
                                 p.sources,
@@ -2416,10 +2436,11 @@ async fn main() -> Result<()> {
                         out.push_str("\nDOCUMENTS\n");
                         for d in documents {
                             out.push_str(&format!(
-                                "  {:<40} {:<6} {:>10} bytes  referenced by {}\n",
+                                "  {:<40} {:<6} {:>10} bytes  scope={:<12} referenced by {}\n",
                                 d.id,
                                 d.ext,
                                 d.bytes,
+                                d.scope.as_deref().unwrap_or("-"),
                                 d.referenced_by.len()
                             ));
                         }
@@ -2446,13 +2467,23 @@ async fn main() -> Result<()> {
                             ));
                         }
                     }
+                    if !outside.is_empty() {
+                        out.push_str("\nLINKED IN OTHER SCOPES\n");
+                        for o in outside {
+                            out.push_str(&format!(
+                                "  {:<40} scope={}\n",
+                                o.id,
+                                o.scope.as_deref().unwrap_or("-")
+                            ));
+                        }
+                    }
                     Some(out.trim_end().to_string())
                 }
                 _ => None,
             })
         }
 
-        Command::Knowledge { command: Some(cmd) } => knowledge_cmd(cli.json, &client, cmd).await,
+        Command::Knowledge { command: Some(cmd), .. } => knowledge_cmd(cli.json, &client, cmd).await,
 
         Command::Bench { cmd: None } => {
             let payload = client.send(Request::Benchmarks).await?;
@@ -4050,6 +4081,7 @@ fn finding_kind_str(kind: &FindingKind) -> &'static str {
         FindingKind::Orphan => "orphan",
         FindingKind::AmbiguousLink => "ambiguous_link",
         FindingKind::Truncated => "truncated",
+        FindingKind::UnknownScope => "unknown_scope",
     }
 }
 
@@ -4067,20 +4099,21 @@ fn absolute(p: &Path) -> PathBuf {
 
 async fn knowledge_cmd(json: bool, client: &Client, cmd: KnowledgeCmd) -> Result<()> {
     match cmd {
-        KnowledgeCmd::Import { source, into, overwrite } => {
+        KnowledgeCmd::Import { source, scope, into, overwrite } => {
             let payload = client
                 .send(Request::KnowledgeImport {
                     source: absolute(&source).display().to_string(),
+                    scope,
                     into,
                     overwrite,
                 })
                 .await?;
             print(&payload, json, knowledge_write_text)
         }
-        KnowledgeCmd::Add { files, into, overwrite } => {
+        KnowledgeCmd::Add { files, scope, into, overwrite } => {
             let sources = files.iter().map(|f| absolute(f).display().to_string()).collect();
             let payload = client
-                .send(Request::KnowledgeAdd { sources, into, overwrite })
+                .send(Request::KnowledgeAdd { sources, scope, into, overwrite })
                 .await?;
             print(&payload, json, knowledge_write_text)
         }
@@ -4093,7 +4126,10 @@ async fn knowledge_cmd(json: bool, client: &Client, cmd: KnowledgeCmd) -> Result
                     format!("no page matches ({provider} search of {vault})")
                 } else {
                     hits.iter()
-                        .map(|h| format!("{vault}/{}.md  {}\n    {}", h.page, h.title, h.why))
+                        .map(|h| {
+                            let scope = h.scope.as_deref().map(|s| format!("  [{s}]")).unwrap_or_default();
+                            format!("{vault}/{}.md  {}{scope}\n    {}", h.page, h.title, h.why)
+                        })
                         .collect::<Vec<_>>()
                         .join("\n")
                 }),
