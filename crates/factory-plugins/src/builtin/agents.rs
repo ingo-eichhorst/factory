@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use factory_core::adapter::KnowledgeHints;
 use factory_core::error::{FactoryError, Result};
 use factory_core::harness::HealthProbe;
+use factory_core::openshell::SANDBOX_USAGE_FILE;
 
 /// An interactive coding agent the runtime can start by name.
 pub struct HarnessAgent {
@@ -348,6 +349,12 @@ const CLAUDE_TASK_RUN_DENIED: [&str; 2] = ["AskUserQuestion", "EnterPlanMode"];
 /// the Inbox, an answer and a resume can find it, or the run sits `running`
 /// on a prompt nobody sees until its timeout. A permission deny merges with
 /// the session's other settings like a hook does.
+///
+/// Inside an OpenShell sandbox it also sets the status line, whose command is
+/// the one documented place Claude Code hands out its session's running cost.
+/// Factory's keeps that in a file in the sandbox and shows nothing; see
+/// `AgentRuntime::usage`. On the host a person's own status line is left
+/// alone: the runtime observes the session from outside there.
 fn claude_turn_end_settings(ctx: &AgentContext) -> Option<String> {
     let binding = ctx.task.as_ref()?;
     let bin = shell_quote_always(&ctx.factory_bin.display().to_string());
@@ -361,7 +368,7 @@ fn claude_turn_end_settings(ctx: &AgentContext) -> Option<String> {
             }]
         }])
     };
-    let settings = serde_json::json!({
+    let mut settings = serde_json::json!({
         "hooks": {
             "Stop": hook("stop"),
             "StopFailure": hook("stop-failure"),
@@ -370,6 +377,18 @@ fn claude_turn_end_settings(ctx: &AgentContext) -> Option<String> {
             "deny": CLAUDE_TASK_RUN_DENIED,
         }
     });
+    if ctx.callback_url.is_some() {
+        // A resumed conversation brings its earlier cost along.
+        let resumed = if binding.resumed_session.is_some() {
+            " --resumed"
+        } else {
+            ""
+        };
+        settings["statusLine"] = serde_json::json!({
+            "type": "command",
+            "command": format!("{bin} task usage-line --out {SANDBOX_USAGE_FILE}{resumed}"),
+        });
+    }
     Some(serde_json::to_string_pretty(&settings).unwrap_or_default())
 }
 
@@ -1141,6 +1160,31 @@ mod tests {
             assert!(denied.iter().any(|d| d == tool), "a task run may not stop to ask at its terminal: {tool}");
         }
         std::fs::remove_dir_all(&context.guides_dir).ok();
+    }
+
+    #[tokio::test]
+    async fn only_a_sandboxed_claude_run_keeps_its_own_cost_through_the_status_line() {
+        let settings = |ctx: &AgentContext| -> serde_json::Value {
+            serde_json::from_str(&claude_turn_end_settings(ctx).unwrap()).unwrap()
+        };
+        let mut context = ctx(None);
+        assert!(
+            settings(&context).get("statusLine").is_none(),
+            "a person's own status line stays on the host"
+        );
+        context.callback_url = Some("http://host.openshell.internal:8787".into());
+        assert_eq!(
+            settings(&context)["statusLine"],
+            serde_json::json!({
+                "type": "command",
+                "command": "'/usr/local/bin/factory' task usage-line --out /sandbox/.factory-run/usage.json",
+            })
+        );
+        context.task.as_mut().unwrap().resumed_session = Some("s-1".into());
+        assert!(settings(&context)["statusLine"]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with("/usage.json --resumed"));
     }
 
     #[tokio::test]

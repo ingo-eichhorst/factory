@@ -6613,6 +6613,7 @@ edges: [{id: next, from: implement, to: review}]
                 task: task.id.clone(),
                 workdir: String::new(),
                 preserve_download: None,
+                usage_read: None,
             };
             crate::openshell::Pending { instance: factory.config.instance.id.clone(), run: run.clone(), task: task.id.clone(), base, teardown }.save().unwrap();
             let listed = serde_json::json!({"sandboxes":[{"name":sandbox,"labels":{"factory.instance":factory.config.instance.id,"factory.run":run}}]});

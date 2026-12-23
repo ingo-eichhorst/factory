@@ -10,7 +10,9 @@
 //! the dispatch caller turns into a failed run with that reason. Nothing here
 //! ever hands back a launch that would start the harness on the host.
 
-use crate::openshell::{Plan, LABEL_INSTANCE, LABEL_RUN, SANDBOX_CLAUDE_PROJECTS};
+use crate::openshell::{
+    Plan, LABEL_INSTANCE, LABEL_RUN, SANDBOX_CLAUDE_PROJECTS, SANDBOX_USAGE_FILE,
+};
 use factory_kernel::error::{FactoryError, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -31,6 +33,11 @@ pub const PRESERVE_CAP_BYTES: u64 = 64 * 1024 * 1024;
 const QUICK: Duration = Duration::from_secs(30);
 const CREATE: Duration = Duration::from_secs(30 * 60);
 const TRANSFER: Duration = Duration::from_secs(10 * 60);
+/// Reading one small file out of a running sandbox. The herdr runtime
+/// bounds the whole reading at the same five seconds.
+const USAGE_READ: Duration = Duration::from_secs(5);
+/// A usage document is well under a kilobyte. More than this is not one.
+const USAGE_CAP_BYTES: usize = 64 * 1024;
 /// The longest `settle` holds a harness back.
 const SETTLE: Duration = Duration::from_secs(15);
 
@@ -67,6 +74,51 @@ pub struct Teardown {
     /// supports; `shell` has no conversation to preserve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserve_download: Option<Vec<String>>,
+    /// Reads `SANDBOX_USAGE_FILE` out of the running sandbox -- `Some` only
+    /// for a claude-code run, the one harness that writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_read: Option<Vec<String>>,
+}
+
+/// `cat` the run's usage document, answering nothing rather than failing
+/// while there is none yet: "not written" and "could not ask" are different
+/// answers, and only the second is an error.
+fn usage_read_argv(base: &[String], sandbox: &str) -> Vec<String> {
+    let mut argv = base.to_vec();
+    argv.extend(
+        [
+            "sandbox",
+            "exec",
+            "-n",
+            sandbox,
+            "--no-login-shell",
+            "--",
+            "sh",
+            "-c",
+        ]
+        .map(String::from),
+    );
+    argv.push(format!(
+        "[ ! -e {SANDBOX_USAGE_FILE} ] || cat {SANDBOX_USAGE_FILE}"
+    ));
+    argv
+}
+
+/// What the harness inside this sandbox says it has used, as the document
+/// it wrote; `None` while it has written none. The reason when it cannot be
+/// asked, which becomes why the run's usage is unknown.
+pub async fn read_usage(teardown: &Teardown) -> std::result::Result<Option<String>, String> {
+    let Some(argv) = &teardown.usage_read else {
+        return Err("nothing in this run's sandbox reports what it used".into());
+    };
+    let text = run(argv, USAGE_READ, "reading the sandbox's usage").await?;
+    if text.len() > USAGE_CAP_BYTES {
+        return Err(format!(
+            "the sandbox's usage document is {} bytes, which no usage document is",
+            text.len()
+        ));
+    }
+    Ok((!text.trim().is_empty()).then_some(text))
 }
 
 impl Teardown {
@@ -107,6 +159,8 @@ impl Teardown {
             task: task.to_string(),
             workdir: plan.workdir.clone(),
             preserve_download,
+            usage_read: (plan.launch.agent_kind.as_deref() == Some("claude"))
+                .then(|| usage_read_argv(&plan.base, &plan.sandbox)),
         }
     }
 
@@ -223,6 +277,12 @@ impl Pending {
                         == incoming_projects_dir(&sessions_root_of(directory), &self.task)
                 })
         });
+        // Exactly the command `Teardown::of` builds, or none.
+        let usage_valid = self
+            .teardown
+            .usage_read
+            .as_ref()
+            .is_none_or(|argv| *argv == usage_read_argv(&self.base, &self.teardown.sandbox));
         self.instance == instance
             && safe_run_id(&self.run)
             && directory
@@ -237,6 +297,7 @@ impl Pending {
             && self.teardown.delete == delete
             && download_valid
             && preserve_valid
+            && usage_valid
             && self
                 .teardown
                 .service_evidence
@@ -1477,9 +1538,15 @@ mod tests {
             std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777,
             0o700
         );
-        for mutation in 0..7 {
+        for mutation in 0..8 {
             let mut invalid = record.clone();
             match mutation {
+                7 => invalid
+                    .teardown
+                    .usage_read
+                    .as_mut()
+                    .unwrap()
+                    .push("; anything else".into()),
                 0 => invalid.run = "../outside".into(),
                 1 => invalid.teardown.state_dir = dir.0.clone(),
                 2 => invalid.teardown.download_dir = dir.0.clone(),
@@ -1696,6 +1763,7 @@ mod tests {
             task: String::new(),
             workdir: String::new(),
             preserve_download: None,
+            usage_read: None,
             delete: vec![
                 "/bin/sh".into(),
                 "-c".into(),
@@ -1860,6 +1928,44 @@ mod tests {
                 .unwrap()
                 .is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn a_claude_runs_usage_is_read_out_of_its_sandbox_by_one_fixed_command() {
+        let dir = tempdir();
+        let (plan, cwd) = a_plan(&dir.0, Path::new("openshell"), false);
+        let mut teardown = Teardown::of(&plan, &cwd, false, "t1");
+        let argv = teardown.usage_read.clone().unwrap();
+        assert_eq!(
+            argv[plan.base.len()..].join(" "),
+            format!("sandbox exec -n {} --no-login-shell -- sh -c [ ! -e {SANDBOX_USAGE_FILE} ] || cat {SANDBOX_USAGE_FILE}", plan.sandbox)
+        );
+
+        // Not written yet, written, too big to be one, and not to be asked.
+        let mut answer = |script: &str| {
+            teardown.usage_read = Some(["/bin/sh", "-c", script].map(String::from).to_vec());
+            teardown.clone()
+        };
+        assert_eq!(read_usage(&answer("true")).await, Ok(None));
+        assert_eq!(
+            read_usage(&answer("echo '{}'")).await,
+            Ok(Some("{}\n".into()))
+        );
+        assert!(read_usage(&answer("head -c 70000 /dev/zero | tr '\\0' x"))
+            .await
+            .unwrap_err()
+            .contains("70000 bytes"));
+        assert!(read_usage(&answer("echo sandbox not found >&2; exit 1"))
+            .await
+            .unwrap_err()
+            .contains("sandbox not found"));
+
+        // The shell agent has no harness to account for itself.
+        let mut shell = plan.clone();
+        shell.launch.agent_kind = None;
+        let teardown = Teardown::of(&shell, &cwd, false, "t1");
+        assert_eq!(teardown.usage_read, None);
+        assert!(read_usage(&teardown).await.is_err());
     }
 
     #[test]

@@ -715,6 +715,7 @@ mod tests {
                 task: String::new(),
                 workdir: String::new(),
                 preserve_download: None,
+                usage_read: None,
             };
             let context = CaptureContext {
                 root: root.clone(),

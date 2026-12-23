@@ -50,6 +50,12 @@ pub const SANDBOX_WORK_PARENT: &str = "/sandbox/work";
 pub const SANDBOX_RUN_DIR: &str = "/sandbox/.factory-run";
 const RUN_DIR_NAME: &str = ".factory-run";
 
+/// Where a sandboxed claude-code run keeps what it has used so far: a usage
+/// document (schema 1) its status line rewrites after every reply. The host
+/// sees neither the harness's process nor its files, so this is the only
+/// account of the run's cost there is, and it goes with the sandbox.
+pub const SANDBOX_USAGE_FILE: &str = "/sandbox/.factory-run/usage.json";
+
 /// The `sandbox` image user's home (`examples/openshell/Dockerfile`'s base
 /// image and its `/sandbox/.claude.json`) -- kept in one place rather than
 /// spelled out at each of its two call sites (`#274`).

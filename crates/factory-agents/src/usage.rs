@@ -127,6 +127,16 @@ pub struct SessionUsage {
 }
 
 impl SessionUsage {
+    /// Looked, and saw no harness session.
+    pub fn nothing() -> Self {
+        Self {
+            schema: USAGE_SCHEMA,
+            handle: None,
+            sampled_at: None,
+            sessions: Vec::new(),
+        }
+    }
+
     /// Read a runtime's answer. Refuses a schema this Factory does not know
     /// rather than guessing at what its fields mean; everything outside the
     /// typed fields above is dropped, which is what keeps transcript text a

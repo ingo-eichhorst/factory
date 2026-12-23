@@ -1874,6 +1874,19 @@ enum TaskCmd {
         #[arg(long = "run-token", env = "FACTORY_TASK_TOKEN")]
         token: Option<String>,
     },
+    /// What a sandboxed Claude Code run's status line runs: keeps the running
+    /// cost its JSON carries as a usage document in `--out`, for the daemon to
+    /// read before the sandbox goes. Not for agents, and like the hook above
+    /// it prints nothing and exits 0 whatever happens.
+    #[command(hide = true)]
+    UsageLine {
+        #[arg(long)]
+        out: PathBuf,
+        /// The run resumed a conversation, whose earlier cost Claude Code
+        /// counts on from: take what it shows first off every later figure.
+        #[arg(long)]
+        resumed: bool,
+    },
 }
 
 /// Which hook fired, as `task turn-ended --event` spells it.
@@ -6929,6 +6942,18 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
         // hook's in its debug log) and swallowed: nothing this can say would
         // be seen by anyone who could act on it mid-turn, and the daemon's
         // own timeouts still stand behind it if the call never lands.
+        TaskCmd::UsageLine { out, resumed } => {
+            let line = read_hook_input().await;
+            if let Some(usage) = usage_from_status_line(&line, chrono::Utc::now()) {
+                let _ = if resumed {
+                    keep_resumed_usage(&out, usage)
+                } else {
+                    keep_usage(&out, &usage)
+                };
+            }
+            Ok(())
+        }
+
         TaskCmd::TurnEnded { id, event, token } => {
             let hook = read_hook_input().await;
             let turn = turn_ended_from_hook(event, &hook, token);
@@ -7052,6 +7077,105 @@ async fn read_hook_input() -> serde_json::Value {
         Ok(Ok(_)) => serde_json::from_slice(&buf).unwrap_or(serde_json::Value::Null),
         _ => serde_json::Value::Null,
     }
+}
+
+/// The usage document a Claude Code status line's JSON amounts to: the
+/// session's own running cost, and why there are no token counts. The line
+/// also carries the context window of the last request, which is not what the
+/// session used -- so it is left out rather than passed off as a total.
+/// `None` when it names no session or no cost.
+fn usage_from_status_line(
+    line: &serde_json::Value,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Option<factory_core::usage::SessionUsage> {
+    use factory_core::usage::{HarnessUsage, SessionUsage, TokenCounts, UsageCost};
+    let text = |path: &str| {
+        line.pointer(path)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let usd = line
+        .pointer("/cost/total_cost_usd")?
+        .as_f64()
+        .filter(|usd| usd.is_finite() && *usd >= 0.0)?;
+    let unavailable = ["input", "output", "cache_read", "cache_write"].map(|kind| {
+        (
+            format!("tokens.{kind}"),
+            "Claude Code reports its running cost, not a running token count".to_string(),
+        )
+    });
+    Some(SessionUsage {
+        sampled_at: Some(at),
+        sessions: vec![HarnessUsage {
+            session_id: text("/session_id")?,
+            adapter: Some("claude-code".into()),
+            model: text("/model/id"),
+            tokens: TokenCounts::default(),
+            cost: UsageCost {
+                usd: Some(usd),
+                pricing_source: Some(match text("/version") {
+                    Some(version) => format!("claude-code@{version}"),
+                    None => "claude-code".into(),
+                }),
+            },
+            elapsed_seconds: line
+                .pointer("/cost/total_duration_ms")
+                .and_then(|v| v.as_f64())
+                .map(|ms| ms / 1000.0),
+            active_seconds: None,
+            subagents: Vec::new(),
+            rate_limit: None,
+            unavailable: unavailable.into(),
+        }],
+        ..SessionUsage::nothing()
+    })
+}
+
+/// [`keep_usage`] for a run that resumed a conversation. The status line shows
+/// before the first reply, so the first document is what the conversation had
+/// cost already; it is kept beside `out`, and `out` gets only what came after.
+/// A figure below it means the counter was cleared, and stands as it is.
+fn keep_resumed_usage(
+    out: &Path,
+    mut usage: factory_core::usage::SessionUsage,
+) -> std::io::Result<()> {
+    let mut start = out.as_os_str().to_owned();
+    start.push(".start");
+    let start = PathBuf::from(start);
+    let kept = std::fs::read_to_string(&start)
+        .ok()
+        .and_then(|text| factory_core::usage::SessionUsage::parse(&text).ok());
+    let before = match kept {
+        Some(before) => before,
+        None => {
+            keep_usage(&start, &usage)?;
+            usage.clone()
+        }
+    };
+    let since = |now: Option<f64>, then: Option<f64>| match (now, then) {
+        (Some(now), Some(then)) if now >= then => Some(now - then),
+        _ => now,
+    };
+    if let (Some(now), Some(then)) = (usage.sessions.first_mut(), before.sessions.first()) {
+        now.cost.usd = since(now.cost.usd, then.cost.usd);
+        now.elapsed_seconds = since(now.elapsed_seconds, then.elapsed_seconds);
+    }
+    keep_usage(out, &usage)
+}
+
+/// Replace `out` in one step: Claude Code cancels a status line command when
+/// a newer update starts another, and a half-written document would lose the
+/// reading before it as well.
+fn keep_usage(out: &Path, usage: &factory_core::usage::SessionUsage) -> std::io::Result<()> {
+    let mut temporary = out.as_os_str().to_owned();
+    temporary.push(format!(".{}", std::process::id()));
+    let temporary = PathBuf::from(temporary);
+    std::fs::write(&temporary, serde_json::to_vec(usage)?)
+        .and_then(|()| std::fs::rename(&temporary, out))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&temporary);
+        })
 }
 
 /// The most of the agent's last message a turn-end call carries. The daemon
@@ -9167,6 +9291,104 @@ mod tests {
 
     fn hook(json: &str) -> serde_json::Value {
         serde_json::from_str(json).unwrap()
+    }
+
+    /// Captured from Claude Code 2.1.356, trimmed to the fields around the
+    /// ones read.
+    const LIVE_STATUS_LINE: &str = r#"{"session_id":"93b16ca2-62a5-493a-ad7a-fd2d2d4df973","transcript_path":"/x.jsonl","version":"2.1.356","model":{"id":"claude-haiku-5-5","display_name":"Haiku 5.5"},"cost":{"total_cost_usd":0.00898691,"total_duration_ms":5928,"total_api_duration_ms":2526,"total_lines_added":0,"total_lines_removed":0},"context_window":{"total_input_tokens":61704,"total_output_tokens":3,"context_window_size":1000000,"current_usage":{"input_tokens":2,"output_tokens":3,"cache_creation_input_tokens":2711,"cache_read_input_tokens":58991}}}"#;
+
+    #[test]
+    fn a_status_line_becomes_a_usage_document_with_the_cost_and_no_token_total() {
+        let usage = usage_from_status_line(&hook(LIVE_STATUS_LINE), chrono::Utc::now()).unwrap();
+        // The document is what the daemon's own reader accepts.
+        let read =
+            factory_core::usage::SessionUsage::parse(&serde_json::to_string(&usage).unwrap())
+                .unwrap();
+        assert_eq!(read, usage);
+        assert_eq!(
+            read.session_for_adapter("claude-code"),
+            Some("93b16ca2-62a5-493a-ad7a-fd2d2d4df973")
+        );
+        let session = &read.sessions[0];
+        assert_eq!(session.cost.usd, Some(0.00898691));
+        assert_eq!(
+            session.cost.pricing_source.as_deref(),
+            Some("claude-code@2.1.356")
+        );
+        assert_eq!(session.model.as_deref(), Some("claude-haiku-5-5"));
+        assert_eq!(session.elapsed_seconds, Some(5.928));
+        assert_eq!(
+            session.tokens,
+            Default::default(),
+            "the last request's context is not what the session used"
+        );
+        assert!(session.unavailable["tokens.input"].contains("running cost"));
+    }
+
+    #[test]
+    fn a_status_line_without_a_session_or_a_cost_writes_nothing() {
+        for json in [
+            "null",
+            "{}",
+            r#"{"session_id":"s"}"#,
+            r#"{"cost":{"total_cost_usd":1}}"#,
+            r#"{"session_id":"s","cost":{"total_cost_usd":-1}}"#,
+        ] {
+            assert_eq!(
+                usage_from_status_line(&hook(json), chrono::Utc::now()),
+                None,
+                "{json}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_resumed_conversations_earlier_cost_is_not_this_runs() {
+        let dir = std::env::temp_dir().join(format!("factory-usage-line-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("usage.json");
+        let after = |usd: f64, ms: u64| {
+            let line = serde_json::json!({
+                "session_id": "s", "cost": {"total_cost_usd": usd, "total_duration_ms": ms},
+            });
+            keep_resumed_usage(
+                &out,
+                usage_from_status_line(&line, chrono::Utc::now()).unwrap(),
+            )
+            .unwrap();
+            let kept = std::fs::read_to_string(&out).unwrap();
+            let kept = factory_core::usage::SessionUsage::parse(&kept).unwrap();
+            (kept.sessions[0].cost.usd, kept.sessions[0].elapsed_seconds)
+        };
+        // Five dollars came along; the first line shows them before any reply.
+        assert_eq!(after(5.0, 60_000), (Some(0.0), Some(0.0)));
+        assert_eq!(after(5.25, 61_000), (Some(0.25), Some(1.0)));
+        assert_eq!(after(6.5, 90_000), (Some(1.5), Some(30.0)));
+        // `/clear` starts the counter again.
+        assert_eq!(after(0.5, 2_000), (Some(0.5), Some(2.0)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_kept_usage_document_is_replaced_whole_and_leaves_no_other_file() {
+        let dir = std::env::temp_dir().join(format!("factory-usage-line-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("usage.json");
+        std::fs::write(
+            &out,
+            "an older and much longer document than the one that replaces it".repeat(50),
+        )
+        .unwrap();
+        let usage = usage_from_status_line(&hook(LIVE_STATUS_LINE), chrono::Utc::now()).unwrap();
+        keep_usage(&out, &usage).unwrap();
+        assert_eq!(
+            factory_core::usage::SessionUsage::parse(&std::fs::read_to_string(&out).unwrap())
+                .unwrap(),
+            usage
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(keep_usage(&dir.join("gone/usage.json"), &usage).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

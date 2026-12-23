@@ -51,6 +51,7 @@ use factory_core::adapter::runtime::{
 use factory_core::error::{FactoryError, Result};
 use factory_core::task::SessionRef;
 use factory_core::usage::SessionUsage;
+use factory_environment::sandbox_runtime::{read_usage, Teardown, META_KEY as SANDBOX_META_KEY};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -239,6 +240,22 @@ impl HerdrRuntime {
             )),
             Err(ApiError::Other(e)) => Err(FactoryError::adapter(ADAPTER, format!("herdr `{method}`: {e}"))),
             Ok(v) => Ok(v),
+        }
+    }
+
+    /// Usage of a run inside an OpenShell sandbox: what its own harness wrote
+    /// there. herdr and its plugins see the pane's `openshell` client, never
+    /// the harness in the VM, so they are not asked. No document yet is an
+    /// answer with no session in it, not a failure.
+    async fn sandbox_usage(&self, session: &SessionRef) -> Result<Option<SessionUsage>> {
+        let refused = |e: String| FactoryError::adapter(ADAPTER, e);
+        let sandbox = Teardown::from_meta(&session.meta)
+            .ok_or_else(|| refused("the session's sandbox record cannot be read".into()))?;
+        match read_usage(&sandbox).await.map_err(refused)? {
+            Some(text) => SessionUsage::parse(&text)
+                .map(Some)
+                .map_err(|e| refused(format!("the sandbox's own account: {e}"))),
+            None => Ok(Some(SessionUsage::nothing())),
         }
     }
 
@@ -1393,8 +1410,12 @@ impl AgentRuntime for HerdrRuntime {
     /// for it, which is not a failure of anything. Everything else that goes
     /// wrong -- herdr unreachable, the plugin failing or too slow, an answer
     /// in a schema this Factory does not read -- is an error whose message
-    /// becomes the reason the run's usage is unknown.
+    /// becomes the reason the run's usage is unknown. A sandboxed run is the
+    /// exception: it is asked for its own account (`sandbox_usage`).
     async fn usage(&self, session: &SessionRef) -> Result<Option<SessionUsage>> {
+        if session.meta.contains_key(SANDBOX_META_KEY) {
+            return self.sandbox_usage(session).await;
+        }
         let pane = Self::pane_of(session).to_string();
         let read = async {
             let Some(plugin) = self.usage_plugin().await? else {
@@ -2173,6 +2194,68 @@ fi
         assert_eq!(
             invoke["params"]["context"]["focused_pane_id"], "pane1",
             "the pane is passed as context, never left to herdr's focus"
+        );
+    }
+
+    /// A session whose sandbox answers `usage_read` with what `script` prints.
+    fn sandboxed_session(script: Option<&str>) -> SessionRef {
+        let teardown = json!({
+            "sandbox": "factory-aaaabbbb", "state_dir": "/tmp/x", "cwd": "/tmp/x", "download_dir": "/tmp/x/download",
+            "delete": ["true"], "usage_read": script.map(|s| ["/bin/sh", "-c", s]),
+        });
+        let mut session = agent_mode_session();
+        session
+            .meta
+            .insert(SANDBOX_META_KEY.into(), teardown.to_string());
+        session
+    }
+
+    #[tokio::test]
+    async fn a_sandboxed_run_is_asked_for_its_own_account_and_never_the_plugin() {
+        let fake = fake_herdr(|_, _| panic!("herdr sees the openshell client, not the harness"));
+        let rt = runtime_on(&fake);
+        let own = r#"{"schema":1,"sessions":[{"session_id":"s1","adapter":"claude-code","cost":{"usd":1.25,"pricing_source":"claude-code@2"}}]}"#;
+        let usage = rt
+            .usage(&sandboxed_session(Some(&format!("echo '{own}'"))))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(usage.sessions[0].cost.usd, Some(1.25));
+        assert_eq!(usage.sessions[0].tokens.total(), None);
+
+        let none_yet = rt
+            .usage(&sandboxed_session(Some("true")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            none_yet.sessions.is_empty(),
+            "no document yet is an answer, not a failure"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_that_cannot_say_is_an_error_with_the_reason_never_a_zero() {
+        let rt = HerdrRuntime::with_bin("/nonexistent/herdr");
+        for (session, reason) in [
+            (
+                sandboxed_session(Some("echo gateway gone >&2; exit 3")),
+                "gateway gone",
+            ),
+            (sandboxed_session(Some("echo not json")), "not JSON"),
+            (
+                sandboxed_session(None),
+                "nothing in this run's sandbox reports",
+            ),
+        ] {
+            let err = rt.usage(&session).await.unwrap_err().to_string();
+            assert!(err.contains(reason), "{err}");
+        }
+        let mut unreadable = agent_mode_session();
+        unreadable.meta.insert(SANDBOX_META_KEY.into(), "{}".into());
+        assert!(
+            rt.usage(&unreadable).await.is_err(),
+            "never falls back to the plugin"
         );
     }
 

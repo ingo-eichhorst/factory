@@ -4774,6 +4774,23 @@ and acts on whichever pane is focused. Nothing names the plugin; installing or
 removing it takes effect on the next run. With two plugins offering `usage`,
 `FACTORY_HERDR_USAGE_PLUGIN` picks one. A read is bounded to five seconds.
 
+A run inside an OpenShell sandbox is out of the plugin's sight: the host has
+neither the harness's process nor its files. It is asked for its own account
+instead. Factory's per-run settings give a sandboxed `claude-code` run a
+status line, the documented place Claude Code hands out its session's running
+cost; the command behind it (`factory task usage-line`, which shows nothing)
+keeps that as a usage document in the sandbox, and the herdr runtime reads the
+file with `openshell sandbox exec` before the sandbox goes. So such a run has
+a cost, priced by `claude-code@<version>`, and no token counts: Claude Code
+gives a running total only of the money. It is the harness's own word from
+inside the sandbox, where the agent could write the file too, not an outside
+observation. The sandbox is new with the run, so the baseline is nothing used;
+a resumed conversation brings its earlier cost along, which the command takes
+off, going by what the status line shows before the first reply. The last
+reading is taken a moment after the run reported its end, so the reply that
+reported it is in and anything said after it is not. An image whose `factory`
+predates the command, and any other agent in a sandbox, leave the run unknown.
+
 A run is read three times: once its session is up and before the task is
 handed over (the **baseline**), at every turn end the harness reports, and as
 it ends, before the session is closed. Each reading is kept append-only

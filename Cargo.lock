@@ -965,6 +965,7 @@ dependencies = [
  "chrono",
  "factory-agents",
  "factory-core",
+ "factory-environment",
  "rusqlite",
  "serde",
  "serde_json",
