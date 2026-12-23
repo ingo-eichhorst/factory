@@ -192,6 +192,8 @@ impl Daemon {
             .env("FACTORY_BIN", &self.factory_bin)
             .env("FACTORY_HERDR_BIN", &self.herdr.bin)
             .env("FACTORY_RENEWALS_DISCOVERY", "0")
+            // No usage source, whatever herdr plugins this machine has.
+            .env("FACTORY_HERDR_USAGE_PLUGIN", "none")
             // Without the stack cargo gives every child, as a hand-started daemon runs.
             .env_remove("RUST_MIN_STACK")
             .stdout(Stdio::from(log.try_clone().expect("dup log fd")))
@@ -2294,7 +2296,8 @@ fn a_scheduled_task_with_standing_approval_delivers_to_a_fake_bot_api_and_one_wi
 }
 
 /// Exercise the live L6 service through both public transports with actual
-/// process evidence. Shell runs have unknown usage, never guessed free cost.
+/// process evidence. With no usage source even a shell run's usage is unknown,
+/// never guessed free cost.
 #[test]
 fn budget_service_rereads_intent_after_shell_completion_and_restart() {
     if missing_prerequisites() {

@@ -7813,6 +7813,9 @@ fn usage_block(u: &factory_core::usage::RunUsage) -> String {
             u.reason.as_deref().unwrap_or("no reason recorded")
         );
     }
+    if u.no_model {
+        return "usage      $0.00 -- no model used".into();
+    }
     let t = &u.tokens;
     let mut s = format!(
         "usage{}\n  tokens     {} in, {} out, {} cache read, {} cache write (total {})\n  cost       {}",
@@ -10181,6 +10184,8 @@ mod tests {
         use factory_core::usage::{RunUsage, TokenCounts, UsageState};
         let mut u = RunUsage::unknown("the herdr runtime has no source for usage", 1);
         assert_eq!(usage_block(&u), "usage      unknown -- the herdr runtime has no source for usage");
+        let script = RunUsage { state: UsageState::Known, no_model: true, cost_usd: Some(0.0), ..RunUsage::unknown("", 2) };
+        assert_eq!(usage_block(&script), "usage      $0.00 -- no model used");
         u.state = UsageState::Known;
         u.reason = None;
         u.tokens = TokenCounts { input: Some(61_000), output: Some(900), cache_read: None, cache_write: Some(0) };

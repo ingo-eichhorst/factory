@@ -1224,7 +1224,11 @@ pub fn reference_estimate(
                 r.usage
                     .as_ref()
                     .filter(|u| {
-                        u.is_known() && !u.partial && u.as_of_point == Some(SnapshotPoint::RunEnd)
+                        u.is_known()
+                            && !u.partial
+                            // A script's zero would forecast agent work as free.
+                            && !u.no_model
+                            && u.as_of_point == Some(SnapshotPoint::RunEnd)
                     })
                     .and_then(|u| u.cost_usd)
             })
