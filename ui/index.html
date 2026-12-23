@@ -922,10 +922,12 @@
       <h2>Knowledge</h2>
       <span class="sub" id="knowledge-count"></span>
       <span class="sp"></span>
+      <label class="know-toggle" id="knowledge-subscopes-wrap" hidden><input type="checkbox" id="knowledge-toggle-subscopes">Include sub-scopes</label>
       <button class="btn" id="knowledge-refresh">Refresh</button>
     </div>
     <p class="env-note bad" id="knowledge-error" hidden></p>
     <div class="empty" id="knowledge-empty" hidden></div>
+    <div class="empty" id="knowledge-scope-empty" hidden></div>
     <form class="know-ask" id="knowledge-ask" hidden>
       <input type="search" id="knowledge-ask-text" placeholder="Search the way an agent does: words, #tags"
         aria-label="Search the knowledge base through its provider">
@@ -972,7 +974,7 @@
       <div id="knowledge-pages-filter"></div>
       <div class="know-scroll"><table>
         <thead><tr>
-          <th>Title</th><th>Status</th><th>Backlinks</th><th>Links</th><th>Tags</th>
+          <th>Title</th><th id="knowledge-pages-scope-col" hidden>Scope</th><th>Status</th><th>Backlinks</th><th>Links</th><th>Tags</th>
         </tr></thead>
         <tbody id="knowledge-pages"></tbody>
       </table></div>
@@ -991,12 +993,12 @@
   <div class="know-add">
       <input type="file" id="knowledge-upload" class="vh" multiple aria-label="Add documents to the knowledge vault">
       <label class="btn" for="knowledge-upload">Add documents…</label>
-      <span class="sub">Files you choose are copied into the vault; nothing on this page edits or deletes one.</span>
+      <span class="sub">Files you choose are copied into <span id="knowledge-add-where">the vault</span>; nothing on this page edits or deletes one.</span>
       <div class="err" id="knowledge-upload-errors" hidden></div>
     </div>
       <div id="knowledge-documents-filter"></div>
       <div class="know-scroll"><table>
-        <thead><tr><th>Path</th><th>Type</th><th>Size</th><th>Referenced by</th></tr></thead>
+        <thead><tr><th>Path</th><th id="knowledge-documents-scope-col" hidden>Scope</th><th>Type</th><th>Size</th><th>Referenced by</th></tr></thead>
         <tbody id="knowledge-documents"></tbody>
       </table></div>
       <div class="empty" id="knowledge-no-documents" hidden>No documents.</div>

@@ -245,6 +245,34 @@ function under(path, parent) {
   return parent.every((seg, i) => path[i] === seg);
 }
 
+/// The nearest configured scope above `name`, or `null` when there is none.
+export function parentScope(name) {
+  const own = state.scopes.find(s => s.name === name);
+  if (!own) return null;
+  const path = segments(own.path);
+  let parent = null;
+  let depth = -1;
+  for (const s of state.scopes) {
+    const above = segments(s.path);
+    if (above.length < path.length && above.length > depth && under(path, above)) {
+      parent = s.name;
+      depth = above.length;
+    }
+  }
+  return parent;
+}
+
+/// Whether any configured scope lies below `name`.
+export function hasSubScopes(name) {
+  const own = state.scopes.find(s => s.name === name);
+  if (!own) return false;
+  const path = segments(own.path);
+  return state.scopes.some(s => {
+    const here = segments(s.path);
+    return here.length > path.length && under(here, path);
+  });
+}
+
 export function scopeLabel() {
   return state.scope === null ? "All scopes" : state.scope;
 }
@@ -297,6 +325,9 @@ function hashWith(scope, layer) {
 
 /// A link to `layer` over the page that is on screen (`#415`).
 export function layerHref(layer) { return hashWith(state.scope, layer); }
+
+/// A link to `layer` with `scope` selected, for what another scope holds.
+export function layerHrefIn(scope, layer) { return hashWith(scope, layer); }
 
 /// A link to this page with `name` selected in the rail.
 export function scopeHref(name) { return hashWith(name, []); }

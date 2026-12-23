@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 
 import { state } from "../js/core.js";
 import { visibleConfigurations, configRow, configBody, configKey } from "../js/benchmarks.js";
-import { findingLabel, renderKnowledge } from "../js/knowledge.js";
+import { elsewhereHtml, findingLabel, knowledgeTail, loadKnowledge, readKnowledgeTail, renderKnowledge } from "../js/knowledge.js";
+import { hasSubScopes, parentScope } from "../js/scopes.js";
 import {
   layoutGraph,
   nodeRadius,
@@ -23,6 +24,7 @@ import {
   encodeToolbarFlags,
   decodeToolbarFlags,
   knowledgeSearchUrl,
+  knowledgeUrl,
   visibleLabels,
 } from "../js/knowledge-graph.js";
 
@@ -447,7 +449,7 @@ test("an empty tail names no selection", () => {
 });
 
 test("encodeToolbarFlags/decodeToolbarFlags round-trip the toolbar state", () => {
-  const t = { tags: true, documents: false, orphans: true, gaps: false, local: true, depth: 3 };
+  const t = { tags: true, documents: false, orphans: true, gaps: false, local: true, depth: 3, sub: true };
   const seg = encodeToolbarFlags(t);
   assert.match(seg, /^f-1-0-1-0-1-3$/);
   assert.deepEqual(decodeToolbarFlags(seg), t);
@@ -617,3 +619,145 @@ test("visibleLabels keeps labels off one another, forced first, then by priority
   assert.deepEqual([...visibleLabels([at("a", 0, { forced: true }), at("b", 10, { priority: 5 })])], ["a"]);
   assert.equal(visibleLabels([at("a", 0, { forced: true }), at("b", 1, { forced: true })]).size, 2);
 });
+
+// -------------------------------------------------------------------- scopes (#423)
+
+test("the sub-scope switch is kept in the address, and an older link still includes them", () => {
+  const off = { tags: true, documents: true, orphans: true, gaps: true, local: false, depth: 2, sub: false };
+  assert.equal(encodeToolbarFlags(off), "f-1-1-1-1-0-2-0");
+  assert.deepEqual(decodeToolbarFlags("f-1-1-1-1-0-2-0"), off);
+  assert.equal(decodeToolbarFlags("f-1-1-1-1-0-2").sub, true);
+});
+
+test("the index and search addresses name the selected scope", () => {
+  assert.equal(knowledgeUrl(null, true), "/api/knowledge");
+  assert.equal(knowledgeUrl("shop web"), "/api/knowledge?scope=shop%20web");
+  assert.equal(knowledgeUrl("shop", true), "/api/knowledge?scope=shop&own=true");
+  assert.equal(knowledgeSearchUrl("x", 20, "shop web"), "/api/knowledge/search?q=x&limit=20&scope=shop%20web");
+  assert.equal(knowledgeSearchUrl("x", 20, null), "/api/knowledge/search?q=x&limit=20");
+});
+
+/// Any element the page asks for, made on demand.
+function fakeDom() {
+  const elements = {};
+  const element = () => ({
+    textContent: "", innerHTML: "", hidden: false, checked: false, style: {}, dataset: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    querySelectorAll: () => [], querySelector: () => null, addEventListener() {},
+    getBoundingClientRect: () => ({}),
+  });
+  globalThis.document = { getElementById: (id) => (elements[id] ||= element()) };
+  globalThis.window = { addEventListener() {} };
+  globalThis.location = { hash: "" };
+  globalThis.history = { replaceState() {} };
+  return elements;
+}
+
+const SCOPES = [
+  { name: "company", path: "/inst", agents: [] },
+  { name: "shop", path: "/inst/projects/shop", agents: [] },
+  { name: "shop-web", path: "/inst/projects/shop/web", agents: [] },
+  { name: "shop-old", path: "/inst/projects/shop-old", agents: [] },
+];
+
+function answer(pages, extra = {}) {
+  const data = { root: "/inst/.factory/knowledge", present: true, pages, tags: [], documents: [], gaps: [], findings: [], ...extra };
+  return { json: async () => ({ status: "ok", data }) };
+}
+
+const aPage = (id, scope, links = []) => ({
+  id, title: `Title of ${id}`, scope, sources: 0, links, gaps: [], backlinks: [], tags: [], documents: [],
+});
+
+async function withScopes(run) {
+  const elements = fakeDom();
+  state.root = "/inst";
+  state.scopes = SCOPES;
+  try {
+    await run(elements);
+  } finally {
+    for (const name of ["document", "window", "location", "history", "fetch"]) delete globalThis[name];
+    Object.assign(state, { root: undefined, scopes: [], scope: null, knowledge: null, knowledgeError: null });
+  }
+}
+
+test("sub-scopes and parents go by whole path segments", () =>
+  withScopes(() => {
+    assert.equal(hasSubScopes("shop"), true);
+    assert.equal(hasSubScopes("shop-old"), false);
+    assert.equal(parentScope("shop-web"), "shop");
+    assert.equal(parentScope("shop-old"), "company");
+    assert.equal(parentScope("company"), null);
+  }));
+
+test("a scope with sub-scopes offers the switch, the Scope column and links to what lies outside", () =>
+  withScopes(async (elements) => {
+    const asked = [];
+    globalThis.fetch = async (url) => {
+      asked.push(url);
+      return answer([aPage("projects/shop/returns", "shop", ["projects/shop-old/legacy"])], {
+        outside: [{ id: "projects/shop-old/legacy", title: "Legacy", scope: "shop-old" }],
+      });
+    };
+    state.scope = "shop";
+    await loadKnowledge();
+    assert.equal(asked.at(-1), "/api/knowledge?scope=shop");
+    assert.equal(elements["knowledge-subscopes-wrap"].hidden, false);
+    assert.equal(elements["knowledge-pages-scope-col"].hidden, false);
+    assert.match(elements["knowledge-pages"].innerHTML, /data-scope-link="shop">shop<\/a>/);
+    assert.match(elements["knowledge-inspector"].innerHTML, /href="#shop-old\/[^"]*legacy[^"]*">Legacy<\/a> <span class="sub">in <a [^>]*data-scope-link="shop-old"/);
+
+    readKnowledgeTail(["f-1-1-1-1-0-2-0"]);
+    assert.equal(knowledgeTail()[0], "f-1-1-1-1-0-2-0");
+    await loadKnowledge();
+    assert.equal(asked.at(-1), "/api/knowledge?scope=shop&own=true");
+    assert.equal(elements["knowledge-toggle-subscopes"].checked, false);
+    assert.equal(elements["knowledge-pages-scope-col"].hidden, true);
+    readKnowledgeTail(["f-1-1-1-1-0-2"]);
+
+    state.scope = "shop-old";
+    await loadKnowledge();
+    assert.equal(asked.at(-1), "/api/knowledge?scope=shop-old");
+    assert.equal(elements["knowledge-subscopes-wrap"].hidden, true, "no sub-scopes, no switch");
+    assert.equal(elements["knowledge-pages-scope-col"].hidden, true);
+  }));
+
+test("an empty scope says so and offers its parent's knowledge", () =>
+  withScopes(async (elements) => {
+    globalThis.fetch = async () => answer([]);
+    state.scope = "shop-web";
+    await loadKnowledge();
+    assert.equal(elements["knowledge-scope-empty"].hidden, false);
+    assert.match(elements["knowledge-scope-empty"].innerHTML, /shop-web has no knowledge yet\. <a class="ref" href="#shop\/knowledge">Knowledge of shop<\/a>/);
+    state.scope = null;
+    await loadKnowledge();
+    assert.equal(elements["knowledge-scope-empty"].hidden, true);
+  }));
+
+test("a box for a name outside the view says where it is", () =>
+  withScopes(() => {
+    state.scope = "shop";
+    const data = { outside: [{ id: "a/b", title: "Bee", scope: "shop-old" }] };
+    assert.match(elsewhereHtml(data, "a/b"), /href="#shop-old\/[^"]*a%2Fb">Bee<\/a> <span class="sub">in <a [^>]*data-scope-link="shop-old"/);
+    assert.match(elsewhereHtml(data, "gone"), /shop has nothing of this name in view\. <a class="ref" href="#all\/[^"]*gone">Look in all scopes/);
+    state.scope = null;
+    assert.equal(elsewhereHtml(data, "gone"), "Nothing of this name is in the knowledge base.");
+  }));
+
+test("an answer for a scope the reader has left is not drawn", () =>
+  withScopes(async (elements) => {
+    const pending = [];
+    globalThis.fetch = (url) => new Promise((resolve) => pending.push({ url, resolve }));
+    state.scope = "shop";
+    const first = loadKnowledge();
+    state.scope = "shop-old";
+    renderKnowledge();
+    const second = loadKnowledge();
+    pending[1].resolve(answer([aPage("projects/shop-old/new", "shop-old")]));
+    await second;
+    pending[0].resolve(answer([aPage("projects/shop/late", "shop")]));
+    await first;
+    assert.equal(state.knowledge.pages[0].id, "projects/shop-old/new");
+    assert.match(elements["knowledge-pages"].innerHTML, /shop-old\/new/);
+    assert.doesNotMatch(elements["knowledge-pages"].innerHTML, /late/);
+  }));

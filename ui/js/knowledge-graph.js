@@ -335,8 +335,16 @@ export function isNodeDimmed(node, query, focus, neighbours, hits) {
 /// The URL a provider search is asked at: the words as typed, since the
 /// provider reads `#tag` and plain words alike, and an explicit limit so the
 /// page shows the same number of hits whatever the daemon's default becomes.
-export function knowledgeSearchUrl(text, limit = 20) {
-  return `/api/knowledge/search?q=${encodeURIComponent(text.trim())}&limit=${limit}`;
+export function knowledgeSearchUrl(text, limit = 20, scope = null) {
+  const from = scope === null ? "" : `&scope=${encodeURIComponent(scope)}`;
+  return `/api/knowledge/search?q=${encodeURIComponent(text.trim())}&limit=${limit}${from}`;
+}
+
+/// The index of what `scope` and its sub-scopes know (`own`: the scope
+/// alone), or of the whole vault without a scope.
+export function knowledgeUrl(scope, own = false) {
+  if (scope === null) return "/api/knowledge";
+  return `/api/knowledge?scope=${encodeURIComponent(scope)}${own ? "&own=true" : ""}`;
 }
 
 /// Six colour tokens (the same `--ly1`..`--ly6` cycle the site plan's
@@ -469,16 +477,18 @@ export function panBy(view, dxScreen, dyScreen, ppu) {
 // reversed on read.
 const RESERVED = "task";
 
-/// The toolbar's four toggles, whether local-graph mode is on, and its depth,
-/// packed into one fixed-shape tail segment so all of it survives a reload:
-/// `f-<tags>-<documents>-<orphans>-<gaps>-<local>-<depth>`, each flag `0`/`1`
-/// and depth `1`-`3`. Pure functions of a plain `{tags, documents, orphans,
-/// gaps, local, depth}` object, kept apart from `knowledge.js`'s own toolbar
+/// The toolbar's four toggles, whether local-graph mode is on, its depth, and
+/// whether sub-scopes are included, packed into one tail segment so all of it
+/// survives a reload: `f-<tags>-<documents>-<orphans>-<gaps>-<local>-<depth>`,
+/// each flag `0`/`1` and depth `1`-`3`. Sub-scopes are included unless the
+/// segment ends in one more `-0`, so links written before that still read.
+/// Pure functions of a plain `{tags, documents, orphans, gaps, local, depth,
+/// sub}` object, kept apart from `knowledge.js`'s own toolbar
 /// state so the encoding can be pinned in a test with no view behind it.
-const FLAGS_RE = /^f-([01])-([01])-([01])-([01])-([01])-([123])$/;
+const FLAGS_RE = /^f-([01])-([01])-([01])-([01])-([01])-([123])(-0)?$/;
 
 export function encodeToolbarFlags(t) {
-  return `f-${t.tags ? 1 : 0}-${t.documents ? 1 : 0}-${t.orphans ? 1 : 0}-${t.gaps ? 1 : 0}-${t.local ? 1 : 0}-${t.depth}`;
+  return `f-${t.tags ? 1 : 0}-${t.documents ? 1 : 0}-${t.orphans ? 1 : 0}-${t.gaps ? 1 : 0}-${t.local ? 1 : 0}-${t.depth}${t.sub === false ? "-0" : ""}`;
 }
 
 /// `null` when `segment` does not match the shape at all -- an old link, or
@@ -494,6 +504,7 @@ export function decodeToolbarFlags(segment) {
     gaps: m[4] === "1",
     local: m[5] === "1",
     depth: Number(m[6]),
+    sub: !m[7],
   };
 }
 
