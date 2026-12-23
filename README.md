@@ -4779,7 +4779,8 @@ handed over (the **baseline**), at every turn end the harness reports, and as
 it ends, before the session is closed. Each reading is kept append-only
 (`factory run usage <run-id>`), answered or not, and the run's `usage` is the
 difference between the baseline and the newest reading that answered — so a
-pane reused from an earlier run is never billed twice. Rules:
+pane reused from an earlier run is never billed twice. Once a reading has seen
+the run end, a later one of the closed session changes nothing. Rules:
 
 - **Never a guessed number.** A count the runtime could not see is `?`, and a
   total with one unknown part is unknown. A run whose runtime had no answer is
@@ -4793,7 +4794,10 @@ pane reused from an earlier run is never billed twice. Rules:
   readings is missed. Spend counts a script's run; `unit_cost`,
   `tokens_per_run` and cost forecasts leave it out.
 - **A lower bound says so.** Figures as of a turn end because the last
-  reading failed are marked partial ("at least").
+  reading failed are marked partial ("at least"), and so are those of a run
+  that lost sight of a session. A harness process seen before its conversation
+  existed, with nothing measured, is not one of those once the conversation is
+  there.
 - **Prices are snapshotted.** Every cost carries its `pricing_source`.
 - Subagents are listed apart from their parent in the contract and are added
   to it.
