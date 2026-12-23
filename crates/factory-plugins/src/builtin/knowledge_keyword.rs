@@ -86,7 +86,12 @@ pub fn rank(index: &Index, query: &KnowledgeQuery) -> Vec<KnowledgeHit> {
         via: BTreeSet<&'a str>,
     }
 
-    let admitted = |page: &Page| required.iter().all(|t| page.tags.iter().any(|p| p == t));
+    // Before ranking, so a page that may not be answered is neither a hit nor
+    // a neighbour's reason, and takes no place under the limit.
+    let admitted = |page: &Page| {
+        query.pages.as_ref().is_none_or(|allowed| allowed.contains(&page.id))
+            && required.iter().all(|t| page.tags.iter().any(|p| p == t))
+    };
 
     let mut scored: BTreeMap<&str, Scored> = BTreeMap::new();
     for page in &index.pages {
@@ -190,6 +195,7 @@ pub fn rank(index: &Index, query: &KnowledgeQuery) -> Vec<KnowledgeHit> {
                 title: s.page.title.clone(),
                 score: s.score as f32,
                 why: why.join("; "),
+                scope: None,
             }
         })
         .collect()
@@ -252,6 +258,7 @@ mod tests {
             backlinks: Vec::new(),
             tags: tags.iter().map(|s| s.to_string()).collect(),
             documents: Vec::new(),
+            scope: None,
         }
     }
 
@@ -277,6 +284,7 @@ mod tests {
             documents: Vec::new(),
             gaps: Vec::new(),
             findings: Vec::new(),
+            declared: Default::default(),
         }
     }
 
@@ -328,6 +336,26 @@ mod tests {
         q.limit = 1;
         assert_eq!(ids(&rank(&idx, &q)), ["b"]);
         q.limit = 0;
+        assert!(rank(&idx, &q).is_empty());
+    }
+
+    #[test]
+    fn a_page_not_allowed_is_neither_a_hit_nor_a_neighbour_and_takes_no_place() {
+        let idx = index(vec![
+            page("a-other", "Deploy", &["deploy"], &[]),
+            page("b-other", "Deploy too", &[], &[]),
+            page("mine", "Deploy notes", &[], &["other-hub"]),
+            page("other-hub", "Hub", &[], &[]),
+            page("zz", "Zed", &[], &["a-other"]),
+        ]);
+        let mut q = query("deploy");
+        q.limit = 1;
+        q.pages = Some(["mine", "zz"].iter().map(|s| s.to_string()).collect());
+        let hits = rank(&idx, &q);
+        assert_eq!(ids(&hits), ["mine"], "better ranked pages outside take no place");
+        q.limit = 10;
+        assert_eq!(ids(&rank(&idx, &q)), ["mine"], "no neighbour outside, and none lifted by one");
+        q.pages = Some(Default::default());
         assert!(rank(&idx, &q).is_empty());
     }
 

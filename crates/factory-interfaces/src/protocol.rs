@@ -7,7 +7,7 @@ use factory_agents::agent::{AgentSession, AttachTarget, Restarted, ScaleReport, 
 use factory_agents::role::{RoleOrigin, RoleSpec};
 use factory_agents::runtime::{RuntimeConnectionDiagnostic, Screen};
 use factory_assurance::benchmark::Configuration;
-use factory_assurance::knowledge::{Document, Finding, Gap, Page, Refusal, Tag};
+use factory_assurance::knowledge::{Document, Finding, Gap, Outside, Page, Refusal, Tag};
 // `pub use`, unlike the plain knowledge/benchmark imports above: CLI value
 // parsers (`factory task suggest --kind`, `factory suggestion list --state`)
 // need `SuggestionKind`/`SuggestionState` nameable through
@@ -41,6 +41,17 @@ use factory_process::task::{
 use factory_process::workflow::{WorkflowDefinition, WorkflowDraft, WorkflowLint, WorkflowRun};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+/// What of the vault `Request::Knowledge` answers with: what `scope` and its
+/// subtree own (`own`: only what it owns itself), plus `outside`, the pages in
+/// other scopes those link to or from. Without a scope, everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnowledgeView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", content = "params", rename_all = "snake_case")]
@@ -787,8 +798,12 @@ pub enum Request {
     /// The L5 Knowledge tab: an index of `<root>/.factory/knowledge/`,
     /// rebuilt from the files on every request. Read-only, like
     /// `Environment` -- see `knowledge::index`, which does the actual walk.
+    ///
+    /// Params are a `KnowledgeView`, or nothing for the whole vault. A newtype
+    /// over an `Option` and not a struct variant, so that `{"op":"knowledge"}`
+    /// without params still parses; an older CLI sends exactly that.
     #[serde(rename = "knowledge")]
-    Knowledge,
+    Knowledge(Option<KnowledgeView>),
     /// Search the vault through the instance's knowledge provider
     /// (`daemon.knowledge_provider`). Read-only and open to every agent,
     /// like `Knowledge`. Hits are page ids with a reason, never page text --
@@ -812,6 +827,10 @@ pub enum Request {
     #[serde(rename = "knowledge.import")]
     KnowledgeImport {
         source: String,
+        /// Copy into this scope's folder of the vault; `into` is then
+        /// relative to it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
         #[serde(default)]
         into: Option<String>,
         #[serde(default)]
@@ -822,6 +841,9 @@ pub enum Request {
     #[serde(rename = "knowledge.add")]
     KnowledgeAdd {
         sources: Vec<String>,
+        /// See `KnowledgeImport::scope`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
         #[serde(default)]
         into: Option<String>,
         #[serde(default)]
@@ -833,7 +855,11 @@ pub enum Request {
     /// only caller in practice. Needs `Grant::KnowledgeWrite`.
     #[serde(rename = "knowledge.write_file")]
     KnowledgeWriteFile {
+        /// The vault-relative target, or relative to `scope`'s folder.
         path: String,
+        /// See `KnowledgeImport::scope`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
         #[serde(default)]
         overwrite: bool,
         bytes: Vec<u8>,
@@ -1578,7 +1604,7 @@ impl Request {
             Request::Costs { .. } => L4,
             // L5
             Request::TaskSuggest { .. } |
-            Request::Knowledge |
+            Request::Knowledge(_) |
             Request::KnowledgeSearch { .. } |
             Request::KnowledgeImport { .. } |
             Request::KnowledgeAdd { .. } |
@@ -1933,6 +1959,10 @@ pub enum Payload {
         documents: Vec<Document>,
         gaps: Vec<Gap>,
         findings: Vec<Finding>,
+        /// The pages (and documents) outside the asked scope that something
+        /// in view links to, or that link into it. Empty without a scope.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        outside: Vec<Outside>,
     },
     /// The answer to `Request::KnowledgeSearch`, best first, with the name of
     /// the provider that ranked it. `vault` is the vault's absolute path, so
@@ -3382,8 +3412,24 @@ mod tests {
 
     #[test]
     fn a_knowledge_request_is_a_read_without_parameters() {
+        // What an older CLI, in a sandbox image say, still sends.
         let env: Envelope = serde_json::from_str(r#"{"op":"knowledge"}"#).expect("request parses");
-        assert!(matches!(env.request, Request::Knowledge));
+        assert!(matches!(env.request, Request::Knowledge(None)));
+        for empty in [r#"{"op":"knowledge","params":{}}"#, r#"{"op":"knowledge","params":null}"#, r#"{"op":"knowledge","token":"t"}"#] {
+            let env: Envelope = serde_json::from_str(empty).expect(empty);
+            let view = match env.request {
+                Request::Knowledge(view) => view.unwrap_or_default(),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(view, KnowledgeView::default(), "{empty}");
+        }
+        let env: Envelope =
+            serde_json::from_str(r#"{"op":"knowledge","params":{"scope":"shop","own":true}}"#).unwrap();
+        assert!(matches!(&env.request, Request::Knowledge(Some(KnowledgeView { scope: Some(s), own: true })) if s == "shop"));
+        assert_eq!(
+            serde_json::to_value(Request::Knowledge(None)).unwrap(),
+            serde_json::json!({"op":"knowledge","params":null})
+        );
     }
 
     #[test]
@@ -3657,6 +3703,7 @@ mod tests {
                 backlinks: vec!["company/pricing".into()],
                 tags: vec!["pricing".into()],
                 documents: vec!["documents/acme-contract.pdf".into()],
+                scope: Some("shop".into()),
             }],
             tags: vec![factory_assurance::knowledge::Tag {
                 name: "pricing".into(),
@@ -3667,6 +3714,7 @@ mod tests {
                 ext: "pdf".into(),
                 bytes: 48213,
                 referenced_by: vec!["partners/acme".into()],
+                scope: None,
             }],
             gaps: vec![factory_assurance::knowledge::Gap {
                 target: "example.club".into(),
@@ -3677,6 +3725,7 @@ mod tests {
                 note: "partners/jane-doe".into(),
                 detail: "no sources in frontmatter".into(),
             }],
+            outside: Vec::new(),
         });
         let json = serde_json::to_value(response).unwrap();
         assert_eq!(
@@ -3709,6 +3758,10 @@ mod tests {
                 .and_then(serde_json::Value::as_str),
             Some("unsourced")
         );
+        // Additive: an owner is named, and nothing empty is sent at all.
+        assert_eq!(json.pointer("/data/pages/0/scope"), Some(&serde_json::json!("shop")));
+        assert!(json.pointer("/data/documents/0/scope").is_none());
+        assert!(json.pointer("/data/outside").is_none());
     }
 
     #[test]

@@ -767,9 +767,12 @@ impl AgentContext {
              The company's knowledge base is part of that: {bin} knowledge \
              search <words> [--tag <tag>] lists the pages that match, best \
              first, as file paths with the reason each matched. It never \
-             prints a page's text -- open the file to read it. Worth a look \
-             before you start on anything about a client, a product or a \
-             process the company already has.\n\n",
+             prints a page's text -- open the file to read it. Every page \
+             belongs to a scope: you are searched your own, your sub-scopes' \
+             and the company-wide ones above you, not another project's \
+             (--scope <scope> asks from somewhere else). Worth a look before \
+             you start on anything about a client, a product or a process the \
+             company already has.\n\n",
         ));
 
         if let Some(binding) = &self.task {
@@ -931,7 +934,7 @@ impl AgentContext {
                     "workflow.cancel -> cancel a workflow run in your scope; today that is the web UI or POST /api/workflow-runs/<id>/cancel, not this CLI".to_string()
                 }
                 Grant::KnowledgeWrite => format!(
-                    "knowledge.write -> {bin} knowledge import <dir> or {bin} knowledge add <file>...; the knowledge base is company-wide, not scoped to {scope}"
+                    "knowledge.write -> {bin} knowledge import <dir> or {bin} knowledge add <file>..., with --scope <scope> to put them in that scope's folder; the grant itself is company-wide, not scoped to {scope}"
                 ),
                 Grant::DatasetEdit => format!(
                     "dataset.edit -> {bin} dataset create|case add|case rm|rm|import|from-tasks ..."

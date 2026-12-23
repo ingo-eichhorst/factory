@@ -442,6 +442,7 @@ fn benchmark_knowledge_and_provider_paths_are_the_canonical_l5_owners() {
             text: "question".into(),
             tags: vec![],
             scope: None,
+            pages: None,
             limit: 10,
         };
     assert_eq!(

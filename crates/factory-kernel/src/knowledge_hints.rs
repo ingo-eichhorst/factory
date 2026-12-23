@@ -12,6 +12,9 @@ pub struct KnowledgeHit {
     /// One line saying why the page matched, in words a person can check
     /// against the page.
     pub why: String,
+    /// The scope that owns the page. Filled in by the daemon, not a provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 /// The knowledge pages one run was handed at dispatch: the hits, and the

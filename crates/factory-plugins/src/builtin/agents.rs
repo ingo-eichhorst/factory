@@ -1419,6 +1419,7 @@ mod tests {
                 title: "Acme GmbH".into(),
                 score: 4.0,
                 why: "tags: invoicing".into(),
+                scope: None,
             }],
         });
         context

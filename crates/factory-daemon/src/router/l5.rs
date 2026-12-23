@@ -10,11 +10,29 @@ impl Engine {
         req: Request,
     ) -> Result<Payload> {
         match req {
-            Request::Knowledge => {
-                let root = self.factory_snapshot().root;
-                let index = tokio::task::spawn_blocking(move || factory_core::knowledge::index(&root))
-                    .await
-                    .map_err(|e| FactoryError::Other(anyhow::anyhow!("knowledge walk: {e}")))?;
+            Request::Knowledge(view) => {
+                let factory_core::protocol::KnowledgeView { scope, own } = view.unwrap_or_default();
+                let (root, scopes) = {
+                    let factory = self.factory_snapshot();
+                    let scopes = factory.scope_tree().scopes;
+                    (factory.root, scopes)
+                };
+                let view = scope
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| factory_core::knowledge::view_of(&scopes, s, own))
+                    .transpose()
+                    .map_err(|e| FactoryError::BadRequest(e.to_string()))?;
+                let (index, outside) = tokio::task::spawn_blocking(move || {
+                    let mut index = factory_core::knowledge::index(&root);
+                    factory_core::knowledge::assign_owners(&mut index, &root, &scopes);
+                    match view {
+                        Some(view) => factory_core::knowledge::narrow(index, &view),
+                        None => (index, Vec::new()),
+                    }
+                })
+                .await
+                .map_err(|e| FactoryError::Other(anyhow::anyhow!("knowledge walk: {e}")))?;
                 Ok(Payload::Knowledge {
                     root: index.root,
                     present: index.present,
@@ -24,18 +42,21 @@ impl Engine {
                     documents: index.documents,
                     gaps: index.gaps,
                     findings: index.findings,
+                    outside,
                 })
             }
             Request::KnowledgeSearch { text, tags, scope, limit } => {
-                let (root, provider_name) = {
+                let (root, provider_name, scopes) = {
                     let factory = self.factory_snapshot();
-                    (factory.root, factory.config.daemon.knowledge_provider)
+                    let scopes = factory.scope_tree().scopes;
+                    (factory.root, factory.config.daemon.knowledge_provider, scopes)
                 };
                 let provider = self.shared.registry.knowledge(&provider_name)?;
                 let query = factory_core::adapter::KnowledgeQuery {
                     text,
                     tags,
-                    scope,
+                    scope: scope.filter(|s| !s.trim().is_empty()),
+                    pages: None,
                     limit: limit
                         .unwrap_or(factory_core::adapter::knowledge::DEFAULT_SEARCH_LIMIT)
                         .min(factory_core::adapter::knowledge::MAX_SEARCH_LIMIT),
@@ -45,18 +66,18 @@ impl Engine {
                         "nothing to search for: give some text, a tag, or both".into(),
                     ));
                 }
-                let hits = provider.search(&root, &query).await?;
+                let hits = factory_core::adapter::knowledge::search_scoped(provider.as_ref(), &root, scopes, query).await?;
                 Ok(Payload::KnowledgeHits {
                     provider: provider_name,
                     vault: factory_core::knowledge::vault_root(&root).display().to_string(),
                     hits,
                 })
             }
-            Request::KnowledgeImport { source, into, overwrite } => {
-                let root = self.factory_snapshot().root;
+            Request::KnowledgeImport { source, scope, into, overwrite } => {
+                let (root, base) = self.knowledge_base_folder(scope.as_deref())?;
                 let source = PathBuf::from(source);
                 let result = tokio::task::spawn_blocking(move || {
-                    factory_core::knowledge::import(&root, &source, into.as_deref(), overwrite)
+                    factory_core::knowledge::import_under(&root, &base, &source, into.as_deref(), overwrite)
                 })
                 .await
                 .map_err(|e| FactoryError::Other(anyhow::anyhow!("knowledge import: {e}")))?
@@ -64,19 +85,20 @@ impl Engine {
                 self.knowledge_changed(&result.copied).await;
                 Ok(knowledge_write_payload(result))
             }
-            Request::KnowledgeAdd { sources, into, overwrite } => {
-                let root = self.factory_snapshot().root;
+            Request::KnowledgeAdd { sources, scope, into, overwrite } => {
+                let (root, base) = self.knowledge_base_folder(scope.as_deref())?;
                 let sources: Vec<PathBuf> = sources.into_iter().map(PathBuf::from).collect();
                 let result = tokio::task::spawn_blocking(move || {
-                    factory_core::knowledge::add(&root, &sources, into.as_deref(), overwrite)
+                    factory_core::knowledge::add_under(&root, &base, &sources, into.as_deref(), overwrite)
                 })
                 .await
                 .map_err(|e| FactoryError::Other(anyhow::anyhow!("knowledge add: {e}")))?;
                 self.knowledge_changed(&result.copied).await;
                 Ok(knowledge_write_payload(result))
             }
-            Request::KnowledgeWriteFile { path, overwrite, bytes } => {
-                let root = self.factory_snapshot().root;
+            Request::KnowledgeWriteFile { path, scope, overwrite, bytes } => {
+                let (root, base) = self.knowledge_base_folder(scope.as_deref())?;
+                let path = factory_core::knowledge::under_folder(&base, &path).map_err(FactoryError::BadRequest)?;
                 let written = tokio::task::spawn_blocking(move || {
                     factory_core::knowledge::write_bytes(&root, &path, overwrite, &bytes)
                 })

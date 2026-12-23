@@ -1167,18 +1167,20 @@ impl L4Service<'_> {
         if !task.knowledge_hints {
             return None;
         }
-        let (root, name) = {
+        let (root, name, scopes) = {
             let factory = self.wiring.snapshot();
-            (factory.root, factory.config.daemon.knowledge_provider)
+            let scopes = factory.scope_tree().scopes;
+            (factory.root, factory.config.daemon.knowledge_provider, scopes)
         };
         let query = factory_core::adapter::KnowledgeQuery {
             text: format!("{}\n{}", task.title, task.instructions),
             tags: Vec::new(),
             scope: Some(task.scope.clone()),
+            pages: None,
             limit: factory_core::adapter::knowledge::KNOWLEDGE_HINTS_LIMIT,
         };
         let searched = match self.wiring.registry().knowledge(&name) {
-            Ok(provider) => provider.search(&root, &query).await,
+            Ok(provider) => factory_core::adapter::knowledge::search_scoped(provider.as_ref(), &root, scopes, query).await,
             Err(e) => Err(e),
         };
         let entry = match &searched {

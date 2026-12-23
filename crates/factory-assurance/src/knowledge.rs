@@ -22,7 +22,13 @@
 //! every `.md` file a page and a graph node, and that vault lives under
 //! `.factory/`, which nothing else in Factory owns or regenerates. The old
 //! path is read only to report as `legacy` when the vault itself is missing.
+//!
+//! Every page and document belongs to a scope (#423). `index` knows nothing
+//! of scopes; `assign_owners` works the owner out afterwards from plain L0
+//! scope identities, and `narrow` cuts an already resolved index down to what
+//! one scope shows. Both are pure and run on every read, like the index.
 
+use factory_kernel::{resolve_scope, scope_ancestors, scope_subtree, ScopeNode};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -82,6 +88,9 @@ pub struct Page {
     pub tags: Vec<String>,
     /// Resolved document ids this page references, sorted.
     pub documents: Vec<String>,
+    /// The name of the scope that owns this page, set by `assign_owners`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 /// One tag node: every tag written anywhere in the vault, and the pages that
@@ -102,6 +111,9 @@ pub struct Document {
     pub ext: String,
     pub bytes: u64,
     pub referenced_by: Vec<String>,
+    /// The name of the scope that owns this document, set by `assign_owners`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 /// A target written somewhere in the vault that nothing answers: a page id or
@@ -126,6 +138,8 @@ pub enum FindingKind {
     Orphan,
     AmbiguousLink,
     Truncated,
+    /// A page's frontmatter `scope:` names no scope, or more than one.
+    UnknownScope,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -160,6 +174,10 @@ pub struct Index {
     /// Sorted by descending pointer count, then by target.
     pub gaps: Vec<Gap>,
     pub findings: Vec<Finding>,
+    /// Page id to the frontmatter `scope:` it wrote, as written. Read by
+    /// `assign_owners`; never on the wire.
+    #[serde(skip)]
+    pub declared: BTreeMap<String, String>,
 }
 
 /// `<root>/.factory/knowledge`, the vault.
@@ -189,6 +207,7 @@ pub fn index(root: &Path) -> Index {
             documents: Vec::new(),
             gaps: Vec::new(),
             findings: Vec::new(),
+            declared: BTreeMap::new(),
         };
     }
 
@@ -384,6 +403,11 @@ pub fn index(root: &Path) -> Index {
         }
     }
 
+    let declared: BTreeMap<String, String> = pages
+        .iter()
+        .filter_map(|p| Some((p.id.clone(), p.declared_scope.clone()?)))
+        .collect();
+
     let mut final_pages: Vec<Page> = pages
         .into_iter()
         .map(|d| {
@@ -432,6 +456,7 @@ pub fn index(root: &Path) -> Index {
                 backlinks,
                 tags: d.tags.into_iter().collect(),
                 documents,
+                scope: None,
             }
         })
         .collect();
@@ -448,6 +473,7 @@ pub fn index(root: &Path) -> Index {
             id: d.id,
             ext: d.ext,
             bytes: d.bytes,
+            scope: None,
         })
         .collect();
     final_documents.sort_by(|a, b| a.id.cmp(&b.id));
@@ -467,24 +493,9 @@ pub fn index(root: &Path) -> Index {
             from: from.into_iter().collect(),
         })
         .collect();
-    gaps.sort_by(|a, b| {
-        b.from
-            .len()
-            .cmp(&a.from.len())
-            .then_with(|| a.target.cmp(&b.target))
-    });
+    sort_gaps(&mut gaps);
 
-    // Kind, then note, then detail: the third key only ever breaks a tie
-    // between two findings that share both, which otherwise leaves their
-    // relative order to insertion sequence -- an implementation detail, not
-    // something a byte-identical-output promise should depend on.
-    findings.sort_by(|a, b| {
-        a.kind
-            .cmp(&b.kind)
-            .then_with(|| a.note.cmp(&b.note))
-            .then_with(|| a.detail.cmp(&b.detail))
-    });
-    findings.dedup_by(|a, b| a.kind == b.kind && a.note == b.note && a.detail == b.detail);
+    sort_findings(&mut findings);
 
     Index {
         root: root_display,
@@ -495,7 +506,264 @@ pub fn index(root: &Path) -> Index {
         documents: final_documents,
         gaps,
         findings,
+        declared,
     }
+}
+
+/// Most pointed at first, then by target.
+fn sort_gaps(gaps: &mut [Gap]) {
+    gaps.sort_by(|a, b| {
+        b.from
+            .len()
+            .cmp(&a.from.len())
+            .then_with(|| a.target.cmp(&b.target))
+    });
+}
+
+/// Kind, then note, then detail: the third key only ever breaks a tie between
+/// two findings that share both, which otherwise leaves their relative order
+/// to insertion sequence -- an implementation detail, not something a
+/// byte-identical-output promise should depend on.
+fn sort_findings(findings: &mut Vec<Finding>) {
+    findings.sort_by(|a, b| {
+        a.kind
+            .cmp(&b.kind)
+            .then_with(|| a.note.cmp(&b.note))
+            .then_with(|| a.detail.cmp(&b.detail))
+    });
+    findings.dedup_by(|a, b| a.kind == b.kind && a.note == b.note && a.detail == b.detail);
+}
+
+// ================================================================== scopes
+
+/// A scope's folder below the instance root as whole path components, empty
+/// for the scope on the root itself. `None` for a scope outside the root,
+/// which has no folder in the vault.
+fn folder_segments(root: &Path, path: &Path) -> Option<Vec<String>> {
+    let path = if path.is_absolute() {
+        path.strip_prefix(root).ok()?
+    } else {
+        path
+    };
+    path.components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .map(|c| match c {
+            Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Give every page and document its owning scope, first match wins: a page's
+/// frontmatter `scope:`; the deepest scope whose folder holds the file; for a
+/// document, the one scope every page that references it belongs to; the
+/// scope on the instance root. With no scope on the root, what is left has no
+/// owner. A `scope:` that resolves to nothing, or to several scopes, is an
+/// `unknown_scope` finding and the page goes on to the folder rule.
+pub fn assign_owners(index: &mut Index, root: &Path, scopes: &[ScopeNode]) {
+    let mut folders: Vec<(Vec<String>, &str)> = Vec::new();
+    let mut at_root: Option<&str> = None;
+    for scope in scopes {
+        match folder_segments(root, &scope.path) {
+            Some(segments) if segments.is_empty() => {
+                at_root.get_or_insert(scope.name.as_str());
+            }
+            Some(segments) => folders.push((segments, scope.name.as_str())),
+            None => {}
+        }
+    }
+    // Deepest first; the sort is stable, so two scopes on one folder keep
+    // their configured order.
+    folders.sort_by_key(|(segments, _)| std::cmp::Reverse(segments.len()));
+    let by_folder = |id: &str| -> Option<String> {
+        let folder: Vec<&str> = dir_of(id).split('/').filter(|s| !s.is_empty()).collect();
+        folders
+            .iter()
+            .find(|(segments, _)| {
+                segments.len() <= folder.len() && segments.iter().zip(&folder).all(|(a, b)| a == b)
+            })
+            .map(|(_, name)| (*name).to_string())
+    };
+
+    let mut unknown = Vec::new();
+    for page in &mut index.pages {
+        let named =
+            index
+                .declared
+                .get(&page.id)
+                .and_then(|wanted| match resolve_scope(scopes, wanted) {
+                    Ok(scope) => Some(scope.name.clone()),
+                    Err(e) => {
+                        unknown.push(Finding {
+                            kind: FindingKind::UnknownScope,
+                            note: page.id.clone(),
+                            detail: truncate_for_detail(&format!("scope: {e}")).into_owned(),
+                        });
+                        None
+                    }
+                });
+        page.scope = named
+            .or_else(|| by_folder(&page.id))
+            .or_else(|| at_root.map(String::from));
+    }
+
+    let owners: HashMap<&str, Option<&str>> = index
+        .pages
+        .iter()
+        .map(|p| (p.id.as_str(), p.scope.as_deref()))
+        .collect();
+    for document in &mut index.documents {
+        let referenced = || -> Option<String> {
+            let mut from = document
+                .referenced_by
+                .iter()
+                .map(|id| owners.get(id.as_str()).copied().flatten());
+            let first = from.next()??;
+            from.all(|owner| owner == Some(first))
+                .then(|| first.to_string())
+        };
+        document.scope = by_folder(&document.id)
+            .or_else(referenced)
+            .or_else(|| at_root.map(String::from));
+    }
+
+    index.findings.extend(unknown);
+    sort_findings(&mut index.findings);
+}
+
+/// The names of the scopes whose knowledge `asked` shows: itself and its
+/// subtree, or only itself with `own`.
+pub fn view_of(
+    scopes: &[ScopeNode],
+    asked: &str,
+    own: bool,
+) -> factory_kernel::Result<BTreeSet<String>> {
+    let (asked, subtree) = scope_subtree(scopes, Some(asked))?;
+    Ok(match asked {
+        Some(asked) if own => BTreeSet::from([asked.name.clone()]),
+        _ => subtree.into_iter().map(|s| s.name.clone()).collect(),
+    })
+}
+
+/// The names of the scopes a search from `asked` covers: itself, its subtree
+/// and its ancestors -- never a sibling's.
+pub fn search_view(scopes: &[ScopeNode], asked: &str) -> factory_kernel::Result<BTreeSet<String>> {
+    let asked = resolve_scope(scopes, asked)?;
+    let mut names = view_of(scopes, &asked.name, false)?;
+    names.extend(
+        scope_ancestors(scopes, asked)
+            .into_iter()
+            .map(|s| s.name.clone()),
+    );
+    Ok(names)
+}
+
+/// A page or document outside the view that something in the view links to,
+/// or that links into it: enough to name it and open it where it is. `title`
+/// is a document's file name.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Outside {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
+/// Cut an index that `assign_owners` has been over down to what the scopes in
+/// `view` own, and name what lies just outside. Links, gaps, backlinks and
+/// findings were all resolved over the whole vault first, so nothing turns
+/// into a gap or an orphan by being left out here.
+pub fn narrow(mut index: Index, view: &BTreeSet<String>) -> (Index, Vec<Outside>) {
+    let seen = |scope: &Option<String>| scope.as_ref().is_some_and(|s| view.contains(s));
+    let (pages, other_pages): (Vec<Page>, Vec<Page>) = std::mem::take(&mut index.pages)
+        .into_iter()
+        .partition(|p| seen(&p.scope));
+    let (documents, other_documents): (Vec<Document>, Vec<Document>) =
+        std::mem::take(&mut index.documents)
+            .into_iter()
+            .partition(|d| seen(&d.scope));
+
+    let ids: HashSet<&str> = pages.iter().map(|p| p.id.as_str()).collect();
+    let pointed: HashSet<&str> = pages
+        .iter()
+        .flat_map(|p| p.links.iter().chain(&p.backlinks).chain(&p.documents))
+        .chain(documents.iter().flat_map(|d| &d.referenced_by))
+        .map(String::as_str)
+        .collect();
+    let mut outside: Vec<Outside> = other_pages
+        .iter()
+        .filter(|p| pointed.contains(p.id.as_str()))
+        .map(|p| Outside {
+            id: p.id.clone(),
+            title: p.title.clone(),
+            scope: p.scope.clone(),
+        })
+        .chain(
+            other_documents
+                .iter()
+                .filter(|d| pointed.contains(d.id.as_str()))
+                .map(|d| Outside {
+                    id: d.id.clone(),
+                    title: d.id.rsplit('/').next().unwrap_or(&d.id).to_string(),
+                    scope: d.scope.clone(),
+                }),
+        )
+        .collect();
+    outside.sort_by(|a, b| a.id.cmp(&b.id));
+
+    for tag in &mut index.tags {
+        tag.pages.retain(|id| ids.contains(id.as_str()));
+    }
+    index.tags.retain(|t| !t.pages.is_empty());
+    for gap in &mut index.gaps {
+        gap.from.retain(|id| ids.contains(id.as_str()));
+    }
+    index.gaps.retain(|g| !g.from.is_empty());
+    sort_gaps(&mut index.gaps);
+    index.findings.retain(|f| {
+        // A finding about no file stays. One for a page too large to read
+        // names the file, with its `.md`.
+        f.note.is_empty()
+            || ids.contains(f.note.as_str())
+            || (f.kind == FindingKind::Truncated
+                && f.note.len() > 3
+                && ids.contains(&f.note[..f.note.len() - 3]))
+    });
+
+    index.pages = pages;
+    index.documents = documents;
+    (index, outside)
+}
+
+/// The folder of the vault a scope's knowledge is added to: its path below
+/// the instance root, empty for the root's own.
+pub fn scope_folder(
+    root: &Path,
+    scopes: &[ScopeNode],
+    name: &str,
+) -> factory_kernel::Result<String> {
+    let scope = resolve_scope(scopes, name)?;
+    folder_segments(root, &scope.path)
+        .map(|segments| segments.join("/"))
+        .ok_or_else(|| {
+            factory_kernel::FactoryError::BadRequest(format!(
+                "{name:?} lies outside the instance root, so the vault has no folder for it"
+            ))
+        })
+}
+
+/// A vault-relative target under `base` (a `scope_folder`, or empty).
+pub fn under_folder(base: &str, rel: &str) -> Result<String, String> {
+    // Checked before joining: `/etc` would otherwise turn into a harmless
+    // looking `base//etc`.
+    if let Some(reason) = refuse_target_or_root(rel) {
+        return Err(reason);
+    }
+    Ok(match (base.is_empty(), rel.is_empty()) {
+        (true, _) => rel.to_string(),
+        (false, true) => base.to_string(),
+        (false, false) => format!("{base}/{rel}"),
+    })
 }
 
 /// A page in progress: everything read off disk before links can be
@@ -513,6 +781,7 @@ struct PageDraft {
     updated: Option<String>,
     source_paths: Vec<String>,
     tags: BTreeSet<String>,
+    declared_scope: Option<String>,
     /// The text after the closing `---`, or the whole file when there is no
     /// frontmatter block. Read only to extract links, tags and document
     /// references; it is never kept once `index` returns.
@@ -543,6 +812,7 @@ fn read_page(rel: &str, abs: &Path, findings: &mut Vec<Finding>) -> PageDraft {
         updated: None,
         source_paths: Vec::new(),
         tags: extract_tags(&body),
+        declared_scope: None,
         body,
     };
 
@@ -587,6 +857,11 @@ fn read_page(rel: &str, abs: &Path, findings: &mut Vec<Finding>) -> PageDraft {
         updated: fm.updated.as_ref().and_then(scalar_to_string),
         source_paths: fm.sources.iter().map(|s| s.path().to_string()).collect(),
         tags,
+        declared_scope: fm
+            .scope
+            .as_ref()
+            .and_then(scalar_to_string)
+            .filter(|s| !s.trim().is_empty()),
         body: body.to_string(),
     }
 }
@@ -711,6 +986,10 @@ struct RawFrontMatter {
     tags: Option<TagsField>,
     #[serde(default)]
     keywords: Option<TagsField>,
+    /// Any value, so that a `scope:` that is not a string never costs a page
+    /// the rest of its frontmatter.
+    #[serde(default)]
+    scope: Option<serde_yaml_ng::Value>,
 }
 
 /// `tags:`/`keywords:` as the issue allows them: a single string, or a list.
@@ -1379,13 +1658,22 @@ pub fn import(
     into: Option<&str>,
     overwrite: bool,
 ) -> Result<WriteResult, String> {
+    import_under(root, "", source_dir, into, overwrite)
+}
+
+/// `import` with `into` relative to `base`, a scope's folder of the vault.
+pub fn import_under(
+    root: &Path,
+    base: &str,
+    source_dir: &Path,
+    into: Option<&str>,
+    overwrite: bool,
+) -> Result<WriteResult, String> {
     if let Some(reason) = refuse_source(root, source_dir) {
         return Err(reason.to_string());
     }
-    let into_rel = into.unwrap_or("");
-    if let Some(reason) = refuse_target_or_root(into_rel) {
-        return Err(reason);
-    }
+    let into_rel = under_folder(base, into.unwrap_or(""))?;
+    let into_rel = into_rel.as_str();
     // Canonical forms of the root and the source: used only to see through a
     // symlinked argument or ancestor, never to open anything under
     // `data/secrets`.
@@ -1481,6 +1769,18 @@ pub fn import(
 /// symlink -- an ancestor directory, say -- cannot be added by spelling its
 /// path through that ancestor instead of through the root.
 pub fn add(root: &Path, sources: &[PathBuf], into: Option<&str>, overwrite: bool) -> WriteResult {
+    add_under(root, "", sources, into, overwrite)
+}
+
+/// `add` with `into`, and each file's own default, relative to `base`, a
+/// scope's folder of the vault.
+pub fn add_under(
+    root: &Path,
+    base: &str,
+    sources: &[PathBuf],
+    into: Option<&str>,
+    overwrite: bool,
+) -> WriteResult {
     let mut result = WriteResult::default();
     let canon_root = canonical_or_self(root);
     let vault = vault_root(root);
@@ -1526,15 +1826,17 @@ pub fn add(root: &Path, sources: &[PathBuf], into: Option<&str>, overwrite: bool
         } else {
             "documents"
         };
-        let into_rel = into.unwrap_or(default_into);
-        if let Some(reason) = refuse_target_or_root(into_rel) {
-            result.refused.push(Refusal {
-                path: Some(name.clone()),
-                reason,
-            });
-            continue;
-        }
-        let full_rel = join_into(into_rel, &name);
+        let into_rel = match under_folder(base, into.unwrap_or(default_into)) {
+            Ok(into_rel) => into_rel,
+            Err(reason) => {
+                result.refused.push(Refusal {
+                    path: Some(name.clone()),
+                    reason,
+                });
+                continue;
+            }
+        };
+        let full_rel = join_into(&into_rel, &name);
         match copy_into_vault(&vault, &full_rel, source, overwrite) {
             Ok(WriteOutcome::Copied) => result.copied.push(full_rel),
             Ok(WriteOutcome::SkippedExisting) => result.skipped_existing.push(full_rel),
@@ -2620,5 +2922,319 @@ mod tests {
         assert!(err.contains("escapes"));
 
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    // -- scopes (#423) -------------------------------------------------------
+
+    fn scopes(entries: &[(&str, &str)]) -> Vec<ScopeNode> {
+        entries
+            .iter()
+            .map(|(name, path)| ScopeNode {
+                name: (*name).into(),
+                path: (*path).into(),
+            })
+            .collect()
+    }
+
+    fn company() -> Vec<ScopeNode> {
+        scopes(&[
+            ("company", "."),
+            ("shop", "projects/shop"),
+            ("shop-web", "projects/shop/web"),
+            ("shop-old", "projects/shop-old"),
+        ])
+    }
+
+    fn owned(root: &Path, scopes: &[ScopeNode]) -> Index {
+        let mut idx = index(root);
+        assign_owners(&mut idx, root, scopes);
+        idx
+    }
+
+    fn owner<'a>(idx: &'a Index, id: &str) -> Option<&'a str> {
+        idx.pages
+            .iter()
+            .map(|p| (&p.id, &p.scope))
+            .chain(idx.documents.iter().map(|d| (&d.id, &d.scope)))
+            .find(|(i, _)| *i == id)
+            .unwrap_or_else(|| panic!("no file {id}"))
+            .1
+            .as_deref()
+    }
+
+    #[test]
+    fn a_folder_belongs_to_the_deepest_scope_by_whole_path_components() {
+        let root = temp_root("owners-folder");
+        write(&root, "top.md", "x");
+        write(&root, "projects/shop/returns.md", "x");
+        write(&root, "projects/shop/web/deep/a.md", "x");
+        write(&root, "projects/shop-old/b.md", "x");
+        write(&root, "projects/shopping/c.md", "x");
+        write(&root, "projects/shop.md", "x");
+        let idx = owned(&root, &company());
+        assert_eq!(owner(&idx, "top"), Some("company"));
+        assert_eq!(owner(&idx, "projects/shop/returns"), Some("shop"));
+        assert_eq!(owner(&idx, "projects/shop/web/deep/a"), Some("shop-web"));
+        assert_eq!(owner(&idx, "projects/shop-old/b"), Some("shop-old"));
+        assert_eq!(owner(&idx, "projects/shopping/c"), Some("company"));
+        assert_eq!(
+            owner(&idx, "projects/shop"),
+            Some("company"),
+            "a file beside a scope's folder is not in it"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn frontmatter_scope_beats_the_folder_and_a_bad_one_is_a_finding_that_hides_nothing() {
+        let root = temp_root("owners-frontmatter");
+        write(
+            &root,
+            "projects/shop/by-name.md",
+            "---\nscope: shop-web\n---\n",
+        );
+        write(&root, "by-path.md", "---\nscope: projects/shop\n---\n");
+        write(&root, "projects/shop/gone.md", "---\nscope: nowhere\n---\n");
+        write(&root, "projects/shop/both.md", "---\nscope: web\n---\n");
+        write(
+            &root,
+            "projects/shop/list.md",
+            "---\ntitle: List\nscope: [a, b]\n---\n",
+        );
+        let mut all = company();
+        all.extend(scopes(&[("other/web", "other/web")]));
+        let idx = owned(&root, &all);
+        assert_eq!(owner(&idx, "projects/shop/by-name"), Some("shop-web"));
+        assert_eq!(owner(&idx, "by-path"), Some("shop"));
+        for id in [
+            "projects/shop/gone",
+            "projects/shop/both",
+            "projects/shop/list",
+        ] {
+            assert_eq!(
+                owner(&idx, id),
+                Some("shop"),
+                "{id} goes on to the folder rule"
+            );
+            assert!(
+                idx.findings
+                    .iter()
+                    .any(|f| f.kind == FindingKind::UnknownScope && f.note == id),
+                "{id}: {:?}",
+                idx.findings
+            );
+        }
+        assert_eq!(
+            page_by_id(&idx, "projects/shop/list").title,
+            "List",
+            "the rest of the frontmatter still reads"
+        );
+        assert_eq!(
+            idx.findings
+                .iter()
+                .filter(|f| f.kind == FindingKind::UnknownScope)
+                .count(),
+            3
+        );
+        let wire = serde_json::to_value(&idx).unwrap();
+        assert!(wire.get("declared").is_none());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_document_outside_every_folder_follows_its_pages_when_they_agree() {
+        let root = temp_root("owners-documents");
+        write(
+            &root,
+            "projects/shop/a.md",
+            "![[documents/one.pdf]] ![[documents/two.pdf]]",
+        );
+        write(&root, "projects/shop/b.md", "![[documents/one.pdf]]");
+        write(
+            &root,
+            "projects/shop-old/c.md",
+            "![[documents/two.pdf]] ![[projects/shop/web/mine.pdf]]",
+        );
+        write(&root, "documents/one.pdf", "1");
+        write(&root, "documents/two.pdf", "2");
+        write(&root, "documents/unused.pdf", "3");
+        write(&root, "projects/shop/web/mine.pdf", "4");
+        let idx = owned(&root, &company());
+        assert_eq!(owner(&idx, "documents/one.pdf"), Some("shop"));
+        assert_eq!(
+            owner(&idx, "documents/two.pdf"),
+            Some("company"),
+            "two scopes reference it"
+        );
+        assert_eq!(owner(&idx, "documents/unused.pdf"), Some("company"));
+        assert_eq!(
+            owner(&idx, "projects/shop/web/mine.pdf"),
+            Some("shop-web"),
+            "the folder comes first"
+        );
+
+        // With no scope on the root, the rest has no owner at all.
+        let idx = owned(&root, &company()[1..]);
+        assert_eq!(owner(&idx, "documents/two.pdf"), None);
+        assert_eq!(owner(&idx, "documents/unused.pdf"), None);
+        assert_eq!(owner(&idx, "documents/one.pdf"), Some("shop"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_view_covers_a_subtree_or_one_scope_and_a_search_adds_the_ancestors() {
+        let all = company();
+        let names = |set: BTreeSet<String>| set.into_iter().collect::<Vec<_>>();
+        assert_eq!(
+            names(view_of(&all, "shop", false).unwrap()),
+            ["shop", "shop-web"]
+        );
+        assert_eq!(
+            names(view_of(&all, "projects/shop", true).unwrap()),
+            ["shop"]
+        );
+        assert_eq!(
+            names(search_view(&all, "shop").unwrap()),
+            ["company", "shop", "shop-web"]
+        );
+        assert_eq!(
+            names(search_view(&all, "shop-old").unwrap()),
+            ["company", "shop-old"]
+        );
+        assert!(view_of(&all, "gone", false).is_err());
+        assert!(search_view(&all, "gone").is_err());
+    }
+
+    #[test]
+    fn narrowing_cuts_after_resolving_so_nothing_turns_into_a_gap_or_an_orphan() {
+        let root = temp_root("narrow");
+        write(
+            &root,
+            "projects/shop/a.md",
+            "#shared #mine [[b]] [[unwritten]] ![[documents/x.pdf]]",
+        );
+        write(
+            &root,
+            "projects/shop-old/b.md",
+            "#shared #theirs [[c]] [[also-unwritten]]",
+        );
+        write(&root, "projects/shop/web/c.md", "plain");
+        write(&root, "projects/shop/d.md", "plain");
+        write(
+            &root,
+            "projects/shop-old/e.md",
+            "[[d]] ![[documents/x.pdf]]",
+        );
+        write(&root, "documents/x.pdf", "x");
+        std::fs::write(
+            vault_root(&root).join("projects/shop/big.md"),
+            vec![b'x'; 1024 * 1024 + 1],
+        )
+        .unwrap();
+        std::fs::write(
+            vault_root(&root).join("projects/shop-old/huge.md"),
+            vec![b'x'; 1024 * 1024 + 1],
+        )
+        .unwrap();
+        let all = company();
+        let full = owned(&root, &all);
+        let (idx, outside) = narrow(full.clone(), &view_of(&all, "shop", false).unwrap());
+
+        let ids: Vec<&str> = idx.pages.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "projects/shop/a",
+                "projects/shop/big",
+                "projects/shop/d",
+                "projects/shop/web/c"
+            ]
+        );
+        assert!(
+            idx.documents.is_empty(),
+            "shared by two scopes, so the root's"
+        );
+        let beyond: Vec<(&str, Option<&str>)> = outside
+            .iter()
+            .map(|o| (o.id.as_str(), o.scope.as_deref()))
+            .collect();
+        assert_eq!(
+            beyond,
+            [
+                ("documents/x.pdf", Some("company")),
+                ("projects/shop-old/b", Some("shop-old")),
+                ("projects/shop-old/e", Some("shop-old")),
+            ]
+        );
+        assert_eq!(
+            page_by_id(&idx, "projects/shop/a").links,
+            ["projects/shop-old/b"]
+        );
+        assert_eq!(
+            idx.gaps
+                .iter()
+                .map(|g| g.target.as_str())
+                .collect::<Vec<_>>(),
+            ["unwritten"]
+        );
+        assert_eq!(
+            idx.tags.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            ["mine", "shared"]
+        );
+        assert_eq!(idx.tags[1].pages, ["projects/shop/a"]);
+        let orphans: Vec<&str> = idx
+            .findings
+            .iter()
+            .filter(|f| f.kind == FindingKind::Orphan)
+            .map(|f| f.note.as_str())
+            .collect();
+        assert_eq!(
+            orphans,
+            ["projects/shop/big"],
+            "d and c are only linked from elsewhere, and are no orphans"
+        );
+        let truncated: Vec<&str> = idx
+            .findings
+            .iter()
+            .filter(|f| f.kind == FindingKind::Truncated)
+            .map(|f| f.note.as_str())
+            .collect();
+        assert_eq!(truncated, ["projects/shop/big.md"]);
+
+        let mut walk = full;
+        walk.findings.push(Finding {
+            kind: FindingKind::Truncated,
+            note: String::new(),
+            detail: "stopped".into(),
+        });
+        let (idx, _) = narrow(walk, &view_of(&all, "shop-web", false).unwrap());
+        assert!(
+            idx.findings.iter().any(|f| f.note.is_empty()),
+            "a finding about no file stays"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_scopes_folder_is_its_path_below_the_root() {
+        let root = Path::new("/inst");
+        let mut all = company();
+        all.extend(scopes(&[
+            ("absolute", "/inst/abs"),
+            ("elsewhere", "/other/x"),
+        ]));
+        assert_eq!(scope_folder(root, &all, "company").unwrap(), "");
+        assert_eq!(
+            scope_folder(root, &all, "shop-web").unwrap(),
+            "projects/shop/web"
+        );
+        assert_eq!(scope_folder(root, &all, "absolute").unwrap(), "abs");
+        assert!(scope_folder(root, &all, "elsewhere").is_err());
+        assert!(scope_folder(root, &all, "gone").is_err());
+        assert_eq!(under_folder("a", "b").unwrap(), "a/b");
+        assert_eq!(under_folder("a", "").unwrap(), "a");
+        assert_eq!(under_folder("", "b").unwrap(), "b");
+        assert!(under_folder("a", "../b").is_err());
+        assert!(under_folder("a", "/etc").is_err());
     }
 }

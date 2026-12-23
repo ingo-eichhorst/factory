@@ -1401,6 +1401,21 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// The instance root, and the vault folder `scope`'s knowledge is added
+    /// to -- empty, the vault's own root, without a scope or for the scope on
+    /// the root.
+    pub(crate) fn knowledge_base_folder(&self, scope: Option<&str>) -> Result<(PathBuf, String)> {
+        let factory = self.factory_snapshot();
+        let base = match scope.filter(|s| !s.trim().is_empty()) {
+            Some(scope) => factory_core::knowledge::scope_folder(&factory.root, &factory.scope_tree().scopes, scope)
+                .map_err(|e| FactoryError::BadRequest(e.to_string()))?,
+            None => String::new(),
+        };
+        Ok((factory.root, base))
+    }
+}
+
 /// `knowledge::WriteResult` to the wire shape `Request::KnowledgeImport`,
 /// `KnowledgeAdd` and `KnowledgeWriteFile` all answer with.
 fn knowledge_write_payload(result: factory_core::knowledge::WriteResult) -> Payload {
@@ -2704,7 +2719,7 @@ mod tests {
     }
 
     /// `Request::Knowledge` reads `<factory root>/.factory/knowledge`, not
-    /// the scope directory -- the vault is company-wide, not per-scope --
+    /// the scope directory -- there is one vault, whatever scope owns a page --
     /// and runs the walk in `spawn_blocking` rather than inline.
     #[tokio::test]
     async fn a_knowledge_request_indexes_the_factory_roots_vault() {
@@ -2722,7 +2737,7 @@ mod tests {
         )
         .unwrap();
 
-        let response = engine.handle_request(Request::Knowledge).await;
+        let response = engine.handle_request(Request::Knowledge(None)).await;
         match response {
             Response::Ok { data: Payload::Knowledge { present, pages, .. } } => {
                 assert!(present);
@@ -2744,9 +2759,194 @@ mod tests {
         let scope_dir = temp_dir(name);
         let engine = test_engine(scope_dir.clone());
         let root = temp_dir(&format!("{name}-root"));
-        engine.shared.factory.write().unwrap().root.clone_from(&root);
+        {
+            let mut factory = engine.shared.factory.write().unwrap();
+            factory.root.clone_from(&root);
+            // The instance's one scope is on its root, so it owns the vault.
+            factory.config.scopes[0].path = PathBuf::from(".");
+        }
         std::fs::create_dir_all(root.join(".factory/knowledge")).unwrap();
         (engine, scope_dir, root)
+    }
+
+    /// The root `demo`, `shop` with a sub-scope `shop-web`, and `shop-old`
+    /// beside them, each with a page of its own in its folder.
+    fn engine_with_scoped_vault(name: &str) -> (Arc<Engine>, PathBuf, PathBuf) {
+        let (engine, scope_dir, root) = engine_with_vault(name);
+        {
+            let mut factory = engine.shared.factory.write().unwrap();
+            for (name, path) in [("shop", "projects/shop"), ("shop-web", "projects/shop/web"), ("shop-old", "projects/shop-old")] {
+                factory.config.scopes.push(Scope {
+                    id: format!("{name}-id"),
+                    name: name.into(),
+                    path: PathBuf::from(path),
+                    ..Default::default()
+                });
+            }
+        }
+        for (rel, text) in [
+            ("company.md", "#returns\n"),
+            ("projects/shop/returns.md", "#returns see [[checkout]] and [[legacy]]\n"),
+            ("projects/shop/web/checkout.md", "#returns\n"),
+            ("projects/shop-old/legacy.md", "#returns\n"),
+        ] {
+            let path = root.join(".factory/knowledge").join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        (engine, scope_dir, root)
+    }
+
+    async fn knowledge_view(engine: &Arc<Engine>, scope: &str, own: bool) -> (Vec<String>, Vec<String>) {
+        match engine.handle_request(Request::Knowledge(Some(factory_core::protocol::KnowledgeView { scope: Some(scope.into()), own }))).await {
+            Response::Ok { data: Payload::Knowledge { pages, outside, gaps, .. } } => {
+                assert!(gaps.is_empty(), "narrowing makes no gap: {gaps:?}");
+                (pages.into_iter().map(|p| p.id).collect(), outside.into_iter().map(|o| o.id).collect())
+            }
+            other => panic!("expected a knowledge payload: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_scope_shows_what_it_and_its_sub_scopes_own_and_names_what_lies_outside() {
+        let (engine, scope_dir, root) = engine_with_scoped_vault("knowledge-scoped-view");
+
+        let (pages, outside) = knowledge_view(&engine, "shop", false).await;
+        assert_eq!(pages, ["projects/shop/returns", "projects/shop/web/checkout"]);
+        assert_eq!(outside, ["projects/shop-old/legacy"]);
+        let (pages, outside) = knowledge_view(&engine, "shop", true).await;
+        assert_eq!(pages, ["projects/shop/returns"]);
+        assert_eq!(outside, ["projects/shop-old/legacy", "projects/shop/web/checkout"]);
+        assert_eq!(knowledge_view(&engine, "demo", false).await.0.len(), 4);
+
+        match engine.handle_request(Request::Knowledge(Some(factory_core::protocol::KnowledgeView { scope: Some("gone".into()), own: false }))).await {
+            Response::Error { code, .. } => assert_eq!(code, "bad_request"),
+            other => panic!("expected a refusal: {other:?}"),
+        }
+
+        std::fs::remove_dir_all(scope_dir).ok();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_scoped_search_and_hints_leave_a_siblings_pages_out() {
+        let (engine, scope_dir, root) = engine_with_scoped_vault("knowledge-scoped-search");
+        let asking = |scope: &str, limit| Request::KnowledgeSearch {
+            text: "returns".into(),
+            tags: Vec::new(),
+            scope: Some(scope.into()),
+            limit,
+        };
+
+        let ids = |hits: &[factory_core::adapter::KnowledgeHit]| {
+            let mut ids: Vec<String> = hits.iter().map(|h| h.page.clone()).collect();
+            ids.sort();
+            ids
+        };
+        match engine.handle_request(asking("shop", None)).await {
+            Response::Ok { data: Payload::KnowledgeHits { hits, .. } } => {
+                assert_eq!(ids(&hits), ["company", "projects/shop/returns", "projects/shop/web/checkout"]);
+                let company = hits.iter().find(|h| h.page == "company").unwrap();
+                assert_eq!(company.scope.as_deref(), Some("demo"));
+                assert!(hits.iter().all(|h| !h.why.contains("legacy")), "{hits:?}");
+            }
+            other => panic!("expected hits: {other:?}"),
+        }
+        match engine.handle_request(asking("shop-old", Some(2))).await {
+            Response::Ok { data: Payload::KnowledgeHits { hits, .. } } => {
+                assert_eq!(ids(&hits), ["company", "projects/shop-old/legacy"], "the limit counts allowed pages only");
+            }
+            other => panic!("expected hits: {other:?}"),
+        }
+        match engine.handle_request(search("returns", None)).await {
+            Response::Ok { data: Payload::KnowledgeHits { hits, .. } } => assert_eq!(hits.len(), 4),
+            other => panic!("expected hits: {other:?}"),
+        }
+        match engine.handle_request(asking("gone", None)).await {
+            Response::Error { code, .. } => assert_eq!(code, "bad_request"),
+            other => panic!("expected a refusal: {other:?}"),
+        }
+
+        let task = created(
+            &engine,
+            NewTask {
+                title: "returns".into(),
+                scope: Some("shop-old".into()),
+                agent: Some("shell".into()),
+                knowledge_hints: true,
+                ..Default::default()
+            },
+        )
+        .await;
+        let hints = engine.l4_service().knowledge_hints(&task, "run-1").await.expect("something matched");
+        assert_eq!(ids(&hints.hits), ["company", "projects/shop-old/legacy"]);
+
+        std::fs::remove_dir_all(scope_dir).ok();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn add_and_import_with_a_scope_go_into_that_scopes_folder() {
+        let (engine, scope_dir, root) = engine_with_scoped_vault("knowledge-scoped-add");
+        let source = temp_dir("knowledge-scoped-add-source");
+        std::fs::write(source.join("note.md"), "n\n").unwrap();
+        std::fs::write(source.join("scan.pdf"), "p").unwrap();
+        let sources = || vec![source.join("note.md").display().to_string(), source.join("scan.pdf").display().to_string()];
+        async fn copied(engine: &Arc<Engine>, request: Request) -> Vec<String> {
+            match engine.handle_request(request).await {
+                Response::Ok { data: Payload::KnowledgeWrite { copied, .. } } => copied,
+                other => panic!("expected a write: {other:?}"),
+            }
+        }
+        let add = |scope: &str, into: Option<&str>| Request::KnowledgeAdd {
+            sources: sources(),
+            scope: Some(scope.into()),
+            into: into.map(String::from),
+            overwrite: true,
+        };
+
+        assert_eq!(
+            copied(&engine, add("shop", None)).await,
+            ["projects/shop/note.md", "projects/shop/documents/scan.pdf"]
+        );
+        assert_eq!(
+            copied(&engine, add("shop", Some("faq"))).await,
+            ["projects/shop/faq/note.md", "projects/shop/faq/scan.pdf"]
+        );
+        assert_eq!(copied(&engine, add("demo", None)).await, ["note.md", "documents/scan.pdf"], "the root's is the vault's");
+        for outside in ["../x", "/etc"] {
+            assert!(copied(&engine, add("shop", Some(outside))).await.is_empty(), "{outside}");
+        }
+        let import = |into: Option<&str>| Request::KnowledgeImport {
+            source: source.display().to_string(),
+            scope: Some("shop-web".into()),
+            into: into.map(String::from),
+            overwrite: false,
+        };
+        assert_eq!(
+            copied(&engine, import(None)).await,
+            ["projects/shop/web/note.md", "projects/shop/web/scan.pdf"]
+        );
+        assert_eq!(
+            copied(&engine, import(Some("in"))).await,
+            ["projects/shop/web/in/note.md", "projects/shop/web/in/scan.pdf"]
+        );
+        assert!(matches!(engine.handle_request(import(Some("../.."))).await, Response::Error { .. }));
+        let upload = Request::KnowledgeWriteFile {
+            path: "documents/up.pdf".into(),
+            scope: Some("shop".into()),
+            overwrite: false,
+            bytes: b"x".to_vec(),
+        };
+        assert_eq!(copied(&engine, upload).await, ["projects/shop/documents/up.pdf"]);
+        match engine.handle_request(add("gone", None)).await {
+            Response::Error { code, .. } => assert_eq!(code, "bad_request"),
+            other => panic!("expected a refusal: {other:?}"),
+        }
+
+        std::fs::remove_dir_all(source).ok();
+        std::fs::remove_dir_all(scope_dir).ok();
+        std::fs::remove_dir_all(root).ok();
     }
 
     /// The whole pull path: the configured provider answers from the root's
@@ -2776,6 +2976,7 @@ mod tests {
 
         let written = engine
             .handle_request(Request::KnowledgeWriteFile {
+                scope: None,
                 path: "billing.md".into(),
                 overwrite: false,
                 bytes: b"---\ntitle: Invoicing runbook\n---\nsteps\n".to_vec(),
@@ -2934,6 +3135,7 @@ mod tests {
                     title: "Stub".into(),
                     score: 1.0,
                     why: format!("scope: {}", query.scope.as_deref().unwrap_or("-")),
+                    scope: None,
                 }])
             }
             async fn changed(&self, _root: &std::path::Path, files: &[String]) -> Result<()> {
@@ -2949,10 +3151,12 @@ mod tests {
             .shared.registry
             .add_knowledge(stub.clone(), "test");
         engine.shared.factory.write().unwrap().config.daemon.knowledge_provider = "stub".into();
+        std::fs::create_dir_all(root.join(".factory/knowledge/stub")).unwrap();
+        std::fs::write(root.join(".factory/knowledge/stub/anything.md"), "x\n").unwrap();
 
         // An agent that names no scope searches from its own.
         let caller = crate::access::Caller::Agent {
-            scope: "projects/demo".into(),
+            scope: "demo".into(),
             name: "w".into(),
             role: factory_core::role::Role::worker(),
             run_id: None,
@@ -2963,13 +3167,15 @@ mod tests {
             Payload::KnowledgeHits { provider, hits, .. } => {
                 assert_eq!(provider, "stub");
                 assert_eq!(hits[0].page, "stub/anything");
-                assert_eq!(hits[0].why, "scope: projects/demo");
+                assert_eq!(hits[0].why, "scope: demo");
+                assert_eq!(hits[0].scope.as_deref(), Some("demo"), "the daemon names the owner");
             }
             other => panic!("expected hits: {other:?}"),
         }
 
         engine
             .handle_request(Request::KnowledgeWriteFile {
+                scope: None,
                 path: "new.md".into(),
                 overwrite: false,
                 bytes: b"hello\n".to_vec(),
@@ -2996,6 +3202,7 @@ mod tests {
         let root_scope_name = engine.factory_snapshot().config.scopes[0].name.clone();
 
         let request = Request::KnowledgeAdd {
+            scope: None,
             sources: vec!["/tmp/does-not-matter.md".into()],
             into: None,
             overwrite: false,
