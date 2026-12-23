@@ -318,10 +318,10 @@ export function sentenceText(s) {
 
 /// The history behind a scenario's metric, oldest first, as `{day, value}`
 /// with `day` a whole-day index (UTC days since the epoch) so a gap in the
-/// series is a gap on the axis -- from the report's own `series` (only ever
-/// present for the production metrics a scenario reads, never invented for
-/// one without), or `null`. A point with no finite value is dropped here
-/// and shows as the gap it is.
+/// series is a gap on the axis -- from the report's own `series` (the
+/// production metrics, and a `reported.*` one whose document has a
+/// `history`; never invented for a metric without), or `null`. A point with
+/// no finite value is dropped here and shows as the gap it is.
 export function seriesPoints(report, metric) {
   if (!metric) return null;
   const s = ((report && report.series) || []).find((x) => x.id === metric);

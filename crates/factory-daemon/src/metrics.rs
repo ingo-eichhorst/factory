@@ -1522,6 +1522,52 @@ mod tests {
         );
     }
 
+    /// A document's `history` is the metric's series -- wherever its value is
+    /// read, and nowhere its value is not.
+    #[tokio::test]
+    async fn a_reported_metrics_history_is_its_series_and_follows_the_same_scope_coverage() {
+        let (engine, _database) = scoped_engine();
+        let root = engine.factory_snapshot().root.clone();
+        write_reported_fixture(
+            &root,
+            r#"{"as_of":"2026-10-05T09:00:00Z","metrics":[
+                {"id":"x","value":0.9,"history":[["2026-10-03",0.7],["2026-10-02",0.6],["bad",1]]},
+                {"id":"y","value":4}]}"#,
+        );
+        let ids = ["reported.demo.x", "reported.demo.y"].map(|id| MetricId::new(id).unwrap());
+        let now: DateTime<Utc> = "2026-10-20T12:00:00Z".parse().unwrap();
+        for scope in [None, Some("work")] {
+            let answer = engine.metrics_for(&ids, now, scope, None).await.unwrap();
+            assert_eq!(
+                answer.series.len(),
+                1,
+                "a metric without history has none: {scope:?}"
+            );
+            assert_eq!(answer.series[0].id.as_str(), "reported.demo.x");
+            let points: Vec<_> = answer.series[0]
+                .points
+                .iter()
+                .map(|(d, v)| (d.to_string(), *v))
+                .collect();
+            assert_eq!(
+                points,
+                [
+                    ("2026-10-02".into(), 0.6),
+                    ("2026-10-03".into(), 0.7),
+                    ("2026-10-05".into(), 0.9)
+                ]
+            );
+        }
+        let outside = engine
+            .metrics_for(&ids, now, Some("side"), None)
+            .await
+            .unwrap();
+        assert!(
+            outside.series.is_empty(),
+            "outside the subtree there is no series either"
+        );
+    }
+
     /// `#278` fix: `reported_def`'s own pure placeholder is always
     /// `Better::Higher` -- the scope's own declared direction (`work`
     /// declares `y` as `better: lower`) must overlay it in the listing,

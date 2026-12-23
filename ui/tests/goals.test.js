@@ -124,9 +124,9 @@ function fakeElements() {
     "goal-view-orbit": el(),
     "goal-view-table": el(),
     "goal-map": el(),
-    "goal-legend": el(),
-    "goal-layers-wrap": null,
-    "goal-connectors": null,
+    "goal-trend": el(),
+    "goal-trend-chart": el(),
+    "goal-trend-legend": el(),
     "goal-roadmap": el(),
     "goal-orbit": el(),
     "goal-table": el(),
@@ -170,6 +170,70 @@ test("loadGoals fetches the selected scope and cycle, then a second /api/metrics
   assert.equal(elements["goals-empty"].hidden, true);
 
   delete globalThis.fetch;
+});
+
+/// Draw the tab from `report` and `series` and hand back the elements.
+async function drawn(report, series) {
+  const elements = fakeElements();
+  globalThis.document = { ...bare, getElementById: (id) => (id in elements ? elements[id] : null) };
+  globalThis.fetch = async (path) => ({
+    status: 200,
+    statusText: "OK",
+    json: async () => ({ status: "ok", data: path.startsWith("/api/metrics") ? { ...fixtureMetrics(), series } : { kind: "goals", report } }),
+  });
+  state.scope = null;
+  await loadGoals();
+  delete globalThis.fetch;
+  return elements;
+}
+
+test("the chart above the objectives draws a line per key result, broken at a missing day, and names each in the legend", async () => {
+  const report = fixtureReport();
+  report.report.objectives[0].key_results.push(
+    { kr: "ship-compliant/signed", title: "Agreements signed", kind: "aspirational", manual: true, baseline: 0, target: 10, value: 4, score: 0.4, band: "yellow", source: "check-in", reasons: [] },
+    { kr: "ship-compliant/users", title: "People <who> stay", kind: "aspirational", manual: false, metric: "reported.demo.users", baseline: 0, target: 50, value: null, score: null, band: null, source: "none", reasons: [] },
+  );
+  report.checkins = { "ship-compliant/signed": [{ value: 4, at: "2026-09-24T10:00:00Z" }] };
+  const el = await drawn(report, [{ id: "compliance.cra", points: [["2026-09-20", 0.2], ["2026-09-21", 0.3], ["2026-09-24", 0.5]] }]);
+
+  assert.equal(el["goal-trend"].hidden, false);
+  const svg = el["goal-trend-chart"].innerHTML;
+  assert.equal(svg.match(/<g class="goal-line"/g).length, 2, "the one without values draws nothing");
+  assert.equal(svg.match(/<polyline/g).length, 1, "one unbroken run; the days after the gap are dots");
+  assert.match(svg, />24 Sep<\/text>/, "real dates on the axis");
+  assert.match(svg, /role="slider" tabindex="0"/);
+  assert.match(svg, /aria-valuetext="24 Sep 2026: No open CRA controls 50%, Agreements signed 40%"/);
+
+  const legend = el["goal-trend-legend"].innerHTML;
+  assert.match(legend, /goal-key-n">1<.*No open CRA controls.*50% · values since 20 Sep 2026/s);
+  assert.match(legend, /goal-key-n">2<.*Agreements signed.*40% · first value on 24 Sep 2026, none before/s);
+  assert.match(legend, /goal-key-n">3<.*People &lt;who&gt; stay.*not scored · no values yet/s);
+});
+
+test("without any past value the chart is one short line", async () => {
+  const el = await drawn(fixtureReport(), []);
+  assert.equal(el["goal-trend"].hidden, false);
+  assert.equal(el["goal-trend-chart"].hidden, true);
+  assert.match(el["goal-trend-legend"].innerHTML, /No past values recorded for any key result yet\./);
+});
+
+test("no percentage on the page reads 100% before the target is reached, or 0% when something was", async () => {
+  const report = fixtureReport();
+  report.cycles[0].score = 0.9997;
+  report.report.objectives[0].score = 0.9997;
+  Object.assign(report.report.objectives[0].key_results[0], { value: 0.9997, score: 0.9997 });
+  let el = await drawn(report, []);
+  for (const id of ["goal-map", "goal-roadmap", "goal-orbit", "goal-progress", "goal-cycle-select"]) {
+    assert.doesNotMatch(el[id].innerHTML, /\b100(\.0)?%( score)?</, id);
+  }
+  assert.match(el["goal-table"].innerHTML, /<td>&gt;99\.9%<\/td>\s*<td>100\.0%<\/td>\s*<td>&gt;99%<\/td>/, "value, target, score");
+  assert.match(el["goal-map"].innerHTML, /&gt;99%/);
+  assert.match(el["goal-progress"].innerHTML, /&gt;99\.9% score/);
+  Object.assign(report.report.objectives[0], { score: 0.0003 });
+  Object.assign(report.report.objectives[0].key_results[0], { value: 0.0003, score: 0.0003 });
+  el = await drawn(report, []);
+  assert.match(el["goal-map"].innerHTML, /&lt;1%/);
+  assert.match(el["goal-table"].innerHTML, /&lt;0\.1%.*&lt;1%/s);
 });
 
 test("loadGoals shows the empty state when no direction is authored, and the error banner on a failed fetch", async () => {

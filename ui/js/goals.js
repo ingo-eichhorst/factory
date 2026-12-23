@@ -23,28 +23,38 @@ import { fold, layerLink, pageTabs, scopeLink, setHtml, timeText } from "./ui.js
 import {
   bandBadgeClass,
   bandLabel,
+  chartHeight,
   checkinBody,
   cycleOptionLabel,
   cycleProgress,
   danglingAlignsTo,
+  dayText,
+  dayTicks,
   defaultCycleId,
+  exactUnitValue,
   findingLabel,
   findingsByKind,
   formatUnitValue,
   hasDirection,
-  krHistoryValues,
+  krPoints,
   krScoredCount,
   krSourceLink,
+  lineChart,
   metricIdsForReport,
   metricUnavailableNote,
+  nearestDay,
   normalizeViewMode,
   objectiveLayers,
   orbitLayout,
+  percentText,
+  progressLines,
   registryIndex,
   roadmapLanes,
   seriesIndex,
-  sparklinePointsAttr,
+  seriesPoints,
+  sinceText,
   tableRows,
+  valueTicks,
 } from "./goals-model.js";
 
 // ------------------------------------------------------------------ state
@@ -105,10 +115,10 @@ export async function loadGoals() {
   }
 
   // A second, small fetch for the ids the report actually names -- the
-  // registry (units) and the three production metrics' own series (see the
-  // module doc comment on honest sparklines). Its own failure never hides
-  // the report already in hand; the map just draws without units or trend
-  // lines for this round.
+  // registry (units) and every series there is (see `goals-model.js`'s
+  // header comment on trends). Its own failure never hides the report
+  // already in hand; the map just draws without units or trend lines for
+  // this round.
   try {
     const ids = metricIdsForReport(state.goals);
     const metricsAnswer = ids.length ? await api(`/api/metrics?ids=${ids.map(encodeURIComponent).join(",")}`) : null;
@@ -235,7 +245,7 @@ function renderHeader(report) {
 function progressBarHtml(progress, counted) {
   if (!progress) return "";
   const fill = progress.scorePct === null ? 0 : progress.scorePct;
-  const scoreLabel = progress.scorePct === null ? "not scored yet" : `${progress.scorePct}% score`;
+  const scoreLabel = progress.score === null ? "not scored yet" : `${percentText(progress.score, 1)} score`;
   const countedLabel = `${counted.scored} of ${counted.total} KRs scored`;
   return `<div class="goal-bar-label"><span>${esc(scoreLabel)}</span><span>${progress.elapsedPct}% of the cycle elapsed</span></div>
     <div class="goal-bar" role="img" aria-label="${esc(scoreLabel)}, ${progress.elapsedPct}% of the cycle elapsed">
@@ -269,35 +279,229 @@ function bandColorVar(band) {
   return BAND_COLOR[band] || "var(--idle)";
 }
 
-function sparklineSvg(values, color, extraClass) {
-  const pts = sparklinePointsAttr(values);
-  // No history draws nothing: "no history yet" under every figure is noise.
-  if (!pts) return "";
-  return `<svg class="goal-spark${extraClass ? ` ${extraClass}` : ""}" viewBox="0 0 100 26" preserveAspectRatio="none">
-    <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2"></polyline>
+/// A small trend without axes, on its own scale. Days are placed by date and
+/// the line breaks where one is missing; a lone day is a zero-length line
+/// whose round cap draws a dot, since `preserveAspectRatio="none"` would
+/// stretch a `<circle>`.
+function sparklineSvg(points, color, extraClass) {
+  // One value is not a trend, and "no history yet" under every figure is noise.
+  if (points.length < 2) return "";
+  const values = points.map((p) => p.value);
+  const scale = [Math.min(...values), Math.max(...values)];
+  const chart = lineChart([{ points }], (p) => p.value, scale, { width: 100, height: 26, left: 2, right: 2, top: 2, bottom: 2 });
+  return `<svg class="goal-spark${extraClass ? ` ${extraClass}` : ""}" viewBox="0 0 100 26" preserveAspectRatio="none" style="--c:${color}" aria-hidden="true">
+    ${chart.lines[0].runs.map((run) => `<polyline points="${pointsAttr(run.length > 1 ? run : [run[0], run[0]])}"></polyline>`).join("")}
   </svg>`;
 }
+const pointsAttr = (run) => run.map((p) => `${p.x},${p.y}`).join(" ");
 
-function sparkSvg(kr) {
-  const values = krHistoryValues(kr, state.goals.checkins, seriesIndex(state.goalsMetrics || {}));
-  return sparklineSvg(values, bandColorVar(kr.band));
+const krTrend = (kr) => krPoints(kr, state.goals.checkins, seriesIndex(state.goalsMetrics || {}));
+
+/// A metric's own daily series, read straight off `/api/metrics`' `series`,
+/// never invented for a metric with none.
+function metricSparkSvg(metricId, color, extraClass) {
+  return sparklineSvg(seriesPoints(seriesIndex(state.goalsMetrics || {})[metricId]), color, extraClass);
 }
 
-/// A metric's own daily series (only ever present for the three production
-/// metrics -- see `goals-model.js`'s header comment), read straight off
-/// `/api/metrics`' `series`, never invented for a metric with none.
-function metricSparkSvg(metricId, color, extraClass) {
-  const series = seriesIndex(state.goalsMetrics || {})[metricId];
-  const values = series ? series.points.map(([, v]) => v) : null;
-  return sparklineSvg(values, color, extraClass);
+function metricUnit(metric) {
+  const def = metric ? registryIndex(state.goalsMetrics || {})[metric] : null;
+  return def ? def.unit : null;
+}
+
+// ----------------------------------------------------------------- charts
+//
+// One drawing for both charts (#99): the progress of every key result above
+// the objectives, and one key result's own values in its overlay. The model
+// lays it out (`lineChart`); this part measures the host, writes the SVG and
+// follows the pointer and the keyboard. A chart is a slider over its days, so
+// the arrow keys read one day after another and a screen reader speaks each.
+
+/// What each chart host shows: `{ spec, chart, width, day }`.
+const charts = new WeakMap();
+const resized = typeof ResizeObserver === "function"
+  ? new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      const held = charts.get(target);
+      // Its own drawing changes only the height; a hidden tab has no width.
+      if (held && target.clientWidth && target.clientWidth !== held.width) drawChart(target);
+    }
+  })
+  : null;
+
+/// Show `spec` in `host`: `{ label, lines, of, ticks, tickText, target,
+/// valueText }`. `lines` are the model's (`points`, `color`, and `n` and
+/// `title` when there is more than one to tell apart), `of(point)` the number
+/// drawn, `target` a `{ value, text }` drawn as a dashed line.
+function showChart(host, spec) {
+  if (!host) return;
+  const held = charts.get(host);
+  charts.set(host, { spec, chart: null, width: 0, day: held ? held.day : null });
+  if (!held) wireChart(host);
+  drawChart(host);
+}
+
+function drawChart(host) {
+  const held = charts.get(host);
+  const width = host.clientWidth ?? 640;
+  if (!held || !width) return; // hidden: the observer draws it once it shows
+  const { spec } = held;
+  const named = spec.lines.length > 1;
+  const ticks = spec.ticks;
+  const height = chartHeight(spec.lines.length);
+  const chart = lineChart(spec.lines, spec.of, ticks, {
+    width, height,
+    left: Math.max(...ticks.map((t) => spec.tickText(t).length)) * 7 + 10,
+    right: 26, top: 20, bottom: 24,
+  });
+  held.chart = chart;
+  held.width = width;
+  if (!chart) return;
+  const { x0, x1, y0 } = chart.plot;
+  const newestYear = new Date(chart.last * 86400000).getUTCFullYear();
+  const ty = chart.y(spec.target.value);
+  // No grid line under the target's own line or through its label.
+  const grid = ticks.map((t) => `${chart.y(t) <= ty && chart.y(t) > ty - 18 ? "" : `<line class="goal-chart-grid" x1="${x0}" x2="${x1}" y1="${chart.y(t)}" y2="${chart.y(t)}"></line>`}
+    <text class="goal-chart-tick" x="${x0 - 8}" y="${chart.y(t)}" dy="0.32em" text-anchor="end">${esc(spec.tickText(t))}</text>`).join("");
+  const dates = dayTicks(chart.first, chart.last, Math.max(2, Math.floor((x1 - x0) / 84))).map((day) => `<line class="goal-chart-grid" x1="${chart.x(day)}" x2="${chart.x(day)}" y1="${y0}" y2="${y0 + 4}"></line>
+    <text class="goal-chart-tick" x="${chart.x(day)}" y="${y0 + 17}" text-anchor="middle">${esc(dayText(day, newestYear))}</text>`).join("");
+  const lines = chart.lines.map((line, i) => {
+    if (!line.runs.length) return "";
+    const { end } = line;
+    return `<g class="goal-line" data-line="${i}" style="--c:${spec.lines[i].color}">
+      ${line.runs.map((run) => (run.length > 1 ? `<polyline points="${pointsAttr(run)}"></polyline>` : `<circle cx="${run[0].x}" cy="${run[0].y}" r="3.5"></circle>`)).join("")}
+      <circle cx="${end.x}" cy="${end.y}" r="3.5"></circle>
+      ${named ? `<path d="M${end.x + 5} ${end.y}L${end.labelX - 2} ${end.labelY}"></path>
+      <text class="goal-line-n" x="${end.labelX}" y="${end.labelY}" dy="0.34em">${spec.lines[i].n}</text>` : ""}
+    </g>`;
+  }).join("");
+  setHtml(host, `<div class="goal-chart-plot" role="slider" tabindex="0" aria-label="${esc(spec.label)}"
+      aria-valuemin="0" aria-valuemax="${chart.days.length - 1}" aria-valuenow="${chart.days.length - 1}" aria-valuetext="${esc(readDay(spec, chart.last))}">
+    <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true">
+      ${grid}${dates}
+      <line class="goal-chart-target" x1="${x0}" x2="${x1}" y1="${ty}" y2="${ty}"></line>
+      ${lines}
+      <text class="goal-chart-target-text" x="${x0 + 2}" y="${ty - 6}">${esc(spec.target.text)}</text>
+      <g class="goal-chart-at" hidden></g>
+    </svg>
+    <div class="goal-chart-tip" hidden></div>
+  </div>`);
+  if (held.day !== null) readAt(host, held.day);
+}
+
+/// Every line's point on `day`, as `[line, point]`.
+const onDay = (spec, day) => spec.lines.flatMap((line) => line.points.filter((p) => p.day === day).map((p) => [line, p]));
+
+/// One day in words, for a screen reader.
+function readDay(spec, day) {
+  return `${dayText(day)}: ${onDay(spec, day).map(([line, p]) => (line.n ? `${line.title} ${spec.valueText(p)}` : spec.valueText(p))).join(", ")}`;
+}
+
+/// Mark one day and name its values; `null` puts the mark away.
+function readAt(host, day) {
+  const held = charts.get(host);
+  const plot = host.querySelector?.(".goal-chart-plot");
+  if (!held?.chart || !plot) return;
+  const { chart, spec } = held;
+  const at = chart.days.indexOf(day);
+  held.day = at < 0 ? null : day;
+  const mark = plot.querySelector(".goal-chart-at");
+  const tip = plot.querySelector(".goal-chart-tip");
+  mark.toggleAttribute("hidden", at < 0);
+  tip.hidden = at < 0;
+  if (at < 0) return;
+  plot.setAttribute("aria-valuenow", at);
+  plot.setAttribute("aria-valuetext", readDay(spec, day));
+  const x = chart.x(day);
+  const here = onDay(spec, day);
+  mark.innerHTML = `<line x1="${x}" x2="${x}" y1="${chart.plot.y1}" y2="${chart.plot.y0}"></line>
+    ${here.map(([line, p]) => `<circle cx="${x}" cy="${chart.y(spec.of(p))}" r="4.5" style="--c:${line.color}"></circle>`).join("")}`;
+  tip.innerHTML = `<div class="sub">${esc(dayText(day))}</div>
+    ${here.map(([line, p]) => `<div class="goal-tip-row"><b>${esc(spec.valueText(p))}</b>${line.n ? `<span class="goal-key" style="--c:${line.color}"></span><span>${line.n} ${esc(line.title)}</span>` : ""}</div>`).join("")}`;
+  // Beside the day, on whichever side has the room.
+  const room = held.width - x > tip.offsetWidth + 16;
+  tip.style.left = `${Math.max(0, room ? x + 12 : x - tip.offsetWidth - 12)}px`;
+}
+
+function wireChart(host) {
+  resized?.observe(host);
+  if (!host.addEventListener) return;
+  const point = (e) => {
+    const chart = charts.get(host).chart;
+    const svg = host.querySelector("svg");
+    if (chart && svg && e.target.closest?.(".goal-chart-plot")) readAt(host, nearestDay(chart, e.clientX - svg.getBoundingClientRect().left));
+  };
+  host.addEventListener("pointermove", point);
+  host.addEventListener("pointerdown", point);
+  // The pointer leaving gives the mark back to the keyboard, if it is here.
+  host.addEventListener("pointerleave", () => { if (!host.querySelector(".goal-chart-plot:focus-visible")) readAt(host, null); });
+  host.addEventListener("focusin", (e) => {
+    const { chart, day } = charts.get(host);
+    if (chart && day === null && e.target.matches(".goal-chart-plot")) readAt(host, chart.last);
+  });
+  host.addEventListener("focusout", () => readAt(host, null));
+  host.addEventListener("keydown", (e) => {
+    const { chart, day } = charts.get(host);
+    const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, Home: -Infinity, End: Infinity }[e.key];
+    if (!chart || step === undefined || !e.target.matches(".goal-chart-plot")) return;
+    e.preventDefault();
+    const last = chart.days.length - 1;
+    const from = day === null ? last : chart.days.indexOf(day);
+    readAt(host, chart.days[Math.min(last, Math.max(0, from + step))]);
+  });
+}
+
+/// The chart above the objectives: every key result as the share of its
+/// target reached, so goals with different units compare. The legend carries
+/// each line's number, its colour and where it stands, and opens it.
+function renderProgressChart(report) {
+  const box = $("goal-trend");
+  if (!box) return;
+  const lines = progressLines(report, seriesIndex(state.goalsMetrics || {}));
+  box.hidden = !lines.length;
+  const any = lines.some((l) => l.points.length);
+  const chart = $("goal-trend-chart");
+  if (chart) chart.hidden = !any;
+  if (any) {
+    showChart(chart, {
+      label: "Progress of every key result by day",
+      lines,
+      of: (p) => p.score,
+      ticks: [0, 0.25, 0.5, 0.75, 1],
+      tickText: (t) => `${t * 100}%`,
+      target: { value: 1, text: "target reached" },
+      valueText: (p) => percentText(p.score),
+    });
+  }
+  setHtml($("goal-trend-legend"), any
+    ? lines.map((l, i) => `<li data-line="${i}"><span class="goal-key${l.points.length ? "" : " none"}" style="--c:${l.color}"></span><span class="goal-key-n">${l.n}</span>
+        <span>${layerLink(["kr", l.kr], l.title)} <span class="sub">${esc(scoreText(l.score))} · ${esc(sinceText(l.points, l.score !== null))}</span></span></li>`).join("")
+    : `<li class="sub">No past values recorded for any key result yet.</li>`);
+}
+
+/// The overlay's chart: one key result in its own unit, its target a line.
+function showKrChart(kr) {
+  const points = krTrend(kr);
+  if (!points.length) return;
+  const unit = metricUnit(kr.metric);
+  const values = points.map((p) => p.value);
+  const text = (v) => exactUnitValue(v, unit);
+  showChart($("kr-chart"), {
+    label: `${kr.title}, by day`,
+    lines: [{ points, color: "var(--signal)" }],
+    of: (p) => p.value,
+    // From where it started to where it should be, and whatever lies outside.
+    ticks: valueTicks(Math.min(kr.baseline, kr.target, ...values), Math.max(kr.baseline, kr.target, ...values)),
+    tickText: text,
+    target: { value: kr.target, text: `target ${text(kr.target)}` },
+    valueText: (p) => text(p.value),
+  });
 }
 
 /// One key result, one row: what it is, where it stands against its target,
 /// a bar of its score and the band. The metric id is in the tooltips (#403).
 /// An unscored row has a dashed empty track, never a bar at 0.
 function krRowHtml(kr) {
-  const registry = registryIndex(state.goalsMetrics || {});
-  const unit = kr.metric && registry[kr.metric] ? registry[kr.metric].unit : null;
+  const unit = metricUnit(kr.metric);
   const values = `${formatUnitValue(kr.value, unit)} → ${formatUnitValue(kr.target, unit)}`;
   const link = krSourceLink(kr, state.scope);
   const source = kr.manual
@@ -311,21 +515,21 @@ function krRowHtml(kr) {
     kr.confidence !== null && kr.confidence !== undefined ? `confidence ${kr.confidence}/10` : "",
   ].filter(Boolean).join(" · ");
   const scored = kr.score !== null && kr.score !== undefined;
-  const percent = scored ? Math.round(Math.max(0, Math.min(1, kr.score)) * 100) : null;
+  const percent = scored ? percentText(kr.score) : "—";
   const bar = scored
-    ? `<span class="goal-kr-bar" role="img" aria-label="score ${percent}%"><span style="width:${percent}%;background:${bandColorVar(kr.band)}"></span></span>`
+    ? `<span class="goal-kr-bar" role="img" aria-label="score ${esc(percent)}"><span style="width:${(Math.max(0, Math.min(1, kr.score)) * 100).toFixed(1)}%;background:${bandColorVar(kr.band)}"></span></span>`
     : `<span class="goal-kr-bar unscored" role="img" aria-label="not scored"></span>`;
   return `<div class="goal-kr" data-kr="${esc(kr.kr)}" role="button" tabindex="0">
     <div class="goal-kr-main"><div class="goal-kr-title">${esc(kr.title)}</div><div class="sub">${esc(meta)}</div></div>
     <div class="goal-kr-values" title="${esc(kr.metric || "")}">${esc(values)}</div>
-    <div class="goal-kr-progress">${bar}<span class="sub">${scored ? `${percent}%` : "—"}</span></div>
+    <div class="goal-kr-progress">${bar}<span class="sub">${esc(percent)}</span></div>
     <span class="badge ${bandBadgeClass(kr.band)}">${esc(bandLabel(kr.band))}</span>
     ${source}
-    ${sparkSvg(kr)}
+    ${sparklineSvg(krTrend(kr), bandColorVar(kr.band))}
   </div>`;
 }
 
-const scoreText = (score) => (score === null || score === undefined ? "not scored" : `${Math.round(score * 100)}%`);
+const scoreText = (score) => (score === null || score === undefined ? "not scored" : percentText(score));
 
 /// What an objective hangs under, in words; said when it is outside this view.
 function alignNote(o, objectivesOnScreen) {
@@ -388,6 +592,7 @@ function renderMap(report) {
   // Parents before the objectives that support them.
   const ordered = objectiveLayers(objectives).flat();
   mapEl.innerHTML = ordered.map((o) => objectiveHtml(o, objectives)).join("");
+  renderProgressChart(report);
   const star = $("goal-northstar");
   if (star) star.innerHTML = northStarRowHtml(report);
 }
@@ -411,7 +616,7 @@ function wireMapClicks(root) {
 // --------------------------------------------------------------- roadmap
 
 function roadmapCardHtml(item) {
-  const progressLabel = item.progress === null ? "" : `<span class="badge">${Math.round(item.progress * 100)}%</span>`;
+  const progressLabel = item.progress === null ? "" : `<span class="badge">${esc(percentText(item.progress))}</span>`;
   return `<article class="goal-roadmap-card">
     <div class="goal-roadmap-card-head"><h4>${esc(item.title)}</h4>${progressLabel}</div>
     ${item.orphan
@@ -471,7 +676,7 @@ function renderOrbit(report) {
           <circle r="${r}" class="goal-orbit-obj"></circle>
           <circle r="${r}" class="goal-orbit-obj-arc" stroke-dasharray="${(circ * score).toFixed(1)} ${circ.toFixed(1)}"
             transform="rotate(-90)"></circle>
-          <text class="goal-orbit-score" dy="0.32em">${Math.round(score * 100)}%</text>
+          <text class="goal-orbit-score" dy="0.32em">${typeof n.score === "number" ? esc(percentText(n.score)) : "—"}</text>
           <text class="goal-orbit-label" y="32">${esc(truncate(n.title, 26))}</text>
           <title>${esc(n.title)}</title>
         </g>`;
@@ -518,15 +723,14 @@ function truncate(s, n) {
 // ----------------------------------------------------------------- table
 
 function tableRowHtml(row) {
-  const registry = registryIndex(state.goalsMetrics || {});
-  const unit = row.metric && registry[row.metric] ? registry[row.metric].unit : null;
+  const unit = metricUnit(row.metric);
   return `<tr class="row" data-kr="${esc(row.kr)}">
     <td>${esc(row.objectiveTitle)}</td>
     <td><div class="title" title="${esc(row.kr)}">${esc(row.title)}</div></td>
     <td>${esc(row.kind)}${row.manual ? " · manual" : ""}</td>
     <td>${esc(formatUnitValue(row.value, unit))}</td>
     <td>${esc(formatUnitValue(row.target, unit))}</td>
-    <td>${row.score === null || row.score === undefined ? "—" : `${Math.round(row.score * 100)}%`}</td>
+    <td>${row.score === null || row.score === undefined ? "—" : esc(percentText(row.score))}</td>
     <td><span class="badge ${bandBadgeClass(row.band)}">${esc(bandLabel(row.band))}</span></td>
     <td class="sub">${esc(row.source)}</td>
   </tr>`;
@@ -576,8 +780,8 @@ function findKr(krRef) {
 }
 
 function krDetailBodyHtml(objective, kr) {
-  const registry = registryIndex(state.goalsMetrics || {});
-  const unit = kr.metric && registry[kr.metric] ? registry[kr.metric].unit : null;
+  const unit = metricUnit(kr.metric);
+  const points = krTrend(kr);
   const link = krSourceLink(kr, state.scope);
   const history = (state.goals.checkins && state.goals.checkins[kr.kr]) || [];
   return `
@@ -590,7 +794,9 @@ function krDetailBodyHtml(objective, kr) {
     <p class="sub">${esc(kr.source)}</p>
     ${(kr.reasons || []).length ? `<ul class="pol-reasons">${kr.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
     ${link ? `<p><a href="${esc(link.href)}">${esc(link.label)} →</a></p>` : kr.manual ? "" : `<p class="sub">no linked evidence view for this metric yet</p>`}
-    ${sparkSvg(kr)}
+    <h3 class="pol-sub-head">Over time</h3>
+    <p class="sub goal-since">${esc(sentence(sinceText(points, kr.score !== null && kr.score !== undefined)))}</p>
+    ${points.length ? `<div class="goal-chart" id="kr-chart"></div>` : ""}
 
     ${kr.manual
       ? `<h3 class="pol-sub-head">Check-in history</h3>
@@ -602,6 +808,8 @@ function krDetailBodyHtml(objective, kr) {
          ${checkinFormHtml()}`
       : ""}`;
 }
+
+const sentence = (text) => `${text[0].toUpperCase()}${text.slice(1)}.`;
 
 function checkinRowHtml(c) {
   return `<tr>
@@ -650,6 +858,7 @@ async function refreshKrDetail(mine, pane, view) {
   }
   view?.head(esc(found.kr.title), esc(found.kr.kr));
   body.innerHTML = krDetailBodyHtml(found.objective, found.kr);
+  showKrChart(found.kr);
   wireKrDetail(found.kr);
 }
 
