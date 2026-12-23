@@ -1651,22 +1651,50 @@ wiki still exists, and the empty state shows the exact import command.
 bytes ever reach the browser or the CLI — only titles, tags, links, and file
 metadata. A `sources[]` entry under `data/secrets/` is reported as a finding
 and nothing under it is ever opened or even stat-ed; that call is decided
-from the string alone, before any filesystem access. The knowledge base is
-company-wide: the scope rail does not filter this tab.
+from the string alone, before any filesystem access.
+
+**Every page and document belongs to a scope**, worked out on every read like
+the rest of the index; the vault stays one directory. The first rule that
+matches wins:
+
+1. a page's frontmatter `scope:`, a scope's name or path;
+2. the folder: the deepest registered scope whose path below the root holds the
+   file's folder, by whole path components (`projects/shop/returns.md` belongs
+   to the scope at `projects/shop`, `projects/shop-old/x.md` does not);
+3. a document only: the one scope all the pages that reference it belong to;
+4. the scope on the instance root. If the root is not a scope, the file has no
+   owner and shows only under "All scopes".
+
+A `scope:` that names no scope, or more than one, is an `unknown_scope`
+finding, and the page goes on to rule 2. `pages[]` and `documents[]` carry the
+owner's name as `scope`, left out when there is none.
+
+**What a scope shows.** `factory knowledge --scope <scope> [--own]`,
+`GET /api/knowledge?scope=&own=` and the tab, which follows the scope rail,
+answer with what the scope and its sub-scopes own, or with `own` (the tab's
+*Include sub-scopes* switched off) only what it owns itself. Without a scope
+it is everything. Links, gaps and ambiguities are resolved over the whole
+vault first and narrowed afterwards, so narrowing never makes a gap or an
+orphan. `outside: [{id, title, scope}]` names the pages, and documents, in
+other scopes that something in view links to or that link to it. An unknown
+scope is refused as `bad_request`.
 
 **Writing only ever adds a file.** `factory knowledge import <dir>
-[--into <subdir>] [--overwrite]` copies a directory tree into the vault,
-preserving relative paths; `factory knowledge add <file>... [--into]
-[--overwrite]` adds one or more files, defaulting a `.md` file to the vault
-root and everything else to `documents/`. The UI's "Add documents" uploads
-through `PUT /api/knowledge/files?path=&overwrite=`, the one write path a
+[--scope <scope>] [--into <subdir>] [--overwrite]` copies a directory tree
+into the vault, preserving relative paths; `factory knowledge add <file>...
+[--scope <scope>] [--into] [--overwrite]` adds one or more files, defaulting a
+`.md` file to the vault root and everything else to `documents/`. With
+`--scope` both work inside that scope's folder of the vault, and `--into` is
+relative to it; the root scope's folder is the vault itself. The UI's "Add
+documents" does the same with the selected scope, through
+`PUT /api/knowledge/files?path=&scope=&overwrite=`, the one write path a
 browser can reach, since it cannot name a path on the daemon's own disk.
 Nothing here edits or deletes an existing file except an explicit
 `--overwrite` replacement. A target that would escape the vault, or a source
 under `data/secrets/` or elsewhere under `.factory/`, is refused before a
 byte is touched — the latter two refusals never echo the path back. This is
-the one place `Grant::KnowledgeWrite` gates: the knowledge base is
-company-wide, so only the owner or a foreman whose own scope *is* the
+the one place `Grant::KnowledgeWrite` gates: the grant is the root's own,
+whatever scope a file is added to, so only the owner or a foreman whose own scope *is* the
 instance root may hold it.
 
 **Searching goes through a provider.** `factory knowledge search <words>
@@ -1679,6 +1707,12 @@ file. Never page text: the agent opens the file itself. Searching is a read,
 open to every agent, and the guide says so; an agent that names no scope
 searches from its own. The limit defaults to 10 and is capped at 50, and a
 search with neither words nor tags is refused.
+
+With an asking scope, a search covers that scope, its sub-scopes and the
+scopes above it, never a sibling's: the daemon tells the provider which page
+ids may be answered, and they are filtered before ranking, neighbours and the
+limit. Each hit names its page's `scope`. Without a scope everything is
+searched.
 
 The built-in `keyword` provider reads only what the index already carries.
 A query term that is one of a page's tags (or the last segment of a nested
@@ -6599,9 +6633,9 @@ every instance, plus `instance` for one), `POST /api/agents/stop-check` and
 above),
 `GET /api/agent-runtime`, `GET /api/environment`, `GET /api/infrastructure`,
 `GET /api/backup`, `POST /api/backup/run`, `POST /api/backup/verify?snapshot=`,
-`GET /api/knowledge`,
+`GET /api/knowledge?scope=&own=`,
 `GET /api/knowledge/search?q=&tags=&scope=&limit=`,
-`PUT /api/knowledge/files?path=&overwrite=` (raw bytes, its own 50 MiB body
+`PUT /api/knowledge/files?path=&scope=&overwrite=` (raw bytes, its own 50 MiB body
 limit), `GET /api/benchmarks`, dataset CRUD under `/api/datasets` (plus
 `POST /api/datasets/{name}/cases`, `.../import` and `.../from-tasks`, and
 `DELETE /api/datasets/{name}/cases/{id}`), bench runs under
