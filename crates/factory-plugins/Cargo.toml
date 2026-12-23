@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 factory-core = { path = "../factory-core" }
 factory-agents = { path = "../factory-agents" }
+factory-environment = { path = "../factory-environment" }
 anyhow.workspace = true
 async-trait.workspace = true
 chrono.workspace = true

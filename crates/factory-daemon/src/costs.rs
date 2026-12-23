@@ -24,8 +24,9 @@ use factory_core::run::{Run, RunPatch};
 #[cfg(test)]
 use factory_core::task::Task;
 use factory_core::usage::{
-    allocate_plan_share, no_model_usage, run_usage, run_usage_with_prior, CostRow, CostRowExt, EstimateComparison,
-    HarnessUsage, ReEstimate, RunUsage, RunUsageEntry, SnapshotPoint, TaskUsage, UsageSnapshot,
+    allocate_plan_share, no_model_usage, run_usage, run_usage_with_prior, CostRow, CostRowExt,
+    EstimateComparison, HarnessUsage, ReEstimate, RunUsage, RunUsageEntry, SessionUsage,
+    SnapshotPoint, TaskUsage, UsageSnapshot,
 };
 #[cfg(test)]
 use factory_core::usage::{CostGroupBy, CostReport, SpendQuery};
@@ -34,6 +35,16 @@ use crate::l4_service::L4Service;
 
 #[cfg(test)]
 use factory_process::measurements::{NO_ISSUE, NO_WORKFLOW};
+
+/// Long enough after a reply for Claude Code's status line to have it: 0.5 and
+/// 0.7 s, measured in a sandbox. A run ends on the reply that reports it, so
+/// its last reading waits this long or that reply's cost is missing from it.
+const STATUS_LINE_LAG: std::time::Duration = std::time::Duration::from_millis(1_500);
+
+/// Whether this session's harness runs in an OpenShell sandbox of its own.
+fn sandboxed(session: &factory_core::task::SessionRef) -> bool {
+    session.meta.contains_key(crate::openshell::META_KEY)
+}
 
 impl L4Service<'_> {
     /// Ask the run's runtime what its session has used, keep the answer (or
@@ -79,8 +90,17 @@ impl L4Service<'_> {
         at: DateTime<Utc>,
         session: &factory_core::task::SessionRef,
     ) {
+        if point == SnapshotPoint::RunEnd && sandboxed(session) {
+            tokio::time::sleep(STATUS_LINE_LAG).await;
+        }
         let (usage, unknown) = match self.wiring.registry().runtime(&session.runtime) {
             Err(e) => (None, Some(e.to_string())),
+            // A run's sandbox is made for it and takes its prompt at launch,
+            // so what is in there by now is already the run's own: the
+            // baseline is nothing used, not a reading taken a moment late.
+            Ok(_) if point == SnapshotPoint::Dispatch && sandboxed(session) => {
+                (Some(SessionUsage::nothing()), None)
+            }
             Ok(runtime) => match runtime.usage(session).await {
                 Ok(Some(u)) => (Some(u), None),
                 Ok(None) => (
@@ -137,9 +157,15 @@ impl L4Service<'_> {
             // `#178`: a run that resumed another's session gets that
             // session's baseline backfilled from the previous run's own
             // `RunEnd` reading, when this run's `Dispatch` snapshot never
-            // saw it -- see `run_usage_with_prior`.
+            // saw it -- see `run_usage_with_prior`. A sandboxed run's own
+            // account leaves the resumed conversation's earlier cost out.
+            let counts_afresh = recent_run
+                .session
+                .as_ref()
+                .or(recent_run.last_session.as_ref())
+                .is_some_and(sandboxed);
             let prior = match (&recent_run.resumed_session, &recent_run.continued_from) {
-                (Some(session_id), Some(previous_run_id)) => self
+                (Some(session_id), Some(previous_run_id)) if !counts_afresh => self
                     .prior_run_end_usage(session_id, previous_run_id)
                     .await
                     .map(|usage| (session_id.clone(), usage)),
@@ -500,6 +526,7 @@ mod tests {
     struct MeteredRuntime {
         answers: Mutex<VecDeque<Answer>>,
         delays: Mutex<VecDeque<std::time::Duration>>,
+        meta: BTreeMap<String, String>,
     }
 
     #[async_trait::async_trait]
@@ -511,7 +538,7 @@ mod tests {
             Ok(SessionRef {
                 runtime: "metered".into(),
                 handle: req.id.clone(),
-                meta: Default::default(),
+                meta: self.meta.clone(),
             })
         }
         async fn submit(&self, _: &SessionRef, _: &str) -> Result<()> {
@@ -601,6 +628,15 @@ mod tests {
         answers: Vec<Answer>,
         delays: Vec<std::time::Duration>,
     ) -> Arc<Engine> {
+        engine_with(answers, delays, BTreeMap::new())
+    }
+
+    /// `meta` is what the runtime puts on every session it starts.
+    fn engine_with(
+        answers: Vec<Answer>,
+        delays: Vec<std::time::Duration>,
+        meta: BTreeMap<String, String>,
+    ) -> Arc<Engine> {
         let root = std::env::temp_dir().join(format!("factory-costs-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let config = Config {
@@ -627,6 +663,7 @@ mod tests {
             Arc::new(MeteredRuntime {
                 answers: Mutex::new(answers.into()),
                 delays: Mutex::new(delays.into()),
+                meta,
             }),
             "test",
         );
@@ -688,6 +725,39 @@ mod tests {
             .await
             .unwrap();
         engine.l4_service().require_run(&run.id).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_sandboxed_runs_whole_cost_is_its_own_even_when_it_resumed_a_conversation() {
+        // One reading a run: a sandbox made for the run is not asked at
+        // dispatch, where a quick harness could already have spent something.
+        let engine = engine_with(
+            vec![Ok(Some(usage(5_000, 5.0))), Ok(Some(usage(1_000, 1.25)))],
+            Vec::new(),
+            [(crate::openshell::META_KEY.to_string(), "{}".to_string())].into(),
+        );
+        let (task, first) = dispatched(&engine, None).await;
+        let first = done(&engine, &task, &first).await;
+        let u = first.usage.unwrap();
+        assert!(u.is_known() && !u.partial, "{u:?}");
+        assert_eq!(u.cost_usd, Some(5.0));
+
+        // The next run picks the conversation up in a new sandbox, and its
+        // account covers that run alone, so the $5 is not taken off again.
+        let (task, second) = dispatched(&engine, None).await;
+        let resumed = RunPatch {
+            continued_from: Some(first.id.clone()),
+            resumed_session: Some("s1".into()),
+            ..Default::default()
+        };
+        engine
+            .l4
+            .store
+            .update_run(&second.id, &resumed)
+            .await
+            .unwrap();
+        let u = done(&engine, &task, &second).await.usage.unwrap();
+        assert_eq!(u.cost_usd, Some(1.25), "{u:?}");
     }
 
     #[tokio::test]
@@ -1118,13 +1188,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_shell_run_the_runtime_saw_no_session_in_cost_nothing_and_leaves_no_gap() {
-        let nothing = || SessionUsage {
-            schema: 1,
-            handle: None,
-            sampled_at: None,
-            sessions: Vec::new(),
-        };
-        let engine = engine(vec![Ok(Some(nothing())), Ok(Some(nothing()))]);
+        let nothing = || Ok(Some(SessionUsage::nothing()));
+        let engine = engine(vec![nothing(), nothing()]);
         let (task, run) = dispatched(&engine, None).await;
         let ended = done(&engine, &task, &run).await;
         assert_eq!(ended.adapter, "shell");
