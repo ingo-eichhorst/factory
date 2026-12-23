@@ -1229,6 +1229,17 @@ pub trait Agent: Send + Sync {
     /// is a task: a standing agent is started and then left alone.
     async fn prompt(&self, ctx: &AgentContext) -> Result<String>;
 
+    /// Whether this agent works by talking to a model. `true`, the default
+    /// and what a plugin gets, is a harness: a run of it the runtime saw no
+    /// session in is a run nobody measured, and stays unknown. `false` is an
+    /// agent that starts none -- `shell` -- so a runtime that looked and saw
+    /// no harness session has measured that the run used nothing. A harness
+    /// the command starts itself counts when a reading sees its session; one
+    /// that came and went between two readings is missed.
+    fn uses_model(&self) -> bool {
+        true
+    }
+
     /// How the daemon checks, before a task is handed over, that the program
     /// this agent starts starts at all (`#131`). Declared, never run, by the
     /// adapter: the daemon runs it, with a timeout, so a harness that hangs

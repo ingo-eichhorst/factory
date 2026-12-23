@@ -24,7 +24,7 @@ use factory_core::run::{Run, RunPatch};
 #[cfg(test)]
 use factory_core::task::Task;
 use factory_core::usage::{
-    allocate_plan_share, run_usage, run_usage_with_prior, CostRow, CostRowExt, EstimateComparison,
+    allocate_plan_share, no_model_usage, run_usage, run_usage_with_prior, CostRow, CostRowExt, EstimateComparison,
     HarnessUsage, ReEstimate, RunUsage, RunUsageEntry, SnapshotPoint, TaskUsage, UsageSnapshot,
 };
 #[cfg(test)]
@@ -145,7 +145,20 @@ impl L4Service<'_> {
                     .map(|usage| (session_id.clone(), usage)),
                 _ => None,
             };
-            let mut usage = run_usage_with_prior(snapshots, prior.as_ref().map(|(id, u)| (id.as_str(), u)));
+            // An agent that starts no model used nothing, once the runtime
+            // has looked and seen no harness session. One no longer installed
+            // is treated as a harness: unmeasured rather than free.
+            let no_model = self
+                .wiring
+                .registry()
+                .agent(&recent_run.adapter)
+                .is_ok_and(|agent| !agent.uses_model());
+            let mut usage = no_model
+                .then(|| no_model_usage(snapshots))
+                .flatten()
+                .unwrap_or_else(|| {
+                    run_usage_with_prior(snapshots, prior.as_ref().map(|(id, u)| (id.as_str(), u)))
+                });
             usage.plan_share = allocation.shares.get(&recent_run.id).cloned().unwrap_or_default();
             usage.plan_share_unknowns = allocation.unknown.get(&recent_run.id).cloned().unwrap_or_default();
             if !usage.plan_share_unknowns.is_empty() {
@@ -1101,6 +1114,30 @@ mod tests {
         assert_eq!(u.state, UsageState::Unknown);
         assert!(u.reason.unwrap().contains("metered runtime has no source for usage"));
         assert_eq!(u.snapshots, 2);
+    }
+
+    #[tokio::test]
+    async fn a_shell_run_the_runtime_saw_no_session_in_cost_nothing_and_leaves_no_gap() {
+        let nothing = || SessionUsage {
+            schema: 1,
+            handle: None,
+            sampled_at: None,
+            sessions: Vec::new(),
+        };
+        let engine = engine(vec![Ok(Some(nothing())), Ok(Some(nothing()))]);
+        let (task, run) = dispatched(&engine, None).await;
+        let ended = done(&engine, &task, &run).await;
+        assert_eq!(ended.adapter, "shell");
+        let u = ended.usage.unwrap();
+        assert!(u.is_known() && u.no_model, "{u:?}");
+        assert_eq!((u.cost_usd, u.tokens.total()), (Some(0.0), Some(0)));
+
+        let report = crate::facts::Facts::<factory_kernel::L6>::new(&engine)
+            .get::<CostReport>(&spend_query(CostGroupBy::Scope, None, None, None))
+            .await
+            .unwrap();
+        assert_eq!((report.total.runs, report.total.runs_unknown), (1, 0));
+        assert_eq!(report.total.cost_usd, 0.0);
     }
 
     #[tokio::test]

@@ -37,6 +37,15 @@ test("a run with no usage, unknown usage and measured usage each read honestly",
   assert.deepEqual(known.notes, ["tokens.cache_read is unknown for session s1"]);
 });
 
+test("a script's run says it used no model rather than listing zero tokens", () => {
+  const view = runUsageView({
+    state: "known", no_model: true, cost_usd: 0, sessions: 0,
+    tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+    plan_share_unknown: "run has no provider-account binding", as_of_point: "run_end",
+  });
+  assert.deepEqual(view, { tone: "known", headline: "$0.00 · no model used", lines: [], notes: [] });
+});
+
 test("a task's line says which runs are not in its sum", () => {
   assert.equal(taskUsageLine(null), null);
   assert.equal(taskUsageLine({ runs: 0 }), null);

@@ -103,6 +103,8 @@ export function runUsageView(usage) {
       notes: [],
     };
   }
+  // A script: the agent starts no model and none was seen running.
+  if (usage.no_model) return { tone: "known", headline: "$0.00 · no model used", lines: [], notes: [] };
   const t = usage.tokens || {};
   const atLeast = usage.partial ? "at least " : "";
   const cost = usage.cost_usd === null || usage.cost_usd === undefined ? "cost unknown" : fmtUsd(usage.cost_usd);

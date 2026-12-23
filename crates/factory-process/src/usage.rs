@@ -129,6 +129,11 @@ pub struct RunUsage {
     /// `notes` says which.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub partial: bool,
+    /// The agent starts no model and the runtime saw none: a measured zero.
+    /// Spend counts it as the $0.00 it cost; the per-run averages leave it
+    /// out, since a script is not a cheap piece of agent work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_model: bool,
     #[serde(default)]
     pub tokens: TokenCounts,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -175,6 +180,7 @@ impl RunUsage {
             state: UsageState::Unknown,
             reason: Some(reason.into()),
             partial: false,
+            no_model: false,
             tokens: TokenCounts::default(),
             cost_usd: None,
             elapsed_seconds: None,
@@ -380,6 +386,34 @@ fn reason_for(unavailable: Option<&BTreeMap<String, String>>, path: &str) -> Str
 /// unknown.
 pub fn run_usage(snapshots: &[UsageSnapshot]) -> RunUsage {
     run_usage_with_prior(snapshots, None)
+}
+
+/// What a run of an agent that starts no model used (`Agent::uses_model`):
+/// nothing, once the runtime has looked at the run after its baseline and no
+/// reading of it ever saw a harness session. `None` leaves the run to
+/// [`run_usage`]: the newest reading had no answer, so nobody looked, or a
+/// session was seen after all -- a command that called a harness itself.
+pub fn no_model_usage(snapshots: &[UsageSnapshot]) -> Option<RunUsage> {
+    let newest = snapshots.iter().max_by_key(|s| s.at)?;
+    let looked = newest.point != SnapshotPoint::Dispatch && newest.usage.is_some();
+    let saw_none = snapshots
+        .iter()
+        .filter_map(|s| s.usage.as_ref())
+        .all(|usage| usage.sessions.is_empty());
+    (looked && saw_none).then(|| RunUsage {
+        state: UsageState::Known,
+        reason: None,
+        no_model: true,
+        tokens: TokenCounts::from_fields([Some(0); 4]),
+        cost_usd: Some(0.0),
+        baseline_at: snapshots
+            .iter()
+            .find(|s| s.point == SnapshotPoint::Dispatch)
+            .map(|s| s.at),
+        as_of: Some(newest.at),
+        as_of_point: Some(newest.point),
+        ..RunUsage::unknown("", snapshots.len() as u32)
+    })
 }
 
 /// Like [`run_usage`], but for a run that may have resumed another's session
@@ -594,6 +628,7 @@ pub fn run_usage_with_prior(
         state: UsageState::Known,
         reason: None,
         partial,
+        no_model: false,
         tokens: TokenCounts::from_fields(tokens),
         cost_usd: cost,
         elapsed_seconds: elapsed,
@@ -1243,9 +1278,12 @@ pub struct UsageFigure {
 
 /// A run whose usage counts toward a metric: it finished, and its usage was
 /// measured start to end. A partial reading is a lower bound, and a lower
-/// bound averaged in would make every figure look cheaper than it was.
+/// bound averaged in would make every figure look cheaper than it was -- and
+/// so would a script's zero, which is why a run with no model is left out.
 fn measured(run: &crate::run::Run) -> Option<&RunUsage> {
-    run.usage.as_ref().filter(|u| u.is_known() && !u.partial)
+    run.usage
+        .as_ref()
+        .filter(|u| u.is_known() && !u.partial && !u.no_model)
 }
 
 /// `tokens_per_run`, `unit_cost` and `estimate_accuracy` (`#168`) over the
@@ -1266,9 +1304,10 @@ fn measured(run: &crate::run::Run) -> Option<&RunUsage> {
 ///   miss.
 ///
 /// Runs whose usage is unknown are left out of the first two, never counted
-/// as zero; with none left there is no value, and the reason says how many
-/// finished runs there were. `estimate_accuracy` follows the same rule for
-/// runs with no estimate to compare against.
+/// as zero, and so are runs of an agent that uses no model; with none left
+/// there is no value, and the reason says how many finished runs there were.
+/// `estimate_accuracy` follows the same rule for runs with no estimate to
+/// compare against.
 pub fn usage_metric(
     id: &str,
     runs: &[crate::run::Run],
@@ -1673,6 +1712,84 @@ mod tests {
         ]);
         assert_eq!(u.state, UsageState::Unknown);
         assert_eq!(u.cost_usd, None);
+    }
+
+    #[test]
+    fn an_agent_with_no_model_used_nothing_once_the_runtime_looked_and_saw_no_session() {
+        // The baseline's own answer does not matter: there is nothing to
+        // subtract from a pane no harness was ever seen in.
+        for baseline in [Some(usage(vec![])), None] {
+            let u = no_model_usage(&[
+                snap(SnapshotPoint::Dispatch, 0, baseline),
+                snap(SnapshotPoint::RunEnd, 3, Some(usage(vec![]))),
+            ])
+            .unwrap();
+            assert!(u.is_known() && u.no_model && !u.partial);
+            assert_eq!((u.cost_usd, u.tokens.total()), (Some(0.0), Some(0)));
+            assert_eq!(
+                (u.reason, u.as_of_point),
+                (None, Some(SnapshotPoint::RunEnd))
+            );
+        }
+    }
+
+    #[test]
+    fn no_model_is_never_assumed_where_nobody_looked_or_a_session_was_seen() {
+        let seen = || Some(usage(vec![session("a", Some(10), 5, Some(0.1))]));
+        for snapshots in [
+            vec![],
+            // Still running: only the baseline is in.
+            vec![snap(SnapshotPoint::Dispatch, 0, Some(usage(vec![])))],
+            // The last reading had no answer.
+            vec![
+                snap(SnapshotPoint::Dispatch, 0, Some(usage(vec![]))),
+                snap(SnapshotPoint::RunEnd, 3, None),
+            ],
+            // The command called a harness itself, still there or gone.
+            vec![
+                snap(SnapshotPoint::Dispatch, 0, Some(usage(vec![]))),
+                snap(SnapshotPoint::RunEnd, 3, seen()),
+            ],
+            vec![
+                snap(SnapshotPoint::Dispatch, 0, seen()),
+                snap(SnapshotPoint::RunEnd, 3, Some(usage(vec![]))),
+            ],
+        ] {
+            assert_eq!(no_model_usage(&snapshots), None, "{snapshots:?}");
+        }
+    }
+
+    #[test]
+    fn a_script_is_a_measured_zero_in_spend_and_in_no_per_run_average() {
+        let script = no_model_usage(&[
+            snap(SnapshotPoint::Dispatch, 0, Some(usage(vec![]))),
+            snap(SnapshotPoint::RunEnd, 3, Some(usage(vec![]))),
+        ])
+        .unwrap();
+        let mut row = CostRow::default();
+        row.add(Some(&script));
+        row.add(Some(&measured_usage(100, Some(1.0))));
+        assert_eq!(
+            (row.runs, row.runs_unknown, row.runs_cost_unknown),
+            (2, 0, 0)
+        );
+        assert_eq!(row.cost_usd, 1.0);
+
+        use crate::run::RunStatus::Done;
+        let runs = vec![
+            finished_run("a", Done, 0, Some(measured_usage(100, Some(1.0)))),
+            finished_run("script", Done, 1, Some(script)),
+        ];
+        assert_eq!(
+            usage_metric("unit_cost", &runs, at(10), 28).unwrap().value,
+            Some(1.0)
+        );
+        assert_eq!(
+            usage_metric("tokens_per_run", &runs, at(10), 28)
+                .unwrap()
+                .value,
+            Some(100.0)
+        );
     }
 
     #[test]

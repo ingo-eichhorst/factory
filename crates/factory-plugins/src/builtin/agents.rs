@@ -430,6 +430,10 @@ impl Agent for ShellAgent {
         "runs the instructions as a shell command and reports the exit status and stdout".into()
     }
 
+    fn uses_model(&self) -> bool {
+        false
+    }
+
     async fn launch_spec(&self, ctx: &AgentContext) -> Result<LaunchSpec> {
         // Nothing to start: the session's own shell is the agent. The upstream
         // file, if this task has one, is written here so it exists as soon as
