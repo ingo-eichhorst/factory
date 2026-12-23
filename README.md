@@ -1694,8 +1694,8 @@ Nothing here edits or deletes an existing file except an explicit
 under `data/secrets/` or elsewhere under `.factory/`, is refused before a
 byte is touched — the latter two refusals never echo the path back. This is
 the one place `Grant::KnowledgeWrite` gates: the grant is the root's own,
-whatever scope a file is added to, so only the owner or a foreman whose own scope *is* the
-instance root may hold it.
+whatever scope a file is added to, so only the owner or a foreman whose own
+scope *is* the instance root may hold it.
 
 **Searching goes through a provider.** `factory knowledge search <words>
 [--tag <tag>]... [--scope <scope>] [--limit <n>]` and

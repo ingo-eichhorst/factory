@@ -14,8 +14,8 @@ use axum::{Json, Router};
 use factory_core::adapter::interface::{Interface, InterfaceContext};
 use factory_core::config::ScopeAgent;
 use factory_core::error::{FactoryError, Result};
-use factory_core::protocol::{KnowledgeView, 
-    Envelope, Payload, ProductionBin, Request, Response, SuggestionKind, SuggestionReport, SuggestionState,
+use factory_core::protocol::{
+    Envelope, KnowledgeView, Payload, ProductionBin, Request, Response, SuggestionKind, SuggestionReport, SuggestionState,
 };
 use factory_core::role::RoleSpec;
 use factory_core::task::{NewTask, TaskFilter, TaskPatch, TaskReport};
