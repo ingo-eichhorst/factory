@@ -2058,10 +2058,10 @@ settled but not yet judged is judged, one that never started is started, and
 one still in flight is left to the ordinary run watchdog.
 
 **Runs from before this.** Factory used to make a new run for every start, and
-`bench compose` copied several into one to read them side by side. The first
-start of this version folds all runs of one `dataset@revision` into the oldest
-of them, in one transaction. Nothing is run or cleaned, and no attempt is
-lost:
+`bench compose` copied several into one to read them side by side. When the
+daemon first starts on a database like that, it folds all runs of one
+`dataset@revision` into the oldest of them, in one transaction. Nothing is run
+or cleaned, and no attempt is lost:
 
 - Every old run becomes a start inside the merged one, under its own id. The
   copies `compose` made are dropped, since the originals are there; its notes
@@ -2078,7 +2078,8 @@ lost:
   merged. A row it cannot read is left alone and logged. If the merge itself
   fails, the daemon starts anyway with the old rows untouched, and only the
   benchmark calls are refused, with the reason. An older Factory cannot read
-  merged runs; to go back, put the two tables back from that copy.
+  merged runs. To go back, stop the daemon, empty both tables and insert the
+  copy's rows, naming its five columns for `bench_runs`.
 
 ## Policies
 

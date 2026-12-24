@@ -31,6 +31,7 @@ import {
   leftOut,
   matrixColumns,
   progress,
+  rateText,
   runAgents,
   scatterPoints,
   visibleCases,
@@ -134,7 +135,7 @@ function benchRunRow(r) {
 }
 
 function resultRow(r) {
-  const rate = r.resolve_rate == null ? `<span class="sub">not gated</span>` : `${(r.resolve_rate * 100).toFixed(1)}%`;
+  const rate = r.resolve_rate == null ? `<span class="sub">${rateText(r)}</span>` : rateText(r);
   const wall = r.mean_wall_clock_seconds == null ? `<span class="sub">—</span>` : shortSpan(r.mean_wall_clock_seconds);
   return `<tr>
     <td><div class="title">${esc((r.agents || []).join(", "))}</div><div class="sub">${esc(r.label)}</div></td>

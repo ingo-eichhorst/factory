@@ -18,6 +18,7 @@ import {
   matrixColumns,
   planText,
   progress,
+  rateText,
   readBenchmarksTail,
   runAgents,
   scatterPoints,
@@ -331,6 +332,13 @@ test("attemptCounts names only what there is", () => {
   assert.equal(attemptCounts({}), "none");
 });
 
+test("rateText says not gated only of attempts that ran without a gate", () => {
+  assert.equal(rateText({ resolve_rate: 11 / 12 }), "91.7%");
+  assert.equal(rateText({ resolve_rate: 0 }), "0.0%");
+  assert.equal(rateText({ resolve_rate: null, unverified: 2 }), "not gated");
+  assert.equal(rateText({ resolve_rate: null, unverified: 0, going: 12 }), "—");
+});
+
 test("planText says before a start whether it adds to a version and what is missing", () => {
   const plan = {
     dataset: "demo",
@@ -360,6 +368,8 @@ test("the bench page has no compose left and asks for the plan before it starts"
   const js = (name) => readFileSync(new URL(`../js/${name}.js`, import.meta.url), "utf8");
   for (const name of ["bench-runs", "bench-model", "datasets"]) assert.doesNotMatch(js(name), /compose/i, name);
   assert.match(js("datasets"), /\/api\/bench\/plan/);
+  // The dialog opens the run it started; it used to call this without importing it.
+  assert.match(js("datasets"), /import \{[^}]*\bopenBenchRun\b[^}]*\} from "\.\/bench-runs\.js"/);
 });
 
 test("attemptsByCell groups by case id then config_hash, folding a missing config to the empty hash", () => {

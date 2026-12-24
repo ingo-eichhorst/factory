@@ -2716,6 +2716,13 @@ mod tests {
     /// An engine over the scopes `demo` and `other`, each a repository of its
     /// own, with one dataset case per entry of `case_scopes`.
     async fn room_fixture(case_scopes: &[&str]) -> (Arc<Engine>, std::path::PathBuf, std::path::PathBuf) {
+        room_fixture_over(crate::bench::BenchStore::in_memory().unwrap(), case_scopes).await
+    }
+
+    async fn room_fixture_over(
+        bench: crate::bench::BenchStore,
+        case_scopes: &[&str],
+    ) -> (Arc<Engine>, std::path::PathBuf, std::path::PathBuf) {
         let demo = temp_dir("room-demo");
         let other = temp_dir("room-other");
         init_repo_with_a_commit(&demo).await;
@@ -2748,7 +2755,8 @@ mod tests {
             },
         };
         let store: Arc<dyn TaskStore> = Arc::new(SqliteStore::in_memory().unwrap());
-        let engine = Arc::new(Engine::new(factory, registry, store, "factory".into(), Vec::new()));
+        let engine = Engine::new(factory, registry, store, "factory".into(), Vec::new()).with_bench_store(bench);
+        let engine = Arc::new(engine);
         engine.l5_service().dataset_create("demo-set", None).await.unwrap();
         let cases = case_scopes
             .iter()
@@ -3165,6 +3173,70 @@ mod tests {
         clean(Some("slow")).await.unwrap();
         assert!(!slow.exists());
         assert_eq!(engine.l5.bench.get_run(&run.id).await.unwrap().unwrap().attempts.len(), 2, "the results stay");
+    }
+
+    /// A task keeps the `bench_origin` it was made with, so one from before
+    /// the runs of a version were folded together names a run that is now part
+    /// of another. It is judged there, and its worktree can still be cleaned.
+    #[tokio::test]
+    async fn a_task_of_a_run_that_was_folded_into_another_is_still_judged_and_cleaned() {
+        let database = temp_dir("folded").join("factory.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&database).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE bench_runs (id TEXT PRIMARY KEY, dataset TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL, data TEXT NOT NULL);
+                 CREATE TABLE bench_attempts (id TEXT PRIMARY KEY, bench_run_id TEXT NOT NULL, data TEXT NOT NULL);",
+            )
+            .unwrap();
+            for (id, agent, status, hour, verdict) in
+                [("first", "fast", "done", 1, Some("pass")), ("second", "slow", "running", 2, None)]
+            {
+                let started = format!("2026-11-01T0{hour}:00:00Z");
+                let run = serde_json::json!({
+                    "id": id, "dataset": "demo-set", "dataset_revision": 9, "case_bases": {"c": "same"},
+                    "cases": [{"id": "c", "title": "c", "scope": "demo", "instructions": "true"}],
+                    "agents": [agent], "attempts_per_case": 1, "concurrency": 1, "status": status,
+                    "attempts": [], "started_at": started, "ended_at": null,
+                });
+                let attempt = serde_json::json!({
+                    "id": format!("attempt-{id}"), "case_id": "c", "agent": agent, "attempt": 1,
+                    "task_id": format!("task-{id}"), "verdict": verdict,
+                });
+                conn.execute(
+                    "INSERT INTO bench_runs VALUES (?1, 'demo-set', ?2, ?3, ?4)",
+                    rusqlite::params![id, status, started, run.to_string()],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO bench_attempts VALUES (?1, ?2, ?3)",
+                    rusqlite::params![format!("attempt-{id}"), id, attempt.to_string()],
+                )
+                .unwrap();
+            }
+        }
+        let bench = crate::bench::BenchStore::open(&database).unwrap();
+        let (engine, demo, _) = room_fixture_over(bench, &["demo"]).await;
+        let origin = BenchOrigin {
+            bench_run_id: "second".into(),
+            case_id: "c".into(),
+            agent: "slow".into(),
+            attempt: 1,
+            ..Default::default()
+        };
+        let new = NewTask { title: "bench c".into(), scope: Some("demo".into()), worktree: Some(false), ..Default::default() };
+        engine.l4_service().create_bench_task(new, origin, "task-second".into()).await.unwrap();
+        let worktree = give_worktree(&engine, "first", "slow", &demo).await;
+
+        engine.spawn_bench_judge();
+        engine.l5_service().record_bench_task_state("task-second").await;
+        let run = wait_for_settled(&engine, "second").await;
+        assert_eq!((run.id.as_str(), run.attempts.len()), ("first", 2));
+        let judged = run.attempts.iter().find(|a| a.agent == "slow").unwrap();
+        assert!(judged.verdict.is_some_and(|v| v != Verdict::Skipped), "{judged:?}");
+
+        assert!(worktree.exists());
+        engine.l5_service().clean_bench_run("second", Some("slow")).await.unwrap();
+        assert!(!worktree.exists());
     }
 
     #[tokio::test]

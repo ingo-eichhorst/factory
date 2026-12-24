@@ -233,6 +233,13 @@ export function goingLines(run) {
     .filter((line) => line.settled < line.total);
 }
 
+/// A configuration's pass rate, or why it has none: its attempts had no gate
+/// to pass, or none of them was judged yet.
+export function rateText(result) {
+  if (result.resolve_rate != null) return `${(result.resolve_rate * 100).toFixed(1)}%`;
+  return result.unverified ? "not gated" : "—";
+}
+
 /// `16 pass · 2 fail · 1 error`: what became of a configuration's attempts,
 /// naming only what there is.
 export function attemptCounts(result) {

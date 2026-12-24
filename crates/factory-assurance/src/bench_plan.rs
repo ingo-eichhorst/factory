@@ -192,7 +192,7 @@ pub fn nothing_missing(version: &str, attempts: u32, agents: &[AgentPlan]) -> St
                 0 => String::new(),
                 n => format!(", {n} still going"),
             };
-            format!("{} has {} judged{going}", a.agent, a.judged)
+            format!("{} has {} over {} case(s){going}", a.agent, a.judged, a.cases)
         })
         .collect();
     format!(
@@ -447,7 +447,7 @@ mod tests {
         assert!(cells.iter().all(|c| c.missing == 0), "{cells:?}");
         let message = nothing_missing("demo@2", 1, &agent_plans(&cells));
         assert!(
-            message.contains("nothing is missing in demo@2") && message.contains("x has 2 judged"),
+            message.contains("nothing is missing in demo@2") && message.contains("x has 2 over 2 case(s)"),
             "{message}"
         );
         assert!(message.contains("new version"), "{message}");

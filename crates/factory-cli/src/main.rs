@@ -6052,12 +6052,8 @@ fn bench_clean_text(run: &BenchRun, agent: Option<&str>) -> String {
         .into_iter()
         .filter(|name| agent.is_none_or(|only| only == name))
         .partition(|name| run.is_going(name));
-    let cleaned = run
-        .attempts
-        .iter()
-        .filter(|a| a.run_id.is_some() && finished.contains(&a.agent))
-        .count();
-    let mut out = format!("cleaned {cleaned} worktree(s) of {} for {}", run.version(), finished.join(", "));
+    // No number: the answer does not say how many were still there.
+    let mut out = format!("cleaned the worktrees of {} in {}", finished.join(", "), run.version());
     if !going.is_empty() {
         out.push_str(&format!("; {} still going, left alone", going.join(", ")));
     }
@@ -8550,9 +8546,9 @@ mod tests {
         let run = bench_run(vec![bench_attempt("done", 1, Some(Verdict::Pass)), bench_attempt("slow", 1, None)]);
         assert_eq!(
             bench_clean_text(&run, None),
-            "cleaned 1 worktree(s) of demo@3 for done; slow still going, left alone"
+            "cleaned the worktrees of done in demo@3; slow still going, left alone"
         );
-        assert_eq!(bench_clean_text(&run, Some("done")), "cleaned 1 worktree(s) of demo@3 for done");
+        assert_eq!(bench_clean_text(&run, Some("done")), "cleaned the worktrees of done in demo@3");
     }
 
     #[test]
