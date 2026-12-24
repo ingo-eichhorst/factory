@@ -49,9 +49,13 @@ pub enum Check {
         max_age: Option<Duration>,
     },
     /// A dataset's gated cases (or, with `case`, one named case) all passed
-    /// in the newest *settled* bench run of `dataset`, within `max_age`.
+    /// for one configuration, within `max_age`: the one judged last within
+    /// the newest version of `dataset` that has a finished one, or with
+    /// `agent` the one judged last that this agent ran.
     Gate {
         dataset: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         case: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,11 +225,16 @@ impl Check {
             ),
             Check::Gate {
                 dataset,
+                agent,
                 case,
                 max_age,
             } => format!(
-                "gate {dataset}{}{}",
+                "gate {dataset}{}{}{}",
                 case.as_deref().map(|c| format!("/{c}")).unwrap_or_default(),
+                agent
+                    .as_deref()
+                    .map(|a| format!(" by {a}"))
+                    .unwrap_or_default(),
                 max_age
                     .map(|a| format!(" (max_age {a})"))
                     .unwrap_or_default()
@@ -483,10 +492,12 @@ pub struct Evidence {
     #[serde(default)]
     pub workflows: BTreeMap<String, Vec<WorkflowFact>>,
     /// One entry per distinct `dataset` name an applicable `gate` check
-    /// names -- see [`GateFact`]. Datasets are instance-wide, not scoped, so
-    /// this is the same across every scope a report evaluates.
+    /// names, with every finished configuration of its newest judged version,
+    /// the one judged last first -- see [`GateFact`]. Datasets are
+    /// instance-wide, not scoped, so this is the same across every scope a
+    /// report evaluates.
     #[serde(default)]
-    pub gates: BTreeMap<String, GateFact>,
+    pub gates: BTreeMap<String, Vec<GateFact>>,
     /// Every agent Factory would dispatch in the evaluated scope -- see
     /// [`AgentFact`]. `None` means "never gathered", distinct from
     /// `Some(vec![])`, an honestly empty scope; `roles`/`sandbox` read it
@@ -535,6 +546,17 @@ pub struct Evidence {
     /// restraint every other evidence field gets.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub metrics: BTreeMap<MetricId, MetricValue>,
+}
+
+impl Evidence {
+    /// The configuration a `gate` check on `dataset` is about: the one judged
+    /// last, or the one judged last that `agent` ran.
+    pub fn gate(&self, dataset: &str, agent: Option<&str>) -> Option<&GateFact> {
+        self.gates
+            .get(dataset)?
+            .iter()
+            .find(|fact| agent.is_none_or(|name| fact.agents.iter().any(|a| a == name)))
+    }
 }
 
 // =============================================================== evaluate
@@ -816,36 +838,44 @@ fn direct_status<K>(
                     }
                 }
             }
-            Check::Gate { dataset, case, .. } => match evidence.gates.get(dataset) {
+            Check::Gate {
+                dataset,
+                agent,
+                case,
+                ..
+            } => match evidence.gate(dataset, agent.as_deref()) {
                 None => {
-                    open.push(format!(
-                        "gate: dataset `{dataset}` has no settled bench run"
-                    ));
+                    open.push(match agent {
+                        Some(agent) if evidence.gates.contains_key(dataset) => format!(
+                            "gate: agent `{agent}` has finished nothing in the newest judged version of dataset `{dataset}`"
+                        ),
+                        _ => format!("gate: dataset `{dataset}` has no finished bench run"),
+                    });
                 }
                 Some(fact) => {
+                    let run = match fact.configuration.as_str() {
+                        "" => fact.run_id.clone(),
+                        configuration => format!("{} ({configuration})", fact.run_id),
+                    };
                     let refs = [EvidenceRef::bench_run(&fact.run_id)];
                     let passed: Result<(), String> = match case {
                         Some(case_id) => match fact.cases.iter().find(|c| &c.id == case_id) {
                             None => Err(format!(
-                                "gate: dataset `{dataset}` case `{case_id}` is not part of bench run {}",
-                                fact.run_id
+                                "gate: dataset `{dataset}` case `{case_id}` is not part of bench run {run}"
                             )),
                             Some(c) if !c.gated => Err(format!(
-                                "gate: dataset `{dataset}` case `{case_id}` has no gate configured (bench run {})",
-                                fact.run_id
+                                "gate: dataset `{dataset}` case `{case_id}` has no gate configured (bench run {run})"
                             )),
                             Some(c) if !c.verdicts.is_empty() && c.verdicts.iter().all(|v| *v == Verdict::Pass) => Ok(()),
                             Some(_) => Err(format!(
-                                "gate: dataset `{dataset}` case `{case_id}` did not pass in bench run {}",
-                                fact.run_id
+                                "gate: dataset `{dataset}` case `{case_id}` did not pass in bench run {run}"
                             )),
                         },
                         None => {
                             let gated: Vec<&GateCase> = fact.cases.iter().filter(|c| c.gated).collect();
                             if gated.is_empty() {
                                 Err(format!(
-                                    "gate: dataset `{dataset}` has no gated cases in bench run {}",
-                                    fact.run_id
+                                    "gate: dataset `{dataset}` has no gated cases in bench run {run}"
                                 ))
                             } else {
                                 let failing: Vec<&str> = gated
@@ -857,8 +887,7 @@ fn direct_status<K>(
                                     Ok(())
                                 } else {
                                     Err(format!(
-                                        "gate: dataset `{dataset}` gated case(s) not passing in bench run {}: {}",
-                                        fact.run_id,
+                                        "gate: dataset `{dataset}` gated case(s) not passing in bench run {run}: {}",
                                         failing.join(", ")
                                     ))
                                 }
@@ -870,14 +899,12 @@ fn direct_status<K>(
                             Some(ended_at) => {
                                 if within_max_age(applied.max_age, ended_at, now) {
                                     satisfied.push(format!(
-                                        "gate: dataset `{dataset}` run {} passed, ended at {ended_at}",
-                                        fact.run_id
+                                        "gate: dataset `{dataset}` run {run} passed, ended at {ended_at}"
                                     ));
                                     satisfied_refs.extend(refs);
                                 } else {
                                     stale.push(format!(
-                                        "gate: dataset `{dataset}` run {} passed, ended at {ended_at}, older than {}",
-                                        fact.run_id,
+                                        "gate: dataset `{dataset}` run {run} passed, ended at {ended_at}, older than {}",
                                         applied.max_age.expect("stale only ever follows a max_age")
                                     ));
                                     stale_refs.extend(refs);
@@ -885,8 +912,7 @@ fn direct_status<K>(
                             }
                             None => {
                                 open.push(format!(
-                                    "gate: dataset `{dataset}` run {} passed but has no recorded end time",
-                                    fact.run_id
+                                    "gate: dataset `{dataset}` run {run} passed but has no recorded end time"
                                 ));
                                 open_refs.extend(refs);
                             }

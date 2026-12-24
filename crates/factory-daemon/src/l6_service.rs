@@ -174,7 +174,7 @@ mod test_forwarders {
             &self,
             per_scope_applied: &[(&Scope, Vec<S>)],
         ) -> Result<(
-            BTreeMap<String, factory_core::policy::GateFact>,
+            BTreeMap<String, Vec<factory_core::policy::GateFact>>,
             Option<factory_core::policy::DaemonFact>,
             BTreeMap<String, factory_kernel::SecretsPresence>,
             Option<factory_core::backup::BackupFact>,

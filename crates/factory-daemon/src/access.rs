@@ -363,6 +363,7 @@ impl Engine {
             | Request::Dataset { .. }
             | Request::BenchRuns { .. }
             | Request::BenchRunGet { .. }
+            | Request::BenchRunPlan { .. }
             | Request::Policy { .. }
             // The CRA Art. 14 reporting clock (`#157`, phase 1): a
             // projection over the same L2/L4 reads `Policy` folds, and
@@ -454,10 +455,6 @@ impl Engine {
             // Explicit, destructive, and rare: only the owner cleans a bench
             // run's worktrees and branches away.
             Request::BenchRunClean { .. } => return Needs::Owner,
-            // #388: a composed run is a statement about which results belong
-            // side by side -- which runs, which attempts left out -- and that
-            // is the owner's to make, as cleaning is.
-            Request::BenchRunCompose { .. } => return Needs::Owner,
             // Restore materializes the whole company into a new root. Unlike
             // run/verify, no role grant opens it: choosing a cutover candidate
             // is the owner's decision alone (#153).
@@ -1176,7 +1173,10 @@ mod tests {
             attempts: None,
             concurrency: None,
             cases: None,
+            note: None,
         };
+        let cancel = Request::BenchRunCancel { id: "r1".into(), agent: Some("shell".into()) };
+        let plan = Request::BenchRunPlan { dataset: "ds".into(), agents: vec!["shell".into()], attempts: None, cases: None };
 
         let in_root = Caller::Agent {
             scope: "demo".into(),
@@ -1205,6 +1205,9 @@ mod tests {
              root scope, not wherever the caller happens to work"
         );
         assert!(!allowed(&e, &outside_root, start).await);
+        assert!(allowed(&e, &in_root, cancel.clone()).await);
+        assert!(!allowed(&e, &outside_root, cancel).await);
+        assert!(allowed(&e, &worker("w"), plan).await, "what a start would do is reading, like the runs themselves");
 
         // A caller in the root scope but without the grant at all is refused
         // the ordinary way, before the root-scope check is ever reached.
@@ -1460,22 +1463,17 @@ mod tests {
         assert!(!allowed(&e, &worker("w"), request).await);
     }
 
-    /// #388: composing a bench run is the owner's alone, as cleaning one is
-    /// -- no grant opens either, not even every grant at scope reach, and
-    /// not `bench.run`, which starts and cancels runs.
+    /// Cleaning is the owner's alone, of one agent as of the whole run: no
+    /// grant opens it, not even every grant at scope reach, and not
+    /// `bench.run`, which starts and cancels.
     #[tokio::test]
-    async fn bench_compose_and_clean_are_the_owners_alone_even_when_a_role_has_every_grant() {
+    async fn bench_clean_is_the_owners_alone_even_when_a_role_has_every_grant() {
         let e = engine_with_roles(
             "roles:\n  everything:\n    grants: ['*']\n    reach: scope\n  bencher:\n    grants: [bench.run]\n    reach: scope\n",
         );
-        let compose = Request::BenchRunCompose {
-            dataset: "finance".into(),
-            from: vec!["r1".into(), "r2".into()],
-            exclude: vec!["a1".into()],
-            note: Some("side by side".into()),
-        };
-        let clean = Request::BenchRunClean { id: "r1".into() };
-        for request in [compose, clean] {
+        let all = Request::BenchRunClean { id: "r1".into(), agent: None };
+        let one = Request::BenchRunClean { id: "r1".into(), agent: Some("w".into()) };
+        for request in [all, one] {
             assert!(
                 allowed(&e, &Caller::Owner, request.clone()).await,
                 "{request:?}"
@@ -3508,6 +3506,7 @@ mod tests {
                 attempts: None,
                 concurrency: None,
                 cases: None,
+                note: None,
             },
             Request::PolicyWithdraw { id: "att-1".into(), reason: None },
             Request::GoalsCheckIn {

@@ -456,7 +456,7 @@ export function describeCheck(check) {
     case "workflow":
       return `workflow ${check.workflow}${check.max_age ? ` (max_age ${check.max_age})` : ""}`;
     case "gate":
-      return `gate ${check.dataset}${check.case ? `/${check.case}` : ""}${check.max_age ? ` (max_age ${check.max_age})` : ""}`;
+      return `gate ${check.dataset}${check.case ? `/${check.case}` : ""}${check.agent ? ` by ${check.agent}` : ""}${check.max_age ? ` (max_age ${check.max_age})` : ""}`;
     case "roles":
       return `roles: forbid ${(check.forbid || []).join(", ") || "(nothing named)"}`;
     case "sandbox":

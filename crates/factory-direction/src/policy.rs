@@ -3519,6 +3519,7 @@ mod tests {
     fn gate_check(dataset: &str, case: Option<&str>) -> Check {
         Check::Gate {
             dataset: dataset.to_string(),
+            agent: None,
             case: case.map(str::to_string),
             max_age: None,
         }
@@ -3534,7 +3535,7 @@ mod tests {
         let mut evidence = Evidence::default();
         evidence.gates.insert(
             "smoke".to_string(),
-            GateFact {
+            vec![GateFact {
                 run_id: "bench-1".to_string(),
                 ended_at: Some(now - chrono::Duration::hours(1)),
                 cases: vec![
@@ -3549,7 +3550,8 @@ mod tests {
                         verdicts: vec![Verdict::Unverified],
                     },
                 ],
-            },
+                ..Default::default()
+            }],
         );
         let statuses = evaluate(&[applied], &evidence, now);
         assert_eq!(statuses[0].status.kind(), StatusKind::Satisfied);
@@ -3568,7 +3570,7 @@ mod tests {
         let mut evidence = Evidence::default();
         evidence.gates.insert(
             "smoke".to_string(),
-            GateFact {
+            vec![GateFact {
                 run_id: "bench-1".to_string(),
                 ended_at: Some(now - chrono::Duration::hours(1)),
                 cases: vec![
@@ -3583,7 +3585,8 @@ mod tests {
                         verdicts: vec![Verdict::Fail],
                     },
                 ],
-            },
+                ..Default::default()
+            }],
         );
         let statuses = evaluate(&[applied], &evidence, now);
         assert_eq!(
@@ -3603,7 +3606,7 @@ mod tests {
         let mut evidence = Evidence::default();
         evidence.gates.insert(
             "smoke".to_string(),
-            GateFact {
+            vec![GateFact {
                 run_id: "bench-1".to_string(),
                 ended_at: Some(now - chrono::Duration::days(30)),
                 cases: vec![GateCase {
@@ -3611,7 +3614,8 @@ mod tests {
                     gated: true,
                     verdicts: vec![Verdict::Pass],
                 }],
-            },
+                ..Default::default()
+            }],
         );
         let statuses = evaluate(&[applied], &evidence, now);
         assert_eq!(statuses[0].status.kind(), StatusKind::Stale);
@@ -3623,7 +3627,7 @@ mod tests {
         let statuses = evaluate(&[applied], &Evidence::default(), Utc::now());
         assert_eq!(statuses[0].status.kind(), StatusKind::Open);
         assert!(
-            statuses[0].status.reasons()[0].contains("no settled bench run"),
+            statuses[0].status.reasons()[0].contains("no finished bench run"),
             "{:?}",
             statuses[0].status
         );
@@ -3636,7 +3640,7 @@ mod tests {
         let mut evidence = Evidence::default();
         evidence.gates.insert(
             "smoke".to_string(),
-            GateFact {
+            vec![GateFact {
                 run_id: "bench-1".to_string(),
                 ended_at: Some(now),
                 cases: vec![GateCase {
@@ -3644,7 +3648,8 @@ mod tests {
                     gated: true,
                     verdicts: vec![Verdict::Fail],
                 }],
-            },
+                ..Default::default()
+            }],
         );
         let statuses = evaluate(&[applied], &evidence, now);
         assert_eq!(statuses[0].status.kind(), StatusKind::Open);
@@ -3662,7 +3667,7 @@ mod tests {
         let mut evidence = Evidence::default();
         evidence.gates.insert(
             "smoke".to_string(),
-            GateFact {
+            vec![GateFact {
                 run_id: "bench-1".to_string(),
                 ended_at: Some(now),
                 cases: vec![GateCase {
@@ -3670,7 +3675,8 @@ mod tests {
                     gated: false,
                     verdicts: vec![Verdict::Unverified],
                 }],
-            },
+                ..Default::default()
+            }],
         );
         let statuses = evaluate(&[applied], &evidence, now);
         assert_eq!(statuses[0].status.kind(), StatusKind::Open);
@@ -3679,6 +3685,59 @@ mod tests {
             "{:?}",
             statuses[0].status
         );
+    }
+
+    /// Several models share a version's run, so a check says whose result it
+    /// holds: the configuration judged last, or the agent it names.
+    #[test]
+    fn a_gate_check_reads_the_configuration_judged_last_or_the_agent_it_names() {
+        let now = Utc::now();
+        let fact = |agent: &str, verdict: Verdict| GateFact {
+            run_id: "bench-1".to_string(),
+            configuration: format!("shell · model-of-{agent}"),
+            agents: vec![agent.to_string()],
+            ended_at: Some(now),
+            cases: vec![GateCase {
+                id: "case-1".to_string(),
+                gated: true,
+                verdicts: vec![verdict],
+            }],
+        };
+        let mut evidence = Evidence::default();
+        evidence.gates.insert(
+            "smoke".to_string(),
+            vec![fact("late", Verdict::Fail), fact("early", Verdict::Pass)],
+        );
+        let status = |agent: Option<&str>| {
+            let mut check = gate_check("smoke", None);
+            if let Check::Gate { agent: named, .. } = &mut check {
+                *named = agent.map(str::to_string);
+            }
+            evaluate(
+                &[applied_control("a", vec![check], Vec::new())],
+                &evidence,
+                now,
+            )
+            .remove(0)
+            .status
+        };
+        assert_eq!(
+            status(None).kind(),
+            StatusKind::Open,
+            "judged last, and it failed"
+        );
+        assert!(
+            status(None).reasons()[0].contains("model-of-late"),
+            "{:?}",
+            status(None)
+        );
+        assert_eq!(status(Some("early")).kind(), StatusKind::Satisfied);
+        assert_eq!(status(Some("nobody")).kind(), StatusKind::Open);
+        assert!(status(Some("nobody")).reasons()[0].contains("agent `nobody` has finished nothing"));
+
+        let check: Check =
+            serde_yaml_ng::from_str("{ check: gate, dataset: smoke, agent: early }").unwrap();
+        assert_eq!(check.describe(), "gate smoke by early");
     }
 
     // -- evidence_findings ---------------------------------------------------

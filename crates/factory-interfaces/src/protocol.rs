@@ -910,7 +910,8 @@ pub enum Request {
     #[serde(rename = "dataset.delete")]
     DatasetDelete { name: String },
     /// `factory bench run`. `bench.run`, checked against the root scope, the
-    /// same as `dataset.edit`.
+    /// same as `dataset.edit`. Adds to the one bench run of the dataset's
+    /// current revision, or creates it.
     #[serde(rename = "bench.run")]
     BenchRunStart {
         dataset: String,
@@ -919,11 +920,28 @@ pub enum Request {
         /// each case's own scope is what matters, not the scope a person
         /// happened to find it under in the roster.
         agents: Vec<String>,
+        /// Judged attempts per case for each agent's configuration; only
+        /// what is missing is started.
         #[serde(default)]
         attempts: Option<u32>,
+        /// How many of this start's attempts run at once.
         #[serde(default)]
         concurrency: Option<u32>,
         /// A subset of the dataset's cases. Absent means every case.
+        #[serde(default)]
+        cases: Option<Vec<String>>,
+        /// Free text kept with this start.
+        #[serde(default)]
+        note: Option<String>,
+    },
+    /// What `bench.run` would do with the same values: whether the version
+    /// has a run already, and what each agent is missing. Read-only.
+    #[serde(rename = "bench.plan")]
+    BenchRunPlan {
+        dataset: String,
+        agents: Vec<String>,
+        #[serde(default)]
+        attempts: Option<u32>,
         #[serde(default)]
         cases: Option<Vec<String>>,
     },
@@ -934,33 +952,25 @@ pub enum Request {
         dataset: Option<String>,
     },
     /// One bench run, with its attempts and the results aggregated from
-    /// them. Read-only.
+    /// them. An id from before runs of one version were folded together
+    /// leads to the version's run. Read-only.
     #[serde(rename = "bench.run_get")]
     BenchRunGet { id: String },
-    /// `factory bench cancel`.
+    /// `factory bench cancel`: everything still going, or only `agent`'s.
     #[serde(rename = "bench.cancel")]
-    BenchRunCancel { id: String },
-    /// `factory bench clean`. Owner-only: an explicit removal of exactly
-    /// this finished run's worktrees and branches. Refused while the run is
-    /// still going.
+    BenchRunCancel {
+        id: String,
+        #[serde(default)]
+        agent: Option<String>,
+    },
+    /// `factory bench clean`. Owner-only: an explicit removal of the
+    /// worktrees and branches of every agent that has finished in this run,
+    /// or of `agent`. Refused for one still going.
     #[serde(rename = "bench.clean")]
-    BenchRunClean { id: String },
-    /// `factory bench compose` (#388). Owner-only: a new, finished bench run
-    /// made from the settled attempts of existing runs of `dataset`, each
-    /// copied under a new id with `source_run` naming where it came from.
-    /// Dispatches nothing. Refused for an unknown run, a run of another
-    /// dataset, a run still going, and an `exclude` id that is no attempt of
-    /// any `from` run.
-    #[serde(rename = "bench.compose")]
-    BenchRunCompose {
-        dataset: String,
-        /// The source bench run ids, in the order the composed run lists them.
-        from: Vec<String>,
-        /// Attempt ids of those runs to leave out.
+    BenchRunClean {
+        id: String,
         #[serde(default)]
-        exclude: Vec<String>,
-        #[serde(default)]
-        note: Option<String>,
+        agent: Option<String>,
     },
     /// The L6 Policy tab: every applicable control's status for `scope` and
     /// every scope below it, rolled up per framework over that subtree, plus
@@ -1603,37 +1613,37 @@ impl Request {
             Request::AgentRename { .. } |
             Request::Costs { .. } => L4,
             // L5
-            Request::TaskSuggest { .. } |
-            Request::Knowledge(_) |
-            Request::KnowledgeSearch { .. } |
-            Request::KnowledgeImport { .. } |
-            Request::KnowledgeAdd { .. } |
-            Request::KnowledgeWriteFile { .. } |
-            Request::Benchmarks |
-            Request::Datasets |
-            Request::Dataset { .. } |
-            Request::DatasetCreate { .. } |
-            Request::DatasetAddCases { .. } |
-            Request::DatasetImport { .. } |
-            Request::DatasetFromTasks { .. } |
-            Request::DatasetDeleteCase { .. } |
-            Request::DatasetDelete { .. } |
-            Request::BenchRunStart { .. } |
-            Request::BenchRuns { .. } |
-            Request::BenchRunGet { .. } |
-            Request::BenchRunCancel { .. } |
-            Request::BenchRunClean { .. } |
-            Request::BenchRunCompose { .. } |
-            Request::Metrics { .. } |
-            Request::Signposts |
-            Request::Quality { .. } |
-            Request::QualityRemediate { .. } |
-            Request::Suggestions { .. } |
-            Request::SuggestionGet { .. } |
-            Request::SuggestionTask { .. } |
-            Request::SuggestionDismiss { .. } |
-            Request::SuggestionDone { .. } |
-            Request::SuggestionAsk { .. } => L5,
+            Request::TaskSuggest { .. }
+            | Request::Knowledge(_)
+            | Request::KnowledgeSearch { .. }
+            | Request::KnowledgeImport { .. }
+            | Request::KnowledgeAdd { .. }
+            | Request::KnowledgeWriteFile { .. }
+            | Request::Benchmarks
+            | Request::Datasets
+            | Request::Dataset { .. }
+            | Request::DatasetCreate { .. }
+            | Request::DatasetAddCases { .. }
+            | Request::DatasetImport { .. }
+            | Request::DatasetFromTasks { .. }
+            | Request::DatasetDeleteCase { .. }
+            | Request::DatasetDelete { .. }
+            | Request::BenchRunStart { .. }
+            | Request::BenchRuns { .. }
+            | Request::BenchRunGet { .. }
+            | Request::BenchRunCancel { .. }
+            | Request::BenchRunClean { .. }
+            | Request::BenchRunPlan { .. }
+            | Request::Metrics { .. }
+            | Request::Signposts
+            | Request::Quality { .. }
+            | Request::QualityRemediate { .. }
+            | Request::Suggestions { .. }
+            | Request::SuggestionGet { .. }
+            | Request::SuggestionTask { .. }
+            | Request::SuggestionDismiss { .. }
+            | Request::SuggestionDone { .. }
+            | Request::SuggestionAsk { .. } => L5,
             // L6
             Request::Policy { .. } |
             Request::PolicyClock { .. } |
@@ -2000,7 +2010,7 @@ pub enum Payload {
         findings: Vec<factory_assurance::dataset::DatasetFinding>,
     },
     /// A bench run, with its attempts and the results aggregated from them
-    /// -- see `bench::aggregate`.
+    /// -- see `bench::BenchRun::results`.
     BenchRun {
         run: factory_assurance::bench::BenchRun,
         results: Vec<factory_assurance::bench::BenchResult>,
@@ -2008,6 +2018,10 @@ pub enum Payload {
     /// Every bench run, most recently updated first.
     BenchRuns {
         runs: Vec<factory_assurance::bench::BenchRun>,
+    },
+    /// What a start would add to its version's run -- see `bench::BenchPlan`.
+    BenchPlan {
+        plan: factory_assurance::bench::BenchPlan,
     },
     /// The L6 Policy tab -- see `PolicyReport`.
     Policy {
@@ -3588,7 +3602,9 @@ mod tests {
                 attempts,
                 concurrency,
                 cases,
+                note,
             } => {
+                assert_eq!(note, None);
                 assert_eq!(dataset, "registration");
                 assert_eq!(agents, vec!["builder".to_string()]);
                 assert_eq!(attempts, Some(2));
@@ -3610,6 +3626,33 @@ mod tests {
         assert!(
             matches!(env.request, Request::BenchRuns { dataset: Some(d) } if d == "registration")
         );
+    }
+
+    #[test]
+    fn cancel_and_clean_take_an_optional_agent_and_a_plan_reads_like_a_start() {
+        let parse = |json: &str| {
+            serde_json::from_str::<Envelope>(json)
+                .expect("request parses")
+                .request
+        };
+        assert!(matches!(
+            parse(r#"{"op":"bench.cancel","params":{"id":"r1"}}"#),
+            Request::BenchRunCancel { agent: None, .. }
+        ));
+        assert!(matches!(
+            parse(r#"{"op":"bench.clean","params":{"id":"r1","agent":"builder"}}"#),
+            Request::BenchRunClean { agent: Some(a), .. } if a == "builder"
+        ));
+        assert!(matches!(
+            parse(
+                r#"{"op":"bench.plan","params":{"dataset":"registration","agents":["builder"],"attempts":3}}"#
+            ),
+            Request::BenchRunPlan {
+                attempts: Some(3),
+                cases: None,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -3645,30 +3688,14 @@ mod tests {
 
     #[test]
     fn a_bench_run_payload_carries_the_result_aggregation() {
-        use factory_assurance::bench::{
-            BenchAttempt, BenchResult, BenchRun, BenchRunStatus, Verdict,
-        };
+        use factory_assurance::bench::{BenchAttempt, BenchResult, BenchRun, Verdict};
         let mut attempt =
             BenchAttempt::pending("a1".into(), "add-scope".into(), "builder".into(), 1);
         attempt.verdict = Some(Verdict::Pass);
-        let run = BenchRun {
-            id: "r1".into(),
-            dataset: "registration".into(),
-            dataset_revision: 3,
-            cases: vec![],
-            case_bases: Default::default(),
-            agents: vec!["builder".into()],
-            attempts_per_case: 1,
-            concurrency: 1,
-            status: BenchRunStatus::Done,
-            attempts: vec![attempt],
-            started_at: chrono::Utc::now(),
-            ended_at: Some(chrono::Utc::now()),
-            composed_from: Vec::new(),
-            source_revisions: Default::default(),
-            note: None,
-        };
-        let results: Vec<BenchResult> = factory_assurance::bench::aggregate(&run.attempts);
+        let dataset = factory_assurance::dataset::Dataset::new("registration", None);
+        let mut run = BenchRun::of_version("r1".into(), &dataset, chrono::Utc::now());
+        run.attempts = vec![attempt];
+        let results: Vec<BenchResult> = run.results();
         let response = Response::ok(Payload::BenchRun { run, results });
         let json = serde_json::to_value(response).unwrap();
         assert_eq!(

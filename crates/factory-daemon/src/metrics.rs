@@ -1703,47 +1703,42 @@ mod tests {
 
     // ------------------------------------------------------- bench.resolve_rate
 
-    /// A settled bench run with two attempts (one pass, one fail) across two
-    /// configurations, summed into one resolve rate for the whole run --
-    /// `bench.resolve_rate.<dataset>` names no agent or configuration of its
-    /// own, unlike `bench show`'s own per-configuration table.
+    /// demo-shaped evidence: one judged attempt per `(agent, verdict)`, each a
+    /// minute after the one before, all in the one run of the version.
+    async fn judged_bench(engine: &Engine, dataset: &str, ended_at: DateTime<Utc>, judged: &[(&str, factory_core::bench::Verdict)]) {
+        use factory_core::bench::{derive_config, BenchAttempt, BenchRun};
+        let dataset = factory_core::dataset::Dataset::new(dataset, None);
+        let run = BenchRun::of_version(format!("run-of-{}", dataset.name), &dataset, ended_at - chrono::Duration::hours(1));
+        let attempts: Vec<_> = judged
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(n, (agent, verdict))| {
+                let mut a = BenchAttempt::pending(format!("a{n}"), "case1".into(), agent.to_string(), 1);
+                a.verdict = Some(*verdict);
+                a.ended_at = Some(ended_at - chrono::Duration::minutes(n as i64));
+                a.config = Some(derive_config("shell", &["--model".into(), format!("model-of-{agent}")], "none"));
+                a
+            })
+            .collect();
+        engine.l5.bench.put_run_with(&run, &attempts).await.unwrap();
+    }
+
+    /// An average over every model says nothing about any of them, so the
+    /// value is the configuration's judged last, and it says which that is.
     #[tokio::test]
-    async fn bench_resolve_rate_sums_pass_and_fail_across_every_configuration_in_the_newest_settled_run() {
-        use factory_core::bench::{BenchAttempt, BenchRun, BenchRunStatus, Verdict};
-
+    async fn bench_resolve_rate_is_the_configuration_judged_last_and_names_it() {
+        use factory_core::bench::Verdict;
         let engine = test_engine(Vec::new());
-        let mut pass = BenchAttempt::pending("a1".into(), "case1".into(), "agent-a".into(), 1);
-        pass.verdict = Some(Verdict::Pass);
-        let mut fail = BenchAttempt::pending("a2".into(), "case2".into(), "agent-b".into(), 1);
-        fail.verdict = Some(Verdict::Fail);
-        let run = BenchRun {
-            id: "run-1".into(),
-            dataset: "eval-set-a".into(),
-            dataset_revision: 1,
-            cases: Vec::new(),
-            case_bases: Default::default(),
-            agents: vec!["agent-a".into(), "agent-b".into()],
-            attempts_per_case: 1,
-            concurrency: 1,
-            status: BenchRunStatus::Done,
-            attempts: vec![pass.clone(), fail.clone()],
-            started_at: Utc::now(),
-            ended_at: Some(Utc::now()),
-            composed_from: Vec::new(),
-            source_revisions: Default::default(),
-            note: None,
-        };
-        // `put_run` never trusts `attempts` embedded on the struct -- they
-        // live in their own table (`BenchStore::attempts`), written
-        // separately, the same way `bench::engine` itself writes them.
-        engine.l5.bench.put_run(&run).await.unwrap();
-        engine.l5.bench.put_attempt(&run.id, &pass).await.unwrap();
-        engine.l5.bench.put_attempt(&run.id, &fail).await.unwrap();
-
-        let now = Utc::now();
+        judged_bench(&engine, "eval-set-a", Utc::now(), &[("agent-a", Verdict::Pass), ("agent-b", Verdict::Fail)]).await;
         let id = MetricId::new("bench.resolve_rate.eval-set-a").unwrap();
-        let computed = engine.metrics(&[id], now).await.unwrap();
-        assert_eq!(computed.values[0].value, Some(0.5), "one pass and one fail across two configurations");
+        let computed = engine.metrics(&[id], Utc::now()).await.unwrap();
+        let value = &computed.values[0];
+        assert_eq!(value.value, Some(0.0), "agent-b's, not the half both would average to");
+        let reason = value.reason.as_deref().unwrap_or_default();
+        for part in ["model-of-agent-b", "agent-b", "eval-set-a@0"] {
+            assert!(reason.contains(part), "missing {part}: {reason}");
+        }
     }
 
     /// `as_of` is when the data behind a value is from, not when it was
@@ -1751,32 +1746,10 @@ mod tests {
     /// `max_age`) could never read anything as stale.
     #[tokio::test]
     async fn a_ratio_and_a_resolve_rate_are_as_of_their_newest_data_not_the_moment_asked() {
-        use factory_core::bench::{BenchAttempt, BenchRun, BenchRunStatus, Verdict};
-
         let engine = test_engine(Vec::new());
         finished_run(&engine, "old", RunStatus::Done, Trigger::Manual, chrono::Duration::days(10)).await;
         let settled = Utc::now() - chrono::Duration::days(3);
-        let mut pass = BenchAttempt::pending("a1".into(), "case1".into(), "agent-a".into(), 1);
-        pass.verdict = Some(Verdict::Pass);
-        let run = BenchRun {
-            id: "run-1".into(),
-            dataset: "smoke".into(),
-            dataset_revision: 1,
-            cases: Vec::new(),
-            case_bases: Default::default(),
-            agents: vec!["agent-a".into()],
-            attempts_per_case: 1,
-            concurrency: 1,
-            status: BenchRunStatus::Done,
-            attempts: vec![pass.clone()],
-            started_at: settled - chrono::Duration::hours(1),
-            ended_at: Some(settled),
-            composed_from: Vec::new(),
-            source_revisions: Default::default(),
-            note: None,
-        };
-        engine.l5.bench.put_run(&run).await.unwrap();
-        engine.l5.bench.put_attempt(&run.id, &pass).await.unwrap();
+        judged_bench(&engine, "smoke", settled, &[("agent-a", factory_core::bench::Verdict::Pass)]).await;
 
         let now = Utc::now();
         let ids: Vec<MetricId> = ["first_pass_yield", "scrap_rate", "throughput_week", "bench.resolve_rate.smoke"]
@@ -1821,7 +1794,7 @@ mod tests {
         let id = MetricId::new("bench.resolve_rate.eval-set-a").unwrap();
         let computed = engine.metrics(&[id], now).await.unwrap();
         assert_eq!(computed.values[0].value, None);
-        assert!(computed.values[0].reason.as_deref().unwrap().contains("no settled bench run"));
+        assert!(computed.values[0].reason.as_deref().unwrap().contains("no configuration has finished a bench run"));
     }
 
     // ------------------------------------------------------- goal_tasks_done

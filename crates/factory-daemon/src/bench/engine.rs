@@ -19,34 +19,45 @@ use crate::l5_spawner::L5Spawner;
 use crate::worktree;
 use chrono::Utc;
 use factory_core::bench::{
-    derive_config, tail_4kib, BenchAttempt, BenchOrigin, BenchRun, BenchRunStatus, Verdict,
+    agent_plans, changed_without_a_revision, derive_config, nothing_missing, plan_cells, tail_4kib, BenchAddition,
+    BenchAttempt, BenchOrigin, BenchPlan, BenchRun, BenchRunStatus, BenchStart, CellPlan, ConfigSnapshot, Verdict,
+    WantedCell,
 };
 use factory_core::dataset::{Case, Dataset};
 use factory_core::error::{FactoryError, Result};
 use factory_core::event::Event;
 use factory_core::run::{BlockSource, Run, RunStatus};
 use factory_core::task::{NewTask, Task, TaskEntry, TaskStatus};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-fn missing(kind: &str, id: &str) -> FactoryError {
-    FactoryError::BadRequest(format!("no such {kind}: {id}"))
+/// A start, worked out against the version it would join.
+struct Planned {
+    /// The version's run with the start's cases frozen, not yet added to.
+    run: BenchRun,
+    exists: bool,
+    new_cases: Vec<String>,
+    cells: Vec<CellPlan>,
+    /// Why a case's base is no commit, by case id.
+    unresolved_bases: BTreeMap<String, String>,
+    refusal: Option<String>,
 }
 
-/// #388: a composed run's attempts ran -- and their worktrees live -- in the
-/// runs it was composed from, so neither cancelling nor cleaning it means
-/// anything but touching those runs' evidence behind their back. Cleaning a
-/// source stays allowed; the composed run keeps its records either way.
-fn refuse_composed(run: &BenchRun, what: &str) -> Result<()> {
-    if run.is_composed() {
-        return Err(FactoryError::BadRequest(format!(
-            "bench run {} was composed from {}; there is nothing of its own to {what} -- its attempts' worktrees \
-             belong to those runs",
-            run.id,
-            run.composed_from.join(", ")
-        )));
+/// An agent this run never had is a typo, not an agent with nothing to do.
+fn refuse_unknown_agent(run: &BenchRun, agent: Option<&str>) -> Result<()> {
+    match agent {
+        Some(name) if !run.agents().iter().any(|a| a == name) => Err(FactoryError::BadRequest(format!(
+            "agent {name:?} is not part of {}; it has {}",
+            run.version(),
+            run.agents().join(", ")
+        ))),
+        _ => Ok(()),
     }
-    Ok(())
+}
+
+fn missing(kind: &str, id: &str) -> FactoryError {
+    FactoryError::BadRequest(format!("no such {kind}: {id}"))
 }
 
 /// #381: the run is blocked on its agent's own `task report --status
@@ -107,17 +118,8 @@ async fn resolve_commit(scope_path: &Path, rev: &str) -> Option<String> {
 /// The `Arc`-holding entry points of the bench engine (spawners, startup and the periodic sweep). Each hands the
 /// service an `L5Spawner`; the bodies live in `L5Service` below.
 impl Engine {
-    pub(crate) async fn start_bench_run(
-        self: &Arc<Self>,
-        dataset_name: &str,
-        agents: Vec<String>,
-        attempts_per_case: u32,
-        concurrency: u32,
-        case_ids: Option<Vec<String>>,
-    ) -> Result<BenchRun> {
-        self.l5_service()
-            .start_bench_run(dataset_name, agents, attempts_per_case, concurrency, case_ids, &self.l5_spawner())
-            .await
+    pub(crate) async fn start_bench_run(self: &Arc<Self>, start: BenchStart) -> Result<BenchRun> {
+        self.l5_service().start_bench_run(start, &self.l5_spawner()).await
     }
 
     pub(crate) async fn sweep_bench_runs(self: &Arc<Self>) {
@@ -193,169 +195,214 @@ impl Engine {
 impl L5Service<'_> {
     // -- starting ------------------------------------------------------
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn start_bench_run(
-        &self,
-        dataset_name: &str,
-        agents: Vec<String>,
-        attempts_per_case: u32,
-        concurrency: u32,
-        case_ids: Option<Vec<String>>, spawner: &L5Spawner) -> Result<BenchRun> {
-        crate::datasets::refuse_bad_name(dataset_name)?;
-        if agents.is_empty() {
-            return Err(FactoryError::BadRequest(
-                "a bench run needs at least one --agent".into(),
-            ));
+    /// What `start` would do to the run of its dataset's current revision.
+    /// Nothing is stored or dispatched; a start does exactly this under
+    /// `bench_edit` and then writes it.
+    async fn plan_start(&self, start: &BenchStart) -> Result<Planned> {
+        crate::datasets::refuse_bad_name(&start.dataset)?;
+        if start.agents.is_empty() {
+            return Err(FactoryError::BadRequest("a bench run needs at least one --agent".into()));
         }
-        let attempts_per_case = attempts_per_case.max(1);
-        let concurrency = concurrency.max(1);
-
         let factory = self.wiring.snapshot();
-        let dataset = Dataset::load(&factory.datasets_dir(), dataset_name)?
-            .ok_or_else(|| FactoryError::BadRequest(format!("no such dataset: {dataset_name:?}")))?;
-
-        let cases: Vec<Case> = match &case_ids {
+        let dataset = Dataset::load(&factory.datasets_dir(), &start.dataset)?
+            .ok_or_else(|| FactoryError::BadRequest(format!("no such dataset: {:?}", start.dataset)))?;
+        let cases: Vec<Case> = match &start.cases {
             None => dataset.cases.clone(),
-            Some(ids) => {
-                let mut picked = Vec::with_capacity(ids.len());
-                for id in ids {
-                    let case = dataset
-                        .cases
-                        .iter()
-                        .find(|c| &c.id == id)
-                        .ok_or_else(|| {
-                            FactoryError::BadRequest(format!(
-                                "dataset {dataset_name:?} has no case {id:?}"
-                            ))
-                        })?;
-                    picked.push(case.clone());
-                }
-                picked
-            }
+            Some(ids) => ids
+                .iter()
+                .map(|id| {
+                    dataset.cases.iter().find(|c| &c.id == id).cloned().ok_or_else(|| {
+                        FactoryError::BadRequest(format!("dataset {:?} has no case {id:?}", start.dataset))
+                    })
+                })
+                .collect::<Result<_>>()?,
         };
         if cases.is_empty() {
-            return Err(FactoryError::BadRequest(
-                "this bench run would attempt no cases at all".into(),
-            ));
+            return Err(FactoryError::BadRequest("this bench run would attempt no cases at all".into()));
         }
 
-        // Resolved once, now, to the full commit SHA: every agent's attempt
-        // at a case must start from the same commit, so a case without its
-        // own `base` gets the scope's HEAD pinned here rather than re-read
-        // at each attempt's own dispatch, and `git` downstream only ever
-        // sees a SHA, never a case-supplied string. A scope that is not
+        let stored = self.state.bench.version(&dataset.name, dataset.revision).await?;
+        let exists = stored.is_some();
+        let run = stored.unwrap_or_else(|| BenchRun::of_version(uuid::Uuid::new_v4().to_string(), &dataset, Utc::now()));
+        let mut planned = Planned {
+            exists,
+            new_cases: cases
+                .iter()
+                .filter(|case| !run.cases.iter().any(|c| c.id == case.id))
+                .map(|case| case.id.clone())
+                .collect(),
+            run,
+            cells: Vec::new(),
+            unresolved_bases: BTreeMap::new(),
+            refusal: None,
+        };
+        let changes = planned.run.changes_since_frozen(&dataset.cases);
+        if !changes.is_empty() {
+            planned.refusal = Some(changed_without_a_revision(&planned.run.version(), &changes));
+            return Ok(planned);
+        }
+
+        // Resolved once per version, to the full commit SHA, when the case
+        // first joins it: every attempt at a case, of every agent and however
+        // much later, starts from the same commit, and `git` downstream only
+        // ever sees a SHA, never a case-supplied string. A scope that is not
         // configured at all is left out of both maps -- `resolve_agent`
         // refuses those attempts later, by name, with a message specific to
         // the missing scope. A scope that *is* reachable but whose `base`
         // (given, or the implied `HEAD`) does not resolve to a commit there
-        // never dispatches at all: recorded in `unresolved` below, and every
-        // attempt at that case is marked `skipped` instead of pending.
-        let mut case_bases = std::collections::BTreeMap::new();
-        let mut unresolved: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+        // never dispatches at all: its attempts are marked `skipped` instead
+        // of pending, and the next start tries to resolve it again.
+        let mut bases = BTreeMap::new();
         for case in &cases {
-            let Ok(scope_path) = factory.scope_path(&case.scope) else {
-                continue;
-            };
-            let wanted = case.base.as_deref().unwrap_or("HEAD");
-            match resolve_commit(&scope_path, wanted).await {
-                Some(sha) => {
-                    case_bases.insert(case.id.clone(), sha);
-                }
-                None => {
-                    unresolved.insert(
-                        case.id.clone(),
-                        format!(
-                            "base {wanted:?} does not resolve to a commit in scope {:?}",
-                            case.scope
-                        ),
-                    );
-                }
-            }
-        }
-
-        let now = Utc::now();
-        let mut attempts = Vec::new();
-        for case in &cases {
-            for agent in &agents {
-                for n in 1..=attempts_per_case {
-                    let mut attempt = BenchAttempt::pending(
-                        uuid::Uuid::new_v4().to_string(),
-                        case.id.clone(),
-                        agent.clone(),
-                        n,
-                    );
-                    if let Some(reason) = unresolved.get(&case.id) {
-                        attempt.verdict = Some(Verdict::Skipped);
-                        attempt.reason = Some(reason.clone());
-                        attempt.started_at = Some(now);
-                        attempt.ended_at = Some(now);
-                    }
-                    attempts.push(attempt);
-                }
-            }
-        }
-
-        // `#387`: a run that cannot finish is refused here, before anything is
-        // stored or dispatched. Every attempt that dispatches takes a new
-        // worktree of its own and keeps it until `bench clean`, so all of them
-        // need a slot at once, whatever `concurrency` says. One that will be
-        // skipped instead takes none. The cap counts per scope directory, and
-        // two cases can spell one scope differently, so group by the path.
-        //
-        // This is a look, not a reservation: other work can take a slot later,
-        // and an attempt that then finds the scope full is judged `skipped`.
-        let mut wanted: std::collections::BTreeMap<std::path::PathBuf, (&str, usize)> = Default::default();
-        for attempt in attempts.iter().filter(|a| a.is_pending()) {
-            let Some(case) = cases.iter().find(|c| c.id == attempt.case_id) else { continue };
-            if self.wiring.resolve_agent(&case.scope, &attempt.agent).is_err() {
+            if planned.run.case_bases.contains_key(&case.id) {
                 continue;
             }
             let Ok(scope_path) = factory.scope_path(&case.scope) else { continue };
+            let wanted = case.base.as_deref().unwrap_or("HEAD");
+            match resolve_commit(&scope_path, wanted).await {
+                Some(sha) => {
+                    bases.insert(case.id.clone(), sha);
+                }
+                None => {
+                    let reason = format!("base {wanted:?} does not resolve to a commit in scope {:?}", case.scope);
+                    planned.unresolved_bases.insert(case.id.clone(), reason);
+                }
+            }
+        }
+        planned.run.freeze(&dataset, &cases, &bases);
+
+        let mut wanted = Vec::new();
+        for case in &cases {
+            for agent in &start.agents {
+                let config = self.bench_config(&case.scope, agent).map(|(_, config)| config);
+                wanted.push(WantedCell { case_id: case.id.clone(), agent: agent.clone(), config });
+            }
+        }
+        planned.cells = plan_cells(&planned.run, wanted, start.attempts.max(1));
+        if planned.cells.iter().all(|cell| cell.missing == 0) {
+            let agents = agent_plans(&planned.cells);
+            planned.refusal = Some(nothing_missing(&planned.run.version(), start.attempts.max(1), &agents));
+            return Ok(planned);
+        }
+
+        // `#387`: a start that cannot finish is refused here, before anything
+        // is stored or dispatched. Every attempt that dispatches takes a new
+        // worktree of its own and keeps it until `bench clean`, so all of them
+        // need a slot at once, whatever `concurrency` says. One that will be
+        // skipped instead takes none, and neither does what the version holds
+        // already. The cap counts per scope directory, and two cases can spell
+        // one scope differently, so group by the path.
+        //
+        // This is a look, not a reservation: other work can take a slot later,
+        // and an attempt that then finds the scope full is judged `skipped`.
+        let mut needed: BTreeMap<std::path::PathBuf, (&str, usize)> = BTreeMap::new();
+        for cell in &planned.cells {
+            if cell.unresolved.is_some() || planned.unresolved_bases.contains_key(&cell.case_id) {
+                continue;
+            }
+            let Some(case) = cases.iter().find(|c| c.id == cell.case_id) else { continue };
+            let Ok(scope_path) = factory.scope_path(&case.scope) else { continue };
             let key = scope_path.canonicalize().unwrap_or(scope_path);
-            wanted.entry(key).or_insert((&case.scope, 0)).1 += 1;
+            needed.entry(key).or_insert((&case.scope, 0)).1 += cell.missing as usize;
         }
-        for (scope_path, (scope, count)) in &wanted {
-            self.wiring.l4().port().require_workspace_room(scope, scope_path, *count).await?;
+        for (scope_path, (scope, count)) in needed.iter().filter(|(_, (_, count))| *count > 0) {
+            match self.wiring.l4().port().require_workspace_room(scope, scope_path, *count).await {
+                Ok(()) => {}
+                Err(FactoryError::BadRequest(refusal)) => {
+                    planned.refusal = Some(refusal);
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
         }
-        drop(wanted);
+        Ok(planned)
+    }
 
-        let run = BenchRun {
-            id: uuid::Uuid::new_v4().to_string(),
-            dataset: dataset.name.clone(),
-            dataset_revision: dataset.revision,
-            cases,
-            case_bases,
-            agents,
-            attempts_per_case,
-            concurrency,
-            status: BenchRunStatus::Running,
-            attempts,
-            started_at: Utc::now(),
-            ended_at: None,
-            composed_from: Vec::new(),
-            source_revisions: Default::default(),
-            note: None,
+    /// What `agent` is in `scope` right now, and the configuration a bench
+    /// attempt of it there would run -- or why it does not resolve.
+    fn bench_config(&self, scope: &str, agent: &str) -> std::result::Result<(String, ConfigSnapshot), String> {
+        match self.wiring.resolve_agent(scope, agent) {
+            Ok((name, adapter, declaration)) => {
+                let args = declaration.as_ref().map(|d| d.args.clone()).unwrap_or_default();
+                let sandbox = declaration
+                    .as_ref()
+                    .map(|d| d.sandbox.as_str().to_string())
+                    .unwrap_or_else(|| "none".to_string());
+                Ok((name, derive_config(&adapter, &args, &sandbox)))
+            }
+            Err(e) => Err(format!("agent {agent:?} does not resolve in scope {scope:?}: {e}")),
+        }
+    }
+
+    /// The plan a person reads before they start anything.
+    pub(crate) async fn plan_bench_run(&self, start: BenchStart) -> Result<BenchPlan> {
+        let planned = self.plan_start(&start).await?;
+        Ok(BenchPlan {
+            dataset: planned.run.dataset.clone(),
+            dataset_revision: planned.run.dataset_revision,
+            run_id: planned.exists.then(|| planned.run.id.clone()),
+            attempts: start.attempts.max(1),
+            new_cases: planned.new_cases,
+            agents: agent_plans(&planned.cells),
+            starts: planned.cells.iter().map(|cell| cell.missing).sum(),
+            refusal: planned.refusal,
+        })
+    }
+
+    /// Add `start` to the one run of its dataset's current revision, creating
+    /// that run if this is its first. Held under `bench_edit` from reading the
+    /// version to writing it, so two starts at once see each other: the second
+    /// joins what the first created and never starts an attempt twice.
+    pub(crate) async fn start_bench_run(&self, start: BenchStart, spawner: &L5Spawner) -> Result<BenchRun> {
+        let run_id = {
+            let _guard = self.state.bench_edit.lock().await;
+            let planned = self.plan_start(&start).await?;
+            if let Some(refusal) = planned.refusal {
+                return Err(FactoryError::BadRequest(refusal));
+            }
+            let mut agents: Vec<String> = Vec::new();
+            for cell in planned.cells.iter().filter(|cell| cell.missing > 0) {
+                if !agents.contains(&cell.agent) {
+                    agents.push(cell.agent.clone());
+                }
+            }
+            let now = Utc::now();
+            let addition = BenchAddition {
+                id: uuid::Uuid::new_v4().to_string(),
+                agents,
+                attempts_per_case: start.attempts.max(1),
+                concurrency: start.concurrency.max(1),
+                note: start.note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()),
+                status: BenchRunStatus::Running,
+                started_at: now,
+                ended_at: None,
+            };
+            let mut run = planned.run;
+            let changed = run.add(addition, &planned.cells, &planned.unresolved_bases, now, || {
+                uuid::Uuid::new_v4().to_string()
+            });
+            self.state.bench.put_run_with(&run, &changed).await?;
+            let id = run.id.clone();
+            self.wiring.bus().publish(Event::BenchRunUpdated { run });
+            id
         };
-        self.state.bench.put_run(&run).await?;
-        for attempt in &run.attempts {
-            self.state.bench.put_attempt(&run.id, attempt).await?;
-        }
-        self.wiring.bus().publish(Event::BenchRunUpdated { run: run.clone() });
 
-        self.advance_bench_run(&run.id, spawner).await?;
-        self.state.bench
-            .get_run(&run.id)
+        self.advance_bench_run(&run_id, spawner).await?;
+        self.state
+            .bench
+            .get_run(&run_id)
             .await?
-            .ok_or_else(|| missing("bench run", &run.id))
+            .ok_or_else(|| missing("bench run", &run_id))
     }
 
     // -- advancing -------------------------------------------------------
 
-    /// Start as many pending attempts as `concurrency` still allows. Called
-    /// after a run starts, after any attempt settles, and by recovery.
+    /// Start as many pending attempts of each addition as its own
+    /// `concurrency` still allows. Called after a start, after any attempt
+    /// settles, and by recovery.
     pub(crate) async fn advance_bench_run(&self, run_id: &str, spawner: &L5Spawner) -> Result<()> {
         let mut to_start = Vec::new();
-        {
+        let run = {
             let _guard = self.state.bench_edit.lock().await;
             let Some(mut run) = self.state.bench.get_run(run_id).await? else {
                 return Ok(());
@@ -364,79 +411,70 @@ impl L5Service<'_> {
                 return Ok(());
             }
 
-            let in_flight = run.attempts.iter().filter(|a| a.is_in_flight()).count();
-            let mut slots = (run.concurrency as usize).saturating_sub(in_flight);
+            let mut slots: BTreeMap<String, usize> = run
+                .additions
+                .iter()
+                .filter(|a| a.status == BenchRunStatus::Running)
+                .map(|a| (a.id.clone(), a.concurrency.max(1) as usize))
+                .collect();
+            for attempt in run.attempts.iter().filter(|a| a.is_in_flight()) {
+                if let Some(free) = slots.get_mut(&attempt.addition) {
+                    *free = free.saturating_sub(1);
+                }
+            }
 
-            let cases = run.cases.clone();
-            let dataset = run.dataset.clone();
-            for attempt in &mut run.attempts {
-                if slots == 0 {
-                    break;
-                }
-                if !attempt.is_pending() {
-                    continue;
-                }
-                let Some(case) = cases.iter().find(|c| c.id == attempt.case_id) else {
+            let mut changed = Vec::new();
+            for attempt in run.attempts.iter_mut().filter(|a| a.is_pending()) {
+                let Some(free) = slots.get_mut(&attempt.addition).filter(|free| **free > 0) else { continue };
+                let now = Utc::now();
+                let Some(case) = run.cases.iter().find(|c| c.id == attempt.case_id) else {
                     attempt.verdict = Some(Verdict::Error);
                     attempt.reason = Some("the case no longer exists in this run's snapshot".into());
-                    attempt.ended_at = Some(Utc::now());
+                    attempt.ended_at = Some(now);
+                    changed.push(attempt.clone());
                     continue;
                 };
-                match self.wiring.resolve_agent(&case.scope, &attempt.agent) {
-                    Ok((agent_name, adapter_name, declaration)) => {
-                        let full_args = declaration.as_ref().map(|d| d.args.clone()).unwrap_or_default();
-                        let sandbox = declaration
-                            .as_ref()
-                            .map(|d| d.sandbox.as_str().to_string())
-                            .unwrap_or_else(|| "none".to_string());
-                        let config = derive_config(&adapter_name, &full_args, &sandbox);
-                        let task_id = uuid::Uuid::new_v4().to_string();
-                        attempt.task_id = Some(task_id.clone());
-                        attempt.started_at = Some(Utc::now());
+                // Resolved again here: an attempt records what it was really
+                // dispatched with, which an edit since the start may have
+                // changed.
+                match self.bench_config(&case.scope, &attempt.agent) {
+                    Ok((agent_name, config)) => {
+                        attempt.task_id = Some(uuid::Uuid::new_v4().to_string());
+                        attempt.started_at = Some(now);
                         attempt.config = Some(config);
-                        slots -= 1;
-                        to_start.push((
-                            task_id,
-                            case.clone(),
-                            agent_name,
-                            attempt.attempt,
-                            dataset.clone(),
-                            run.case_bases.get(&case.id).cloned(),
-                        ));
+                        *free -= 1;
+                        to_start.push((attempt.clone(), case.clone(), agent_name));
                     }
-                    Err(e) => {
+                    Err(reason) => {
                         attempt.verdict = Some(Verdict::Skipped);
-                        attempt.reason = Some(format!(
-                            "agent {:?} does not resolve in scope {:?}: {e}",
-                            attempt.agent, case.scope
-                        ));
-                        attempt.ended_at = Some(Utc::now());
+                        attempt.reason = Some(reason);
+                        attempt.ended_at = Some(now);
                     }
                 }
+                changed.push(attempt.clone());
             }
-            for attempt in &run.attempts {
-                self.state.bench.put_attempt(run_id, attempt).await?;
+            let moved = run.refresh(Utc::now());
+            if changed.is_empty() && !moved {
+                return Ok(());
             }
-            if run.attempts.iter().all(|a| a.verdict.is_some()) && run.status == BenchRunStatus::Running {
-                run.status = BenchRunStatus::Done;
-                run.ended_at = Some(Utc::now());
-            }
-            self.state.bench.put_run(&run).await?;
+            self.state.bench.put_run_with(&run, &changed).await?;
             self.wiring.bus().publish(Event::BenchRunUpdated { run: run.clone() });
-        }
+            run
+        };
 
-        for (task_id, case, agent_name, attempt_n, dataset, base) in to_start {
+        for (attempt, case, agent_name) in to_start {
+            let Some(task_id) = attempt.task_id else { continue };
             let origin = BenchOrigin {
-                bench_run_id: run_id.to_string(),
+                bench_run_id: run.id.clone(),
                 case_id: case.id.clone(),
                 agent: agent_name.clone(),
-                attempt: attempt_n,
+                attempt: attempt.attempt,
                 // L4 places the run from these, without calling back up for them.
-                base,
+                base: attempt.base,
                 reset: case.reset.clone(),
             };
             let new = NewTask {
-                title: format!("bench {dataset}/{} · {agent_name} · #{attempt_n}", case.id),
+                title: format!("bench {}/{} · {agent_name} · #{}", run.dataset, case.id, attempt.attempt),
                 instructions: case.instructions.clone(),
                 scope: Some(case.scope.clone()),
                 agent: Some(agent_name),
@@ -444,7 +482,7 @@ impl L5Service<'_> {
                 worktree: Some(true),
                 ..Default::default()
             };
-            spawner.spawn_bench_attempt(new, origin, task_id.clone(), run_id.to_string());
+            spawner.spawn_bench_attempt(new, origin, task_id, run.id.clone());
         }
         Ok(())
     }
@@ -473,7 +511,7 @@ impl L5Service<'_> {
             attempt.verdict = Some(Verdict::Error);
             attempt.reason = Some(format!("could not create the task: {reason}"));
             attempt.ended_at = Some(Utc::now());
-            let _ = self.state.bench.put_attempt(run_id, attempt).await;
+            let _ = self.state.bench.put_attempt(&run.id, attempt).await;
             self.wiring.bus().publish(Event::BenchRunUpdated { run: run.clone() });
         }
     }
@@ -572,9 +610,10 @@ impl L5Service<'_> {
         let Some(run) = self.state.bench.get_run(&origin.bench_run_id).await? else {
             return Ok(());
         };
-        let Some(idx) = run.attempts.iter().position(|a| {
-            a.case_id == origin.case_id && a.agent == origin.agent && a.attempt == origin.attempt
-        }) else {
+        // By its task, the one thing about an attempt that is never reused: a
+        // version can hold two `#1`s of one agent, from runs it was folded
+        // together from.
+        let Some(idx) = run.attempts.iter().position(|a| a.task_id.as_deref() == Some(task.id.as_str())) else {
             return Ok(());
         };
         if run.attempts[idx].verdict.is_some() {
@@ -612,7 +651,7 @@ impl L5Service<'_> {
             attempt.started_at = Some(task.created_at);
             attempt.ended_at = Some(now);
             attempt.wall_clock_seconds = Some((now - task.created_at).num_seconds());
-            return self.finish_bench_judgement(&origin.bench_run_id, task, attempt).await.map(drop);
+            return self.finish_bench_judgement(&run.id, task, attempt).await.map(drop);
         };
 
         // #381: a run its agent reported `blocked` is as finished as a bench
@@ -633,7 +672,7 @@ impl L5Service<'_> {
         attempt.ended_at = Some(ended_at);
         attempt.wall_clock_seconds = Some((ended_at - task_run.started_at).num_seconds());
 
-        let case = run.cases.iter().find(|c| c.id == origin.case_id).cloned();
+        let case = run.cases.iter().find(|c| c.id == attempt.case_id).cloned();
 
         match task_run.status {
             RunStatus::Cancelled => {
@@ -689,7 +728,7 @@ impl L5Service<'_> {
             }
         }
 
-        let recorded = self.finish_bench_judgement(&origin.bench_run_id, task, attempt).await?;
+        let recorded = self.finish_bench_judgement(&run.id, task, attempt).await?;
         // A verdict somebody else recorded first (a concurrent cancel) ended
         // the run on its own; only this judgement's own verdict ends it here.
         if blocked && recorded {
@@ -802,11 +841,12 @@ impl L5Service<'_> {
     /// Re-reads the run fresh under `bench_edit` rather than trusting
     /// whatever `judge_bench_attempt` saw before the gate ran (which can
     /// take minutes): a `cancel_bench_run` landing in that window may have
-    /// already moved the run to `Cancelled`, or its own settle-whatever's-
+    /// already moved its addition to `Cancelled`, or its own settle-whatever's-
     /// left pass may have already given this very attempt a `Cancelled`
     /// verdict of its own. Either way, that decision stands -- this one
     /// checks the attempt is still unsettled in the fresh read before
-    /// writing anything, and never flips a run that is not still `Running`.
+    /// writing anything, and never touches an addition that is not still
+    /// `Running`.
     async fn finish_bench_judgement(&self, run_id: &str, task: &Task, attempt: BenchAttempt) -> Result<bool> {
         let _guard = self.state.bench_edit.lock().await;
         let Some(mut run) = self.state.bench.get_run(run_id).await? else {
@@ -822,8 +862,8 @@ impl L5Service<'_> {
             return Ok(false);
         }
         run.attempts[idx] = attempt.clone();
-
-        self.state.bench.put_attempt(run_id, &attempt).await?;
+        run.refresh(Utc::now());
+        self.state.bench.put_run_with(&run, std::slice::from_ref(&attempt)).await?;
         self.wiring.l4().port().journal(
             &task.id,
             TaskEntry::new(
@@ -839,46 +879,45 @@ impl L5Service<'_> {
         )
         .await;
 
-        if run.status == BenchRunStatus::Running && run.attempts.iter().all(|a| a.verdict.is_some()) {
-            run.status = BenchRunStatus::Done;
-            run.ended_at = Some(Utc::now());
-            self.state.bench.put_run(&run).await?;
-        }
         self.wiring.bus().publish(Event::BenchRunUpdated { run });
         Ok(true)
     }
 
     // -- cancel and clean --------------------------------------------------
 
-    /// Cancel every attempt not yet settled: an in-flight one through the
-    /// ordinary task-cancel path, a pending one directly, since there is no
-    /// task yet to cancel.
-    pub(crate) async fn cancel_bench_run(&self, run_id: &str) -> Result<BenchRun> {
-        let task_ids = {
+    /// Cancel every attempt not yet settled, of every agent or of the one
+    /// named: an in-flight one through the ordinary task-cancel path, a
+    /// pending one directly, since there is no task yet to cancel. Only what
+    /// is going when this is called is touched: an agent somebody adds in the
+    /// meantime runs on, and so does every other agent when one is named.
+    pub(crate) async fn cancel_bench_run(&self, run_id: &str, agent: Option<&str>) -> Result<BenchRun> {
+        let (task_ids, additions) = {
             let _guard = self.state.bench_edit.lock().await;
             let mut run = self.state.bench.get_run(run_id).await?.ok_or_else(|| missing("bench run", run_id))?;
-            refuse_composed(&run, "cancel")?;
-            if run.status != BenchRunStatus::Running {
-                return Ok(run);
-            }
+            refuse_unknown_agent(&run, agent)?;
             let mut task_ids = Vec::new();
+            let mut additions = BTreeSet::new();
+            let mut changed = Vec::new();
             for attempt in &mut run.attempts {
-                if attempt.verdict.is_some() {
+                if attempt.verdict.is_some() || agent.is_some_and(|name| attempt.agent != name) {
                     continue;
                 }
+                additions.insert(attempt.addition.clone());
                 match attempt.task_id.clone() {
                     Some(task_id) => task_ids.push(task_id),
                     None => {
                         attempt.verdict = Some(Verdict::Cancelled);
                         attempt.ended_at = Some(Utc::now());
+                        changed.push(attempt.clone());
                     }
                 }
             }
-            for attempt in &run.attempts {
-                self.state.bench.put_attempt(run_id, attempt).await?;
+            if additions.is_empty() {
+                return Ok(run); // nothing of it is going
             }
-            self.wiring.bus().publish(Event::BenchRunUpdated { run: run.clone() });
-            task_ids
+            self.state.bench.put_run_with(&run, &changed).await?;
+            self.wiring.bus().publish(Event::BenchRunUpdated { run });
+            (task_ids, additions)
         };
 
         for task_id in &task_ids {
@@ -911,48 +950,50 @@ impl L5Service<'_> {
         // nothing here can assume the worker got to it first.
         let _guard = self.state.bench_edit.lock().await;
         let mut run = self.state.bench.get_run(run_id).await?.ok_or_else(|| missing("bench run", run_id))?;
-        for idx in 0..run.attempts.len() {
-            if run.attempts[idx].verdict.is_some() {
+        let mut changed = Vec::new();
+        for attempt in &mut run.attempts {
+            let Some(task_id) = attempt.task_id.clone().filter(|id| task_ids.contains(id)) else { continue };
+            if attempt.verdict.is_some() {
                 continue;
             }
             let now = Utc::now();
-            if let Some(task_id) = run.attempts[idx].task_id.clone() {
-                if let Ok(Some(task_run)) = self.latest_run(&task_id).await {
-                    let ended_at = task_run.ended_at.unwrap_or(now);
-                    run.attempts[idx].run_id = Some(task_run.id.clone());
-                    run.attempts[idx].started_at = Some(task_run.started_at);
-                    run.attempts[idx].ended_at = Some(ended_at);
-                    run.attempts[idx].wall_clock_seconds = Some((ended_at - task_run.started_at).num_seconds());
-                }
+            if let Ok(Some(task_run)) = self.latest_run(&task_id).await {
+                let ended_at = task_run.ended_at.unwrap_or(now);
+                attempt.run_id = Some(task_run.id.clone());
+                attempt.started_at = Some(task_run.started_at);
+                attempt.ended_at = Some(ended_at);
+                attempt.wall_clock_seconds = Some((ended_at - task_run.started_at).num_seconds());
             }
-            run.attempts[idx].verdict = Some(Verdict::Cancelled);
-            if run.attempts[idx].ended_at.is_none() {
-                run.attempts[idx].ended_at = Some(now);
-            }
+            attempt.verdict = Some(Verdict::Cancelled);
+            attempt.ended_at.get_or_insert(now);
+            changed.push(attempt.clone());
         }
-        for attempt in &run.attempts {
-            self.state.bench.put_attempt(run_id, attempt).await?;
-        }
-        run.status = BenchRunStatus::Cancelled;
-        run.ended_at = Some(Utc::now());
-        self.state.bench.put_run(&run).await?;
+        run.end_cancelled(&additions, Utc::now());
+        self.state.bench.put_run_with(&run, &changed).await?;
         self.wiring.bus().publish(Event::BenchRunUpdated { run: run.clone() });
         Ok(run)
     }
 
-    /// Owner-only, explicit removal of exactly this finished run's worktrees
-    /// and branches. Never automatic, and refused while the run is still
-    /// going -- worktrees are evidence until a person asks for them back.
-    pub(crate) async fn clean_bench_run(&self, run_id: &str) -> Result<BenchRun> {
+    /// Owner-only, explicit removal of the worktrees and branches of every
+    /// agent that has finished in this run, or of the one named. Never
+    /// automatic, and never an agent that is still going -- worktrees are
+    /// evidence until a person asks for them back.
+    pub(crate) async fn clean_bench_run(&self, run_id: &str, agent: Option<&str>) -> Result<BenchRun> {
         let run = self.state.bench.get_run(run_id).await?.ok_or_else(|| missing("bench run", run_id))?;
-        refuse_composed(&run, "clean")?;
-        if run.status == BenchRunStatus::Running {
+        refuse_unknown_agent(&run, agent)?;
+        let finished = |attempt: &BenchAttempt| !run.is_going(&attempt.agent);
+        if let Some(name) = agent.filter(|name| run.is_going(name)) {
+            return Err(FactoryError::BadRequest(format!(
+                "agent {name:?} is still going in this bench run; cancel it first"
+            )));
+        }
+        if !run.attempts.is_empty() && !run.attempts.iter().any(finished) {
             return Err(FactoryError::BadRequest(
-                "this bench run is still going; cancel it first".into(),
+                "every agent of this bench run is still going; cancel it first".into(),
             ));
         }
         let factory = self.wiring.snapshot();
-        for attempt in &run.attempts {
+        for attempt in run.attempts.iter().filter(|a| finished(a) && agent.is_none_or(|name| a.agent == name)) {
             let Some(task_run_id) = &attempt.run_id else { continue };
             let Ok(Some(task_run)) = self.run_record(factory_kernel::RunSnapshotQuery::ById(task_run_id.to_string())).await else { continue };
             let (Some(path), Some(branch)) = (&task_run.worktree_path, &task_run.worktree_branch) else {
@@ -961,50 +1002,11 @@ impl L5Service<'_> {
             let Some(case) = run.cases.iter().find(|c| c.id == attempt.case_id) else { continue };
             let Ok(scope_path) = factory.scope_path(&case.scope) else { continue };
             if let Err(e) = worktree::remove(&scope_path, Path::new(path), branch).await {
-                tracing::warn!(bench_run = run_id, attempt = attempt.id, "could not remove worktree: {e}");
+                tracing::warn!(bench_run = run.id, attempt = attempt.id, "could not remove worktree: {e}");
             } else {
                 let _ = self.wiring.l4().port().release_workspaces(&[std::path::PathBuf::from(path)]).await;
             }
         }
-        Ok(run)
-    }
-
-    // -- compose -----------------------------------------------------------
-
-    /// #388: a new, finished bench run made from the settled attempts of
-    /// existing runs of `dataset` -- `bench::compose` decides what it holds
-    /// and what it refuses; this loads the sources and writes the result in
-    /// one transaction. Nothing is dispatched, no worktree is made and no
-    /// gate runs. Owner-only (`access.rs`). An unknown `--from` id is refused
-    /// by name before anything is combined.
-    pub(crate) async fn compose_bench_run(
-        &self,
-        dataset: &str,
-        from: Vec<String>,
-        exclude: Vec<String>,
-        note: Option<String>,
-    ) -> Result<BenchRun> {
-        crate::datasets::refuse_bad_name(dataset)?;
-        // Held so no source is read halfway through a cancel's own edit.
-        let _guard = self.state.bench_edit.lock().await;
-        let mut sources = Vec::with_capacity(from.len());
-        for id in &from {
-            sources.push(
-                self.state
-                    .bench
-                    .get_run(id)
-                    .await?
-                    .ok_or_else(|| missing("bench run", id))?,
-            );
-        }
-        let run = factory_core::bench::compose(dataset, &sources, &exclude, note, || {
-            uuid::Uuid::new_v4().to_string()
-        })
-        .map_err(FactoryError::BadRequest)?;
-        self.state.bench.put_run_with_attempts(&run).await?;
-        self.wiring
-            .bus()
-            .publish(Event::BenchRunUpdated { run: run.clone() });
         Ok(run)
     }
 
@@ -1102,6 +1104,44 @@ mod tests {
     use factory_core::task::{NewTask, SessionRef, TaskReport};
     use crate::worktree::SCOPE_WORKSPACE_CAP;
     use factory_plugins::{Registry, SqliteStore};
+
+    /// A run of `demo-set` going under one start called `start`, which every
+    /// attempt given belongs to.
+    fn going(id: &str, cases: Vec<Case>, mut attempts: Vec<BenchAttempt>) -> BenchRun {
+        let mut dataset = Dataset::new("demo-set", None);
+        dataset.revision = 1;
+        dataset.cases = cases;
+        let mut run = BenchRun::of_version(id.into(), &dataset, Utc::now());
+        run.freeze(&dataset, &dataset.cases, &BTreeMap::new());
+        let mut agents: Vec<String> = attempts.iter().map(|a| a.agent.clone()).collect();
+        agents.dedup();
+        run.additions.push(BenchAddition {
+            id: "start".into(),
+            agents,
+            attempts_per_case: 1,
+            concurrency: 1,
+            note: None,
+            status: BenchRunStatus::Running,
+            started_at: Utc::now(),
+            ended_at: None,
+        });
+        run.status = BenchRunStatus::Running;
+        attempts.iter_mut().for_each(|a| a.addition = "start".into());
+        run.attempts = attempts;
+        run
+    }
+
+    /// `agents` at every case of `demo-set`, `attempts` times, one at a time.
+    fn start_of(agents: &[&str], attempts: u32) -> BenchStart {
+        BenchStart {
+            dataset: "demo-set".into(),
+            agents: agents.iter().map(|a| a.to_string()).collect(),
+            attempts,
+            concurrency: 1,
+            cases: None,
+            note: None,
+        }
+    }
 
     fn build_engine(scope_path: std::path::PathBuf) -> Arc<Engine> {
         build_engine_with_registry(scope_path, Registry::with_builtins())
@@ -1289,25 +1329,8 @@ mod tests {
         let mut attempt = BenchAttempt::pending("attempt".into(), "case".into(), "shell".into(), 1);
         attempt.verdict = Some(Verdict::Error);
         attempt.ended_at = Some(Utc::now());
-        let run = BenchRun {
-            id: "timer-run".into(),
-            dataset: "demo".into(),
-            dataset_revision: 1,
-            cases: vec![],
-            case_bases: Default::default(),
-            agents: vec!["shell".into()],
-            attempts_per_case: 1,
-            concurrency: 1,
-            status: BenchRunStatus::Running,
-            attempts: vec![],
-            started_at: Utc::now(),
-            ended_at: None,
-            composed_from: Vec::new(),
-            source_revisions: Default::default(),
-            note: None,
-        };
-        engine.l5.bench.put_run(&run).await.unwrap();
-        engine.l5.bench.put_attempt(&run.id, &attempt).await.unwrap();
+        let run = going("timer-run", vec![], vec![attempt]);
+        engine.l5.bench.put_run_with(&run, &run.attempts).await.unwrap();
         let (shutdown, rx) = tokio::sync::watch::channel(false);
         // No scheduler::run, startup recovery, or task report can drive this.
         let timer = tokio::spawn(crate::bench::run(engine.clone(), rx));
@@ -1397,27 +1420,11 @@ mod tests {
             ..Default::default()
         };
         let attempt = BenchAttempt::pending(uuid::Uuid::new_v4().to_string(), case.id.clone(), agent.to_string(), 1);
-        let run = BenchRun {
-            id: run_id.to_string(),
-            dataset: "demo-set".into(),
-            dataset_revision: 1,
-            cases: vec![case],
-            case_bases: Default::default(),
-            agents: vec![agent.to_string()],
-            attempts_per_case: 1,
-            concurrency: 1,
-            status: BenchRunStatus::Running,
-            attempts: vec![attempt],
-            started_at: Utc::now(),
-            ended_at: None,
-            composed_from: Vec::new(),
-            source_revisions: Default::default(),
-            note: None,
-        };
-        engine.l5.bench.put_run(&run).await.unwrap();
-        for attempt in &run.attempts {
-            engine.l5.bench.put_attempt(&run.id, attempt).await.unwrap();
-        }
+        let mut run = going(run_id, vec![case], vec![attempt]);
+        // Every run in here is a version of its own: the tests of one engine
+        // seed several.
+        run.dataset = format!("demo-set-{run_id}");
+        engine.l5.bench.put_run_with(&run, &run.attempts).await.unwrap();
 
         let task = engine
             .l4_service()
@@ -2245,27 +2252,8 @@ mod tests {
         attempt.task_id = Some(task.id.clone());
         attempt.started_at = Some(Utc::now());
 
-        let run = BenchRun {
-            id: origin.bench_run_id.clone(),
-            dataset: "demo-set".into(),
-            dataset_revision: 1,
-            cases: vec![case],
-            case_bases: Default::default(),
-            agents: vec!["shell".into()],
-            attempts_per_case: 1,
-            concurrency: 1,
-            status: BenchRunStatus::Running,
-            attempts: vec![attempt],
-            started_at: Utc::now(),
-            ended_at: None,
-            composed_from: Vec::new(),
-            source_revisions: Default::default(),
-            note: None,
-        };
-        engine.l5.bench.put_run(&run).await.unwrap();
-        for a in &run.attempts {
-            engine.l5.bench.put_attempt(&run.id, a).await.unwrap();
-        }
+        let run = going(&origin.bench_run_id, vec![case], vec![attempt]);
+        engine.l5.bench.put_run_with(&run, &run.attempts).await.unwrap();
 
         // A real, still-running `Run` row -- what `cancel_task_run` needs in
         // order to find anything to cancel, and what carries the worktree
@@ -2298,8 +2286,9 @@ mod tests {
             .await
             .unwrap();
 
-        let settled = engine.l5_service().cancel_bench_run(&origin.bench_run_id).await.unwrap();
-        assert_eq!(settled.status, BenchRunStatus::Cancelled);
+        let settled = engine.l5_service().cancel_bench_run(&origin.bench_run_id, None).await.unwrap();
+        assert_eq!(settled.additions[0].status, BenchRunStatus::Cancelled);
+        assert_eq!(settled.status, BenchRunStatus::Done, "a run is running or done; what was cancelled is the start");
         let attempt = &settled.attempts[0];
         assert_eq!(attempt.verdict, Some(Verdict::Cancelled), "{attempt:?}");
         assert_eq!(
@@ -2391,8 +2380,8 @@ mod tests {
 
         // Give the gate time to actually be running before cancelling.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        let cancelled = engine.l5_service().cancel_bench_run(&origin.bench_run_id).await.unwrap();
-        assert_eq!(cancelled.status, BenchRunStatus::Cancelled);
+        let cancelled = engine.l5_service().cancel_bench_run(&origin.bench_run_id, None).await.unwrap();
+        assert_eq!(cancelled.additions[0].status, BenchRunStatus::Cancelled);
 
         handle.await.unwrap();
 
@@ -2405,9 +2394,9 @@ mod tests {
              Pass the gate computes afterward: {attempt:?}"
         );
         assert_eq!(
-            settled.status,
+            settled.additions[0].status,
             BenchRunStatus::Cancelled,
-            "the run's own status must not be flipped back to Done by the late judgement"
+            "the start must not be flipped back to Done by the late judgement"
         );
     }
 
@@ -2584,254 +2573,12 @@ mod tests {
         assert_eq!(attempt.verdict, Some(Verdict::Pass), "{attempt:?}");
     }
 
-    // ------------------------------------------------------------------
-    // #388: bench compose
-    // ------------------------------------------------------------------
-
-    /// A finished run of `dataset` with one settled attempt per agent at case
-    /// `c1`, written the way the store holds any run. Each attempt names a
-    /// task run that does not exist, as one whose worktree is already gone.
-    async fn seed_finished(
-        engine: &Arc<Engine>,
-        id: &str,
-        dataset: &str,
-        revision: u64,
-        agents: &[&str],
-    ) -> BenchRun {
-        let case: Case = serde_json::from_value(
-            serde_json::json!({"id": "c1", "title": "case one", "scope": "demo"}),
-        )
-        .unwrap();
-        let attempts = agents
-            .iter()
-            .map(|agent| {
-                let mut a = BenchAttempt::pending(
-                    format!("{id}-{agent}"),
-                    "c1".into(),
-                    agent.to_string(),
-                    1,
-                );
-                a.task_id = Some(format!("task-{id}-{agent}"));
-                a.run_id = Some(format!("gone-{id}-{agent}"));
-                a.verdict = Some(Verdict::Pass);
-                a.reported = Some("done".into());
-                a.gate_exit_code = Some(0);
-                a.gate_output = Some(format!("{agent} passed in {id}"));
-                a.config = Some(derive_config(
-                    "shell",
-                    &["--model".into(), agent.to_string()],
-                    "none",
-                ));
-                a
-            })
-            .collect();
-        let run = BenchRun {
-            id: id.into(),
-            dataset: dataset.into(),
-            dataset_revision: revision,
-            cases: vec![case],
-            case_bases: Default::default(),
-            agents: agents.iter().map(|a| a.to_string()).collect(),
-            attempts_per_case: 1,
-            concurrency: 1,
-            status: BenchRunStatus::Done,
-            attempts,
-            started_at: Utc::now(),
-            ended_at: Some(Utc::now()),
-            composed_from: Vec::new(),
-            source_revisions: Default::default(),
-            note: None,
-        };
-        engine.l5.bench.put_run_with_attempts(&run).await.unwrap();
-        run
-    }
-
-    /// Composing two runs with an exclude, through the protocol request the
-    /// CLI sends: the copies are new, carry their source, keep their verdict
-    /// and gate output, and read back as one row per configuration.
-    #[tokio::test]
-    async fn bench_compose_makes_one_finished_run_from_two_with_an_exclude() {
-        use factory_core::protocol::{Envelope, Payload, Request, Response};
-        let engine = build_engine(temp_dir("compose"));
-        let kolibri =
-            seed_finished(&engine, "run-kolibri", "finance", 3, &["kolibri", "sonnet"]).await;
-        let qwen = seed_finished(&engine, "run-qwen", "finance", 4, &["qwen"]).await;
-
-        let response = engine
-            .handle(Envelope {
-                request: Request::BenchRunCompose {
-                    dataset: "finance".into(),
-                    from: vec![kolibri.id.clone(), qwen.id.clone()],
-                    exclude: vec!["run-kolibri-sonnet".into()],
-                    note: Some("latest of each".into()),
-                },
-                token: None,
-            })
-            .await;
-        let Response::Ok {
-            data: Payload::BenchRun { run, results },
-        } = response
-        else {
-            panic!("compose refused: {response:?}")
-        };
-        assert_eq!(run.attempts.len(), 2);
-        assert_eq!(results.len(), 2, "one row per configuration: {results:?}");
-        assert_eq!(run.composed_from, ["run-kolibri", "run-qwen"]);
-        assert_eq!(run.note.as_deref(), Some("latest of each"));
-        assert_eq!(run.dataset_revision, 4);
-
-        let stored = engine
-            .l5
-            .bench
-            .get_run(&run.id)
-            .await
-            .unwrap()
-            .expect("the composed run is stored");
-        assert_eq!(stored, run);
-        for copy in &stored.attempts {
-            let source = [&kolibri, &qwen]
-                .into_iter()
-                .find(|s| Some(&s.id) == copy.source_run.as_ref())
-                .unwrap();
-            let original = source
-                .attempts
-                .iter()
-                .find(|a| a.agent == copy.agent)
-                .unwrap();
-            assert_ne!(copy.id, original.id, "a new attempt id");
-            assert_eq!(copy.verdict, original.verdict);
-            assert_eq!(copy.gate_output, original.gate_output);
-            assert_eq!(
-                copy.run_id, original.run_id,
-                "still pointing at the source's task run"
-            );
-        }
-        for source in [&kolibri, &qwen] {
-            assert_eq!(
-                &engine.l5.bench.get_run(&source.id).await.unwrap().unwrap(),
-                source,
-                "sources are untouched"
-            );
-        }
-        assert!(
-            engine
-                .l4
-                .store
-                .list(&Default::default())
-                .await
-                .unwrap()
-                .is_empty(),
-            "nothing was dispatched"
-        );
-    }
-
-    #[tokio::test]
-    async fn bench_compose_refuses_an_unknown_running_or_foreign_source_and_an_unknown_exclude() {
-        let engine = build_engine(temp_dir("compose-refusals"));
-        let done = seed_finished(&engine, "run-done", "finance", 1, &["qwen"]).await;
-        let mut running = seed_finished(&engine, "run-going", "finance", 1, &["sonnet"]).await;
-        running.status = BenchRunStatus::Running;
-        engine.l5.bench.put_run(&running).await.unwrap();
-        seed_finished(&engine, "run-legal", "legal", 1, &["sonnet"]).await;
-
-        let refused = |from: &[&str], exclude: &[&str]| {
-            let engine = engine.clone();
-            let from = from.iter().map(|s| s.to_string()).collect();
-            let exclude = exclude.iter().map(|s| s.to_string()).collect();
-            async move {
-                engine
-                    .l5_service()
-                    .compose_bench_run("finance", from, exclude, None)
-                    .await
-                    .unwrap_err()
-                    .to_string()
-            }
-        };
-        let e = refused(&["run-done", "no-such-run"], &[]).await;
-        assert!(e.contains("no such bench run: no-such-run"), "{e}");
-        let e = refused(&["run-done", "run-going"], &[]).await;
-        assert!(e.contains("run-going") && e.contains("still going"), "{e}");
-        let e = refused(&["run-done", "run-legal"], &[]).await;
-        assert!(e.contains("run-legal") && e.contains("\"legal\""), "{e}");
-        let e = refused(&["run-done"], &["run-going-sonnet"]).await;
-        assert!(
-            e.contains("--exclude run-going-sonnet") && e.contains("not an attempt"),
-            "{e}"
-        );
-
-        assert_eq!(
-            engine.l5.bench.runs(None, 10).await.unwrap().len(),
-            3,
-            "a refusal writes nothing"
-        );
-        assert_eq!(
-            engine.l5.bench.get_run(&done.id).await.unwrap().unwrap(),
-            done
-        );
-    }
-
-    /// A composed run's worktrees are its sources', so cleaning or cancelling
-    /// it is refused; cleaning a source is still allowed, and the composed
-    /// run keeps every record it had.
-    #[tokio::test]
-    async fn clean_and_cancel_refuse_a_composed_run_but_a_source_can_still_be_cleaned() {
-        let engine = build_engine(temp_dir("compose-clean"));
-        seed_finished(&engine, "run-a", "finance", 1, &["qwen"]).await;
-        seed_finished(&engine, "run-b", "finance", 1, &["sonnet"]).await;
-        let composed = engine
-            .l5_service()
-            .compose_bench_run(
-                "finance",
-                vec!["run-a".into(), "run-b".into()],
-                Vec::new(),
-                None,
-            )
-            .await
-            .unwrap();
-
-        let e = engine
-            .l5_service()
-            .clean_bench_run(&composed.id)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            e.contains("composed from run-a, run-b") && e.contains("clean"),
-            "{e}"
-        );
-        let e = engine
-            .l5_service()
-            .cancel_bench_run(&composed.id)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            e.contains("composed from run-a, run-b") && e.contains("cancel"),
-            "{e}"
-        );
-
-        engine
-            .l5_service()
-            .clean_bench_run("run-a")
-            .await
-            .expect("a source is still the owner's to clean");
-        let after = engine
-            .l5
-            .bench
-            .get_run(&composed.id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(after, composed, "the composed run keeps its records");
-        assert_eq!(after.status, BenchRunStatus::Done);
-    }
-
     #[tokio::test]
     async fn start_bench_run_refuses_a_dataset_name_that_would_escape_the_datasets_directory() {
         let scope_dir = temp_dir("bad-dataset-name");
         let engine = test_engine(scope_dir);
         let e = engine
-            .start_bench_run("../outside", vec!["shell".into()], 1, 1, None)
+            .start_bench_run(BenchStart { dataset: "../outside".into(), ..start_of(&["shell"], 1) })
             .await
             .unwrap_err()
             .to_string();
@@ -2870,7 +2617,7 @@ mod tests {
             .unwrap();
 
         let run = engine
-            .start_bench_run("demo-set", vec!["shell".into()], 1, 1, None)
+            .start_bench_run(start_of(&["shell"], 1))
             .await
             .unwrap();
         assert_eq!(
@@ -2925,7 +2672,7 @@ mod tests {
         // resolved before any agent is ever looked up, not a real dispatch
         // (which would open a real session).
         let run = engine
-            .start_bench_run("demo-set", vec!["nonexistent-agent".into()], 1, 1, None)
+            .start_bench_run(start_of(&["nonexistent-agent"], 1))
             .await
             .unwrap();
         assert_eq!(run.case_bases.get("good-base"), Some(&head), "{run:?}");
@@ -2979,6 +2726,12 @@ mod tests {
             id: format!("{name}-id"),
             name: name.into(),
             path: path.to_path_buf(),
+            // Two agents of one harness that differ in their model.
+            agents: serde_yaml_ng::from_str(
+                "- { harness: shell, name: fast, args: [--model, small] }\n\
+                 - { harness: shell, name: slow, args: [--model, large] }\n",
+            )
+            .unwrap(),
             ..Default::default()
         };
         let factory = Factory {
@@ -3047,7 +2800,7 @@ mod tests {
 
     async fn start_shell(engine: &Arc<Engine>, attempts: u32) -> Result<BenchRun> {
         // Concurrency 1: the slots a run needs do not depend on it.
-        engine.start_bench_run("demo-set", vec!["shell".into()], attempts, 1, None).await
+        engine.start_bench_run(start_of(&["shell"], attempts)).await
     }
 
     async fn assert_nothing_started(engine: &Arc<Engine>, held: usize) {
@@ -3130,14 +2883,331 @@ mod tests {
         hold_workspaces(&engine, &[(&demo, SCOPE_WORKSPACE_CAP)]);
 
         // The agent that resolves is counted; the one that does not is not.
-        let both = vec!["shell".into(), "nonexistent-agent".into()];
-        let error = engine.start_bench_run("demo-set", both, 1, 1, None).await.unwrap_err().to_string();
+        let both = start_of(&["shell", "nonexistent-agent"], 1);
+        let error = engine.start_bench_run(both).await.unwrap_err().to_string();
         assert!(error.contains("1 needed, 0 free"), "{error}");
         let run = engine
-            .start_bench_run("demo-set", vec!["nonexistent-agent".into()], 1, 1, None)
+            .start_bench_run(start_of(&["nonexistent-agent"], 1))
             .await
             .unwrap();
         assert_eq!(run.attempts[0].verdict, Some(Verdict::Skipped), "{run:?}");
+    }
+
+    // ------------------------------------------------------------------
+    // One run per dataset version
+    // ------------------------------------------------------------------
+
+    /// Settle everything `run_id` still has open with `verdict`, as the judge
+    /// would, and bring the run up to date.
+    async fn settle(engine: &Arc<Engine>, run_id: &str, verdict: Verdict) -> BenchRun {
+        let _guard = engine.l5.bench_edit.lock().await;
+        let mut run = engine.l5.bench.get_run(run_id).await.unwrap().unwrap();
+        for attempt in run.attempts.iter_mut().filter(|a| a.verdict.is_none()) {
+            attempt.verdict = Some(verdict);
+            attempt.ended_at = Some(Utc::now());
+        }
+        run.refresh(Utc::now());
+        engine.l5.bench.put_run_with(&run, &run.attempts).await.unwrap();
+        run
+    }
+
+    fn started_by<'a>(run: &'a BenchRun, addition: usize) -> Vec<&'a BenchAttempt> {
+        run.attempts.iter().filter(|a| a.addition == run.additions[addition].id).collect()
+    }
+
+    /// The owner's rule: a model that joins later is recorded in the one run
+    /// of the version, and only a new version starts empty.
+    #[tokio::test]
+    async fn an_agent_added_later_joins_the_run_of_the_version_and_a_new_version_starts_empty() {
+        let (engine, _, _) = room_fixture(&["demo"]).await;
+        let first = engine.start_bench_run(start_of(&["fast"], 1)).await.unwrap();
+        let before = settle(&engine, &first.id, Verdict::Pass).await;
+
+        let note = Some("  the larger one  ".to_string());
+        let joined = engine
+            .start_bench_run(BenchStart { note, concurrency: 3, ..start_of(&["slow"], 2) })
+            .await
+            .unwrap();
+        assert_eq!(joined.id, first.id);
+        assert_eq!(joined.agents(), ["fast", "slow"]);
+        assert_eq!(joined.status, BenchRunStatus::Running);
+        assert_eq!(joined.additions[0], before.additions[0], "a finished start is never touched by a later one");
+        assert_eq!(joined.attempts[0], before.attempts[0]);
+        let added = &joined.additions[1];
+        assert_eq!((added.attempts_per_case, added.concurrency), (2, 3));
+        assert_eq!(added.note.as_deref(), Some("the larger one"));
+        assert_eq!(engine.l5.bench.runs(None, 10).await.unwrap().len(), 1);
+
+        settle(&engine, &first.id, Verdict::Pass).await;
+        engine.l5_service().dataset_add_cases("demo-set", vec![any_case("another")]).await.unwrap();
+        let next = engine.start_bench_run(start_of(&["fast"], 1)).await.unwrap();
+        assert_ne!(next.id, first.id);
+        assert_eq!(next.dataset_revision, first.dataset_revision + 1);
+        assert_eq!((next.agents(), next.attempts.len()), (vec!["fast".to_string()], 2), "nothing of the old version");
+    }
+
+    fn any_case(id: &str) -> Case {
+        serde_json::from_value(serde_json::json!({"id": id, "title": id, "scope": "demo", "instructions": "true"}))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn two_starts_at_once_make_one_run_and_start_nothing_twice() {
+        let (engine, _, _) = room_fixture(&["demo"]).await;
+        let (one, two, again) = tokio::join!(
+            engine.start_bench_run(start_of(&["fast"], 1)),
+            engine.start_bench_run(start_of(&["slow"], 1)),
+            engine.start_bench_run(start_of(&["fast"], 1)),
+        );
+        let refused = [&one, &two, &again].into_iter().filter(|r| r.is_err()).count();
+        assert_eq!(refused, 1, "the same start twice finds nothing missing the second time");
+        assert_eq!(two.unwrap().id, one.or(again).unwrap().id);
+        let runs = engine.l5.bench.runs(None, 10).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        let mut agents: Vec<_> = runs[0].attempts.iter().map(|a| a.agent.as_str()).collect();
+        agents.sort_unstable();
+        assert_eq!(agents, ["fast", "slow"]);
+    }
+
+    async fn commit(dir: &std::path::Path, message: &str) {
+        let done = tokio::process::Command::new("git")
+            .args(["commit", "-q", "--allow-empty", "-m", message])
+            .current_dir(dir)
+            .status()
+            .await
+            .unwrap();
+        assert!(done.success());
+    }
+
+    #[tokio::test]
+    async fn an_agent_added_after_head_moved_starts_from_the_same_commit() {
+        let (engine, demo, _) = room_fixture(&["demo", "demo"]).await;
+        let only = |case: &str, agent: &str| BenchStart { cases: Some(vec![case.into()]), ..start_of(&[agent], 1) };
+        let first = engine.start_bench_run(only("case-0", "fast")).await.unwrap();
+        let frozen = first.case_bases["case-0"].clone();
+        assert_eq!(first.case_bases.len(), 1, "a case joins when it is first run");
+
+        commit(&demo, "moved on").await;
+        let head = resolve_commit(&demo, "HEAD").await.unwrap();
+        assert_ne!(head, frozen);
+        let run = engine.start_bench_run(start_of(&["slow"], 1)).await.unwrap();
+        assert_eq!(run.case_bases["case-0"], frozen);
+        assert_eq!(run.case_bases["case-1"], head, "and one that joins now is frozen now");
+        let bases: Vec<_> = started_by(&run, 1).iter().map(|a| a.base.clone().unwrap()).collect();
+        assert_eq!(bases, [frozen, head]);
+    }
+
+    #[tokio::test]
+    async fn a_dataset_edited_without_a_new_revision_is_refused() {
+        let (engine, _, _) = room_fixture(&["demo"]).await;
+        let first = engine.start_bench_run(start_of(&["fast"], 1)).await.unwrap();
+        let file = engine.factory_snapshot().datasets_dir().join("demo-set.yaml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let edited = text.replace("instructions: 'true'", "instructions: 'false'");
+        assert_ne!(edited, text, "{text}");
+        std::fs::write(&file, edited).unwrap();
+
+        let error = engine.start_bench_run(start_of(&["slow"], 1)).await.unwrap_err();
+        assert_eq!(error.code(), "bad_request");
+        let error = error.to_string();
+        assert!(error.contains("\"case-0\" changed") && error.contains("revision"), "{error}");
+        let plan = engine.l5_service().plan_bench_run(start_of(&["slow"], 1)).await.unwrap();
+        assert!(plan.refusal.unwrap().contains("revision"));
+        assert_eq!(engine.l5.bench.get_run(&first.id).await.unwrap().unwrap().additions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_same_command_starts_only_what_is_missing_and_is_refused_once_nothing_is() {
+        let (engine, _, _) = room_fixture(&["demo"]).await;
+        let run = engine.start_bench_run(start_of(&["fast"], 1)).await.unwrap();
+        settle(&engine, &run.id, Verdict::Pass).await;
+
+        let plan = engine.l5_service().plan_bench_run(start_of(&["fast"], 3)).await.unwrap();
+        assert_eq!((plan.run_id.as_deref(), plan.starts, plan.refusal), (Some(run.id.as_str()), 2, None));
+        let run = engine.start_bench_run(start_of(&["fast"], 3)).await.unwrap();
+        assert_eq!(started_by(&run, 1).len(), 2, "one of three was there");
+
+        // Never judged: the same command runs them again.
+        settle(&engine, &run.id, Verdict::Error).await;
+        let run = engine.start_bench_run(start_of(&["fast"], 3)).await.unwrap();
+        assert_eq!(started_by(&run, 2).len(), 2);
+        assert_eq!(run.attempts.iter().filter(|a| a.left_out.is_some()).count(), 2, "and the old ones are replaced");
+        settle(&engine, &run.id, Verdict::Fail).await;
+
+        let error = engine.start_bench_run(start_of(&["fast"], 3)).await.unwrap_err();
+        assert_eq!(error.code(), "bad_request");
+        let error = error.to_string();
+        assert!(error.contains("nothing is missing") && error.contains("new version"), "{error}");
+        let plan = engine.l5_service().plan_bench_run(start_of(&["fast"], 3)).await.unwrap();
+        assert_eq!((plan.starts, plan.refusal), (0, Some(error.trim_start_matches("invalid request: ").to_string())));
+    }
+
+    #[tokio::test]
+    async fn a_plan_changes_nothing() {
+        let (engine, _, _) = room_fixture(&["demo"]).await;
+        let plan = engine.l5_service().plan_bench_run(start_of(&["fast", "slow"], 2)).await.unwrap();
+        assert_eq!((plan.run_id, plan.starts, plan.new_cases.as_slice()), (None, 4, &["case-0".to_string()][..]));
+        assert_nothing_started(&engine, 0).await;
+    }
+
+    /// How many attempts of each start were dispatched.
+    fn in_flight(run: &BenchRun) -> Vec<usize> {
+        (0..run.additions.len()).map(|n| started_by(run, n).iter().filter(|a| a.is_in_flight()).count()).collect()
+    }
+
+    #[tokio::test]
+    async fn every_start_runs_at_its_own_concurrency() {
+        let (engine, _, _) = room_fixture(&["demo", "demo", "demo"]).await;
+        let run = engine.start_bench_run(start_of(&["slow"], 1)).await.unwrap();
+        assert_eq!(in_flight(&run), [1]);
+        let run = engine
+            .start_bench_run(BenchStart { concurrency: 2, ..start_of(&["fast"], 1) })
+            .await
+            .unwrap();
+        assert_eq!(in_flight(&run), [1, 2], "the slow one holds nobody back");
+
+        // One of the second start ends: its slot is its own again.
+        let mut ended = started_by(&run, 1)[0].clone();
+        ended.verdict = Some(Verdict::Pass);
+        ended.ended_at = Some(Utc::now());
+        engine.l5.bench.put_attempt(&run.id, &ended).await.unwrap();
+        engine.l5_service().advance_bench_run(&run.id, &engine.l5_spawner()).await.unwrap();
+        let run = engine.l5.bench.get_run(&run.id).await.unwrap().unwrap();
+        assert_eq!(in_flight(&run), [1, 2]);
+        assert!(started_by(&run, 0).iter().filter(|a| a.is_pending()).count() == 2);
+    }
+
+    #[tokio::test]
+    async fn cancelling_one_agent_leaves_the_others_going() {
+        let (engine, _, _) = room_fixture(&["demo", "demo"]).await;
+        engine.start_bench_run(start_of(&["fast"], 1)).await.unwrap();
+        let run = engine.start_bench_run(start_of(&["slow"], 1)).await.unwrap();
+
+        let error = engine.l5_service().cancel_bench_run(&run.id, Some("sloth")).await.unwrap_err().to_string();
+        assert!(error.contains("\"sloth\" is not part of demo-set@"), "{error}");
+        let run = engine.l5_service().cancel_bench_run(&run.id, Some("slow")).await.unwrap();
+        assert!(started_by(&run, 1).iter().all(|a| a.verdict == Some(Verdict::Cancelled)), "{run:?}");
+        assert!(started_by(&run, 0).iter().all(|a| a.verdict.is_none()), "{run:?}");
+        let states: Vec<_> = run.additions.iter().map(|a| a.status).collect();
+        assert_eq!(states, [BenchRunStatus::Running, BenchRunStatus::Cancelled]);
+        assert_eq!(run.status, BenchRunStatus::Running);
+
+        // And the same command brings back what was cancelled.
+        let run = engine.start_bench_run(start_of(&["slow"], 1)).await.unwrap();
+        assert_eq!(started_by(&run, 2).len(), 2);
+    }
+
+    /// A worktree for the first attempt of `agent`, held by the task run the
+    /// attempt names.
+    async fn give_worktree(engine: &Arc<Engine>, run_id: &str, agent: &str, demo: &std::path::Path) -> std::path::PathBuf {
+        let mut run = engine.l5.bench.get_run(run_id).await.unwrap().unwrap();
+        let attempt = run.attempts.iter_mut().find(|a| a.agent == agent).unwrap();
+        let (path, branch) = (temp_dir("clean").join(agent), format!("factory/bench-{agent}"));
+        let made = tokio::process::Command::new("git")
+            .args(["worktree", "add", "-q", "-b", &branch])
+            .arg(&path)
+            .current_dir(demo)
+            .status()
+            .await
+            .unwrap();
+        assert!(made.success());
+        let task_run = engine
+            .l4
+            .store
+            .create_run(&NewRun {
+                task_id: attempt.task_id.clone().unwrap(),
+                trigger: Trigger::Bench,
+                agent: agent.into(),
+                adapter: "shell".into(),
+                runtime: "local".into(),
+                token: "tok".into(),
+                queued_at: None,
+                scheduled_for: None,
+            })
+            .await
+            .unwrap();
+        let patch = RunPatch {
+            status: Some(RunStatus::Done),
+            worktree_path: Some(path.to_string_lossy().into_owned()),
+            worktree_branch: Some(branch),
+            ended_at: Some(Utc::now()),
+            ..Default::default()
+        };
+        engine.l4.store.update_run(&task_run.id, &patch).await.unwrap();
+        attempt.run_id = Some(task_run.id);
+        let attempt = attempt.clone();
+        engine.l5.bench.put_attempt(run_id, &attempt).await.unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn clean_removes_what_has_finished_and_never_what_is_going() {
+        let (engine, demo, _) = room_fixture(&["demo"]).await;
+        let run = engine.start_bench_run(start_of(&["fast"], 1)).await.unwrap();
+        settle(&engine, &run.id, Verdict::Pass).await;
+        engine.start_bench_run(start_of(&["slow"], 1)).await.unwrap();
+        let fast = give_worktree(&engine, &run.id, "fast", &demo).await;
+        let slow = give_worktree(&engine, &run.id, "slow", &demo).await;
+        let clean = |agent: Option<&'static str>| {
+            let (engine, id) = (engine.clone(), run.id.clone());
+            async move { engine.l5_service().clean_bench_run(&id, agent).await }
+        };
+
+        let error = clean(Some("slow")).await.unwrap_err().to_string();
+        assert!(error.contains("still going") && error.contains("cancel it first"), "{error}");
+        assert!(clean(Some("sloth")).await.is_err());
+        assert!(fast.exists() && slow.exists());
+        clean(None).await.unwrap();
+        assert!(!fast.exists(), "the finished one's is gone");
+        assert!(slow.exists(), "the other one is still at work in its own");
+
+        settle(&engine, &run.id, Verdict::Fail).await;
+        clean(Some("slow")).await.unwrap();
+        assert!(!slow.exists());
+        assert_eq!(engine.l5.bench.get_run(&run.id).await.unwrap().unwrap().attempts.len(), 2, "the results stay");
+    }
+
+    #[tokio::test]
+    async fn a_restart_takes_up_every_start_that_was_going() {
+        let (engine, _, _) = room_fixture(&["demo", "demo"]).await;
+        let mut dataset = Dataset::load(&engine.factory_snapshot().datasets_dir(), "demo-set").unwrap().unwrap();
+        dataset.name = "demo-set".into();
+        let pending = |n: usize, agent: &str, addition: &str| {
+            let mut a = BenchAttempt::pending(format!("{agent}-{n}"), format!("case-{n}"), agent.into(), 1);
+            a.addition = addition.into();
+            a.base = Some("frozen".into());
+            a
+        };
+        let mut run = going("stopped", dataset.cases.clone(), vec![pending(0, "fast", ""), pending(1, "fast", "")]);
+        run.additions.push(BenchAddition { id: "second".into(), agents: vec!["slow".into()], ..run.additions[0].clone() });
+        run.attempts.extend([pending(0, "slow", "second"), pending(1, "slow", "second")]);
+        // Judged, but the daemon died before it wrote that the start was over.
+        run.additions.push(BenchAddition { id: "third".into(), ..run.additions[0].clone() });
+        let mut judged = pending(0, "fast", "third");
+        judged.id = "judged".into();
+        judged.verdict = Some(Verdict::Pass);
+        run.attempts.push(judged);
+        engine.l5.bench.put_run_with(&run, &run.attempts).await.unwrap();
+
+        engine.recover_bench_runs().await;
+
+        let run = engine.l5.bench.get_run("stopped").await.unwrap().unwrap();
+        assert_eq!(in_flight(&run), [1, 1, 0]);
+        let states: Vec<_> = run.additions.iter().map(|a| a.status).collect();
+        assert_eq!(states, [BenchRunStatus::Running, BenchRunStatus::Running, BenchRunStatus::Done]);
+    }
+
+    /// Only what this start dispatches needs a slot, not what the version
+    /// holds already.
+    #[tokio::test]
+    async fn a_top_up_needs_room_only_for_what_it_adds() {
+        let (engine, demo, _) = room_fixture(&["demo"]).await;
+        let run = start_shell(&engine, 3).await.unwrap();
+        settle(&engine, &run.id, Verdict::Pass).await;
+        hold_workspaces(&engine, &[(&demo, SCOPE_WORKSPACE_CAP - 1)]);
+        let error = start_shell(&engine, 5).await.unwrap_err().to_string();
+        assert!(error.contains("2 needed, 1 free"), "{error}");
+        start_shell(&engine, 4).await.unwrap();
     }
 
     /// Settle-latency probe (D4): the time from an agent report settling an attempt's L4 run (`report` returning)

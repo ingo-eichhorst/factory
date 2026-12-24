@@ -128,7 +128,7 @@ impl<'s> L6Service<'s> {
         &self,
         per_scope_applied: &[(&Scope, Vec<S>)],
     ) -> Result<(
-        BTreeMap<String, policy::GateFact>,
+        BTreeMap<String, Vec<policy::GateFact>>,
         Option<policy::DaemonFact>,
         BTreeMap<String, SecretsPresence>,
         Option<factory_core::backup::BackupFact>,
@@ -1061,7 +1061,7 @@ mod tests {
 
         let before = engine.policy_report(Some("engineering")).await.unwrap();
         let before_engineering = by_id(&before.rows.iter().find(|r| r.scope == "engineering").unwrap().statuses);
-        assert_eq!(before_engineering["f"].status.kind(), StatusKind::Open, "no settled bench run of `smoke` exists yet");
+        assert_eq!(before_engineering["f"].status.kind(), StatusKind::Open, "no finished bench run of `smoke` exists yet");
 
         let case = factory_core::dataset::Case {
             id: "case-1".to_string(),
@@ -1074,27 +1074,15 @@ mod tests {
             timeout_seconds: None,
             origin: None,
         };
-        let run = factory_core::bench::BenchRun {
-            id: "bench-1".to_string(),
-            dataset: "smoke".to_string(),
-            dataset_revision: 1,
-            cases: vec![case],
-            case_bases: BTreeMap::new(),
-            agents: vec!["assistant".to_string()],
-            attempts_per_case: 1,
-            concurrency: 1,
-            status: factory_core::bench::BenchRunStatus::Done,
-            attempts: Vec::new(),
-            started_at: Utc::now() - chrono::Duration::hours(1),
-            ended_at: Some(Utc::now()),
-            composed_from: Vec::new(),
-            source_revisions: Default::default(),
-            note: None,
-        };
+        let mut dataset = factory_core::dataset::Dataset::new("smoke", None);
+        dataset.cases = vec![case];
+        let mut run = factory_core::bench::BenchRun::of_version("bench-1".to_string(), &dataset, Utc::now());
+        run.freeze(&dataset, &dataset.cases, &BTreeMap::new());
         engine.l5.bench.put_run(&run).await.unwrap();
         let mut attempt =
             factory_core::bench::BenchAttempt::pending("attempt-1".to_string(), "case-1".to_string(), "assistant".to_string(), 1);
         attempt.verdict = Some(factory_core::bench::Verdict::Pass);
+        attempt.ended_at = Some(Utc::now());
         engine.l5.bench.put_attempt(&run.id, &attempt).await.unwrap();
 
         let report = engine.policy_report(None).await.unwrap();

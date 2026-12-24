@@ -197,7 +197,7 @@ pub struct BudgetIntent {
 
 #[derive(Debug, Clone, Default)]
 pub struct Shared {
-    pub gates: BTreeMap<String, GateFact>,
+    pub gates: BTreeMap<String, Vec<GateFact>>,
     pub daemon: Option<DaemonConfigFact>,
     pub credentials: BTreeMap<String, SecretsPresence>,
     pub backup: Option<BackupFact>,
@@ -265,7 +265,7 @@ impl<'a, P: Ports> Service<'a, P> {
         Ok((tasks, workflows))
     }
 
-    pub async fn gates(&self, names: &BTreeSet<String>) -> Result<BTreeMap<String, GateFact>> {
+    pub async fn gates(&self, names: &BTreeSet<String>) -> Result<BTreeMap<String, Vec<GateFact>>> {
         Provide::<GateFact>::get(&self.own, names).await
     }
 
@@ -1720,12 +1720,13 @@ mod tests {
 
     #[tokio::test]
     async fn shared_gate_read_observes_actual_own_store_changes_on_the_next_read() {
-        use crate::bench::{BenchAttempt, BenchRun, BenchRunStatus, Verdict};
+        use crate::bench::{BenchAttempt, BenchRun, Verdict};
         let recorder = Arc::new(Recorder::default());
         let bench = BenchStore::in_memory().unwrap();
         let service = service(&recorder, &bench);
         let applied = [subject(vec![Check::Gate {
             dataset: "demo".into(),
+            agent: None,
             case: None,
             max_age: None,
         }])];
@@ -1734,37 +1735,24 @@ mod tests {
             ("child", applied.as_slice()),
         ];
         assert!(service.shared(&targets).await.unwrap().gates.is_empty());
-        let run = BenchRun {
-            id: "bench-run".into(),
-            dataset: "demo".into(),
-            dataset_revision: 1,
-            cases: serde_json::from_value(
-                serde_json::json!([{"id":"gated", "title":"gate", "scope":"child", "gate":"true"}]),
-            )
-            .unwrap(),
-            case_bases: BTreeMap::new(),
-            agents: vec!["builder".into()],
-            attempts_per_case: 1,
-            concurrency: 1,
-            status: BenchRunStatus::Running,
-            attempts: Vec::new(),
-            started_at: time(),
-            ended_at: None,
-            composed_from: Vec::new(),
-            source_revisions: Default::default(),
-            note: None,
-        };
+        let mut dataset = crate::dataset::Dataset::new("demo", None);
+        dataset.cases = serde_json::from_value(
+            serde_json::json!([{"id":"gated", "title":"gate", "scope":"child", "gate":"true"}]),
+        )
+        .unwrap();
+        let mut run = BenchRun::of_version("bench-run".into(), &dataset, time());
+        run.freeze(&dataset, &dataset.cases, &BTreeMap::new());
         bench.put_run(&run).await.unwrap();
         let mut attempt =
             BenchAttempt::pending("attempt".into(), "gated".into(), "builder".into(), 1);
         attempt.verdict = Some(Verdict::Pass);
         bench.put_attempt(&run.id, &attempt).await.unwrap();
         let passed = service.shared(&targets).await.unwrap();
-        assert_eq!(passed.gates["demo"].cases[0].verdicts, [Verdict::Pass]);
+        assert_eq!(passed.gates["demo"][0].cases[0].verdicts, [Verdict::Pass]);
         attempt.verdict = Some(Verdict::Fail);
         bench.put_attempt(&run.id, &attempt).await.unwrap();
         assert_eq!(
-            service.shared(&targets).await.unwrap().gates["demo"].cases[0].verdicts,
+            service.shared(&targets).await.unwrap().gates["demo"][0].cases[0].verdicts,
             [Verdict::Fail]
         );
         assert!(

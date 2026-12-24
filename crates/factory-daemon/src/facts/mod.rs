@@ -504,7 +504,7 @@ port!(
     Vec<ConfirmedSecurityReport>,
     l4::provider
 );
-port!(GateFact, factory_assurance::facts::Provider<'a>, BTreeSet<String>, BTreeMap<String, GateFact>, l5::provider);
+port!(GateFact, factory_assurance::facts::Provider<'a>, BTreeSet<String>, BTreeMap<String, Vec<GateFact>>, l5::provider);
 port!(
     KnowledgeTags,
     factory_assurance::facts::Provider<'a>,

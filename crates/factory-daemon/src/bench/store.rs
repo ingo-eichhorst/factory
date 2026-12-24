@@ -4,26 +4,10 @@ pub use factory_core::bench_store::*;
 #[cfg(test)]
 mod integration_tests {
     use super::*;
-    use factory_core::bench::{BenchRun, BenchRunStatus};
-    use std::collections::BTreeMap;
+    use factory_core::bench::BenchRun;
     fn run(id: &str) -> BenchRun {
-        BenchRun {
-            id: id.to_string(),
-            dataset: "demo".into(),
-            dataset_revision: 1,
-            cases: Vec::new(),
-            case_bases: BTreeMap::new(),
-            agents: vec!["builder".into()],
-            attempts_per_case: 1,
-            concurrency: 1,
-            status: BenchRunStatus::Running,
-            attempts: Vec::new(),
-            started_at: chrono::Utc::now(),
-            ended_at: None,
-            composed_from: Vec::new(),
-            source_revisions: Default::default(),
-            note: None,
-        }
+        let dataset = factory_core::dataset::Dataset::new("demo", None);
+        BenchRun::of_version(id.to_string(), &dataset, chrono::Utc::now())
     }
 
     /// The acceptance criterion, proved directly: these tables carry their

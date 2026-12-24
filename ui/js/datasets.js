@@ -28,6 +28,7 @@ import {
   importFormat,
   isGitRevish,
   isSlug,
+  planText,
   splitImportErrors,
   ungated,
   visibleCases,
@@ -439,39 +440,71 @@ function openRunModal(datasetName, cases) {
         ${agents.length ? agents.map((a) => `<label class="checkrow"><input type="checkbox" value="${esc(a)}"><span>${esc(a)}</span></label>`).join("") : `<div class="sub">No agents declared yet.</div>`}
       </div>
       <div class="grid2">
-        <div><label for="rm-attempts">Attempts</label><input id="rm-attempts" type="number" min="1" max="10" value="1"></div>
+        <div><label for="rm-attempts">Judged attempts per case</label><input id="rm-attempts" type="number" min="1" max="10" value="1"></div>
         <div><label for="rm-concurrency">Concurrency</label><input id="rm-concurrency" type="number" min="1" value="1"></div>
       </div>
       <label>Cases <span class="sub" style="text-transform:none">none checked = every case</span></label>
       <div id="rm-cases" class="picker-list">
         ${cases.length ? cases.map((c) => `<label class="checkrow"><input type="checkbox" value="${esc(c.id)}"><span>${esc(c.id)} — ${esc(c.title)}</span></label>`).join("") : `<div class="sub">No cases yet.</div>`}
       </div>
+      <label for="rm-note">Note <span class="sub" style="text-transform:none">optional, kept with this start</span></label>
+      <input id="rm-note" type="text">
+      <div class="bench-plan" id="rm-plan" aria-live="polite"></div>
       <div class="err" id="rm-err"></div>
       <div class="row-btns" style="margin-top:16px">
-        <button class="btn primary" id="rm-start">Start run</button>
+        <button class="btn primary" id="rm-start" disabled>Start</button>
       </div>
     </div>`);
   $("rm-close").onclick = () => backTo(datasetName);
-  $("rm-start").onclick = async () => {
-    $("rm-err").textContent = "";
-    const chosenAgents = [...$("rm-agents").querySelectorAll("input:checked")].map((i) => i.value);
-    if (!chosenAgents.length) {
-      $("rm-err").textContent = "choose at least one agent";
+  const chosen = () => {
+    const picked = (id) => [...$(id).querySelectorAll("input:checked")].map((i) => i.value);
+    const cases = picked("rm-cases");
+    return {
+      dataset: datasetName,
+      agents: picked("rm-agents"),
+      attempts: Math.min(10, Math.max(1, parseInt($("rm-attempts").value, 10) || 1)),
+      cases: cases.length ? cases : null,
+    };
+  };
+  // What a start would do, asked again whenever the choice changes; only the
+  // newest answer counts.
+  let asked = 0;
+  const showPlan = async () => {
+    const mine = ++asked;
+    const start = $("rm-start");
+    start.disabled = true;
+    const body = chosen();
+    if (!body.agents.length) {
+      $("rm-plan").textContent = "Choose at least one agent to see what would start.";
       return;
     }
-    const attempts = Math.min(10, Math.max(1, parseInt($("rm-attempts").value, 10) || 1));
+    let plan;
+    try {
+      ({ plan } = await api("/api/bench/plan", { method: "POST", body: JSON.stringify(body) }));
+    } catch (e) {
+      plan = { error: e.message };
+    }
+    if (mine !== asked || !$("rm-plan")) return;
+    if (plan.error) {
+      $("rm-plan").textContent = plan.error;
+      return;
+    }
+    const { headline, agents: lines, refusal } = planText(plan);
+    $("rm-plan").innerHTML = `<div>${esc(headline)}</div>
+      ${lines.length ? `<ul>${lines.map((l) => `<li><b>${esc(l.agent)}</b> ${esc(l.text)}</li>`).join("")}</ul>` : ""}
+      ${refusal ? `<div class="bad">${esc(refusal)}</div>` : ""}`;
+    start.disabled = !!refusal;
+    start.textContent = plan.starts ? `Start ${plan.starts} attempt${plan.starts === 1 ? "" : "s"}` : "Start";
+  };
+  for (const id of ["rm-agents", "rm-cases", "rm-attempts"]) $(id).addEventListener("change", showPlan);
+  showPlan();
+  $("rm-start").onclick = async () => {
+    $("rm-err").textContent = "";
     const concurrency = Math.max(1, parseInt($("rm-concurrency").value, 10) || 1);
-    const chosenCases = [...$("rm-cases").querySelectorAll("input:checked")].map((i) => i.value);
     try {
       const { run } = await api("/api/bench/runs", {
         method: "POST",
-        body: JSON.stringify({
-          dataset: datasetName,
-          agents: chosenAgents,
-          attempts,
-          concurrency,
-          cases: chosenCases.length ? chosenCases : null,
-        }),
+        body: JSON.stringify({ ...chosen(), concurrency, note: $("rm-note").value.trim() || null }),
       });
       closeModal();
       setBenchSegment("runs");

@@ -98,12 +98,21 @@ pub struct ProcessMetricFact {
     pub reason: Option<String>,
 }
 
-/// Newest settled benchmark evidence, not a whole benchmark report and
-/// not the page-read time. No settled run is represented by no fact.
+/// What one configuration resolved of a dataset: the one judged last within
+/// the newest version that has a finished one. Not a whole benchmark report,
+/// never a sum over several models, and not the page-read time. No finished
+/// configuration is represented by no fact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BenchResolutionFact {
     pub dataset: String,
+    #[serde(default)]
+    pub dataset_revision: u64,
     pub run_id: String,
+    /// Harness, model and elided flags, as `factory bench show` labels it.
+    #[serde(default)]
+    pub configuration: String,
+    #[serde(default)]
+    pub agents: Vec<String>,
     pub started_at: DateTime<Utc>,
     pub ended_at: Option<DateTime<Utc>>,
     pub passed: u32,

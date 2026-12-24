@@ -1956,19 +1956,48 @@ bulk-imported (`factory dataset import`, accepting `.jsonl`, `.json`,
 `.yaml`/`.yml`, or `.csv`; all-or-nothing, naming every line or row and field
 that is wrong).
 
-A **bench run** is `dataset@revision × agents × attempts`: a snapshot of the
-dataset's cases taken the moment it starts, so a later edit to the dataset
-never changes a run already going. Each case's `base` — its own pinned
-commit, or the scope's HEAD when the run starts — is resolved once, to the
-full commit SHA it names in that scope, so every agent's every attempt at a
-case branches from exactly the same commit and `git` itself only ever sees a
-SHA, never a case-authored string. A `base` that does not resolve to a
-commit there — a bad revision, or one that has since been rewritten away —
-never dispatches: every attempt at that case is `skipped`, with a reason
-naming the base, the same as an agent that does not resolve. Each attempt is
-one ordinary Factory task with its own worktree, so `--attempts N` means N
-independent tries, never "retry until it passes," and `--concurrency N`
-(default 1) bounds how many attempts are in flight at once.
+A dataset has **one bench run per revision**. Starting another agent on
+`finance@4` adds its attempts to the run of `finance@4`; only a new revision
+starts an empty one. So the run is the side-by-side view of every model that
+was ever tried on that version, whether they ran together or weeks apart. The
+store enforces it with a unique index, and starts take turns, so two at once
+end up in one run.
+
+A run freezes what makes its results comparable. A case joins it the first
+time anything runs that case, with its text and with its `base` — its own
+pinned commit, or the scope's HEAD at that moment — resolved to the full
+commit SHA it names in that scope. Every later attempt of every agent starts
+from exactly that commit, however far the scope has moved on, and `git` itself
+only ever sees a SHA, never a case-authored string. If the dataset file's
+cases differ from what the run was made from while the revision is still the
+same (a hand edit), a start is refused and says that `revision:` has to go
+up; Factory's own writes raise it themselves. A `base` that does not resolve
+to a commit there — a bad revision, or one that has since been rewritten
+away — never dispatches: every attempt at that case is `skipped`, with a
+reason naming the base, the same as an agent that does not resolve, and the
+next start tries again.
+
+**What a start adds.** `--attempts N` means N *judged* attempts per case for
+each agent's configuration, and only what is missing is started: with one of
+three there, two. Attempts of a configuration still going count, so the same
+command twice doubles nothing. One that ended `error`, `skipped` or
+`cancelled` was not judged; the same command runs it again, and the old
+attempt is marked as replaced and leaves the results, while staying readable.
+When nothing is missing the start is refused, and names the way out: more
+attempts, or a new version. A configuration is the harness, arguments and
+sandbox (`config_hash`), not the agent's name, so an agent whose model or
+arguments changed is a row of its own beside its old one, and two agents with
+the same configuration share its attempts. Each attempt is one ordinary
+Factory task with its own worktree: `--attempts N` is N independent tries,
+never "retry until it passes".
+
+Every start keeps its own agents, time, `--attempts`, `--concurrency`
+(default 1, how many of its attempts are in flight at once), `--note` and
+state inside the run. An agent added while others are going runs at its own
+concurrency, so a slow local model never holds another one back; two agents
+named in one command share that command's number. The run is `running` while
+any of its starts is and `done` otherwise, and a finished start is never
+touched by a later one.
 
 **The verdict.** A case's verdict is the exit status of its gate command,
 recorded with the exit code, the last 4 KiB of its combined output, and the
@@ -1988,56 +2017,68 @@ reason, and the run continues past it. An attempt whose dispatch failed
 because the scope's workspace cap was already full (`#387`) is `skipped`
 too, the same as a reset failure — the agent was never involved, so it
 never counts against the configuration's resolve rate. Free capacity with
-`factory bench clean <id>...` (several ids at once) and rerun the missing
-attempts.
+`factory bench clean <id>...` (several ids at once) and give the same `bench
+run` command again: it starts what was not judged.
 
-`bench run` also looks before it starts (`#387`). Every attempt that would be
-dispatched takes a worktree of its own and keeps it until `bench clean`, so
-the run needs that many slots whatever its `--concurrency`; attempts that
-would only be `skipped` need none. If any scope directory has fewer free, the
-run is refused (`bad_request`) with the number needed, free and the cap, and
+`bench run` also looks before it starts (`#387`). Every attempt that this
+start would dispatch takes a worktree of its own and keeps it until `bench
+clean`, so it needs that many slots whatever its `--concurrency`; attempts that
+would only be `skipped` need none, and neither does what the run holds
+already. If any scope directory has fewer free, the start is refused (`bad_request`) with the number needed, free and the cap, and
 nothing is stored or dispatched. It is a check at that moment, not a
-reservation: other work, including an earlier bench run's pending attempts,
+reservation: other work, including an earlier start's pending attempts,
 can still take a slot afterwards, and the attempt that then finds none is
-`skipped` as above. `bench compose` and restart recovery are not checked.
+`skipped` as above. Restart recovery is not checked.
 
-A run cancelled mid-flight settles every remaining attempt
-`cancelled`, even one whose judgement was already queued or under way —
-that verdict, once written, is never overwritten by a
+Cancelling settles every attempt that was going, of the whole run or of the
+one agent named, as `cancelled`, even one whose judgement was already queued
+or under way — that verdict, once written, is never overwritten by a
 late judgement landing after the cancel. One lost, timed out, or that never
 got as far as a report before its run ended is `error`. Cost and tokens are
 still not recorded, and the payload says so rather than showing a `0`.
 
 `factory bench run <dataset> --agent <scope>/<agent> [--attempts N]
-[--concurrency N] [--case <id>]` starts a run; `factory bench runs`, `show`,
-`cancel` and `clean` list, inspect, stop, and — once a run is finished —
-remove exactly that run's worktrees and branches, explicitly, and only for
-the owner. `clean` takes one or more run ids (`#387`), one request per id,
-so freeing several old runs is one command rather than one call each; a
-refused id (still running, composed, unknown) is reported and does not stop
-the rest. Restarting the daemon mid-run resumes it: an attempt already
+[--concurrency N] [--case <id>] [--note "<text>"]` creates the version's run
+or adds to it. `POST /api/bench/plan` answers what the same start would do —
+whether it adds to an existing run, which cases join, what each agent is
+missing, or why it would be refused — and changes nothing; the UI's *Run…*
+dialog shows it before anything starts. `factory bench runs` lists one line
+per version and `show` one run: a result per configuration, best first, with
+when it was added and its note, then every start, the attempts, and apart from
+them those that are not in the results, each with why.
+
+`factory bench cancel <id> [--agent <name>]` stops what is going, of everyone
+or of one agent; the others are left alone. `factory bench clean <id>...
+[--agent <name>]` removes the worktrees and branches of the agents that have
+finished, explicitly, and only for the owner; an agent that is still going is
+left out, and refused when it is the one named. It takes several ids
+(`#387`), one request per id, and a refused id is reported and does not stop
+the rest. Restarting the daemon mid-run resumes every start: an attempt already
 settled but not yet judged is judged, one that never started is started, and
 one still in flight is left to the ordinary run watchdog.
 
-`factory bench compose <dataset> --from <run>... [--exclude <attempt>...]
-[--note "<text>"]` (owner only) puts results that could only be run one at a
-time side by side — a local model that holds the machine, an agent that
-cannot run beside another — without running anything again. It makes a new,
-`done` bench run from the settled attempts of finished runs of that dataset:
-each attempt is copied as it is (task, run, verdict, gate exit code and
-output, timings, configuration) under a new id, with `source_run` naming the
-run it came from, so the results table still has one row per configuration.
-It dispatches nothing, makes no worktree and runs no gate, and refuses an
-unknown run, a run of another dataset, a run still going, a run that is
-itself composed, and an `--exclude` that is no attempt of a `--from` run.
-The composed run spans its sources' earliest start to their latest end, at
-the highest dataset revision among them, with `concurrency` 0; its cases are
-the newest source's plus any only an older one has. `bench show` prints what
-it was composed from and its note, marks each attempt with its source, and
-says when the sources were at different dataset revisions. `bench clean` and
-`bench cancel` refuse a composed run — its attempts' worktrees belong to the
-sources — while cleaning a source stays allowed and the composed run keeps
-its records.
+**Runs from before this.** Factory used to make a new run for every start, and
+`bench compose` copied several into one to read them side by side. The first
+start of this version folds all runs of one `dataset@revision` into the oldest
+of them, in one transaction. Nothing is run or cleaned, and no attempt is
+lost:
+
+- Every old run becomes a start inside the merged one, under its own id. The
+  copies `compose` made are dropped, since the originals are there; its notes
+  are kept, and an attempt it left out on purpose stays out of the results.
+- Each attempt records the commit it ran from. Where the runs of one version
+  used different ones, a case is frozen at the newest that was judged (or is
+  still going) there; attempts from another commit are marked and leave the
+  results. An unjudged attempt that a later run repeated is marked as replaced.
+- Old run ids keep working in `bench show`, HTTP and page links, and lead to
+  the merged run. That holds for `cancel` and `clean` too, which then mean the
+  merged run: name the agent to clean less.
+- Before it changes anything, Factory writes the two bench tables as they were
+  to `.factory/bench-before-merge-<time>.sqlite` and logs that path and what it
+  merged. A row it cannot read is left alone and logged. If the merge itself
+  fails, the daemon starts anyway with the old rows untouched, and only the
+  benchmark calls are refused, with the reason. An older Factory cannot read
+  merged runs; to go back, put the two tables back from that copy.
 
 ## Policies
 
@@ -2206,8 +2247,11 @@ its own evidence task happens to be running — is `done`, within the
 control's effective `max_age`; with none, any done run counts as current; no
 finished run at all is `open`, naming an in-progress one if there is one),
 and `gate` (a dataset's gated cases — or, with `case`, one named case — all
-`pass` in the newest *settled* bench run of that dataset, within `max_age`;
-`unverified` never counts). `task`/`workflow` name their target in the
+`pass` in the newest version of that dataset some configuration has finished,
+within `max_age`; `unverified` never counts). Every model that was tried is in
+that one run, so the check reads one of them, never a mixture: the
+configuration judged last, or, with `agent: <name>`, that agent's newest. The
+status names which it was. `task`/`workflow` name their target in the
 evaluated scope, by id or by exact title; a title matching more than one is
 a finding, reported `open` rather than guessed at.
 
@@ -2575,7 +2619,7 @@ design §8 the same way a policy check does. `factory metrics` (or `GET
 | `conformance_rate.<category>` | `conforms()/held()` (every enforced required step's newest non-self attestation passed, among runs held to at least one) over finished runs of `category`, trailing 28 days; a held run whose own failure never reached an agent (`FailKind::is_infrastructure`: an ack timeout, a run timeout, a vanished session, a dispatch that never happened) is excluded from both sides of the ratio | `Engine::attested_runs`'s finished runs and `StepAttestation`s (`factory_core::conformance`, #158) |
 | `gate_fail_rate` | failed gate attestations over every gate attestation, across every category and re-verification round, trailing 28 days | `Engine::attested_runs`'s finished runs and `StepAttestation`s (`factory_core::conformance`, #158) |
 | `review_reject_rate` | failed independent review decisions over all review decisions on finished runs, trailing 28 days; each step/round counts once (newest duplicate wins), excluding self-review and actors other than the frozen reviewer; missing reviews are unknown | the same L4 `AttestedRun` fact port and append-only run attestations (#158); available in Goals, Scenarios, signposts and dashboard tiles through the existing registry |
-| `bench.resolve_rate.<dataset>` | the newest settled bench run's resolve rate | `bench::aggregate` |
+| `bench.resolve_rate.<dataset>` | the resolve rate of one configuration: the one judged last in the newest version that any configuration has finished. The value's `reason` names it, its agents and the version; an average over every model tried would say nothing about any of them | `BenchRun::judged_configurations` |
 | `goal_tasks_done.<objective>.<kr>` | count of tasks labelled `goal=<objective>/<kr>` whose status is `done` | task labels, through `TaskStore` |
 | `quality.<characteristic>` | share of declared quality scenarios under an ISO 25010 characteristic that are met | the selected scope's quality subtree — see "Quality attributes" |
 | `reported.<source>.<metric>` | a scope's own domain data (Beleg coverage, unresolved transactions, booking lag, …), read from the JSON document the scope declared through `scope.metrics.source` | the declaring scope's own file, or its declared network dependency service over loopback (#333), read on request — see "A scope's own reported metrics" below (#278) |
@@ -2637,7 +2681,7 @@ for: `first_pass_yield`/`scrap_rate` are as of the end of the newest day in
 their window that finished anything (and have no value at all, with the
 reason, when nothing in their trailing 28 days finished — never an older
 day's ratio), `bench.resolve_rate.<dataset>` as of
-the run it came from settling. `throughput_week` stays as of now — a count
+the last judged attempt of the configuration it is about. `throughput_week` stays as of now — a count
 over a window ending now is a current fact even when it is zero. The intake
 metrics (above) follow the same rule: as of the newest decision event
 counted, never the moment asked for. `backup_age_hours`/
@@ -6639,9 +6683,10 @@ above),
 limit), `GET /api/benchmarks`, dataset CRUD under `/api/datasets` (plus
 `POST /api/datasets/{name}/cases`, `.../import` and `.../from-tasks`, and
 `DELETE /api/datasets/{name}/cases/{id}`), bench runs under
-`POST /api/bench/runs`, `GET /api/bench/runs[?dataset=]`,
-`GET /api/bench/runs/{id}`, `POST /api/bench/runs/{id}/cancel` and
-`.../clean`, `POST /api/bench/runs/compose`, policy status and detail under `GET /api/policy?scope=` and
+`POST /api/bench/runs` (creates the version's run or adds to it),
+`POST /api/bench/plan` (the same body; says what that would do and changes
+nothing), `GET /api/bench/runs[?dataset=]`, `GET /api/bench/runs/{id}`,
+`POST /api/bench/runs/{id}/cancel[?agent=]` and `.../clean[?agent=]`, policy status and detail under `GET /api/policy?scope=` and
 `GET /api/policy/controls/{framework}/{id}?scope=`, attestations under
 `POST /api/policy/attestations` and
 `POST /api/policy/attestations/{id}/withdraw`, closing a gap under
@@ -6975,14 +7020,17 @@ and jumps the camera; a browser without WebGL gets the same facts as text.
 (`#<scope>/imp/benchmarks/datasets/<name>`, `.../runs/<id>`,
 `.../configurations`) that boots directly and survives reload and
 back/forward. **Datasets** lists every dataset, company-wide; selecting one
-opens its overlay with cases and findings, *Add case* and *Run…* (which starts a bench
-run and switches to **Runs**) beside a `…` menu for *Add from tasks…*,
-*Import…* and *Delete dataset…*. **Runs** lists every bench run on a line; a
-run's overlay has a results table per configuration, an attempts matrix of case ×
-configuration whose verdict chips link to each attempt's task, and a small
-scatter of resolve rate against mean wall-clock; it updates live on
-`bench_run_updated` and offers *Cancel run* while it is going and *Remove
-worktrees…* once it has finished. The rail narrows a selected dataset's own
+opens its overlay with cases and findings, *Add case* and *Run…* (which says
+whether it creates the version's bench run or adds to it, and what each agent
+is missing, before it starts and switches to **Runs**) beside a `…` menu for
+*Add from tasks…*, *Import…* and *Delete dataset…*. **Runs** lists one line per
+dataset version; its overlay has a results table with a row per configuration
+(pass rate, attempts, mean time, when it was added, its note), best first, what
+is going now with a *Cancel* for each agent, an attempts matrix of case ×
+configuration whose verdict chips link to each attempt's task, a small scatter
+of resolve rate against mean wall-clock, and, folded away, the attempts that
+are not in the results and why. It updates live on `bench_run_updated` and
+offers *Remove worktrees…* for the agents that have finished. The rail narrows a selected dataset's own
 cases and a selected run's attempts matrix; it never narrows the company-wide
 dataset list or the aggregated results table, which stays the daemon's own
 numbers for the whole run. **Configurations** is one line each, the recorded
@@ -7124,8 +7172,8 @@ status table or fact log is introduced.
 
 The next phase-3 batch removes the metric registry's direct process and
 benchmark reads. L4 publishes production buckets and run/intake/occupancy/
-goal-task measurements; L5 publishes the newest settled benchmark's counts
-and evidence timestamps. Metrics and Scenarios read these through typed
+goal-task measurements; L5 publishes the counts and evidence timestamps of the
+benchmark configuration judged last. Metrics and Scenarios read these through typed
 ports, preserving unknown values, existing window rules, scoped production
 and series/current-value agreement. Production's old wire names re-export
 the L0 schema unchanged. Shared subtree resolution now belongs to the common
@@ -7246,7 +7294,8 @@ Lazy evaluation gathering reads lower facts as L5, with ordinary same-level
 calls for knowledge tags and benchmark gates. L5 also owns benchmark runs,
 result aggregation/configuration hashing and argument redaction, datasets,
 knowledge indexing/writes and the unchanged KnowledgeProvider seam. Its live
-benchmark store owns the same SQLite schema. Core projects scope/foreman
+benchmark store owns its SQLite tables, holds one run per dataset revision and
+folds older ones together when it opens. Core projects scope/foreman
 declarations into L5's private-argument `ConfigurationInput`; no full config
 hub or agent-lifecycle dependency enters L5. Stored and wire JSON is unchanged.
 The benchmark progress backstop has an independent L5 timer: immediate first

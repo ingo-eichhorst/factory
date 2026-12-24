@@ -1,5 +1,6 @@
 //! L5-owned live benchmark and knowledge fact reads.
 //! The provider holds only its BenchStore and instance root, never a router.
+use crate::bench::BenchRun;
 use crate::bench_store::BenchStore;
 use async_trait::async_trait;
 use factory_kernel::{FactoryError, Result};
@@ -25,21 +26,20 @@ impl Provide<factory_kernel::BenchResolutionFact> for Provider<'_> {
     type Value = Option<factory_kernel::BenchResolutionFact>;
     type Error = FactoryError;
     async fn get(&self, dataset: &String) -> Result<Self::Value> {
-        let runs = self.bench.runs(Some(dataset), 200).await?;
-        let Some(run) = runs.into_iter().find(|run| run.settled()) else {
+        let Some(run) = self.newest_judged_version(dataset).await? else {
             return Ok(None);
         };
-        let results = crate::bench::aggregate(&run.attempts);
-        let (passed, failed) = results.iter().fold((0, 0), |(passed, failed), result| {
-            (passed + result.pass, failed + result.fail)
-        });
-        Ok(Some(factory_kernel::BenchResolutionFact {
+        let judged = run.judged_configurations().into_iter().next();
+        Ok(judged.map(|last| factory_kernel::BenchResolutionFact {
             dataset: dataset.clone(),
-            run_id: run.id,
-            started_at: run.started_at,
-            ended_at: run.ended_at,
-            passed,
-            failed,
+            dataset_revision: run.dataset_revision,
+            run_id: run.id.clone(),
+            configuration: last.result.label,
+            agents: last.result.agents,
+            started_at: last.result.added_at.unwrap_or(run.started_at),
+            ended_at: last.judged_at,
+            passed: last.result.pass,
+            failed: last.result.fail,
         }))
     }
 }
@@ -66,48 +66,64 @@ impl factory_kernel::FactProvider for Provider<'_> {
     type Level = factory_kernel::L5;
 }
 impl Provider<'_> {
-    async fn gate_fact_for(&self, dataset: &str) -> Result<Option<GateFact>> {
-        // `BenchStore::runs` loads every returned run's attempts eagerly, so
-        // this is bounded rather than "every run this dataset ever had" --
-        // the same 200 `Request::BenchRuns` already asks for, which a
-        // dataset gated often enough to bury its newest settled run past
-        // could still, in principle, outrun; the same edge case that bound
-        // already accepts.
-        let runs = self.bench.runs(Some(dataset), 200).await?;
-        let Some(run) = runs.into_iter().find(|r| r.settled()) else {
-            return Ok(None);
+    /// The run of the newest version of `dataset` that has at least one
+    /// finished configuration. A version somebody only just started says
+    /// nothing yet, so the one before it still answers.
+    async fn newest_judged_version(&self, dataset: &str) -> Result<Option<BenchRun>> {
+        for revision in self.bench.revisions(dataset).await? {
+            if let Some(run) = self.bench.version(dataset, revision).await? {
+                if !run.judged_configurations().is_empty() {
+                    return Ok(Some(run));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// One fact per finished configuration of that version, the one judged
+    /// last first. Every case of the version is in each, so a configuration
+    /// that skipped one has no verdict there rather than not mentioning it.
+    async fn gate_facts_for(&self, dataset: &str) -> Result<Vec<GateFact>> {
+        let Some(run) = self.newest_judged_version(dataset).await? else {
+            return Ok(Vec::new());
         };
-        let cases = run
-            .cases
-            .iter()
-            .map(|case| GateCase {
-                id: case.id.clone(),
-                gated: case.gate.is_some(),
-                verdicts: run
-                    .attempts
+        Ok(run
+            .judged_configurations()
+            .into_iter()
+            .map(|configuration| GateFact {
+                run_id: run.id.clone(),
+                ended_at: configuration.judged_at,
+                cases: run
+                    .cases
                     .iter()
-                    .filter(|a| a.case_id == case.id)
-                    .filter_map(|a| a.verdict)
+                    .map(|case| GateCase {
+                        id: case.id.clone(),
+                        gated: case.gate.is_some(),
+                        verdicts: configuration
+                            .attempts
+                            .iter()
+                            .filter(|a| a.case_id == case.id)
+                            .filter_map(|a| a.verdict)
+                            .collect(),
+                    })
                     .collect(),
+                configuration: configuration.result.label,
+                agents: configuration.result.agents,
             })
-            .collect();
-        Ok(Some(GateFact {
-            run_id: run.id,
-            ended_at: run.ended_at,
-            cases,
-        }))
+            .collect())
     }
 }
 #[async_trait]
 impl Provide<GateFact> for Provider<'_> {
     type Query = BTreeSet<String>;
-    type Value = BTreeMap<String, GateFact>;
+    type Value = BTreeMap<String, Vec<GateFact>>;
     type Error = FactoryError;
     async fn get(&self, names: &Self::Query) -> Result<Self::Value> {
         let mut gates = BTreeMap::new();
         for name in names {
-            if let Some(fact) = self.gate_fact_for(name).await? {
-                gates.insert(name.clone(), fact);
+            let facts = self.gate_facts_for(name).await?;
+            if !facts.is_empty() {
+                gates.insert(name.clone(), facts);
             }
         }
         Ok(gates)
@@ -117,156 +133,162 @@ impl Provide<GateFact> for Provider<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bench::{BenchAttempt, BenchRun, BenchRunStatus, Verdict};
+    use crate::bench::{derive_config, BenchAttempt, Verdict};
+    use crate::dataset::Dataset;
+    use chrono::{DateTime, Utc};
     use factory_kernel::{BenchResolutionFact, Facts, L6};
 
-    fn run(id: &str, attempts: Vec<BenchAttempt>) -> BenchRun {
-        BenchRun {
-            id: id.into(),
-            dataset: "demo".into(),
-            dataset_revision: 1,
-            cases: serde_json::from_value(serde_json::json!([
-                {"id":"gated", "title":"gate", "scope":"demo", "gate":"true"},
-                {"id":"ungated", "title":"no gate", "scope":"demo"}
-            ]))
-            .unwrap(),
-            case_bases: BTreeMap::new(),
-            agents: vec!["builder".into()],
-            attempts_per_case: 1,
-            concurrency: 1,
-            status: BenchRunStatus::Running,
-            attempts,
-            started_at: "2026-09-25T12:00:00Z".parse().unwrap(),
-            ended_at: None,
-            composed_from: Vec::new(),
-            source_revisions: Default::default(),
-            note: None,
-        }
+    fn at(minute: i64) -> DateTime<Utc> {
+        "2026-11-01T10:00:00Z".parse::<DateTime<Utc>>().unwrap() + chrono::Duration::minutes(minute)
     }
 
-    fn attempt(id: &str, case: &str, verdict: Option<Verdict>) -> BenchAttempt {
-        let mut attempt = BenchAttempt::pending(id.into(), case.into(), "builder".into(), 1);
+    fn attempt(
+        id: &str,
+        case: &str,
+        agent: &str,
+        verdict: Option<Verdict>,
+        minute: i64,
+    ) -> BenchAttempt {
+        let mut attempt = BenchAttempt::pending(id.into(), case.into(), agent.into(), 1);
+        attempt.config = Some(derive_config(
+            "shell",
+            &["--model".into(), format!("model-of-{agent}")],
+            "none",
+        ));
         attempt.verdict = verdict;
+        attempt.ended_at = verdict.map(|_| at(minute));
         attempt
     }
 
-    async fn seed(store: &BenchStore, run: &BenchRun) {
-        store.put_run(run).await.unwrap();
-        for attempt in &run.attempts {
-            store.put_attempt(&run.id, attempt).await.unwrap();
-        }
+    /// demo@`revision`: one gated case, one without a gate.
+    async fn seed(store: &BenchStore, revision: u64, attempts: Vec<BenchAttempt>) -> BenchRun {
+        let mut dataset = Dataset::new("demo", None);
+        dataset.revision = revision;
+        dataset.cases = serde_json::from_value(serde_json::json!([
+            {"id": "gated", "title": "g", "scope": "s", "gate": "true"},
+            {"id": "ungated", "title": "u", "scope": "s"},
+        ]))
+        .unwrap();
+        let mut run = BenchRun::of_version(format!("run-{revision}"), &dataset, at(0));
+        run.freeze(&dataset, &dataset.cases, &BTreeMap::new());
+        store.put_run_with(&run, &attempts).await.unwrap();
+        run
     }
 
+    async fn resolution(provider: &Provider<'_>) -> Option<BenchResolutionFact> {
+        Facts::<L6>::new()
+            .get::<BenchResolutionFact, _>(provider, &"demo".into())
+            .await
+            .unwrap()
+    }
+
+    async fn gates(provider: &Provider<'_>) -> Vec<GateFact> {
+        let names = ["demo".to_string(), "missing".to_string()].into();
+        let mut found = Facts::<L6>::new()
+            .get::<GateFact, _>(provider, &names)
+            .await
+            .unwrap();
+        assert!(!found.contains_key("missing"));
+        found.remove("demo").unwrap_or_default()
+    }
+
+    /// Averaging several models says nothing about any of them.
     #[tokio::test]
-    async fn live_benchmark_reads_keep_settlement_not_status_and_case_verdict_semantics() {
+    async fn the_readers_take_the_configuration_judged_last_not_a_sum_over_all() {
         let store = BenchStore::in_memory().unwrap();
         let provider = Provider::new(&store, std::env::temp_dir());
-        let reader = Facts::<L6>::new();
-        assert!(reader
-            .get::<BenchResolutionFact, _>(&provider, &"missing".into())
-            .await
-            .unwrap()
-            .is_none());
-        let verdicts = [
-            Verdict::Pass,
-            Verdict::Fail,
-            Verdict::Unverified,
-            Verdict::Skipped,
-            Verdict::Cancelled,
-            Verdict::Error,
-        ];
-        let mut attempts: Vec<_> = verdicts
-            .into_iter()
-            .enumerate()
-            .map(|(i, v)| attempt(&format!("a{i}"), "gated", Some(v)))
-            .collect();
-        attempts.push(attempt("ungated-pass", "ungated", Some(Verdict::Pass)));
-        let older = run("settled-running-status", attempts);
-        seed(&store, &older).await;
-        let mut newest = run(
-            "not-settled-done-status",
-            vec![attempt("pending", "gated", None)],
+        assert!(resolution(&provider).await.is_none());
+        assert!(gates(&provider).await.is_empty());
+
+        let run = seed(
+            &store,
+            1,
+            vec![
+                attempt("a1", "gated", "good", Some(Verdict::Pass), 5),
+                attempt("a2", "ungated", "good", Some(Verdict::Unverified), 6),
+                attempt("b1", "gated", "bad", Some(Verdict::Fail), 9),
+            ],
+        )
+        .await;
+        let last = resolution(&provider).await.unwrap();
+        assert_eq!((last.run_id.as_str(), last.dataset_revision), ("run-1", 1));
+        assert_eq!(
+            (last.passed, last.failed, last.agents.as_slice()),
+            (0, 1, &["bad".to_string()][..])
         );
-        newest.status = BenchRunStatus::Done;
-        seed(&store, &newest).await;
-        let names = ["demo".into(), "missing".into()].into_iter().collect();
-        let gates = reader.get::<GateFact, _>(&provider, &names).await.unwrap();
-        assert_eq!(gates.len(), 1);
-        let gate = &gates["demo"];
-        assert_eq!(gate.run_id, older.id);
-        assert_eq!(gate.ended_at, None);
-        assert!(gate.cases[0].gated);
-        assert_eq!(gate.cases[0].verdicts, verdicts);
-        assert!(!gate.cases[1].gated);
-        assert_eq!(gate.cases[1].verdicts, [Verdict::Pass]);
-        let counts = reader
-            .get::<BenchResolutionFact, _>(&provider, &"demo".into())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!((counts.passed, counts.failed), (2, 1));
-        assert_eq!(counts.started_at, older.started_at);
-        assert_eq!(counts.ended_at, None);
-        // One existing provider must see attempts written after its last read.
+        assert!(
+            last.configuration.contains("model-of-bad"),
+            "{}",
+            last.configuration
+        );
+        assert_eq!(last.ended_at, Some(at(9)));
+
+        let facts = gates(&provider).await;
+        let read: Vec<_> = facts
+            .iter()
+            .map(|f| {
+                (
+                    f.agents[0].as_str(),
+                    f.cases[0].verdicts.clone(),
+                    f.cases[1].verdicts.len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("bad", vec![Verdict::Fail], 0),
+                ("good", vec![Verdict::Pass], 1)
+            ]
+        );
+        assert!(facts[0].cases[0].gated && !facts[0].cases[1].gated);
+
+        // One provider sees what is judged after its last read.
         store
             .put_attempt(
-                &newest.id,
-                &attempt("pending", "gated", Some(Verdict::Unverified)),
+                &run.id,
+                &attempt("c1", "gated", "late", Some(Verdict::Pass), 20),
             )
             .await
             .unwrap();
-        let counts = reader
-            .get::<BenchResolutionFact, _>(&provider, &"demo".into())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(counts.run_id, newest.id);
-        assert_eq!((counts.passed, counts.failed), (0, 0));
-        assert_eq!(
-            Provide::<GateFact>::get(&provider, &names).await.unwrap()["demo"].run_id,
-            newest.id
-        );
-        assert!(Provide::<GateFact>::get(&provider, &BTreeSet::new())
-            .await
-            .unwrap()
-            .is_empty());
+        assert_eq!(resolution(&provider).await.unwrap().agents, ["late"]);
+        assert_eq!(gates(&provider).await.len(), 3);
     }
 
     #[tokio::test]
-    async fn benchmark_providers_keep_the_existing_two_hundred_run_bound() {
+    async fn a_newer_version_answers_from_its_first_finished_configuration_on() {
         let store = BenchStore::in_memory().unwrap();
         let provider = Provider::new(&store, std::env::temp_dir());
         seed(
             &store,
-            &run(
-                "buried",
-                vec![attempt("settled", "gated", Some(Verdict::Pass))],
-            ),
+            1,
+            vec![attempt("a1", "gated", "x", Some(Verdict::Pass), 5)],
         )
         .await;
-        for i in 0..200 {
-            seed(
-                &store,
-                &run(
-                    &format!("pending-{i}"),
-                    vec![attempt(&format!("a-{i}"), "gated", None)],
-                ),
+        let newer = seed(&store, 2, vec![attempt("b1", "gated", "x", None, 0)]).await;
+        assert_eq!(
+            resolution(&provider).await.unwrap().run_id,
+            "run-1",
+            "nothing of @2 is finished"
+        );
+        assert_eq!(gates(&provider).await[0].run_id, "run-1");
+        store
+            .put_attempt(
+                &newer.id,
+                &attempt("b1", "gated", "x", Some(Verdict::Fail), 7),
             )
-            .await;
-        }
-        assert!(
-            Provide::<BenchResolutionFact>::get(&provider, &"demo".into())
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            Provide::<GateFact>::get(&provider, &["demo".into()].into_iter().collect())
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(store.runs(Some("demo"), 201).await.unwrap().len(), 201);
+            .await
+            .unwrap();
+        assert_eq!(resolution(&provider).await.unwrap().run_id, "run-2");
+        // Judged again later or not, an older version never comes back.
+        store
+            .put_attempt(
+                "run-1",
+                &attempt("a2", "gated", "y", Some(Verdict::Pass), 90),
+            )
+            .await
+            .unwrap();
+        assert_eq!(gates(&provider).await[0].run_id, "run-2");
     }
 
     #[tokio::test]
