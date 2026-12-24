@@ -26,6 +26,8 @@ BUILD_CACHE="$ENVS_HOME/.cargo-target"
 RECORD_CLI="${FACTORY_RECORD_CLI:-$HOME/.local/bin/factory}"
 RECORD_SCOPE="${FACTORY_RELEASE_SCOPE:-factory}"
 
+HTTP_BINDS="$SKILL_DIR/scripts/http_binds.py"
+
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 note() { printf '%s\n' "$*" >&2; }
 
@@ -48,6 +50,7 @@ env_root() {
     printf '%s/root\n' "$(env_home "$1")"
   fi
 }
+env_config() { printf '%s/.factory/config.yaml\n' "$(env_root "$1")"; }
 env_bin() {
   if [ "$(mode_for "$1")" = company ]; then
     printf '%s/.local/bin/factory-daemon\n' "$HOME"
@@ -102,7 +105,10 @@ known_envs() {
 env_bind() {
   # The company service follows the machine's current LAN address. Isolated
   # environments keep the address they were released with so ensure.sh never
-  # silently widens or narrows their reach.
+  # silently widens or narrows their reach. The one exception is an address
+  # this host has lost (a new DHCP lease): ensure.sh then moves the environment
+  # from that LAN address to the current one, writes it to RELEASED, and says
+  # so -- see released_address_gone.
   if [ "$(mode_for "$1")" = company ]; then
     lan_ipv4 || true
   else
@@ -119,6 +125,54 @@ released_field() {
   awk -v key="$2" '{ i = index($0, ": ") }
     i && substr($0, 1, i - 1) == key { print substr($0, i + 2); found = 1 }
     END { exit !found }' "$f"
+}
+
+# Loopback, wildcard, tailnet, link-local and public addresses are all not
+# this: they are never something ensure.sh moves an environment from or to.
+is_private_ipv4() {
+  case "$1" in
+    *[!0-9.]*) return 1 ;;
+    10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# No tool to ask with counts as "yes": not knowing is no reason to move.
+host_has_ipv4() {
+  if command -v ifconfig >/dev/null 2>&1; then
+    ifconfig 2>/dev/null | awk -v want="$1" '
+      $1 == "inet" { sub(/^addr:/, "", $2); if ($2 == want) found = 1 }
+      END { exit !found }'
+  elif command -v ip >/dev/null 2>&1; then
+    ip -4 -o addr show 2>/dev/null | awk -v want="$1" '
+      { split($4, a, "/"); if (a[1] == want) found = 1 }
+      END { exit !found }'
+  fi
+}
+
+# Is this an isolated environment released on a LAN address that this host no
+# longer has? Its daemon cannot start there, and one still running is not
+# reachable there.
+released_address_gone() {
+  local bind
+  [ "$(mode_for "$1")" != company ] || return 1
+  bind="$(released_field "$1" bind || true)"
+  is_private_ipv4 "$bind" || return 1
+  ! host_has_ipv4 "$bind"
+}
+
+# $1 env, $2 the address it was released on, $3 the one to use from now on.
+# The config first: if RELEASED is not reached, the next run does it again.
+rebind_released() {
+  local env="$1" old="$2" new="$3" file
+  is_private_ipv4 "$old" && is_private_ipv4 "$new" || return 1
+  python3 "$HTTP_BINDS" rebind "$(env_config "$env")" "$old" "$new" || return 1
+  file="$(env_released "$env")"
+  awk -v bind="bind: $new" -v url="lan_url: http://$new:$(port_for "$env")" '
+    /^bind: / { print bind; next }
+    /^lan_url: / { print url; seen = 1; next }
+    { print }
+    END { if (!seen) print url }' "$file" > "$file.new" && mv "$file.new" "$file"
 }
 
 pid_of() {
@@ -167,6 +221,14 @@ http_base() {
   printf 'http://%s:%s\n' "$bind" "$(port_for "$1")"
 }
 
+loopback_base() { printf 'http://127.0.0.1:%s\n' "$(port_for "$1")"; }
+
+# Every release writes this interface. An instance last released before that
+# was so has only its LAN address until its next release.
+has_loopback() {
+  python3 "$HTTP_BINDS" has-loopback "$(env_config "$1")" "$(port_for "$1")" 2>/dev/null
+}
+
 tailscale_bin() {
   if command -v tailscale >/dev/null 2>&1; then
     command -v tailscale
@@ -195,11 +257,21 @@ tailscale_url() {
   printf 'https://%s:%s\n' "$name" "$(port_for "$1")"
 }
 
+# Serve proxies to the loopback interface, which a new DHCP lease does not
+# move. The LAN address is the target only for an instance without one: sending
+# Serve to a loopback port nobody listens on would cut the route it repairs.
 configure_tailscale_serve() {
-  local env="$1" target="${2:-}" bin port
+  local env="$1" lan_url="${2:-}" bin port target
   bin="$(tailscale_bin)" || { note "Tailscale CLI is unavailable"; return 1; }
   port="$(port_for "$env")"
-  target="${target:-$(http_base "$env")}"
+  if has_loopback "$env"; then
+    target="$(loopback_base "$env")"
+    wait_for_http "$target" \
+      || { note "$env: its loopback interface did not answer: $target; Tailscale Serve is unchanged"; return 1; }
+  else
+    target="${lan_url:-$(http_base "$env")}"
+    note "$env has no loopback interface until its next release; Tailscale Serve stays on $target"
+  fi
   "$bin" serve --bg --yes --https="$port" "$target" >/dev/null
 }
 

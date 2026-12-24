@@ -24,7 +24,8 @@ usage: release.sh <env> <ref|worktree-path> [options]
 options:
   --bind ADDR         LAN address to listen on (default: this machine's current
                       default-route IPv4 address). Do not use a wildcard: it
-                      conflicts with Tailscale Serve on the same port.
+                      conflicts with Tailscale Serve on the same port. The
+                      environment also listens on 127.0.0.1, for Serve.
   --scope NAME=PATH   declare a scope on first release of this environment.
                       Repeatable. Later releases leave the config alone.
   --debug             build without optimisation -- faster, for ad-hoc looks
@@ -166,7 +167,7 @@ fi
 # -------------------------------------------------------------- the instance
 
 ROOT="$(env_root "$ENV_NAME")"
-CONFIG="$ROOT/.factory/config.yaml"
+CONFIG="$(env_config "$ENV_NAME")"
 if [ ! -f "$CONFIG" ]; then
   [ "$MODE" != company ] \
     || die "the company instance has no config at $CONFIG; initialise it deliberately before releasing"
@@ -182,31 +183,18 @@ fi
 # a codebase to dispatch work into. On a fresh instance the scopes are replaced
 # by whatever `--scope` said, or by none at all. An instance that already
 # exists keeps its config: that is somebody's environment, not build output.
-# The company instance is never fresh here; only its HTTP bind is changed.
-python3 - "$CONFIG" "$BIND" "$PORT" "$FRESH" "$ENV_NAME" "${SCOPES[@]+"${SCOPES[@]}"}" <<'PY'
+# The company instance is never fresh here; only its HTTP binds are changed.
+#
+# Those binds are the one thing every release must own: the environment's port
+# is not the instance's to remember across a rebind. One is the LAN address,
+# the other loopback, where Tailscale Serve reaches it whatever the LAN does.
+python3 "$HTTP_BINDS" release "$CONFIG" "$BIND" "$PORT" \
+  || die "could not set the http interfaces in $CONFIG; $ENV_NAME is left as it was"
+python3 - "$CONFIG" "$FRESH" "$ENV_NAME" "${SCOPES[@]+"${SCOPES[@]}"}" <<'PY'
 import sys, pathlib
 
-config, bind, port, fresh, env_name, *scopes = sys.argv[1:]
+config, fresh, env_name, *scopes = sys.argv[1:]
 text = pathlib.Path(config).read_text()
-
-# The http interface's `bind` is the one thing every release must own: the
-# environment's port is not the instance's to remember across a rebind.
-lines, out, in_http = text.split("\n"), [], False
-for line in lines:
-    stripped = line.strip()
-    if stripped == "- kind: http":
-        in_http = True
-        out.append(line)
-        indent = line[:len(line) - len(line.lstrip())]
-        out.append("%s  bind: %s:%s" % (indent, bind, port))
-        continue
-    if in_http:
-        if stripped.startswith("bind:"):
-            continue                      # replaced above
-        if stripped.startswith("- kind:") or (line and not line.startswith(" ")):
-            in_http = False
-    out.append(line)
-text = "\n".join(out)
 
 if fresh == "yes":
     # Replace the whole `scopes:` block -- its key line plus the list under it,
@@ -274,8 +262,10 @@ if [ "$MODE" = company ]; then
   mv "$(env_cli_bin).new" "$(env_cli_bin)"
 else
   "$(dirname "${BASH_SOURCE[0]}")/stop.sh" "$ENV_NAME" >/dev/null 2>&1 || true
-  port_is_free "$BIND" "$PORT" \
-    || die "$BIND:$PORT is still held by something that is not this environment"
+  for addr in "$BIND" 127.0.0.1; do
+    port_is_free "$addr" "$PORT" \
+      || die "$addr:$PORT is still held by something that is not this environment"
+  done
   cp "$BUILT" "$(env_bin "$ENV_NAME").new"
   chmod +x "$(env_bin "$ENV_NAME").new"
   mv "$(env_bin "$ENV_NAME").new" "$(env_bin "$ENV_NAME")"
