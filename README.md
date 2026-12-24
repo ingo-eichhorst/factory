@@ -4564,6 +4564,8 @@ root/database, not a live daemon, socket or HTTP endpoint. If the start cannot
 be persisted (including an old or missing CLI), the script refuses to act.
 If it dies before finishing, the start remains **awaiting finish receipt**,
 not an inferred failed or successful task. A finish cannot be rewritten.
+An isolated environment whose released LAN address the host has lost is moved
+to the current one on the way, and its receipt names both addresses.
 
 For another explicitly invoked owner script, the same reporting primitive is:
 
