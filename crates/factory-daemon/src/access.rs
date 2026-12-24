@@ -1166,7 +1166,11 @@ mod tests {
             "roles:\n  bencher:\n    grants: [dataset.edit, bench.run]\n    reach: scope\n",
         );
 
-        let create = Request::DatasetCreate { name: "ds".into(), description: None };
+        let create = Request::DatasetCreate {
+            name: "ds".into(),
+            description: None,
+            scope: Some("demo".into()),
+        };
         let start = Request::BenchRunStart {
             dataset: "ds".into(),
             agents: vec!["shell".into()],
@@ -1212,7 +1216,16 @@ mod tests {
         // A caller in the root scope but without the grant at all is refused
         // the ordinary way, before the root-scope check is ever reached.
         assert!(
-            !allowed(&e, &worker("w"), Request::DatasetCreate { name: "ds2".into(), description: None }).await
+            !allowed(
+                &e,
+                &worker("w"),
+                Request::DatasetCreate {
+                    name: "ds2".into(),
+                    description: None,
+                    scope: Some("demo".into())
+                }
+            )
+            .await
         );
 
         // An instance that declares no root scope at all grants neither to
@@ -1227,13 +1240,24 @@ mod tests {
             run_id: None,
         };
         assert!(
-            !allowed(&no_root, &demo_caller, Request::DatasetCreate { name: "ds3".into(), description: None })
+            !allowed(&no_root, &demo_caller, Request::DatasetCreate { name: "ds3".into(), description: None, scope: Some("demo".into()) })
                 .await,
             "no root scope is configured, so nobody may manage datasets"
         );
 
         // The owner is never subject to any of this.
-        assert!(allowed(&e, &Caller::Owner, Request::DatasetCreate { name: "ds4".into(), description: None }).await);
+        assert!(
+            allowed(
+                &e,
+                &Caller::Owner,
+                Request::DatasetCreate {
+                    name: "ds4".into(),
+                    description: None,
+                    scope: Some("demo".into())
+                }
+            )
+            .await
+        );
     }
 
     /// `policy.attest` is checked against the configured root scope exactly
@@ -3499,7 +3523,7 @@ mod tests {
         let e = engine_subtree();
         let requests = [
             Request::KnowledgeAdd { sources: vec!["notes.md".into()], scope: None, into: None, overwrite: false },
-            Request::DatasetCreate { name: "ds".into(), description: None },
+            Request::DatasetCreate { name: "ds".into(), description: None, scope: Some("demo".into()) },
             Request::BenchRunStart {
                 dataset: "ds".into(),
                 agents: vec!["shell".into()],

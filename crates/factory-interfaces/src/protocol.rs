@@ -877,12 +877,15 @@ pub enum Request {
     #[serde(rename = "dataset")]
     Dataset { name: String },
     /// `factory dataset create`. `dataset.edit`, checked against the root
-    /// scope -- datasets are company-wide, not one project's.
+    /// scope: each dataset is for one scope, but the files are the root's.
     #[serde(rename = "dataset.create")]
     DatasetCreate {
         name: String,
         #[serde(default)]
         description: Option<String>,
+        /// The scope it is for. Left out, the request is refused.
+        #[serde(default)]
+        scope: Option<String>,
     },
     /// `factory dataset case add`.
     #[serde(rename = "dataset.add_cases")]
@@ -3577,10 +3580,15 @@ mod tests {
 
     #[test]
     fn a_dataset_create_request_round_trips() {
-        let json = r#"{"op":"dataset.create","params":{"name":"registration","description":"d"}}"#;
+        let json = r#"{"op":"dataset.create","params":{"name":"registration","description":"d","scope":"demo"}}"#;
         let env: Envelope = serde_json::from_str(json).expect("request parses");
         match &env.request {
-            Request::DatasetCreate { name, description } => {
+            Request::DatasetCreate {
+                name,
+                description,
+                scope,
+            } => {
+                assert_eq!(scope.as_deref(), Some("demo"));
                 assert_eq!(name, "registration");
                 assert_eq!(description.as_deref(), Some("d"));
             }
@@ -3662,6 +3670,7 @@ mod tests {
             datasets: vec![factory_assurance::dataset::DatasetSummary {
                 name: "registration".into(),
                 description: Some("Registering a scope".into()),
+                scope: Some("demo".into()),
                 revision: 3,
                 cases: 2,
                 gated: 1,
@@ -3678,6 +3687,11 @@ mod tests {
             json.pointer("/data/datasets/0/name")
                 .and_then(serde_json::Value::as_str),
             Some("registration")
+        );
+        assert_eq!(
+            json.pointer("/data/datasets/0/scope")
+                .and_then(serde_json::Value::as_str),
+            Some("demo")
         );
         assert_eq!(
             json.pointer("/data/datasets/0/revision")

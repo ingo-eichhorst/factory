@@ -145,29 +145,36 @@ impl Engine {
                 let (dataset, findings) = self.l5_service().dataset_view(&name)?;
                 Ok(Payload::Dataset { dataset, findings })
             }
-            Request::DatasetCreate { name, description } => {
-                let dataset = self.l5_service().dataset_create(&name, description).await?;
-                let findings = factory_core::dataset::findings(&dataset, &self.l5_service().known_scope_names());
+            Request::DatasetCreate {
+                name,
+                description,
+                scope,
+            } => {
+                let dataset = self
+                    .l5_service()
+                    .dataset_create(&name, description, scope.as_deref())
+                    .await?;
+                let findings = self.l5_service().dataset_findings(&dataset);
                 Ok(Payload::Dataset { dataset, findings })
             }
             Request::DatasetAddCases { name, cases } => {
                 let dataset = self.l5_service().dataset_add_cases(&name, cases).await?;
-                let findings = factory_core::dataset::findings(&dataset, &self.l5_service().known_scope_names());
+                let findings = self.l5_service().dataset_findings(&dataset);
                 Ok(Payload::Dataset { dataset, findings })
             }
             Request::DatasetImport { name, format, content, replace } => {
                 let dataset = self.l5_service().dataset_import(&name, &format, &content, replace).await?;
-                let findings = factory_core::dataset::findings(&dataset, &self.l5_service().known_scope_names());
+                let findings = self.l5_service().dataset_findings(&dataset);
                 Ok(Payload::Dataset { dataset, findings })
             }
             Request::DatasetFromTasks { name, task_ids } => {
                 let dataset = self.l5_service().dataset_from_tasks(&name, task_ids).await?;
-                let findings = factory_core::dataset::findings(&dataset, &self.l5_service().known_scope_names());
+                let findings = self.l5_service().dataset_findings(&dataset);
                 Ok(Payload::Dataset { dataset, findings })
             }
             Request::DatasetDeleteCase { name, id } => {
                 let dataset = self.l5_service().dataset_delete_case(&name, &id).await?;
-                let findings = factory_core::dataset::findings(&dataset, &self.l5_service().known_scope_names());
+                let findings = self.l5_service().dataset_findings(&dataset);
                 Ok(Payload::Dataset { dataset, findings })
             }
             Request::DatasetDelete { name } => Ok(Payload::Deleted {

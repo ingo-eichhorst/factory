@@ -1913,6 +1913,8 @@ struct CreateDataset {
     name: String,
     #[serde(default)]
     description: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 async fn create_dataset(
@@ -1924,6 +1926,7 @@ async fn create_dataset(
         Request::DatasetCreate {
             name: body.name,
             description: body.description,
+            scope: body.scope,
         },
     )
     .await
@@ -3090,8 +3093,22 @@ mod tests {
         let mut attempt = factory_core::bench::BenchAttempt::pending("a1".into(), "c1".into(), "shell".into(), 1);
         attempt.verdict = Some(factory_core::bench::Verdict::Pass);
         engine.l5.bench.put_run_with(&run, &[attempt]).await.unwrap();
-        engine.l5_service().dataset_create("demo-set", None).await.unwrap();
-        engine.l5_service().dataset_add_cases("demo-set", dataset.cases).await.unwrap();
+        for (scope, status) in [("null", 400), (r#""gone""#, 404), (r#""company""#, 200)] {
+            let body = format!(r#"{{"name":"scoped","scope":{scope}}}"#);
+            let (answer, body) =
+                request(engine.clone(), "POST", "/api/datasets", Some(&body)).await;
+            assert_eq!(
+                answer, status,
+                "a dataset is created for one configured scope: {body}"
+            );
+        }
+        let (_, body) = request(engine.clone(), "GET", "/api/datasets", None).await;
+        assert_eq!(body["data"]["datasets"][0]["scope"], "company", "{body}");
+
+        dataset.revision = 2;
+        dataset
+            .write_atomic(&engine.factory_snapshot().datasets_dir())
+            .unwrap();
 
         let body = r#"{"dataset":"demo-set","agents":["shell"],"attempts":2,"note":"why"}"#;
         let (status, plan) = request(engine.clone(), "POST", "/api/bench/plan", Some(body)).await;

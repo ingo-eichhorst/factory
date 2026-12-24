@@ -4,6 +4,11 @@
 //! read, so a hand edit shows up on the next request without anything having
 //! to notice it changed.
 //!
+//! **A dataset is for one scope.** It is the one `scope:` names, or, in a file
+//! without it, the one every case names (`own_scope`). A case in another scope
+//! is a finding on a read and refuses a write or a start: a score is about how
+//! an agent does one scope's work, and a mix of two says nothing about either.
+//!
 //! Everything in this module is pure: parsing, validation, the bulk
 //! importers, and turning a recorded task into a case all work on strings and
 //! structs, never touching a socket or a git repository. The daemon
@@ -18,7 +23,7 @@
 //! worktree branch still exists) before calling in.
 
 use chrono::{DateTime, Utc};
-use factory_kernel::{FactoryError, Result};
+use factory_kernel::{FactoryError, Result, ScopeTree};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -49,8 +54,10 @@ pub struct Case {
     /// a dataset's own `name`.
     pub id: String,
     pub title: String,
-    /// Where every attempt of this case runs. Accepted even when it names no
-    /// scope in the current config -- see `findings`' `unknown_scope`.
+    /// Where every attempt of this case runs: the dataset's own scope, which
+    /// it may leave out when the dataset names one. Accepted even when it
+    /// names no scope in the current config -- see `findings`' `unknown_scope`.
+    #[serde(default)]
     pub scope: String,
     #[serde(default)]
     pub instructions: String,
@@ -84,6 +91,10 @@ pub struct Dataset {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The one scope this dataset is for. Every write Factory makes records
+    /// it; a file written before it existed says it through its cases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     /// Bumped by Factory on every write it makes. A hand edit that skips this
     /// is honest -- nothing here pretends to know a file changed underneath
     /// it, only what its own writes did.
@@ -99,16 +110,93 @@ impl Dataset {
             version: default_version(),
             name: name.into(),
             description,
+            scope: None,
             revision: 0,
             cases: Vec::new(),
+        }
+    }
+
+    /// The canonical name of the one scope this dataset is for: `scope:`, or
+    /// the one every case names. `None` when nothing says it, or when it has
+    /// no `scope:` and its cases name several.
+    pub fn own_scope(&self, scopes: &ScopeTree) -> Option<String> {
+        if let Some(scope) = &self.scope {
+            return Some(scopes.canonical_scope_name(scope));
+        }
+        let mut named = self
+            .cases
+            .iter()
+            .filter(|c| !c.scope.trim().is_empty())
+            .map(|c| scopes.canonical_scope_name(&c.scope));
+        let first = named.next()?;
+        named.all(|name| name == first).then_some(first)
+    }
+
+    /// The cases outside the dataset's own scope; every case when they
+    /// disagree and nothing says which of their scopes is meant.
+    fn strays(&self, scopes: &ScopeTree) -> Vec<&Case> {
+        let own = self.own_scope(scopes);
+        self.cases
+            .iter()
+            .filter(|c| !c.scope.trim().is_empty())
+            .filter(|c| own.as_deref() != Some(&scopes.canonical_scope_name(&c.scope)))
+            .collect()
+    }
+
+    /// Refuse a dataset whose cases are in more than one scope, naming them.
+    pub fn require_one_scope(&self, scopes: &ScopeTree) -> Result<()> {
+        let strays = self.strays(scopes);
+        if strays.is_empty() {
+            return Ok(());
+        }
+        let cases: Vec<String> = strays
+            .iter()
+            .map(|c| format!("{:?} is in {}", c.id, c.scope))
+            .collect();
+        let problem = match self.own_scope(scopes) {
+            Some(own) => format!("dataset {:?} is for the scope {own}, but", self.name),
+            None => format!(
+                "a dataset is for one scope, but in {:?}, which names none,",
+                self.name
+            ),
+        };
+        Err(FactoryError::BadRequest(format!(
+            "{problem} {}. Give the cases of another scope a dataset of their own",
+            cases.join(", ")
+        )))
+    }
+
+    /// Record the scope a dataset without `scope:` has said through its cases
+    /// so far, before a write changes them.
+    pub fn settle_scope(&mut self, scopes: &ScopeTree) {
+        if self.scope.is_none() {
+            self.scope = self.own_scope(scopes);
+            self.fill_scopes();
+        }
+    }
+
+    /// A case that names no scope is in the dataset's own.
+    fn fill_scopes(&mut self) {
+        if let Some(scope) = &self.scope {
+            fill_scope(&mut self.cases, scope);
         }
     }
 
     /// Parse a dataset from its YAML text. An unknown top-level field is
     /// refused (`deny_unknown_fields`), not silently dropped.
     pub fn parse(text: &str) -> Result<Self> {
-        serde_yaml_ng::from_str(text)
-            .map_err(|e| FactoryError::BadRequest(format!("parsing dataset: {e}")))
+        let mut dataset: Self = serde_yaml_ng::from_str(text)
+            .map_err(|e| FactoryError::BadRequest(format!("parsing dataset: {e}")))?;
+        dataset.fill_scopes();
+        Ok(dataset)
+    }
+
+    /// Add cases, each in the dataset's own scope unless it names one.
+    pub fn add_cases(&mut self, mut cases: Vec<Case>) {
+        if let Some(scope) = &self.scope {
+            fill_scope(&mut cases, scope);
+        }
+        self.cases.extend(cases);
     }
 
     /// Read `<dir>/<name>.yaml`. `None` when the file does not exist -- an
@@ -189,6 +277,12 @@ impl Dataset {
     }
 }
 
+fn fill_scope(cases: &mut [Case], scope: &str) {
+    for case in cases.iter_mut().filter(|c| c.scope.trim().is_empty()) {
+        case.scope = scope.to_string();
+    }
+}
+
 pub use factory_kernel::is_slug;
 
 /// A dataset `name` becomes a path component the moment it reaches `load` or
@@ -264,18 +358,23 @@ pub fn is_git_revish(s: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
 }
 
-/// The one finding kind a dataset carries today: a case names a scope the
-/// current config does not have. Never a refusal -- scopes come and go, and a
-/// bench run refuses the case later, by name, if it is still missing then.
+/// What a dataset can be wrong about while it stays readable.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum DatasetFindingKind {
+    /// A case, or the dataset itself, names a scope the current config does
+    /// not have. Never a refusal -- scopes come and go, and a bench run
+    /// refuses the case later, by name, if it is still missing then.
     UnknownScope,
+    /// A case is in another scope than the dataset. No bench run starts until
+    /// it is gone.
+    OtherScope,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DatasetFinding {
     pub kind: DatasetFindingKind,
+    /// Empty for a finding about the dataset itself.
     pub case: String,
     pub detail: String,
 }
@@ -283,17 +382,41 @@ pub struct DatasetFinding {
 /// Findings against the live config, sorted by case then kind. Computed
 /// fresh on every read -- a scope can appear and disappear between two
 /// requests, and nothing here is cached.
-pub fn findings(dataset: &Dataset, known_scopes: &BTreeSet<String>) -> Vec<DatasetFinding> {
+pub fn findings(dataset: &Dataset, scopes: &ScopeTree) -> Vec<DatasetFinding> {
+    let unknown = |case: &str, scope: &str| {
+        let detail = if scope.trim().is_empty() {
+            "names no scope".to_string()
+        } else {
+            format!("scope {scope:?} is not in the current config")
+        };
+        scopes.scope(scope).is_err().then(|| DatasetFinding {
+            kind: DatasetFindingKind::UnknownScope,
+            case: case.to_string(),
+            detail,
+        })
+    };
+    let own = dataset.own_scope(scopes);
     let mut out: Vec<DatasetFinding> = dataset
         .cases
         .iter()
-        .filter(|case| !known_scopes.contains(&case.scope))
-        .map(|case| DatasetFinding {
-            kind: DatasetFindingKind::UnknownScope,
-            case: case.id.clone(),
-            detail: format!("scope {:?} is not in the current config", case.scope),
-        })
+        .filter_map(|case| unknown(&case.id, &case.scope))
         .collect();
+    if dataset.cases.is_empty() {
+        out.extend(dataset.scope.iter().filter_map(|scope| unknown("", scope)));
+    }
+    out.extend(
+        dataset
+            .strays(scopes)
+            .into_iter()
+            .map(|case| DatasetFinding {
+                kind: DatasetFindingKind::OtherScope,
+                case: case.id.clone(),
+                detail: match &own {
+                    Some(own) => format!("is in {}, and this dataset is for {own}", case.scope),
+                    None => format!("is in {}, and a dataset is for one scope", case.scope),
+                },
+            }),
+    );
     out.sort_by(|a, b| a.case.cmp(&b.case).then_with(|| a.kind.cmp(&b.kind)));
     out
 }
@@ -305,6 +428,10 @@ pub struct DatasetSummary {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The scope it is for (`Dataset::own_scope`), or the root scope while
+    /// nothing says which that is. `None` only without a root scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     pub revision: u64,
     pub cases: usize,
     /// How many of `cases` set a `gate`. The rest run `unverified` until one
@@ -313,14 +440,17 @@ pub struct DatasetSummary {
     pub findings: Vec<DatasetFinding>,
 }
 
-pub fn summarize(dataset: &Dataset, known_scopes: &BTreeSet<String>) -> DatasetSummary {
+pub fn summarize(dataset: &Dataset, scopes: &ScopeTree, root: Option<&str>) -> DatasetSummary {
     DatasetSummary {
         name: dataset.name.clone(),
         description: dataset.description.clone(),
+        scope: dataset
+            .own_scope(scopes)
+            .or_else(|| root.map(str::to_string)),
         revision: dataset.revision,
         cases: dataset.cases.len(),
         gated: dataset.cases.iter().filter(|c| c.gate.is_some()).count(),
-        findings: findings(dataset, known_scopes),
+        findings: findings(dataset, scopes),
     }
 }
 
@@ -350,13 +480,18 @@ impl std::fmt::Display for ImportProblem {
     }
 }
 
-/// Every accepted import format, dispatched by file extension.
-pub fn import(format: &str, content: &str) -> std::result::Result<Vec<Case>, Vec<ImportProblem>> {
+/// Every accepted import format, dispatched by file extension. A case that
+/// names no scope is in `scope`, the one of the dataset it is imported into.
+pub fn import(
+    format: &str,
+    content: &str,
+    scope: Option<&str>,
+) -> std::result::Result<Vec<Case>, Vec<ImportProblem>> {
     match format {
-        "jsonl" => import_jsonl(content),
-        "json" => import_json(content),
-        "yaml" | "yml" => import_yaml(content),
-        "csv" => import_csv(content),
+        "jsonl" => import_jsonl(content, scope),
+        "json" => import_json(content, scope),
+        "yaml" | "yml" => import_yaml(content, scope),
+        "csv" => import_csv(content, scope),
         other => Err(vec![ImportProblem {
             line: None,
             field: None,
@@ -368,7 +503,10 @@ pub fn import(format: &str, content: &str) -> std::result::Result<Vec<Case>, Vec
 }
 
 /// One case per line.
-pub fn import_jsonl(content: &str) -> std::result::Result<Vec<Case>, Vec<ImportProblem>> {
+pub fn import_jsonl(
+    content: &str,
+    scope: Option<&str>,
+) -> std::result::Result<Vec<Case>, Vec<ImportProblem>> {
     let mut rows = Vec::new();
     let mut problems = Vec::new();
     for (i, line) in content.lines().enumerate() {
@@ -389,11 +527,14 @@ pub fn import_jsonl(content: &str) -> std::result::Result<Vec<Case>, Vec<ImportP
     if !problems.is_empty() {
         return Err(problems);
     }
-    finalize(rows)
+    finalize(rows, scope)
 }
 
 /// An array of cases.
-pub fn import_json(content: &str) -> std::result::Result<Vec<Case>, Vec<ImportProblem>> {
+pub fn import_json(
+    content: &str,
+    scope: Option<&str>,
+) -> std::result::Result<Vec<Case>, Vec<ImportProblem>> {
     match serde_json::from_str::<Vec<Case>>(content) {
         Ok(cases) => finalize(
             cases
@@ -401,6 +542,7 @@ pub fn import_json(content: &str) -> std::result::Result<Vec<Case>, Vec<ImportPr
                 .enumerate()
                 .map(|(i, c)| (i + 1, c))
                 .collect(),
+            scope,
         ),
         Err(e) => Err(vec![ImportProblem {
             line: Some(e.line()),
@@ -411,7 +553,10 @@ pub fn import_json(content: &str) -> std::result::Result<Vec<Case>, Vec<ImportPr
 }
 
 /// Either a whole dataset document or a bare list of cases.
-pub fn import_yaml(content: &str) -> std::result::Result<Vec<Case>, Vec<ImportProblem>> {
+pub fn import_yaml(
+    content: &str,
+    scope: Option<&str>,
+) -> std::result::Result<Vec<Case>, Vec<ImportProblem>> {
     let looks_like_dataset = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(content)
         .ok()
         .and_then(|v| {
@@ -422,13 +567,17 @@ pub fn import_yaml(content: &str) -> std::result::Result<Vec<Case>, Vec<ImportPr
 
     if looks_like_dataset {
         return match serde_yaml_ng::from_str::<Dataset>(content) {
-            Ok(ds) => finalize(
-                ds.cases
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, c)| (i + 1, c))
-                    .collect(),
-            ),
+            Ok(mut ds) => {
+                ds.fill_scopes();
+                finalize(
+                    ds.cases
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, c)| (i + 1, c))
+                        .collect(),
+                    scope,
+                )
+            }
             Err(e) => Err(vec![yaml_problem(e)]),
         };
     }
@@ -439,6 +588,7 @@ pub fn import_yaml(content: &str) -> std::result::Result<Vec<Case>, Vec<ImportPr
                 .enumerate()
                 .map(|(i, c)| (i + 1, c))
                 .collect(),
+            scope,
         ),
         Err(e) => Err(vec![yaml_problem(e)]),
     }
@@ -466,7 +616,10 @@ const CSV_FIELDS: &[&str] = &[
     "timeout_seconds",
 ];
 
-pub fn import_csv(content: &str) -> std::result::Result<Vec<Case>, Vec<ImportProblem>> {
+pub fn import_csv(
+    content: &str,
+    scope: Option<&str>,
+) -> std::result::Result<Vec<Case>, Vec<ImportProblem>> {
     let mut reader = csv::ReaderBuilder::new()
         .flexible(false)
         .from_reader(content.as_bytes());
@@ -524,8 +677,8 @@ pub fn import_csv(content: &str) -> std::result::Result<Vec<Case>, Vec<ImportPro
 
         let id = get("id");
         let title = get("title");
-        let scope = get("scope");
-        for (field, value) in [("id", &id), ("title", &title), ("scope", &scope)] {
+        let own_scope = get("scope").or_else(|| scope.map(str::to_string));
+        for (field, value) in [("id", &id), ("title", &title), ("scope", &own_scope)] {
             if value.is_none() {
                 problems.push(ImportProblem {
                     line: Some(row),
@@ -549,7 +702,7 @@ pub fn import_csv(content: &str) -> std::result::Result<Vec<Case>, Vec<ImportPro
             None => None,
         };
 
-        if let (Some(id), Some(title), Some(scope)) = (id, title, scope) {
+        if let (Some(id), Some(title), Some(scope)) = (id, title, own_scope) {
             rows.push((
                 row,
                 Case {
@@ -569,7 +722,7 @@ pub fn import_csv(content: &str) -> std::result::Result<Vec<Case>, Vec<ImportPro
     if !problems.is_empty() {
         return Err(problems);
     }
-    finalize(rows)
+    finalize(rows, scope)
 }
 
 /// Grab the first backtick-quoted identifier out of a serde error message
@@ -588,7 +741,15 @@ fn extract_field(message: &str) -> Option<String> {
 /// problems, reported against the position it was found at), refuse a
 /// duplicate id anywhere in the batch, and refuse the whole import -- never
 /// part of it -- the moment anything is wrong.
-fn finalize(rows: Vec<(usize, Case)>) -> std::result::Result<Vec<Case>, Vec<ImportProblem>> {
+fn finalize(
+    mut rows: Vec<(usize, Case)>,
+    scope: Option<&str>,
+) -> std::result::Result<Vec<Case>, Vec<ImportProblem>> {
+    if let Some(scope) = scope {
+        for (_, case) in &mut rows {
+            fill_scope(std::slice::from_mut(case), scope);
+        }
+    }
     let mut problems = Vec::new();
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     for (line, case) in &rows {
@@ -715,6 +876,19 @@ mod tests {
         }
     }
 
+    /// Scopes at these paths, each named after its folder.
+    fn tree(paths: &[&str]) -> ScopeTree {
+        ScopeTree {
+            scopes: paths
+                .iter()
+                .map(|path| factory_kernel::ScopeNode {
+                    name: path.rsplit('/').next().unwrap().into(),
+                    path: path.into(),
+                })
+                .collect(),
+        }
+    }
+
     #[test]
     fn a_dataset_round_trips_through_yaml() {
         let mut ds = Dataset::new("registration", Some("desc".into()));
@@ -818,14 +992,117 @@ mod tests {
         let mut ds = Dataset::new("demo", None);
         ds.cases.push(case("a"));
         ds.validate().unwrap(); // accepted despite the unknown scope
-        let known: BTreeSet<String> = BTreeSet::new();
-        let f = findings(&ds, &known);
+        let f = findings(&ds, &tree(&[]));
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].kind, DatasetFindingKind::UnknownScope);
         assert_eq!(f[0].case, "a");
 
-        let known: BTreeSet<String> = ["demo".to_string()].into_iter().collect();
-        assert!(findings(&ds, &known).is_empty());
+        assert!(findings(&ds, &tree(&["projects/demo"])).is_empty());
+    }
+
+    #[test]
+    fn a_dataset_is_for_the_scope_it_names_or_the_one_its_cases_name() {
+        let scopes = tree(&["projects/demo", "projects/other"]);
+        let mut ds = Dataset::new("set", None);
+        assert_eq!(ds.own_scope(&scopes), None, "nothing says it yet");
+        assert_eq!(
+            summarize(&ds, &scopes, Some("root")).scope.as_deref(),
+            Some("root")
+        );
+
+        ds.cases.push(case("a"));
+        let mut by_path = case("b");
+        by_path.scope = "projects/demo".into();
+        ds.cases.push(by_path);
+        assert_eq!(ds.own_scope(&scopes).as_deref(), Some("demo"));
+        ds.require_one_scope(&scopes).unwrap();
+
+        ds.scope = Some("projects/other".into());
+        assert_eq!(ds.own_scope(&scopes).as_deref(), Some("other"));
+        let e = ds.require_one_scope(&scopes).unwrap_err().to_string();
+        assert!(e.contains("for the scope other"), "{e}");
+        assert!(e.contains("\"a\" is in demo"), "{e}");
+    }
+
+    #[test]
+    fn cases_of_two_scopes_are_findings_and_leave_the_dataset_without_one() {
+        let scopes = tree(&["projects/demo", "projects/other"]);
+        let mut ds = Dataset::new("set", None);
+        ds.cases.push(case("a"));
+        let mut other = case("b");
+        other.scope = "other".into();
+        ds.cases.push(other);
+        assert_eq!(ds.own_scope(&scopes), None);
+        assert!(ds.require_one_scope(&scopes).is_err());
+        let kinds: Vec<_> = findings(&ds, &scopes)
+            .into_iter()
+            .map(|f| (f.case, f.kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("a".to_string(), DatasetFindingKind::OtherScope),
+                ("b".to_string(), DatasetFindingKind::OtherScope)
+            ]
+        );
+
+        // Naming its scope leaves only the case that is somewhere else.
+        ds.scope = Some("demo".into());
+        let left = findings(&ds, &scopes);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].case, "b");
+    }
+
+    #[test]
+    fn a_case_that_names_no_scope_is_in_the_datasets_own() {
+        let ds = Dataset::parse(
+            "name: x\nscope: demo\ncases:\n  - id: a\n    title: A\n    instructions: x\n",
+        )
+        .unwrap();
+        assert_eq!(ds.cases[0].scope, "demo");
+        ds.validate().unwrap();
+
+        let without =
+            Dataset::parse("name: x\ncases:\n  - id: a\n    title: A\n    instructions: x\n")
+                .unwrap();
+        let e = without.validate().unwrap_err().to_string();
+        assert!(e.contains("scope is required"), "{e}");
+        assert_eq!(
+            findings(&without, &tree(&["demo"]))[0].detail,
+            "names no scope"
+        );
+    }
+
+    /// The digest a bench run freezes is of the whole case, so recording a
+    /// dataset's scope must leave its cases exactly as they were.
+    #[test]
+    fn settling_the_scope_changes_no_case() {
+        let mut ds = Dataset::new("set", None);
+        ds.cases.push(case("a"));
+        let before = ds.cases.clone();
+        ds.settle_scope(&tree(&["projects/demo"]));
+        assert_eq!(ds.scope.as_deref(), Some("demo"));
+        assert_eq!(ds.cases, before);
+    }
+
+    #[test]
+    fn an_import_without_scopes_takes_the_datasets() {
+        let csv = "id,title,instructions\na,A,x\n";
+        assert_eq!(import("csv", csv, Some("demo")).unwrap()[0].scope, "demo");
+        assert!(import("csv", csv, None).is_err());
+        let jsonl = "{\"id\":\"a\",\"title\":\"A\",\"instructions\":\"x\"}\n";
+        assert_eq!(
+            import("jsonl", jsonl, Some("demo")).unwrap()[0].scope,
+            "demo"
+        );
+        let problems = import("jsonl", jsonl, None).unwrap_err();
+        assert_eq!(problems[0].field.as_deref(), Some("scope"));
+        let whole = "name: x\nscope: other\ncases:\n  - id: a\n    title: A\n    instructions: x\n";
+        assert_eq!(
+            import("yaml", whole, Some("demo")).unwrap()[0].scope,
+            "other",
+            "a whole dataset keeps the scope it names, and the write then refuses it"
+        );
     }
 
     #[test]
@@ -835,8 +1112,7 @@ mod tests {
         gated.gate = Some("./check.sh".into());
         ds.cases.push(gated);
         ds.cases.push(case("b"));
-        let known: BTreeSet<String> = BTreeSet::new();
-        let summary = summarize(&ds, &known);
+        let summary = summarize(&ds, &tree(&[]), None);
         assert_eq!(summary.cases, 2);
         assert_eq!(summary.gated, 1);
         assert_eq!(
@@ -894,7 +1170,7 @@ mod tests {
     #[test]
     fn jsonl_imports_one_case_per_line() {
         let content = "{\"id\":\"a\",\"title\":\"A\",\"scope\":\"demo\",\"instructions\":\"x\"}\n{\"id\":\"b\",\"title\":\"B\",\"scope\":\"demo\",\"instructions\":\"y\"}\n";
-        let cases = import_jsonl(content).unwrap();
+        let cases = import_jsonl(content, None).unwrap();
         assert_eq!(cases.len(), 2);
         assert_eq!(cases[0].id, "a");
         assert_eq!(cases[1].id, "b");
@@ -903,24 +1179,24 @@ mod tests {
     #[test]
     fn json_imports_an_array() {
         let content = r#"[{"id":"a","title":"A","scope":"demo","instructions":"x"}]"#;
-        let cases = import_json(content).unwrap();
+        let cases = import_json(content, None).unwrap();
         assert_eq!(cases.len(), 1);
     }
 
     #[test]
     fn yaml_imports_a_bare_list_or_a_whole_dataset() {
         let list = "- id: a\n  title: A\n  scope: demo\n  instructions: x\n";
-        assert_eq!(import_yaml(list).unwrap().len(), 1);
+        assert_eq!(import_yaml(list, None).unwrap().len(), 1);
 
         let whole =
             "name: demo\ncases:\n  - id: a\n    title: A\n    scope: demo\n    instructions: x\n";
-        assert_eq!(import_yaml(whole).unwrap().len(), 1);
+        assert_eq!(import_yaml(whole, None).unwrap().len(), 1);
     }
 
     #[test]
     fn csv_imports_from_a_header_row() {
         let content = "id,title,scope,instructions\na,A,demo,do it\nb,B,demo,do it too\n";
-        let cases = import_csv(content).unwrap();
+        let cases = import_csv(content, None).unwrap();
         assert_eq!(cases.len(), 2);
         assert_eq!(cases[0].id, "a");
         assert_eq!(cases[1].scope, "demo");
@@ -929,7 +1205,7 @@ mod tests {
     #[test]
     fn csv_refuses_an_origin_column() {
         let content = "id,title,scope,origin\na,A,demo,x\n";
-        let problems = import_csv(content).unwrap_err();
+        let problems = import_csv(content, None).unwrap_err();
         assert_eq!(problems.len(), 1);
         assert_eq!(problems[0].field.as_deref(), Some("origin"));
     }
@@ -937,7 +1213,7 @@ mod tests {
     #[test]
     fn csv_refuses_an_unknown_column() {
         let content = "id,title,scope,bogus\na,A,demo,x\n";
-        let problems = import_csv(content).unwrap_err();
+        let problems = import_csv(content, None).unwrap_err();
         assert_eq!(problems[0].field.as_deref(), Some("bogus"));
     }
 
@@ -946,7 +1222,7 @@ mod tests {
         // Row 2 duplicates row 3's id -- both individually well-formed, but
         // the batch as a whole is refused, and the duplicate names its line.
         let content = "id,title,scope\na,A,demo\na,A2,demo\n";
-        let problems = import_csv(content).unwrap_err();
+        let problems = import_csv(content, None).unwrap_err();
         assert!(problems
             .iter()
             .any(|p| p.line == Some(3) && p.field.as_deref() == Some("id")));
@@ -954,12 +1230,12 @@ mod tests {
         // A row missing a required field is refused the same way, and no
         // case is accepted even though every other row in the file is fine.
         let content = "id,title,scope\na,A,\nb,B,demo\n";
-        let problems = import_csv(content).unwrap_err();
+        let problems = import_csv(content, None).unwrap_err();
         assert!(problems
             .iter()
             .any(|p| p.line == Some(2) && p.field.as_deref() == Some("scope")));
         assert!(
-            import_csv(content).is_err(),
+            import_csv(content, None).is_err(),
             "the whole import is refused, not just the bad row"
         );
     }
@@ -967,14 +1243,14 @@ mod tests {
     #[test]
     fn a_duplicate_id_across_json_rows_is_refused_all_or_nothing() {
         let content = r#"[{"id":"a","title":"A","scope":"demo","instructions":"x"},{"id":"a","title":"A2","scope":"demo","instructions":"y"}]"#;
-        let problems = import_json(content).unwrap_err();
+        let problems = import_json(content, None).unwrap_err();
         assert!(problems.iter().any(|p| p.detail.contains("duplicate")));
     }
 
     #[test]
     fn an_unknown_field_in_a_jsonl_row_names_the_line() {
         let content = "{\"id\":\"a\",\"title\":\"A\",\"scope\":\"demo\",\"bogus\":1}\n";
-        let problems = import_jsonl(content).unwrap_err();
+        let problems = import_jsonl(content, None).unwrap_err();
         assert_eq!(problems[0].line, Some(1));
     }
 

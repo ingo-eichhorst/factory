@@ -65,13 +65,32 @@ use crate::l5_service::L5Service;
 use crate::engine::Engine;
 
 impl L5Service<'_> {
-    pub(crate) fn known_scope_names(&self) -> BTreeSet<String> {
-        self.wiring.snapshot()
-            .config
-            .scopes
-            .iter()
-            .map(|s| s.name.clone())
-            .collect()
+    /// What is wrong with a dataset against the scopes there are now.
+    pub(crate) fn dataset_findings(&self, dataset: &Dataset) -> Vec<DatasetFinding> {
+        factory_core::dataset::findings(dataset, &self.wiring.snapshot().scope_tree())
+    }
+
+    /// Bump the revision and write, after the checks every write shares: the
+    /// cases are well formed, and all in the one scope the dataset is for.
+    fn write_dataset(&self, dataset: &mut Dataset) -> Result<()> {
+        let factory = self.wiring.snapshot();
+        let scopes = factory.scope_tree();
+        dataset.settle_scope(&scopes);
+        dataset.require_one_scope(&scopes)?;
+        dataset.validate()?;
+        dataset.revision += 1;
+        dataset.write_atomic(&factory.datasets_dir())
+    }
+
+    /// The dataset there is, its scope settled before anything joins it, or
+    /// `None`. Nothing is written.
+    fn open_dataset(&self, name: &str) -> Result<Option<Dataset>> {
+        let factory = self.wiring.snapshot();
+        let mut dataset = Dataset::load(&factory.datasets_dir(), name)?;
+        if let Some(dataset) = &mut dataset {
+            dataset.settle_scope(&factory.scope_tree());
+        }
+        Ok(dataset)
     }
 
     /// Every dataset file in `<root>/.factory/datasets/`, by name, sorted.
@@ -95,12 +114,14 @@ impl L5Service<'_> {
     }
 
     pub(crate) fn dataset_summaries(&self) -> Result<Vec<DatasetSummary>> {
-        let known = self.known_scope_names();
-        let dir = self.wiring.snapshot().datasets_dir();
+        let factory = self.wiring.snapshot();
+        let scopes = factory.scope_tree();
+        let root = factory.config.scope.as_ref().map(|root| root.name.as_str());
+        let dir = factory.datasets_dir();
         let mut out = Vec::new();
         for name in self.dataset_names() {
             if let Some(ds) = Dataset::load(&dir, &name)? {
-                out.push(factory_core::dataset::summarize(&ds, &known));
+                out.push(factory_core::dataset::summarize(&ds, &scopes, root));
             }
         }
         Ok(out)
@@ -108,28 +129,41 @@ impl L5Service<'_> {
 
     pub(crate) fn dataset_view(&self, name: &str) -> Result<(Dataset, Vec<DatasetFinding>)> {
         refuse_bad_name(name)?;
-        let dir = self.wiring.snapshot().datasets_dir();
-        let dataset = Dataset::load(&dir, name)?
+        // Settled, so a reader sees whose it is before the file says so.
+        let dataset = self
+            .open_dataset(name)?
             .ok_or_else(|| FactoryError::BadRequest(format!("no such dataset: {name:?}")))?;
-        let findings = factory_core::dataset::findings(&dataset, &self.known_scope_names());
+        let findings = self.dataset_findings(&dataset);
         Ok((dataset, findings))
     }
 
-    pub(crate) async fn dataset_create(&self, name: &str, description: Option<String>) -> Result<Dataset> {
+    pub(crate) async fn dataset_create(
+        &self,
+        name: &str,
+        description: Option<String>,
+        scope: Option<&str>,
+    ) -> Result<Dataset> {
         refuse_bad_name(name)?;
+        let Some(scope) = scope.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(FactoryError::BadRequest(format!(
+                "a dataset is for one scope; say which one {name:?} is for (`--scope <scope>`)"
+            )));
+        };
+        // A new dataset for a scope that is not there is a typo, unlike a
+        // case whose scope went away since.
+        let scope = self.wiring.snapshot().scope(scope)?.name.clone();
         let lock = self.state.dataset_locks.lock_for(name);
         let _guard = lock.lock().await;
         let dir = self.wiring.snapshot().datasets_dir();
         if Dataset::load(&dir, name)?.is_some() {
             return Err(FactoryError::BadRequest(format!("dataset {name:?} already exists")));
         }
-        let mut dataset = Dataset::new(name, description);
         // `Dataset::new` starts at 0 -- the value of a dataset that has never
-        // been written. This call is itself the first write Factory makes,
-        // so it bumps to 1, the same as every other write here does.
-        dataset.revision += 1;
-        dataset.validate()?;
-        dataset.write_atomic(&dir)?;
+        // been written. This is itself the first write Factory makes, so it
+        // bumps to 1, the same as every other write here does.
+        let mut dataset = Dataset::new(name, description);
+        dataset.scope = Some(scope);
+        self.write_dataset(&mut dataset)?;
         Ok(dataset)
     }
 
@@ -137,13 +171,11 @@ impl L5Service<'_> {
         refuse_bad_name(name)?;
         let lock = self.state.dataset_locks.lock_for(name);
         let _guard = lock.lock().await;
-        let dir = self.wiring.snapshot().datasets_dir();
-        let mut dataset = Dataset::load(&dir, name)?
+        let mut dataset = self
+            .open_dataset(name)?
             .ok_or_else(|| FactoryError::BadRequest(format!("no such dataset: {name:?}")))?;
-        dataset.cases.extend(cases);
-        dataset.validate()?;
-        dataset.revision += 1;
-        dataset.write_atomic(&dir)?;
+        dataset.add_cases(cases);
+        self.write_dataset(&mut dataset)?;
         Ok(dataset)
     }
 
@@ -155,29 +187,21 @@ impl L5Service<'_> {
         replace: bool,
     ) -> Result<Dataset> {
         refuse_bad_name(name)?;
-        let cases = factory_core::dataset::import(format, content).map_err(|problems| {
+        let lock = self.state.dataset_locks.lock_for(name);
+        let _guard = lock.lock().await;
+        let mut dataset = self.open_dataset(name)?.unwrap_or_else(|| Dataset::new(name, None));
+        let cases = factory_core::dataset::import(format, content, dataset.scope.as_deref()).map_err(|problems| {
             FactoryError::BadRequest(
                 problems.iter().map(|p| p.to_string()).collect::<Vec<_>>().join("; "),
             )
         })?;
-
-        let lock = self.state.dataset_locks.lock_for(name);
-        let _guard = lock.lock().await;
-        let dir = self.wiring.snapshot().datasets_dir();
-        let mut dataset = match Dataset::load(&dir, name)? {
-            Some(existing) => existing,
-            None => Dataset::new(name, None),
-        };
         if replace {
-            dataset.cases = cases;
-        } else {
-            // A duplicate against what the dataset already has is caught by
-            // `validate()` below, the same as a hand-edited file would be.
-            dataset.cases.extend(cases);
+            dataset.cases.clear();
         }
-        dataset.validate()?;
-        dataset.revision += 1;
-        dataset.write_atomic(&dir)?;
+        // A duplicate against what the dataset already has is caught by
+        // `validate()` on the write, the same as a hand-edited file would be.
+        dataset.add_cases(cases);
+        self.write_dataset(&mut dataset)?;
         Ok(dataset)
     }
 
@@ -185,11 +209,9 @@ impl L5Service<'_> {
         refuse_bad_name(name)?;
         let lock = self.state.dataset_locks.lock_for(name);
         let _guard = lock.lock().await;
-        let dir = self.wiring.snapshot().datasets_dir();
-        let mut dataset = match Dataset::load(&dir, name)? {
-            Some(existing) => existing,
-            None => Dataset::new(name, None),
-        };
+        let mut dataset = self
+            .open_dataset(name)?
+            .unwrap_or_else(|| Dataset::new(name, None));
 
         let mut taken: BTreeSet<String> = dataset.cases.iter().map(|c| c.id.clone()).collect();
         let factory = self.wiring.snapshot();
@@ -229,9 +251,7 @@ impl L5Service<'_> {
             ));
         }
 
-        dataset.validate()?;
-        dataset.revision += 1;
-        dataset.write_atomic(&dir)?;
+        self.write_dataset(&mut dataset)?;
         Ok(dataset)
     }
 
@@ -240,16 +260,20 @@ impl L5Service<'_> {
         refuse_bad_case_id(id)?;
         let lock = self.state.dataset_locks.lock_for(name);
         let _guard = lock.lock().await;
-        let dir = self.wiring.snapshot().datasets_dir();
-        let mut dataset = Dataset::load(&dir, name)?
+        let mut dataset = self
+            .open_dataset(name)?
             .ok_or_else(|| FactoryError::BadRequest(format!("no such dataset: {name:?}")))?;
         let before = dataset.cases.len();
         dataset.cases.retain(|c| c.id != id);
         if dataset.cases.len() == before {
             return Err(FactoryError::BadRequest(format!("dataset {name:?} has no case {id:?}")));
         }
+        // Not `write_dataset`: taking cases out one by one is how a file with
+        // cases of several scopes becomes a dataset for one.
+        let factory = self.wiring.snapshot();
+        dataset.settle_scope(&factory.scope_tree());
         dataset.revision += 1;
-        dataset.write_atomic(&dir)?;
+        dataset.write_atomic(&factory.datasets_dir())?;
         Ok(dataset)
     }
 
@@ -312,15 +336,22 @@ mod tests {
 
     use super::*;
     use factory_core::adapter::TaskStore;
-    use factory_core::config::{Config, Factory, Instance};
+    use factory_core::config::{Config, Factory, Instance, Scope};
     use factory_plugins::{Registry, SqliteStore};
     use std::path::PathBuf;
 
     fn test_engine() -> Arc<Engine> {
         let root = std::env::temp_dir().join(format!("factory-datasets-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join(".factory")).unwrap();
+        let scope = |name: &str| Scope {
+            id: name.into(),
+            name: name.into(),
+            path: format!("projects/{name}").into(),
+            ..Default::default()
+        };
         let config = Config {
             instance: Instance { id: "test".into(), name: "test".into() },
+            scopes: vec![scope("demo"), scope("other")],
             ..Default::default()
         };
         let factory = Factory { root, config };
@@ -374,7 +405,11 @@ mod tests {
     #[tokio::test]
     async fn dataset_delete_case_also_refuses_a_bad_case_id() {
         let engine = test_engine();
-        engine.l5_service().dataset_create("demo", None).await.unwrap();
+        engine
+            .l5_service()
+            .dataset_create("demo", None, Some("demo"))
+            .await
+            .unwrap();
         let e = engine
             .l5_service()
             .dataset_delete_case("demo", "../elsewhere")
@@ -393,10 +428,140 @@ mod tests {
     #[tokio::test]
     async fn dataset_create_leaves_a_fresh_dataset_at_revision_one() {
         let engine = test_engine();
-        let ds = engine.l5_service().dataset_create("probe", None).await.unwrap();
+        let ds = engine
+            .l5_service()
+            .dataset_create("probe", None, Some("demo"))
+            .await
+            .unwrap();
         assert_eq!(ds.revision, 1, "{ds:?}");
         // And the same read back off disk, not only the in-memory answer.
         let (loaded, _findings) = engine.l5_service().dataset_view("probe").unwrap();
         assert_eq!(loaded.revision, 1, "{loaded:?}");
+    }
+
+    fn case(id: &str, scope: &str) -> Case {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "title": id, "scope": scope, "instructions": "do it"
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_dataset_is_created_for_one_configured_scope() {
+        let engine = test_engine();
+        let l5 = engine.l5_service();
+        let e = l5
+            .dataset_create("set", None, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("one scope"), "{e}");
+        assert!(l5
+            .dataset_create("set", None, Some("nowhere"))
+            .await
+            .is_err());
+        assert!(
+            l5.dataset_summaries().unwrap().is_empty(),
+            "nothing was written"
+        );
+
+        let ds = l5
+            .dataset_create("set", None, Some("projects/demo"))
+            .await
+            .unwrap();
+        assert_eq!(
+            ds.scope.as_deref(),
+            Some("demo"),
+            "the scope's own name, however it was asked for"
+        );
+        assert_eq!(
+            l5.dataset_summaries().unwrap()[0].scope.as_deref(),
+            Some("demo")
+        );
+    }
+
+    #[tokio::test]
+    async fn every_way_to_add_a_case_keeps_a_dataset_in_its_scope() {
+        let engine = test_engine();
+        let l5 = engine.l5_service();
+        l5.dataset_create("set", None, Some("demo")).await.unwrap();
+
+        let ds = l5
+            .dataset_add_cases("set", vec![case("a", "")])
+            .await
+            .unwrap();
+        assert_eq!(
+            ds.cases[0].scope, "demo",
+            "a case that names none is in the dataset's"
+        );
+
+        let e = l5
+            .dataset_add_cases("set", vec![case("b", "other")])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("\"b\" is in other"), "{e}");
+        let csv = "id,title,scope,instructions\nb,B,other,x\n";
+        for replace in [false, true] {
+            assert!(l5.dataset_import("set", "csv", csv, replace).await.is_err());
+        }
+        let ds = l5
+            .dataset_import("set", "csv", "id,title,instructions\nb,B,x\n", false)
+            .await
+            .unwrap();
+        assert_eq!(ds.cases[1].scope, "demo");
+        assert_eq!(ds.revision, 3, "a refused write bumps nothing");
+
+        // An import that creates the dataset takes the scope of its cases.
+        let ds = l5.dataset_import("fresh", "csv", csv, false).await.unwrap();
+        assert_eq!(ds.scope.as_deref(), Some("other"));
+    }
+
+    /// A file from before `scope:` keeps working, and one with cases of two
+    /// scopes stays readable and can be taken apart.
+    #[tokio::test]
+    async fn a_file_without_a_scope_gets_one_on_its_next_write() {
+        let engine = test_engine();
+        let l5 = engine.l5_service();
+        let dir = engine.factory_snapshot().datasets_dir();
+        let mut old = Dataset::new("old", None);
+        old.cases = vec![case("a", "demo"), case("b", "other")];
+        old.write_atomic(&dir).unwrap();
+
+        assert_eq!(
+            l5.dataset_summaries().unwrap()[0].scope,
+            None,
+            "no root scope to fall back to"
+        );
+        assert_eq!(l5.dataset_view("old").unwrap().1.len(), 2);
+        assert!(l5
+            .dataset_add_cases("old", vec![case("c", "demo")])
+            .await
+            .is_err());
+
+        old.cases.pop();
+        old.write_atomic(&dir).unwrap();
+        let (seen, findings) = l5.dataset_view("old").unwrap();
+        assert_eq!(
+            (seen.scope.as_deref(), findings.len()),
+            (Some("demo"), 0),
+            "a reader is told whose it is"
+        );
+        assert_eq!(
+            Dataset::load(&dir, "old").unwrap().unwrap().scope,
+            None,
+            "and reading wrote nothing"
+        );
+
+        old.cases.push(case("b", "other"));
+        old.write_atomic(&dir).unwrap();
+        let ds = l5.dataset_delete_case("old", "b").await.unwrap();
+        assert_eq!(ds.scope.as_deref(), Some("demo"));
+        let ds = l5.dataset_delete_case("old", "a").await.unwrap();
+        assert_eq!(
+            ds.scope.as_deref(),
+            Some("demo"),
+            "an empty dataset is still for its scope"
+        );
     }
 }

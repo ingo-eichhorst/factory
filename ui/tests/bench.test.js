@@ -16,15 +16,19 @@ import {
   isSlug,
   leftOut,
   matrixColumns,
+  placeNumbers,
   planText,
   progress,
   rateText,
   readBenchmarksTail,
   runAgents,
+  runScopes,
   scatterPoints,
   splitImportErrors,
+  timeTicks,
   ungated,
-  visibleCases,
+  visibleDatasets,
+  visibleRuns,
 } from "../js/bench-model.js";
 import { readBenchTail } from "../js/benchmarks.js";
 import { state } from "../js/core.js";
@@ -148,11 +152,52 @@ test("ungated is cases minus gated, never negative", () => {
   assert.equal(ungated({}), 0);
 });
 
-test("visibleCases narrows by scope without mutating the source array", () => {
-  const cases = [{ id: "a", scope: "projects/quarry" }, { id: "b", scope: "projects/kiln" }];
-  const kept = visibleCases(cases, (s) => s === "projects/quarry");
-  assert.deepEqual(kept.map((c) => c.id), ["a"]);
-  assert.equal(cases.length, 2, "the source array must be untouched");
+const TREE = [
+  { name: "company", path: "." },
+  { name: "finance", path: "company/finance" },
+  { name: "demo", path: "projects/demo" },
+];
+
+/// Runs `check` with the rail on `scope`.
+function selected(scope, check) {
+  const before = { scope: state.scope, scopes: state.scopes };
+  Object.assign(state, { scope, scopes: TREE });
+  try {
+    check();
+  } finally {
+    Object.assign(state, before);
+  }
+}
+
+test("a dataset shows in its own scope and above it, never in a sibling", () => {
+  const datasets = [{ name: "books", scope: "finance" }, { name: "smoke", scope: "demo" }, { name: "nobodys" }];
+  const names = () => visibleDatasets(datasets).map((d) => d.name);
+  selected("finance", () => assert.deepEqual(names(), ["books"]));
+  selected("demo", () => assert.deepEqual(names(), ["smoke"]));
+  selected("company", () => assert.deepEqual(names(), ["books", "smoke"]));
+  selected(null, () => assert.deepEqual(names(), ["books", "smoke", "nobodys"]));
+});
+
+test("a run belongs to the scope its cases ran in, however they spell it", () => {
+  const run = (id, ...scopes) => ({ id, cases: scopes.map((scope, i) => ({ id: `c${i}`, scope })) });
+  const runs = [run("books", "finance", "company/finance"), run("smoke", "demo"), run("old", "demo", "finance")];
+  const ids = () => visibleRuns(runs).map((r) => r.id);
+  selected("finance", () => {
+    assert.deepEqual(runScopes(runs[0]), ["finance"]);
+    assert.deepEqual(ids(), ["books", "old"], "a run from before this rule shows in each of its scopes");
+  });
+  selected("demo", () => assert.deepEqual(ids(), ["smoke", "old"]));
+  selected(null, () => assert.deepEqual(ids(), ["books", "smoke", "old"]));
+});
+
+test("no list or count of the page forgets the scope", () => {
+  const read = (file) => readFileSync(new URL(`../js/${file}`, import.meta.url), "utf8");
+  assert.match(read("datasets.js"), /const list = visibleDatasets\(state\.datasetsError/);
+  assert.match(read("bench-runs.js"), /const list = visibleRuns\(state\.benchRunsError/);
+  assert.match(read("benchmarks.js"), /n\(visibleDatasets\(.*"dataset"\)/);
+  assert.match(read("benchmarks.js"), /n\(visibleRuns\(.*"run"\)/);
+  assert.match(page, /<th>Name<\/th><th>Scope<\/th>/);
+  assert.match(page, /<th>Dataset version<\/th><th>Scope<\/th>/);
 });
 
 test("importFormat reads jsonl/json/yaml/yml/csv and refuses everything else", () => {
@@ -184,11 +229,18 @@ test("isSlug matches the daemon's own dataset-name and case-id pattern", () => {
   assert.ok(!isSlug("-leading"));
 });
 
-test("agentChoices unions configurations' and the roster's agent names, deduplicated and sorted", () => {
-  const configurations = [{ agents: [{ agent: "builder" }, { agent: "reviewer" }] }];
-  const scopes = [{ agents: [{ name: "reviewer" }, { name: "foreman" }] }];
-  assert.deepEqual(agentChoices(configurations, scopes), ["builder", "foreman", "reviewer"]);
-  assert.deepEqual(agentChoices([], []), []);
+test("agentChoices offers a dataset's scope its own agents, then the adapters", () => {
+  const configurations = [{ agents: [{ scope: "finance", agent: "bookkeeper" }, { scope: "demo", agent: "builder" }] }];
+  const scopes = [
+    { name: "finance", agents: [{ name: "bookkeeper" }, { name: "auditor" }] },
+    { name: "demo", agents: [{ name: "builder" }] },
+  ];
+  assert.deepEqual(agentChoices(configurations, scopes, "finance", ["shell", "auditor"]), {
+    declared: ["auditor", "bookkeeper"],
+    adapters: ["shell"],
+  });
+  assert.deepEqual(agentChoices(configurations, scopes, null, []).declared, ["auditor", "bookkeeper", "builder"]);
+  assert.deepEqual(agentChoices(null, null), { declared: [], adapters: [] });
 });
 
 test("filterTasksForPicker narrows by scope and status, both optional", () => {
@@ -387,11 +439,47 @@ test("attemptsByCell groups by case id then config_hash, folding a missing confi
 
 test("scatterPoints only plots configurations with both a resolve rate and a mean wall-clock", () => {
   const results = [
-    { config_hash: "h1", label: "a", resolve_rate: 0.5, mean_wall_clock_seconds: 120 },
+    { config_hash: "h0", label: "z", resolve_rate: null, mean_wall_clock_seconds: 5 },
+    { config_hash: "h1", label: "a", agents: ["x", "y"], resolve_rate: 0.5, mean_wall_clock_seconds: 120 },
     { config_hash: "h2", label: "b", resolve_rate: null, mean_wall_clock_seconds: 60 },
     { config_hash: "h3", label: "c", resolve_rate: 1, mean_wall_clock_seconds: null },
   ];
   const points = scatterPoints(results);
   assert.equal(points.length, 1);
-  assert.deepEqual(points[0], { x: 120, y: 0.5, label: "a", config_hash: "h1" });
+  assert.deepEqual(points[0], { n: 2, x: 120, y: 0.5, agents: "x, y", label: "a", config_hash: "h1" }, "numbered as in the table");
+});
+
+test("timeTicks are round, few, and reach past the slowest configuration", () => {
+  assert.deepEqual(timeTicks(94.4), [0, 30, 60, 90, 120]);
+  assert.deepEqual(timeTicks(1289.8), [0, 300, 600, 900, 1200, 1500]);
+  assert.deepEqual(timeTicks(0), [0, 1]);
+  for (const max of [0.4, 7, 61, 3599, 40000, 900000]) {
+    const ticks = timeTicks(max);
+    assert.ok(ticks.at(-1) >= max && ticks.length <= 6, `${max}: ${ticks}`);
+  }
+});
+
+test("every point keeps a readable number, however close the points are", () => {
+  const box = { left: 46, right: 800, top: 0, bottom: 234 };
+  // Ten configurations as a real run had them: six of them at 100%, two only
+  // twelve units apart, and a pair on the very same spot.
+  const at = [[92, 30], [104, 30], [138, 30], [172, 30], [238, 30], [244, 30], [244, 30], [712, 46], [236, 53], [404, 90]];
+  const placed = placeNumbers(at.map(([px, py], i) => ({ n: i + 1, px, py })), box);
+  assert.deepEqual(placed.map((p) => p.n), at.map((_, i) => i + 1));
+  placed.forEach((p, i) => {
+    assert.ok(p.lx - 8 >= box.left && p.lx + 8 <= box.right && p.ly - 6 >= box.top && p.ly + 6 <= box.bottom, `${p.n} is inside`);
+    placed.slice(i + 1).forEach((q) =>
+      assert.ok(Math.abs(p.lx - q.lx) >= 16 || Math.abs(p.ly - q.ly) >= 13, `${p.n} and ${q.n} do not overlap`));
+    at.forEach(([x, y], j) => assert.ok(i === j || Math.abs(x - p.lx) >= 10 || Math.abs(y - p.ly) >= 10, `${p.n} is off point ${j + 1}`));
+  });
+  assert.equal(placed[0].far, false, "one with room needs no line back to it");
+});
+
+test("the chart's points, its key and the results table share one number", () => {
+  const view = readFileSync(new URL("../js/bench-runs.js", import.meta.url), "utf8");
+  assert.match(view, /<tr data-point="\$\{i \+ 1\}">/);
+  assert.match(view, /<li data-point="\$\{p\.n\}">/);
+  assert.match(view, /<g data-point="\$\{p\.n\}">/);
+  assert.match(page, /id="bench-scatter-key"/);
+  assert.doesNotMatch(view, /shortSpan/, "a mean time is never rounded to minutes");
 });

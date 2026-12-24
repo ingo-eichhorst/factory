@@ -15,7 +15,7 @@
 import { tabsHtml } from "./ui-model.js";
 import { $, api, esc, state } from "./core.js";
 import { inScope, writeHash } from "./scopes.js";
-import { benchmarksTail, readBenchmarksTail } from "./bench-model.js";
+import { benchmarksTail, readBenchmarksTail, visibleDatasets, visibleRuns } from "./bench-model.js";
 import { pageHelp, setHtml, agentLink, scopeLink, layerLink, onMore, paged } from "./ui.js";
 import { pageDetail } from "./detail.js";
 
@@ -186,8 +186,8 @@ export function renderBenchCount() {
   const n = (list, one) => `${list.length} ${one}${list.length === 1 ? "" : "s"}`;
   const seg = state.benchSegment || "datasets";
   let text = "";
-  if (seg === "datasets" && state.datasets) text = n(state.datasets.datasets || [], "dataset");
-  if (seg === "runs" && state.benchRuns) text = n(state.benchRuns.runs || [], "run");
+  if (seg === "datasets" && state.datasets) text = n(visibleDatasets(state.datasets.datasets), "dataset");
+  if (seg === "runs" && state.benchRuns) text = n(visibleRuns(state.benchRuns.runs), "run");
   if (seg === "configurations" && state.benchmarks && !state.benchmarksError) {
     const configs = visibleConfigurations(state.benchmarks.configurations || []);
     text = `${n(configs, "configuration")} · ${configs.filter((c) => c.pinned).length} pinned`;

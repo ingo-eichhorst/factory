@@ -11,6 +11,7 @@
 //! directly by `improvement.test.js` -- must never import `datasets.js` or
 //! `bench-runs.js` itself.
 
+import { state } from "./core.js";
 import { inScope } from "./scopes.js";
 import { isSettled } from "./task-model.js";
 
@@ -63,11 +64,24 @@ export function ungated(summary) {
   return Math.max(0, (summary && summary.cases || 0) - (summary && summary.gated || 0));
 }
 
-/// Narrows a dataset's cases to the rail's inclusive scope selection. The
-/// dataset list itself stays company-wide (the issue is explicit about
-/// that); this is for the case table of one selected dataset.
-export function visibleCases(cases, contains = inScope) {
-  return (cases || []).filter((c) => contains(c.scope));
+// Every benchmark is for one scope, so the page shows those of the selected
+// scope and the scopes below it, the way every other page follows the rail.
+// What is shown is shown whole: a run's results are never cut down to a part.
+
+/// The datasets for the selected scope. The daemon says whose each one is.
+export function visibleDatasets(datasets, contains = inScope) {
+  return (datasets || []).filter((d) => contains(d.scope));
+}
+
+/// The scopes a run's cases ran in, by name: one, except in a run from before
+/// a dataset was for one scope. A case may spell its scope as a path.
+export function runScopes(run) {
+  const named = (ref) => (state.scopes || []).find((s) => s.name === ref || s.path === ref)?.name ?? ref;
+  return [...new Set(((run && run.cases) || []).map((c) => named(c.scope)))];
+}
+
+export function visibleRuns(runs, contains = inScope) {
+  return (runs || []).filter((r) => runScopes(r).some((s) => contains(s)));
 }
 
 const IMPORT_EXTENSIONS = { jsonl: "jsonl", json: "json", yaml: "yaml", yml: "yml", csv: "csv" };
@@ -116,19 +130,21 @@ export function isGitRevish(s) {
   return /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(str);
 }
 
-/// Every agent name the Run… modal can offer, from the configurations tab's
-/// own inventory and the roster -- the issue asks for both. `bench.run` only
-/// ever keeps the trailing agent name (it is resolved fresh in each case's
-/// own scope), so this collects names, not scope-qualified paths.
-export function agentChoices(configurations, scopes) {
+/// What the Run… dialog offers for a dataset of `scope`: the agents declared
+/// there, from the configurations tab's own inventory and the roster, then
+/// every adapter that is not one of them. Nothing else resolves in that scope,
+/// so another scope's agents would only be skipped. Without a scope (a dataset
+/// that does not say) every declared name is offered.
+export function agentChoices(configurations, scopes, scope, adapters) {
   const names = new Set();
+  const here = (name) => !scope || name === scope;
   for (const c of configurations || []) {
-    for (const a of c.agents || []) names.add(a.agent);
+    for (const a of c.agents || []) if (here(a.scope)) names.add(a.agent);
   }
   for (const s of scopes || []) {
-    for (const a of s.agents || []) names.add(a.name);
+    if (here(s.name)) for (const a of s.agents || []) names.add(a.name);
   }
-  return [...names].sort();
+  return { declared: [...names].sort(), adapters: (adapters || []).filter((a) => !names.has(a)).sort() };
 }
 
 /// The "From tasks" picker's own filter: recorded tasks narrowed by scope and
@@ -281,16 +297,58 @@ export function attemptsByCell(attempts) {
 /// Resolve rate against mean wall-clock, one point per configuration that
 /// has both -- a configuration with nothing gated (`resolve_rate: null`) or
 /// no attempt that ever reported a wall-clock time draws no point rather
-/// than a fabricated zero.
+/// than a fabricated zero. `n` is the configuration's row in the results
+/// table, which is what a point is called on the chart: ten of them are too
+/// many to tell apart by colour, and their names too long to stand beside
+/// points that sit this close.
 export function scatterPoints(results) {
   return (results || [])
-    .filter((r) => r.resolve_rate != null && r.mean_wall_clock_seconds != null)
-    .map((r) => ({
+    .map((r, i) => ({
+      n: i + 1,
       x: r.mean_wall_clock_seconds,
       y: r.resolve_rate,
+      agents: (r.agents || []).join(", "),
       label: r.label,
       config_hash: r.config_hash,
-    }));
+    }))
+    .filter((p) => p.x != null && p.y != null);
+}
+
+const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 28800, 86400];
+
+/// Round marks for a time axis from zero, at most five steps, the last at or
+/// past `max` so every point lies inside.
+export function timeTicks(max) {
+  const top = Math.max(1, max || 0);
+  const step = TICK_STEPS.find((s) => top / s <= 5) || Math.ceil(top / 5 / 86400) * 86400;
+  return Array.from({ length: Math.ceil(top / step) + 1 }, (_, i) => i * step);
+}
+
+/// Where the number of each point goes: right above it, or the nearest place
+/// around it that is free. `points` are `{ px, py }` in the chart's own units;
+/// the answer has the number's centre as `lx, ly`, and `far` when it had to
+/// move so far that a line has to lead back to its point.
+export function placeNumbers(points, box, { w = 16, h = 13, r = 6 } = {}) {
+  const near = r + h / 2 + 1;
+  const spots = [[0, -near], [0, near], [near + 3, 0], [-near - 3, 0]];
+  const close = spots.length;
+  for (let ring = 2; ring <= 7; ring += 1) {
+    const d = near + (ring - 1) * (h + 1);
+    for (const dx of [0, w * 0.75, -w * 0.75, w * 1.5, -w * 1.5]) spots.push([dx, -d], [dx, d]);
+  }
+  const taken = [];
+  const free = (x, y, own) => x - w / 2 >= box.left && x + w / 2 <= box.right && y - h / 2 >= box.top && y + h / 2 <= box.bottom
+    && !taken.some((t) => Math.abs(t.x - x) < w && Math.abs(t.y - y) < h)
+    && !points.some((p) => p !== own && Math.abs(p.px - x) < w / 2 + r && Math.abs(p.py - y) < h / 2 + r);
+  const placed = new Map();
+  for (const p of [...points].sort((a, b) => a.px - b.px || a.py - b.py)) {
+    let i = spots.findIndex(([dx, dy]) => free(p.px + dx, p.py + dy, p));
+    if (i < 0) i = 0;
+    const at = { x: p.px + spots[i][0], y: p.py + spots[i][1] };
+    taken.push(at);
+    placed.set(p, { ...p, lx: at.x, ly: at.y, far: i >= close });
+  }
+  return points.map((p) => placed.get(p));
 }
 
 // ------------------------------------------------------------ before a start

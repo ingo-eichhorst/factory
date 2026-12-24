@@ -829,7 +829,7 @@
       <p class="env-note bad" id="datasets-error" hidden></p>
       <section>
         <table class="bench-table">
-          <thead><tr><th>Name</th><th>Cases</th><th>Gated</th><th>Revision</th></tr></thead>
+          <thead><tr><th>Name</th><th>Scope</th><th>Cases</th><th>Gated</th><th>Revision</th></tr></thead>
           <tbody id="dataset-rows"></tbody>
         </table>
         <div class="empty" id="no-datasets" hidden>No datasets yet.</div>
@@ -842,7 +842,7 @@
       <p class="env-note bad" id="bench-runs-error" hidden></p>
       <section>
         <table>
-          <thead><tr><th>Dataset version</th><th>Agents</th><th>Last added</th><th>Status</th><th>Progress</th></tr></thead>
+          <thead><tr><th>Dataset version</th><th>Scope</th><th>Agents</th><th>Last added</th><th>Status</th><th>Progress</th></tr></thead>
           <tbody id="bench-run-rows"></tbody>
         </table>
         <div id="bench-runs-more"></div>
@@ -876,7 +876,7 @@
         <div id="dataset-findings"></div>
         <table class="bench-table">
           <thead><tr>
-            <th>Case</th><th>Scope</th><th>Base</th><th>Gate</th><th>Reset</th><th>Origin</th><th><span class="vh">Actions</span></th>
+            <th>Case</th><th>Base</th><th>Gate</th><th>Reset</th><th>Origin</th><th><span class="vh">Actions</span></th>
           </tr></thead>
           <tbody id="dataset-cases"></tbody>
         </table>
@@ -902,7 +902,7 @@
         <h4 style="margin:14px 14px 4px">Results</h4>
         <table class="bench-table">
           <thead><tr>
-            <th>Configuration</th><th>Pass rate</th><th>Attempts</th><th>Mean time</th><th>Added</th><th>Note</th>
+            <th>#</th><th>Configuration</th><th>Pass rate</th><th>Attempts</th><th>Mean time</th><th>Added</th><th>Note</th>
           </tr></thead>
           <tbody id="bench-results"></tbody>
         </table>
@@ -925,8 +925,9 @@
         </details>
 
         <h4 style="margin:14px 14px 4px">Pass rate vs. mean time</h4>
-        <svg id="bench-scatter" viewBox="0 0 420 220" preserveAspectRatio="xMidYMid meet"
-          aria-label="Scatter of pass rate against mean time, one point per configuration. Cost is not recorded and cannot be plotted."></svg>
+        <svg id="bench-scatter" viewBox="0 0 800 270" preserveAspectRatio="xMidYMid meet" role="img"
+          aria-label="Pass rate against mean time, one numbered point per configuration. The list below names each number."></svg>
+        <ol id="bench-scatter-key" class="bench-key"></ol>
         <p class="sub" id="bench-scatter-caption" style="margin:0 14px 12px"></p>
       </section>
   </template>

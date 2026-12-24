@@ -380,10 +380,9 @@ function rerender(route) {
   else if (state.tab === "secrets") renderSecrets();
   else if (state.tab === "dependencies") loadDependencies();
   else if (state.tab === "benchmarks") {
-    // The rail narrows a selected dataset's cases and a selected run's
-    // attempts matrix; Configurations narrows its agents the same way it
-    // always has. All three redraw from whatever they already hold -- no
-    // view here answers to a scope-scoped fetch, unlike the dashboard above.
+    // Every benchmark is for one scope, so the rail narrows all three lists.
+    // They redraw from whatever they already hold -- no view here answers to
+    // a scope-scoped fetch, unlike the dashboard above.
     renderBenchmarks();
     renderDatasetsSegment();
     renderBenchRunsSegment();
@@ -516,7 +515,7 @@ function startDependencies() {
 // by whichever view was on screen before.
 //
 // Benchmarks now has three segments, and each fetches its own answer:
-// configurations and the (company-wide) dataset list are cheap enough to load
+// configurations and the dataset list are cheap enough to load
 // unconditionally, so switching segments in-tab is instant; bench runs are
 // fetched only once the Runs segment is actually the one showing, whether
 // that came from a click (`onBenchSegmentSwitch`) or straight off the hash on

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import { state } from "../js/core.js";
-import { foldHtml, formatNum, formatRelative, formatTime, menuHtml, menuKey, relativeTo, shortIdHtml, timeHtml } from "../js/ui-model.js";
+import { exactSpan, foldHtml, formatNum, formatRelative, formatTime, menuHtml, menuKey, relativeTo, shortIdHtml, tickSpan, timeHtml } from "../js/ui-model.js";
 // No document here at all: importing the module must not need one.
 import { fold, menu, num, relPath, shortId, timeText, toast } from "../js/ui.js";
 
@@ -25,6 +25,13 @@ test("a relative time reads both ways", () => {
   assert.equal(formatRelative(at(2026, 12, 22, 11, 55), NOW), "5m ago");
   assert.equal(formatRelative(at(2026, 12, 22, 15, 0), NOW), "in 3h");
   assert.equal(formatRelative(at(2026, 12, 10, 12, 0), NOW), "12d ago");
+});
+
+test("a measured time is exact to the second", () => {
+  const spans = [[0, "0s"], [59.4, "59s"], [59.6, "1m 00s"], [94.4, "1m 34s"], [120, "2m 00s"], [1289.83, "21m 30s"], [3725, "1h 02m 05s"], [3600, "1h 00m 00s"]];
+  for (const [secs, text] of spans) assert.equal(exactSpan(secs), text);
+  for (const none of [null, undefined, NaN]) assert.equal(exactSpan(none), "—");
+  assert.deepEqual([0, 30, 300, 5400, 3600].map(tickSpan), ["0", "30s", "5m", "1h 30m", "1h"]);
 });
 
 test("the exact stamp stays in the tooltip", () => {
