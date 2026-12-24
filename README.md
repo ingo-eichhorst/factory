@@ -1930,10 +1930,10 @@ A **dataset** is a set of cases, one file at
 `<root>/.factory/datasets/<name>.yaml` — authored content, like the knowledge
 vault, and the source of truth: it is re-parsed on every read, so a hand edit
 shows up on the next call, and `revision` bumps on every write Factory makes
-to it. A case names a scope, carries instructions, and may pin a `base`
-commit, a `reset` command that runs before an attempt starts, and a `gate`
-command whose exit status is the verdict. `gate` and `reset` run as the owner
-inside the attempt's own worktree — the same trust as the `shell` agent, and
+to it. A case carries instructions, and may pin a `base` commit, a `reset`
+command that runs before an attempt starts, and a `gate` command whose exit
+status is the verdict. `gate` and `reset` run as the owner inside the
+attempt's own worktree — the same trust as the `shell` agent, and
 the dataset view says so. They run at the worktree's root, which is the root
 of the scope's repository: for a scope inside a larger repository, a path in
 them is relative to that repository, not to the scope, and existing datasets
@@ -1955,6 +1955,17 @@ records `origin` for reference only, and never sets a `gate`), or
 bulk-imported (`factory dataset import`, accepting `.jsonl`, `.json`,
 `.yaml`/`.yml`, or `.csv`; all-or-nothing, naming every line or row and field
 that is wrong).
+
+**A dataset is for one scope.** Every case in it is that scope's work, only
+agents that resolve there run it, and its bench runs belong to that scope too.
+`scope:` at the top of the file names it, and a case then needs no `scope` of
+its own. A file without it is for the one scope its cases name; Factory records
+that on its next write and leaves the cases, and so a frozen version, as they
+are. `factory dataset create` takes `--scope`; an import, `from-tasks` or
+`case add` that would bring in a case of another scope is refused, and names
+it. A file edited by hand into two scopes stays readable, with an
+`other_scope` finding for each stray case, but no bench run starts from it
+until those cases have a dataset of their own.
 
 A dataset has **one bench run per revision**. Starting another agent on
 `finance@4` adds its attempts to the run of `finance@4`; only a new revision
@@ -2024,7 +2035,8 @@ run` command again: it starts what was not judged.
 start would dispatch takes a worktree of its own and keeps it until `bench
 clean`, so it needs that many slots whatever its `--concurrency`; attempts that
 would only be `skipped` need none, and neither does what the run holds
-already. If any scope directory has fewer free, the start is refused (`bad_request`) with the number needed, free and the cap, and
+already. If the scope's directory has fewer free, the start is refused
+(`bad_request`) with the number needed, free and the cap, and
 nothing is stored or dispatched. It is a check at that moment, not a
 reservation: other work, including an earlier start's pending attempts,
 can still take a slot afterwards, and the attempt that then finds none is
@@ -7020,22 +7032,25 @@ and jumps the camera; a browser without WebGL gets the same facts as text.
 **Configurations** — each with its own hash route
 (`#<scope>/imp/benchmarks/datasets/<name>`, `.../runs/<id>`,
 `.../configurations`) that boots directly and survives reload and
-back/forward. **Datasets** lists every dataset, company-wide; selecting one
-opens its overlay with cases and findings, *Add case* and *Run…* (which says
-whether it creates the version's bench run or adds to it, and what each agent
-is missing, before it starts and switches to **Runs**) beside a `…` menu for
+back/forward. All three follow the rail: a dataset, its runs and a
+configuration's agents show under the scope they are for and the scopes above
+it, never under a sibling. In **Datasets**, selecting one opens its overlay
+with cases and findings, *Add case* and *Run…* (which says whether it creates
+the version's bench run or adds to it, and what each agent is missing, before
+it starts and switches to **Runs**) beside a `…` menu for
 *Add from tasks…*, *Import…* and *Delete dataset…*. **Runs** lists one line per
 dataset version; its overlay has a results table with a row per configuration
 (pass rate, attempts, mean time, when it was added, its note), best first, what
 is going now with a *Cancel* for each agent, an attempts matrix of case ×
-configuration whose verdict chips link to each attempt's task, a small scatter
-of resolve rate against mean wall-clock, and, folded away, the attempts that
-are not in the results and why. It updates live on `bench_run_updated` and
-offers *Remove worktrees…* for the agents that have finished. The rail narrows a selected dataset's own
-cases and a selected run's attempts matrix; it never narrows the company-wide
-dataset list or the aggregated results table, which stays the daemon's own
-numbers for the whole run. **Configurations** is one line each, the recorded
-and unrecorded fields and the declaring agents in its overlay.
+configuration whose verdict chips link to each attempt's task, a chart of pass
+rate against mean time, and, folded away, the attempts that are not in the
+results and why. It updates live on `bench_run_updated` and offers *Remove
+worktrees…* for the agents that have finished. A point on the chart carries the
+number its configuration has in the results table, and the key below it names
+that number's agent and model; times are exact to the second. A run is always
+shown whole, with the daemon's own numbers. **Configurations** is one line
+each, the recorded and unrecorded fields and the declaring agents in its
+overlay.
 
 The rest of L5 and L6 are tabbed by question. **Goals**: objectives (map
 with the progress over time, roadmap, orbit or table), strategy, findings.

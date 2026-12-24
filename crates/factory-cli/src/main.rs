@@ -1186,9 +1186,12 @@ enum DatasetCmd {
     List,
     /// One dataset: its cases, description, and findings.
     Show { name: String },
-    /// Create an empty dataset.
+    /// Create an empty dataset for one scope: every case in it is that
+    /// scope's work.
     Create {
         name: String,
+        #[arg(long)]
+        scope: String,
         #[arg(long)]
         description: Option<String>,
     },
@@ -1198,8 +1201,9 @@ enum DatasetCmd {
     /// Bulk import cases from a file: `.jsonl` (one case per line), `.json`
     /// (an array), `.yaml`/`.yml` (a whole dataset or a list of cases), or
     /// `.csv` (a header row of case field names; `origin` is not accepted).
-    /// All or nothing -- a bad case anywhere refuses the whole file. Creates
-    /// the dataset if it does not exist yet.
+    /// All or nothing -- a bad case anywhere refuses the whole file. A case
+    /// without a scope is in the dataset's. Creates the dataset, for the one
+    /// scope its cases name, if it does not exist yet.
     Import {
         name: String,
         file: PathBuf,
@@ -1212,7 +1216,7 @@ enum DatasetCmd {
     },
     /// Turn recorded tasks into cases. Each becomes one case, with its id a
     /// slug of the title, de-duplicated; a generated case never carries a
-    /// `gate`.
+    /// `gate`. All of them must be tasks of the dataset's scope.
     FromTasks {
         name: String,
         /// Explicit task ids. Omit and use --scope/--status to select in
@@ -1235,8 +1239,9 @@ enum CaseCmd {
         id: String,
         #[arg(long)]
         title: String,
+        /// Only ever the dataset's own scope, so it can be left out.
         #[arg(long)]
-        scope: String,
+        scope: Option<String>,
         #[arg(long)]
         instructions: String,
         /// A commit to branch attempts from. Absent means the scope's HEAD
@@ -4169,8 +4174,18 @@ async fn dataset_cmd(json: bool, client: &Client, cmd: DatasetCmd) -> Result<()>
                 _ => None,
             })
         }
-        DatasetCmd::Create { name, description } => {
-            let payload = client.send(Request::DatasetCreate { name, description }).await?;
+        DatasetCmd::Create {
+            name,
+            scope,
+            description,
+        } => {
+            let payload = client
+                .send(Request::DatasetCreate {
+                    name,
+                    description,
+                    scope: Some(scope),
+                })
+                .await?;
             print(&payload, json, |p| match p {
                 Payload::Dataset { dataset, findings } => Some(dataset_detail(dataset, findings)),
                 _ => None,
@@ -4190,7 +4205,7 @@ async fn dataset_cmd(json: bool, client: &Client, cmd: DatasetCmd) -> Result<()>
             let case = Case {
                 id,
                 title,
-                scope,
+                scope: scope.unwrap_or_default(),
                 instructions,
                 base,
                 reset,
@@ -4270,8 +4285,9 @@ async fn dataset_cmd(json: bool, client: &Client, cmd: DatasetCmd) -> Result<()>
 
 fn dataset_summary_line(d: &DatasetSummary) -> String {
     format!(
-        "{:<20} rev {:<4} {:>3} case(s), {:>3} gated{}",
+        "{:<20} {:<20} rev {:<4} {:>3} case(s), {:>3} gated{}",
         d.name,
+        d.scope.as_deref().unwrap_or("--"),
         d.revision,
         d.cases,
         d.gated,
@@ -4290,6 +4306,9 @@ fn dataset_detail(d: &Dataset, findings: &[DatasetFinding]) -> String {
         d.revision,
         d.description.as_deref().map(|s| format!("  -- {s}")).unwrap_or_default()
     );
+    if let Some(scope) = &d.scope {
+        out.push_str(&format!("  scope {scope}\n"));
+    }
     if d.cases.is_empty() {
         out.push_str("  no cases\n");
     }

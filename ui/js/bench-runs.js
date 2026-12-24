@@ -6,19 +6,16 @@
 //! the `bench_run_updated` socket event, the same way `workflows.js` follows
 //! `workflow_run_updated`.
 //!
-//! The rail narrows the attempts matrix's own rows to the selected scope,
-//! following the v1 `visibleConfigurations` pattern -- but never the results
-//! table, which stays the daemon's own aggregation (`BenchRun::results`) over
-//! every case in the run. Re-deriving a narrower aggregate here would risk a
-//! number that disagrees with the one the daemon computed for the same run;
-//! `bench-run-scope-note` says so.
+//! A dataset is for one scope, and so is its run: the list has the runs of the
+//! selected scope and of those below it (`visibleRuns`). A run itself is always
+//! shown whole, with the daemon's own aggregation (`BenchRun::results`).
 //!
 //! Like `datasets.js`, this file freely imports `modal.js`/`tasks.js` and so
 //! is never imported by a Node test; the pure shaping it renders from lives
 //! in `bench-model.js`.
 
 import { pageDetail } from "./detail.js";
-import { $, api, esc, shortSpan, state, statusBadge } from "./core.js";
+import { $, api, esc, state, statusBadge } from "./core.js";
 import { writeHash } from "./scopes.js";
 import { openTask } from "./tasks.js";
 import {
@@ -30,13 +27,17 @@ import {
   isNamed,
   leftOut,
   matrixColumns,
+  placeNumbers,
   progress,
   rateText,
   runAgents,
+  runScopes,
   scatterPoints,
-  visibleCases,
+  timeTicks,
+  visibleRuns,
 } from "./bench-model.js";
-import { confirmDialog, layerLink, menu, onMenu, onMore, pageHelp, paged, timeText, toast } from "./ui.js";
+import { confirmDialog, layerLink, menu, onMenu, onMore, pageHelp, paged, scopeLink, timeText, toast } from "./ui.js";
+import { exactSpan, tickSpan } from "./ui-model.js";
 import { renderBenchCount } from "./benchmarks.js";
 
 const FIXED_NOTE =
@@ -46,8 +47,8 @@ const FIXED_NOTE =
   "Cost and tokens are not recorded yet, and no configuration is pinned.";
 
 const SCOPE_NOTE =
-  "A run's results table covers every case in it; the scope list narrows only its attempts matrix, never the " +
-  "aggregated results.";
+  "A dataset is for one scope, and so are its runs. The list has the runs of the selected scope and the scopes " +
+  "below it.";
 
 // ------------------------------------------------------------------ loading
 
@@ -127,6 +128,7 @@ function benchRunRow(r) {
   const added = (r.additions || []).map((a) => a.started_at).sort().at(-1) || r.started_at;
   return `<tr class="row" data-id="${esc(r.id)}"${on}>
     <td>${layerLink(["bench", r.id], `${r.dataset}@${r.dataset_revision}`, { cls: "bench-name" })}</td>
+    <td>${runScopes(r).map((s) => scopeLink(s)).join(", ")}</td>
     <td class="sub" title="${esc(agents.join(", "))}">${esc(agentsShort(agents))}</td>
     <td class="sub">${timeText(added, { relative: true })}</td>
     <td>${statusBadge(r.status)}</td>
@@ -134,14 +136,15 @@ function benchRunRow(r) {
   </tr>`;
 }
 
-function resultRow(r) {
+function resultRow(r, i) {
   const rate = r.resolve_rate == null ? `<span class="sub">${rateText(r)}</span>` : rateText(r);
-  const wall = r.mean_wall_clock_seconds == null ? `<span class="sub">—</span>` : shortSpan(r.mean_wall_clock_seconds);
-  return `<tr>
+  const wall = r.mean_wall_clock_seconds == null ? `<span class="sub">—</span>` : exactSpan(r.mean_wall_clock_seconds);
+  return `<tr data-point="${i + 1}">
+    <td class="bench-n">${i + 1}</td>
     <td><div class="title">${esc((r.agents || []).join(", "))}</div><div class="sub">${esc(r.label)}</div></td>
     <td class="bench-rate">${rate}</td>
     <td>${esc(r.attempts)}<div class="sub">${esc(attemptCounts(r))}</div></td>
-    <td>${wall}</td>
+    <td class="bench-span">${wall}</td>
     <td class="sub">${r.added_at ? timeText(r.added_at, { relative: true }) : "—"}</td>
     <td class="sub bench-result-note">${esc(r.note || "")}</td>
   </tr>`;
@@ -182,45 +185,54 @@ function chip(attempt) {
     title="attempt ${esc(attempt.attempt)} — open its task${esc(why)}">${esc(v)}</button>`;
 }
 
+const CHART = { h: 270, left: 44, right: 24, top: 30, bottom: 34 };
+
+/// Pass rate against mean time. A point carries the number its configuration
+/// has in the results table, and the key below says which agent and model that
+/// is, with both values.
 function renderScatter(results) {
   const svg = $("bench-scatter");
   const caption = $("bench-scatter-caption");
+  const key = $("bench-scatter-key");
   if (!svg) return;
   const points = scatterPoints(results);
-  if (caption) {
-    caption.textContent = points.length
-      ? "Pass rate (gated attempts only) against mean time. Cost is not recorded and cannot be plotted."
-      : "Nothing to plot yet — no configuration in this run has both a pass rate and a timed attempt.";
-  }
-  svg.toggleAttribute?.("hidden", !points.length);
+  caption.textContent = points.length
+    ? "Numbers are the rows of the results above. The pass rate counts gated attempts only; cost is not recorded and cannot be plotted."
+    : "Nothing to plot yet — no configuration in this run has both a pass rate and a timed attempt.";
+  svg.toggleAttribute("hidden", !points.length);
+  key.innerHTML = points.map((p) => `<li data-point="${p.n}">
+    <span class="bench-n">${p.n}</span>
+    <span class="bench-key-name"><b>${esc(p.agents || p.label)}</b><span class="sub">${esc(p.label)}</span></span>
+    <span class="bench-key-value">${(p.y * 100).toFixed(1)}%<span class="sub">${exactSpan(p.x)}</span></span></li>`).join("");
   if (!points.length) {
     svg.innerHTML = "";
     return;
   }
-  const W = 420;
-  const H = 220;
-  const padL = 42;
-  const padR = 14;
-  const padT = 12;
-  const padB = 26;
-  const maxX = Math.max(...points.map((p) => p.x), 1);
-  const px = (v) => padL + (v / maxX) * (W - padL - padR);
-  const py = (v) => H - padB - v * (H - padT - padB);
-  const axes = `
-    <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" class="bench-scatter-axis"></line>
-    <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" class="bench-scatter-axis"></line>
-    <text x="4" y="${padT + 8}" class="bench-scatter-label">100%</text>
-    <text x="4" y="${H - padB + 4}" class="bench-scatter-label">0%</text>
-    <text x="${padL}" y="${H - 8}" class="bench-scatter-label">0s</text>
-    <text x="${W - padR - 30}" y="${H - 8}" class="bench-scatter-label">${esc(shortSpan(maxX))}</text>`;
-  const dots = points
-    .map(
-      (p) => `<circle cx="${px(p.x).toFixed(1)}" cy="${py(p.y).toFixed(1)}" r="5" class="bench-scatter-point">
-        <title>${esc(p.label)} — ${(p.y * 100).toFixed(1)}% · ${esc(shortSpan(p.x))}</title>
-      </circle>`,
-    )
-    .join("");
-  svg.innerHTML = axes + dots;
+  const { h, left, right, top, bottom } = CHART;
+  // Drawn at the width it has, so its text keeps its size on a phone.
+  const w = Math.max(300, svg.clientWidth || 800);
+  svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  const ticks = timeTicks(Math.max(...points.map((p) => p.x)));
+  const px = (v) => left + (v / ticks.at(-1)) * (w - left - right);
+  const py = (v) => h - bottom - v * (h - top - bottom);
+  const grid = [0, 0.25, 0.5, 0.75, 1].map((v) => `<line x1="${left}" y1="${py(v)}" x2="${w - right}" y2="${py(v)}" class="bench-scatter-axis"></line>
+    <text x="${left - 8}" y="${py(v) + 4}" text-anchor="end" class="bench-scatter-label">${v * 100}%</text>`).join("");
+  const times = ticks.map((t) => `<line x1="${px(t)}" y1="${py(0)}" x2="${px(t)}" y2="${py(0) + 4}" class="bench-scatter-axis"></line>
+    <text x="${px(t)}" y="${py(0) + 16}" text-anchor="middle" class="bench-scatter-label">${esc(tickSpan(t))}</text>`).join("");
+  const names = `<text x="4" y="11" class="bench-scatter-label">Pass rate</text>
+    <text x="${w - right}" y="${h - 4}" text-anchor="end" class="bench-scatter-label">Mean time per attempt</text>`;
+  const placed = placeNumbers(points.map((p) => ({ ...p, px: px(p.x), py: py(p.y) })), { left: left + 2, right: w, top: 0, bottom: py(0) - 2 });
+  const f = (v) => v.toFixed(1);
+  // Leader lines first, so no dot is crossed by one.
+  const leaders = placed.filter((p) => p.far)
+    .map((p) => `<line data-point="${p.n}" x1="${f(p.px)}" y1="${f(p.py)}" x2="${f(p.lx)}" y2="${f(p.ly + (p.ly < p.py ? 6 : -6))}" class="bench-scatter-leader"></line>`).join("");
+  const dots = placed.map((p) => `<g data-point="${p.n}">
+      <title>${esc(`${p.n} · ${p.agents || p.label} — ${(p.y * 100).toFixed(1)}% · ${exactSpan(p.x)}`)}</title>
+      <circle cx="${f(p.px)}" cy="${f(p.py)}" r="11" class="bench-scatter-hit"></circle>
+      <circle cx="${f(p.px)}" cy="${f(p.py)}" r="5" class="bench-scatter-point"></circle>
+      <text x="${f(p.lx)}" y="${f(p.ly + 4)}" text-anchor="middle" class="bench-scatter-n">${p.n}</text>
+    </g>`).join("");
+  svg.innerHTML = grid + times + names + leaders + dots;
 }
 
 function renderBenchRunDetail() {
@@ -250,7 +262,7 @@ function renderBenchRunDetail() {
     $("bench-matrix-head").innerHTML = "<th>Case</th>";
     $("bench-matrix-body").innerHTML = "";
     $("no-bench-attempts").hidden = true;
-    $("bench-scatter").innerHTML = "";
+    renderScatter([]);
     $("bench-scatter-caption").textContent = "";
     $("bench-run-cancel").hidden = true;
     $("bench-run-menu").innerHTML = "";
@@ -261,7 +273,7 @@ function renderBenchRunDetail() {
   const { settled, total } = progress(run.attempts);
   const merged = (run.merged_from || []).length;
   $("bench-run-status").innerHTML =
-    `${statusBadge(run.status)} <span class="sub">${settled}/${total} settled</span>${merged ? ` <span class="sub" title="${esc(run.merged_from.join(", "))}">· merged from ${merged + 1} earlier runs</span>` : ""}`;
+    `${statusBadge(run.status)} <span class="sub">${settled}/${total} settled · for ${runScopes(run).map((s) => scopeLink(s)).join(", ")}</span>${merged ? ` <span class="sub" title="${esc(run.merged_from.join(", "))}">· merged from ${merged + 1} earlier runs</span>` : ""}`;
 
   const going = goingLines(run);
   const agents = runAgents(run);
@@ -283,8 +295,7 @@ function renderBenchRunDetail() {
   const columns = matrixColumns(results);
   $("bench-matrix-head").innerHTML = `<th>Case</th>${columns.map((c) => `<th title="${esc(c.label)}">${esc(c.head)}</th>`).join("")}`;
   const cells = attemptsByCell(run.attempts);
-  const cases = visibleCases(run.cases);
-  $("bench-matrix-body").innerHTML = cases
+  $("bench-matrix-body").innerHTML = run.cases
     .map(
       (c) => `<tr>
         <td><div class="title">${esc(c.id)}</div><div class="sub">${esc(c.title)}</div></td>
@@ -323,7 +334,7 @@ export function renderBenchRunsSegment() {
     failed.hidden = !state.benchRunsError;
   }
 
-  const list = state.benchRunsError ? [] : (state.benchRuns && state.benchRuns.runs) || [];
+  const list = visibleRuns(state.benchRunsError ? [] : (state.benchRuns && state.benchRuns.runs) || []);
   const rows = $("bench-run-rows");
   if (rows) {
     const page = paged("bench-runs", list);
@@ -339,7 +350,10 @@ export function renderBenchRunsSegment() {
   }
   renderBenchCount();
   const empty = $("no-bench-runs");
-  if (empty) empty.hidden = list.length !== 0 || !!state.benchRunsError;
+  if (empty) {
+    empty.hidden = list.length !== 0 || !!state.benchRunsError;
+    empty.textContent = `No bench runs${state.scope === null ? "" : ` for ${state.scope}`} yet. Start one from a dataset.`;
+  }
 
   renderBenchRunDetail();
 }
@@ -392,6 +406,25 @@ function wireRunPane() {
   onMenu($("bench-run-detail"), (action) => {
     if (action === "clean" && state.benchRunId) cleanRun(state.benchRunId);
   });
+  // A point, its line in the key and its row of the results are one thing:
+  // pointing at any of them marks all three.
+  const pane = $("bench-run-detail");
+  let on = null;
+  pane.onmouseover = (e) => {
+    const n = e.target.closest("[data-point]")?.dataset.point ?? null;
+    if (n === on) return;
+    on = n;
+    for (const el of pane.querySelectorAll("[data-point]")) el.classList.toggle("on", el.dataset.point === n);
+  };
+  pane.onmouseleave = () => pane.onmouseover({ target: pane });
+  if (typeof ResizeObserver !== "function") return;
+  let width = 0;
+  // A frame later: drawing can change the height that is being observed.
+  new ResizeObserver(() => requestAnimationFrame(() => {
+    if (pane.clientWidth === width) return;
+    width = pane.clientWidth;
+    if (isNamed(state.benchRun?.run, state.benchRunId)) renderScatter(state.benchRun.results);
+  })).observe(pane);
 }
 
 // ------------------------------------------------------------------ events

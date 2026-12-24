@@ -236,6 +236,14 @@ impl L5Service<'_> {
             unresolved_bases: BTreeMap::new(),
             refusal: None,
         };
+        match dataset.require_one_scope(&factory.scope_tree()) {
+            Ok(()) => {}
+            Err(FactoryError::BadRequest(refusal)) => {
+                planned.refusal = Some(refusal);
+                return Ok(planned);
+            }
+            Err(e) => return Err(e),
+        }
         let changes = planned.run.changes_since_frozen(&dataset.cases);
         if !changes.is_empty() {
             planned.refusal = Some(changed_without_a_revision(&planned.run.version(), &changes));
@@ -290,28 +298,31 @@ impl L5Service<'_> {
         // worktree of its own and keeps it until `bench clean`, so all of them
         // need a slot at once, whatever `concurrency` says. One that will be
         // skipped instead takes none, and neither does what the version holds
-        // already. The cap counts per scope directory, and two cases can spell
-        // one scope differently, so group by the path.
+        // already. The cap counts per scope directory, and the cases are all in
+        // one scope, however each spells it.
         //
         // This is a look, not a reservation: other work can take a slot later,
         // and an attempt that then finds the scope full is judged `skipped`.
-        let mut needed: BTreeMap<std::path::PathBuf, (&str, usize)> = BTreeMap::new();
-        for cell in &planned.cells {
-            if cell.unresolved.is_some() || planned.unresolved_bases.contains_key(&cell.case_id) {
-                continue;
-            }
-            let Some(case) = cases.iter().find(|c| c.id == cell.case_id) else { continue };
-            let Ok(scope_path) = factory.scope_path(&case.scope) else { continue };
-            let key = scope_path.canonicalize().unwrap_or(scope_path);
-            needed.entry(key).or_insert((&case.scope, 0)).1 += cell.missing as usize;
-        }
-        for (scope_path, (scope, count)) in needed.iter().filter(|(_, (_, count))| *count > 0) {
-            match self.wiring.l4().port().require_workspace_room(scope, scope_path, *count).await {
+        let needed: usize = planned
+            .cells
+            .iter()
+            .filter(|cell| {
+                cell.unresolved.is_none() && !planned.unresolved_bases.contains_key(&cell.case_id)
+            })
+            .map(|cell| cell.missing as usize)
+            .sum();
+        let scope = &cases[0].scope;
+        if let (true, Ok(scope_path)) = (needed > 0, factory.scope_path(scope)) {
+            let scope_path = scope_path.canonicalize().unwrap_or(scope_path);
+            match self
+                .wiring
+                .l4()
+                .port()
+                .require_workspace_room(scope, &scope_path, needed)
+                .await
+            {
                 Ok(()) => {}
-                Err(FactoryError::BadRequest(refusal)) => {
-                    planned.refusal = Some(refusal);
-                    break;
-                }
+                Err(FactoryError::BadRequest(refusal)) => planned.refusal = Some(refusal),
                 Err(e) => return Err(e),
             }
         }
@@ -2596,7 +2607,11 @@ mod tests {
         init_repo_with_a_commit(&scope_dir).await;
         let engine = test_engine(scope_dir);
 
-        engine.l5_service().dataset_create("demo-set", None).await.unwrap();
+        engine
+            .l5_service()
+            .dataset_create("demo-set", None, Some("demo"))
+            .await
+            .unwrap();
         engine
             .l5_service()
             .dataset_add_cases(
@@ -2648,7 +2663,11 @@ mod tests {
         let short = head[..7].to_string();
         let engine = test_engine(scope_dir);
 
-        engine.l5_service().dataset_create("demo-set", None).await.unwrap();
+        engine
+            .l5_service()
+            .dataset_create("demo-set", None, Some("demo"))
+            .await
+            .unwrap();
         engine
             .l5_service()
             .dataset_add_cases(
@@ -2757,7 +2776,11 @@ mod tests {
         let store: Arc<dyn TaskStore> = Arc::new(SqliteStore::in_memory().unwrap());
         let engine = Engine::new(factory, registry, store, "factory".into(), Vec::new()).with_bench_store(bench);
         let engine = Arc::new(engine);
-        engine.l5_service().dataset_create("demo-set", None).await.unwrap();
+        engine
+            .l5_service()
+            .dataset_create("demo-set", None, Some("demo"))
+            .await
+            .unwrap();
         let cases = case_scopes
             .iter()
             .enumerate()
@@ -2863,16 +2886,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_mixed_scope_bench_run_is_checked_scope_by_scope() {
-        let (engine, demo, other) = room_fixture(&["demo", "other"]).await;
-        hold_workspaces(&engine, &[(&demo, SCOPE_WORKSPACE_CAP - 2), (&other, SCOPE_WORKSPACE_CAP - 1)]);
-        let error = start_shell(&engine, 2).await.unwrap_err().to_string();
-        assert!(error.contains("scope \"other\"") && error.contains("2 needed, 1 free"), "{error}");
-        assert_nothing_started(&engine, 2 * SCOPE_WORKSPACE_CAP - 3).await;
+    async fn a_dataset_with_cases_of_two_scopes_is_not_started() {
+        let (engine, _, _) = room_fixture(&["demo", "demo"]).await;
+        // Only a file edited by hand, or one from before the rule, gets here.
+        let dir = engine.factory_snapshot().datasets_dir();
+        let mut mixed = Dataset::load(&dir, "demo-set").unwrap().unwrap();
+        mixed.scope = None;
+        mixed.cases[1].scope = "other".into();
+        mixed.write_atomic(&dir).unwrap();
 
-        // Four attempts, more than either scope has free, but two in each.
-        hold_workspaces(&engine, &[(&demo, SCOPE_WORKSPACE_CAP - 2), (&other, SCOPE_WORKSPACE_CAP - 2)]);
-        assert_eq!(start_shell(&engine, 2).await.unwrap().attempts.len(), 4);
+        let plan = engine
+            .l5_service()
+            .plan_bench_run(start_of(&["fast"], 1))
+            .await
+            .unwrap();
+        assert!(
+            plan.refusal.unwrap().contains("a dataset is for one scope"),
+            "the dialog says so before a start"
+        );
+        let error = start_shell(&engine, 1).await.unwrap_err().to_string();
+        assert!(error.contains("\"case-1\" is in other"), "{error}");
+        assert_eq!(error.matches("invalid request").count(), 1, "{error}");
+        assert_nothing_started(&engine, 0).await;
+
+        mixed.cases[1].scope = "demo".into();
+        mixed.write_atomic(&dir).unwrap();
+        assert_eq!(
+            start_shell(&engine, 1).await.unwrap().attempts.len(),
+            2,
+            "a file without `scope:` still runs"
+        );
     }
 
     #[tokio::test]

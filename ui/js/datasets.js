@@ -1,8 +1,8 @@
 //! L5 Improvement, Benchmarks tab, Datasets segment: build a dataset by
 //! hand, from recorded tasks, or by bulk import, and start a bench run
-//! against it. The dataset list is company-wide (`state.datasets`); a
-//! selected dataset's own case table narrows to the rail's scope selection
-//! (`visibleCases`), following the v1 `visibleConfigurations` pattern.
+//! against it. A dataset is for one scope: the list has those of the selected
+//! scope and of the scopes below it (`visibleDatasets`), and everything done
+//! from a dataset -- a new case, tasks to add, agents to run -- stays in it.
 //!
 //! `gate` and `reset` run as the owner inside the attempt's own worktree --
 //! the same trust the `shell` agent already carries -- and this view says so
@@ -31,14 +31,14 @@ import {
   planText,
   splitImportErrors,
   ungated,
-  visibleCases,
+  visibleDatasets,
 } from "./bench-model.js";
 import { confirmDialog, menu, onMenu, pageHelp, toast, layerLink, scopeLink } from "./ui.js";
 
 const NOTE_TEXT =
-  "The dataset list is company-wide — the scope list narrows only a selected dataset's own cases, " +
-  "never which datasets are listed. gate and reset run as shell commands, as the owner, inside each attempt's " +
-  "own git worktree — the same trust the shell agent already carries.";
+  "A dataset is for one scope: all its cases are that scope's work, and only that scope's agents run them. The list " +
+  "has the datasets of the selected scope and the scopes below it. gate and reset run as shell commands, as the " +
+  "owner, inside each attempt's own git worktree — the same trust the shell agent already carries.";
 
 // ------------------------------------------------------------------ loading
 
@@ -108,6 +108,7 @@ function datasetRow(d) {
   const on = d.name === state.benchDatasetName ? ` aria-current="true"` : "";
   return `<tr class="row" data-name="${esc(d.name)}"${on}>
     <td>${layerLink(["dataset", d.name], d.name, { cls: "bench-name" })}${d.description ? `<div class="sub bench-desc">${esc(d.description)}</div>` : ""}</td>
+    <td>${d.scope ? scopeLink(d.scope) : "—"}</td>
     <td>${esc(d.cases)}</td>
     <td>${esc(d.gated)} of ${esc(d.cases)}${ungated(d) ? ` <span class="sub">· ${esc(ungated(d))} unverified</span>` : ""}</td>
     <td>${esc(d.revision)}</td>
@@ -118,7 +119,7 @@ function findingsBlock(findings) {
   if (!findings || !findings.length) return "";
   return `<div class="bench-findings">
     <h4>Findings</h4>
-    <ul>${findings.map((f) => `<li><code>${esc(f.case)}</code> — ${esc(f.detail)}</li>`).join("")}</ul>
+    <ul>${findings.map((f) => `<li>${f.case ? `<code>${esc(f.case)}</code> — ` : ""}${esc(f.detail)}</li>`).join("")}</ul>
   </div>`;
 }
 
@@ -129,7 +130,6 @@ function caseRow(c) {
     : `<span class="sub">—</span>`;
   return `<tr>
     <td><div class="title">${esc(c.title)}</div><code class="sub">${esc(c.id)}</code></td>
-    <td>${scopeLink(c.scope)}</td>
     <td>${esc(c.base || "scope HEAD")}</td>
     <td>${c.gate ? `<span title="${esc(c.gate)}">✓</span>` : `<span class="sub">unverified</span>`}</td>
     <td>${c.reset ? `<span title="${esc(c.reset)}">✓</span>` : `<span class="sub">—</span>`}</td>
@@ -164,7 +164,7 @@ function renderDatasetDetail() {
     return;
   }
   const { dataset, findings } = data;
-  $("dataset-detail-revision").textContent = `revision ${dataset.revision}`;
+  $("dataset-detail-revision").innerHTML = `${dataset.scope ? `for ${scopeLink(dataset.scope)} · ` : ""}revision ${esc(dataset.revision)}`;
   // `.env-note` always carries a border and a background -- an empty one is
   // still a visible, empty box, so hide it outright rather than leaving it
   // showing nothing between the header and the case table.
@@ -172,9 +172,8 @@ function renderDatasetDetail() {
   $("dataset-description").hidden = !dataset.description;
   $("dataset-findings").innerHTML = findingsBlock(findings);
 
-  const cases = visibleCases(dataset.cases);
-  $("dataset-cases").innerHTML = cases.map(caseRow).join("");
-  $("no-cases").hidden = cases.length !== 0;
+  $("dataset-cases").innerHTML = dataset.cases.map(caseRow).join("");
+  $("no-cases").hidden = dataset.cases.length !== 0;
   for (const b of $("dataset-cases").querySelectorAll("[data-open-task]")) {
     b.onclick = () => openTask(b.dataset.openTask);
   }
@@ -188,7 +187,7 @@ export function renderDatasetsSegment() {
     failed.hidden = !state.datasetsError;
   }
 
-  const list = state.datasetsError ? [] : (state.datasets && state.datasets.datasets) || [];
+  const list = visibleDatasets(state.datasetsError ? [] : (state.datasets && state.datasets.datasets) || []);
   const rows = $("dataset-rows");
   if (rows) {
     rows.innerHTML = list.map(datasetRow).join("");
@@ -198,18 +197,27 @@ export function renderDatasetsSegment() {
   }
   renderBenchCount();
   const empty = $("no-datasets");
-  if (empty) empty.hidden = list.length !== 0 || !!state.datasetsError;
+  if (empty) {
+    empty.hidden = list.length !== 0 || !!state.datasetsError;
+    empty.textContent = `No datasets${state.scope === null ? "" : ` for ${state.scope}`} yet.`;
+  }
 
   renderDatasetDetail();
 }
 
 // -------------------------------------------------------------------- forms
 
+/// The selected scope stands in for a choice not made yet; with all scopes in
+/// view there is nothing to guess from, so one has to be picked.
 function scopeOptions() {
-  return (state.scopes || []).length
-    ? state.scopes.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join("")
-    : `<option value="">(no scopes configured)</option>`;
+  if (!(state.scopes || []).length) return `<option value="">(no scopes configured)</option>`;
+  const none = state.scope === null ? `<option value="">Choose a scope…</option>` : "";
+  return none + state.scopes.map((s) =>
+    `<option value="${esc(s.name)}"${s.name === state.scope ? " selected" : ""}>${esc(s.name)}</option>`).join("");
 }
+
+/// The scope of the open dataset, or null for a file that does not say.
+const ownScope = (name) => (state.dataset?.dataset.name === name && state.dataset.dataset.scope) || null;
 
 function openNewDatasetForm() {
   dropModal();
@@ -218,6 +226,8 @@ function openNewDatasetForm() {
     <div class="body">
       <label for="ds-name">Name</label>
       <input id="ds-name" placeholder="registration">
+      <label for="ds-scope">Scope <span class="sub" style="text-transform:none">every case in it is this scope's work</span></label>
+      <select id="ds-scope">${scopeOptions()}</select>
       <label for="ds-description">Description <span class="sub" style="text-transform:none">optional</span></label>
       <textarea id="ds-description" rows="3"></textarea>
       <div class="err" id="ds-err"></div>
@@ -233,10 +243,15 @@ function openNewDatasetForm() {
       $("ds-err").textContent = `name ${JSON.stringify(name)} must match [a-z0-9][a-z0-9-]*`;
       return;
     }
+    const scope = $("ds-scope").value;
+    if (!scope) {
+      $("ds-err").textContent = "choose the scope this dataset is for";
+      return;
+    }
     try {
       await api("/api/datasets", {
         method: "POST",
-        body: JSON.stringify({ name, description: $("ds-description").value.trim() || null }),
+        body: JSON.stringify({ name, scope, description: $("ds-description").value.trim() || null }),
       });
       closeModal();
       await loadDatasets();
@@ -249,17 +264,17 @@ function openNewDatasetForm() {
 }
 
 function openAddCaseForm(datasetName) {
+  const own = ownScope(datasetName);
   dropModal();
   scrim(`
-    <header><div><h2>Add case</h2><code class="id">${esc(datasetName)}</code></div>
+    <header><div><h2>Add case</h2><code class="id">${esc(datasetName)}</code>${own ? ` <span class="sub">for ${esc(own)}</span>` : ""}</div>
       <button class="x" id="ac-close">&times;</button></header>
     <div class="body">
       <div class="grid2">
         <div><label for="ac-id">Case id</label><input id="ac-id" placeholder="add-scope"></div>
-        <div><label for="ac-scope">Scope</label><select id="ac-scope">${scopeOptions()}</select></div>
+        <div><label for="ac-title">Title</label><input id="ac-title" placeholder="Register a new scope"></div>
       </div>
-      <label for="ac-title">Title</label>
-      <input id="ac-title" placeholder="Register a new scope">
+      ${own ? "" : `<label for="ac-scope">Scope</label><select id="ac-scope">${scopeOptions()}</select>`}
       <label for="ac-instructions">Instructions</label>
       <textarea id="ac-instructions" rows="6"></textarea>
       <div class="grid2">
@@ -294,7 +309,7 @@ function openAddCaseForm(datasetName) {
     const c = {
       id,
       title: $("ac-title").value.trim(),
-      scope: $("ac-scope").value,
+      scope: own || $("ac-scope").value,
       instructions: $("ac-instructions").value,
       base,
       reset: $("ac-reset").value.trim() || null,
@@ -319,15 +334,16 @@ function openAddCaseForm(datasetName) {
 const TASK_STATUSES = ["pending", "dispatching", "running", "blocked", "verifying", "done", "cancelled"];
 
 function openFromTasksPicker(datasetName) {
+  const own = ownScope(datasetName);
   dropModal();
-  const scopeNames = state.scopeNames || [];
+  const scopeNames = own ? [own] : state.scopeNames || [];
   scrim(`
     <header><div><h2>From tasks</h2><code class="id">${esc(datasetName)}</code></div>
       <button class="x" id="ft-close">&times;</button></header>
     <div class="body">
       <div class="grid2">
         <div><label for="ft-scope">Scope</label>
-          <select id="ft-scope"><option value="">(any)</option>${scopeNames.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("")}</select></div>
+          <select id="ft-scope"${own ? " disabled" : ""}>${own ? "" : `<option value="">(any)</option>`}${scopeNames.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("")}</select></div>
         <div><label for="ft-status">Status</label>
           <select id="ft-status"><option value="">(any)</option>${TASK_STATUSES.map((s) => `<option value="${s}">${s}</option>`).join("")}</select></div>
       </div>
@@ -351,7 +367,7 @@ function openFromTasksPicker(datasetName) {
           .map(
             (t) => `<label class="checkrow">
               <input type="checkbox" value="${esc(t.id)}">
-              <span>${esc(t.title)} <span class="sub">${esc(t.scope)} · ${esc(t.status)}</span></span>
+              <span>${esc(t.title)} <span class="sub">${own ? "" : `${esc(t.scope)} · `}${esc(t.status)}</span></span>
             </label>`,
           )
           .join("")
@@ -428,16 +444,19 @@ function openImportForm(datasetName) {
 }
 
 function openRunModal(datasetName, cases) {
+  const own = ownScope(datasetName);
   dropModal();
   const configurations = (state.benchmarks && state.benchmarks.configurations) || [];
-  const agents = agentChoices(configurations, state.scopes);
+  const { declared, adapters } = agentChoices(configurations, state.scopes, own, state.adapters);
+  const agentRow = (a) => `<label class="checkrow"><input type="checkbox" value="${esc(a)}"><span>${esc(a)}</span></label>`;
   scrim(`
     <header><div><h2>Run…</h2><code class="id">${esc(datasetName)}</code></div>
       <button class="x" id="rm-close">&times;</button></header>
     <div class="body">
-      <label>Agents</label>
+      <label>Agents${own ? ` <span class="sub" style="text-transform:none">of ${esc(own)}</span>` : ""}</label>
       <div id="rm-agents" class="picker-list">
-        ${agents.length ? agents.map((a) => `<label class="checkrow"><input type="checkbox" value="${esc(a)}"><span>${esc(a)}</span></label>`).join("") : `<div class="sub">No agents declared yet.</div>`}
+        ${declared.length ? declared.map(agentRow).join("") : `<div class="sub">No agents declared${own ? ` in ${esc(own)}` : ""} yet.</div>`}
+        ${adapters.length ? `<div class="sub bench-adapters">Any adapter, with its own defaults</div>${adapters.map(agentRow).join("")}` : ""}
       </div>
       <div class="grid2">
         <div><label for="rm-attempts">Judged attempts per case</label><input id="rm-attempts" type="number" min="1" max="10" value="1"></div>
@@ -550,12 +569,13 @@ async function deleteDataset(name) {
 /// "New run…" on the Runs segment. A run is always of a dataset, so it opens
 /// the run dialog for the chosen (or only) one, and otherwise goes to pick one.
 async function newRun() {
-  const list = state.datasets?.datasets || [];
-  const name = state.benchDatasetName || (list.length === 1 ? list[0].name : null);
+  const list = visibleDatasets(state.datasets?.datasets);
+  const chosen = list.find((d) => d.name === state.benchDatasetName);
+  const name = (chosen || (list.length === 1 ? list[0] : null))?.name;
   if (name) {
     state.benchDatasetName = name;
     await loadDataset(name);
-    if (state.dataset) return openRunModal(name, visibleCases(state.dataset.dataset.cases));
+    if (state.dataset) return openRunModal(name, state.dataset.dataset.cases);
   }
   setBenchSegment("datasets");
   await loadDatasets();
@@ -588,6 +608,6 @@ function wireDatasetPane() {
   });
   $("dataset-run").onclick = () => {
     if (!state.benchDatasetName || !state.dataset) return;
-    openRunModal(state.benchDatasetName, visibleCases(state.dataset.dataset.cases));
+    openRunModal(state.benchDatasetName, state.dataset.dataset.cases);
   };
 }

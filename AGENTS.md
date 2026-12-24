@@ -464,6 +464,10 @@ something impossible.
   this from plain L0 scope identities, resolves links over the whole vault
   before narrowing, and hands a provider only the allowed page ids
   (`search_scoped`): a provider knows nothing of scopes.
+- A dataset is for one scope: its `scope:`, else the one its cases name
+  (`Dataset::own_scope`). A write or a bench start with a case of another scope
+  is refused, a read only reports it, and settling the scope never changes a
+  case, since a version's cases are frozen by digest.
 - Benchmark/dataset/knowledge behavior and the KnowledgeProvider seam belong
   to L5. Core's configuration adapter projects resolved agents into L5's
   `ConfigurationInput`; it must never serialize or debug-print raw arguments.

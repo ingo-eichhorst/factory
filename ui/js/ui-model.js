@@ -40,6 +40,22 @@ export function formatRelative(iso, now = new Date()) {
   return secs >= 0 ? `${span} ago` : `in ${span}`;
 }
 
+const units = (secs) => [[Math.floor(secs / 3600), "h"], [Math.floor((secs % 3600) / 60), "m"], [secs % 60, "s"]];
+
+/// A length of time to the second: "45s", "1m 34s", "1h 02m 05s". For a
+/// measurement that is compared with another; `shortSpan` rounds to minutes.
+export function exactSpan(secs) {
+  if (secs === null || secs === undefined || !Number.isFinite(Number(secs))) return NONE;
+  const parts = units(Math.max(0, Math.round(secs)));
+  const from = parts.findIndex(([n]) => n > 0);
+  return parts.slice(from < 0 ? 2 : from).map(([n, unit], i) => `${i ? two(n) : n}${unit}`).join(" ");
+}
+
+/// A round length on an axis, without the parts that are nothing: "5m", "1h 30m".
+export function tickSpan(secs) {
+  return units(secs).filter(([n]) => n > 0).map(([n, unit]) => `${n}${unit}`).join(" ") || "0";
+}
+
 /// "24 Nov", with the year when it is not this one -- a period's edge, where
 /// the hour says nothing (#415).
 export function formatDay(iso, now = new Date()) {
