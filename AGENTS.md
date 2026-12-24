@@ -469,7 +469,16 @@ something impossible.
   `ConfigurationInput`; it must never serialize or debug-print raw arguments.
   Group by full arguments, not redacted flags; only model, redacted flags and
   the configuration hash leave the owner. The benchmark store owns its same
-  schema in L5, with cross-adapter integration tests outside the ladder. L5
+  schema in L5, with cross-adapter integration tests outside the ladder.
+  A dataset revision has exactly one `BenchRun` (a unique index, not a
+  convention): a start is a `BenchAddition` inside it with its own agents,
+  concurrency, note and state, and cases and base commits are frozen when a
+  case first joins. Work out a start only in `bench_plan`, under
+  `bench_edit`. Never delete an attempt that stopped counting: mark it
+  `left_out` with the reason. Never average over a run's configurations: a
+  reader names one (`judged_configurations`). Runs of older instances are
+  folded by `bench_migration` when the store opens, and their ids stay valid
+  as aliases, so look a run up with `get_run`, not by comparing ids. L5
   owns the independent benchmark timer; never add its sweep back to L4's
   task/watchdog tick. Keep immediate startup, cadence, no overlapping sweeps,
   missed-tick delay and shutdown behavior. L5 reaches L4 only through

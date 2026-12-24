@@ -27,6 +27,7 @@ import { dependencyTabs, loadDependencies, wireDependencies } from "./dependenci
 import { benchTail, loadBenchmarks, readBenchTail, renderBenchmarks, wireBenchmarkSegments } from "./benchmarks.js";
 import { loadDatasets, openDataset, renderDatasetsSegment, wireDatasets } from "./datasets.js";
 import { acceptBenchRunEvent, loadBenchRuns, openBenchRun, renderBenchRunsSegment } from "./bench-runs.js";
+import { isNamed } from "./bench-model.js";
 import { knowledgeTabs, loadKnowledge, knowledgeTail, readKnowledgeTail } from "./knowledge.js";
 import { infrastructureTabs, loadInfrastructure, renderInfrastructure } from "./infrastructure.js";
 import { refreshDoctor, renderDoctor, wireDoctor, doctorTabs } from "./doctor.js";
@@ -787,7 +788,7 @@ function onEvent(ev) {
       // delivers the verdict. Without this, the selected run's matrix would
       // sit on "running" the whole time the gate is out, rather than
       // showing "judging" the moment the task itself is actually done.
-      if (state.tab === "benchmarks" && ev.task.bench_origin && ev.task.bench_origin.bench_run_id === state.benchRunId) {
+      if (state.tab === "benchmarks" && ev.task.bench_origin && isNamed(state.benchRun?.run, ev.task.bench_origin.bench_run_id)) {
         renderBenchRunsSegment();
       }
       break;

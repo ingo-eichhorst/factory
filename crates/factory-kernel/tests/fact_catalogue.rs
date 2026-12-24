@@ -313,7 +313,8 @@ fn production_and_measurements_preserve_plain_wire_defaults_and_unknowns() {
     let wire = serde_json::to_value(&measurement).unwrap();
     assert_eq!(serde_json::from_value::<ProcessMetricFact>(wire).unwrap(), measurement);
     let bench = BenchResolutionFact {
-        dataset: "fixture".into(), run_id: "actual-run".into(),
+        dataset: "fixture".into(), dataset_revision: 2, run_id: "actual-run".into(),
+        configuration: "shell · no model recorded".into(), agents: vec!["builder".into()],
         started_at: stamp.parse().unwrap(), ended_at: None, passed: 1, failed: 0,
     };
     let wire = serde_json::to_value(&bench).unwrap();

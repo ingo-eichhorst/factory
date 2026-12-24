@@ -146,11 +146,44 @@ export function filterTasksForPicker(tasks, scope, status) {
 
 // --------------------------------------------------------------- bench runs
 
-/// `settled/total`, the same definition the CLI's `bench_run_line` uses
-/// (`main.rs`), so the list and the daemon's own text never disagree about
-/// what "settled" means.
+/// Whether `id` names this run: its own, or that of an older run folded into
+/// it. Reports and links still quote those, and the daemon answers them with
+/// the run they are in now.
+export function isNamed(run, id) {
+  return !!run && !!id && (run.id === id || (run.merged_from || []).includes(id));
+}
+
+/// Every agent ever added to a run, in the order each was first.
+export function runAgents(run) {
+  return [...new Set(((run && run.additions) || []).flatMap((a) => a.agents || []))];
+}
+
+/// The attempts that are in the results. The others -- replaced by a later
+/// one, left out on purpose, or run from another commit -- stay readable
+/// (`leftOut`).
+export function counted(attempts) {
+  return (attempts || []).filter((a) => !a.left_out);
+}
+
+const LEFT_OUT = {
+  replaced: "replaced by a later attempt",
+  excluded: "left out on purpose",
+  other_base: "ran from another base commit",
+  other_case: "ran another text of the case",
+};
+
+/// The attempts that are not in the results, each with why.
+export function leftOut(attempts) {
+  return (attempts || [])
+    .filter((a) => a.left_out)
+    .map((a) => ({ attempt: a, why: LEFT_OUT[a.left_out.reason] || a.left_out.reason }));
+}
+
+/// `settled/total` of the attempts that count, the same definition the CLI's
+/// `bench_run_line` uses (`main.rs`), so the list and the daemon's own text
+/// never disagree about what "settled" means.
 export function progress(attempts) {
-  const list = attempts || [];
+  const list = counted(attempts);
   return { settled: list.filter((a) => a.verdict != null).length, total: list.length };
 }
 
@@ -179,21 +212,64 @@ export function attemptState(attempt, task) {
   return isSettled(t) ? "judging" : "running";
 }
 
-/// One column per result row, in the order the daemon already sorted them
-/// (`bench::aggregate`, by label then hash) -- the results table and the
-/// attempts matrix share this array so the two can never disagree about
-/// which configurations exist or in what order.
-export function matrixColumns(results) {
-  return (results || []).map((r) => ({ config_hash: r.config_hash, label: r.label }));
+/// What is going right now, a line per addition and agent: who, since when,
+/// how far, and at what concurrency. Cancelling is per agent, so a line is
+/// exactly what its button stops.
+export function goingLines(run) {
+  const attempts = (run && run.attempts) || [];
+  return ((run && run.additions) || [])
+    .filter((a) => a.status === "running")
+    .flatMap((addition) => (addition.agents || []).map((agent) => {
+      const own = attempts.filter((a) => a.addition === addition.id && a.agent === agent);
+      return {
+        agent,
+        started_at: addition.started_at,
+        concurrency: addition.concurrency,
+        note: addition.note || "",
+        settled: own.filter((a) => a.verdict != null).length,
+        total: own.length,
+      };
+    }))
+    .filter((line) => line.settled < line.total);
 }
 
-/// `attempts` grouped by case id, then by `config_hash` -- an attempt whose
-/// agent never resolved a configuration lands under the empty-string hash,
-/// the same row `aggregate` gives it in the results table. Plain nested
+/// A configuration's pass rate, or why it has none: its attempts had no gate
+/// to pass, or none of them was judged yet.
+export function rateText(result) {
+  if (result.resolve_rate != null) return `${(result.resolve_rate * 100).toFixed(1)}%`;
+  return result.unverified ? "not gated" : "—";
+}
+
+/// `16 pass · 2 fail · 1 error`: what became of a configuration's attempts,
+/// naming only what there is.
+export function attemptCounts(result) {
+  const parts = ["pass", "fail", "unverified", "error", "skipped", "cancelled"]
+    .filter((k) => result[k]).map((k) => `${result[k]} ${k}`);
+  if (result.going) parts.push(`${result.going} going`);
+  return parts.join(" · ") || "none";
+}
+
+/// One column per result row, in the order the daemon already sorted them
+/// (`bench::BenchRun::results`, best first) -- the results table and the
+/// attempts matrix share this array so the two can never disagree about
+/// which configurations exist or in what order. A column is headed by its
+/// agents, which is what a person calls it, unless two would read the same.
+export function matrixColumns(results) {
+  const names = (results || []).map((r) => (r.agents || []).join(", "));
+  return (results || []).map((r, i) => ({
+    config_hash: r.config_hash,
+    label: r.label,
+    head: names[i] && names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] : r.label,
+  }));
+}
+
+/// The counted attempts grouped by case id, then by `config_hash` -- an
+/// attempt whose agent never resolved a configuration lands under the
+/// empty-string hash, the same row the results table gives it. Plain nested
 /// objects rather than a `Map`, so a test can assert on it with `deepEqual`.
 export function attemptsByCell(attempts) {
   const byCase = {};
-  for (const a of attempts || []) {
+  for (const a of counted(attempts)) {
     const hash = (a.config && a.config.config_hash) || "";
     if (!byCase[a.case_id]) byCase[a.case_id] = {};
     if (!byCase[a.case_id][hash]) byCase[a.case_id][hash] = [];
@@ -215,4 +291,33 @@ export function scatterPoints(results) {
       label: r.label,
       config_hash: r.config_hash,
     }));
+}
+
+// ------------------------------------------------------------ before a start
+
+const count = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/// What `POST /api/bench/plan` answered, in the words the Run… dialog says
+/// before anything starts: whether this adds to the version's run or creates
+/// it, and what each agent is missing.
+export function planText(plan) {
+  if (!plan) return { headline: "", agents: [], refusal: "" };
+  const version = `${plan.dataset}@${plan.dataset_revision}`;
+  const headline = plan.run_id
+    ? `Adds to the bench run of ${version}.`
+    : `${version} has not run yet. This creates its bench run and freezes its cases.`;
+  const agents = (plan.agents || []).map((a) => {
+    const parts = [];
+    if (a.missing) parts.push(`starts ${count(a.missing, "attempt")}`);
+    if (a.judged) parts.push(`${a.judged} judged already`);
+    if (a.going) parts.push(`${a.going} still going`);
+    if (a.replaces) parts.push(`replaces ${a.replaces} never judged`);
+    if (!a.missing) parts.unshift("nothing missing");
+    if (a.unresolved) parts.push(`some will be skipped: ${a.unresolved}`);
+    return { agent: a.agent, text: parts.join(", "), missing: a.missing };
+  });
+  const fresh = plan.run_id && (plan.new_cases || []).length
+    ? ` ${count(plan.new_cases.length, "case")} joins it: ${plan.new_cases.join(", ")}.`.replace(/cases joins/, "cases join")
+    : "";
+  return { headline: headline + fresh, agents, refusal: plan.refusal || "" };
 }

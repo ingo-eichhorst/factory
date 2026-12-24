@@ -638,10 +638,18 @@ pub struct GateCase {
     pub verdicts: Vec<BenchVerdict>,
 }
 
-/// Shared GateFact evidence schema.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Shared GateFact evidence schema: how one finished configuration did on a
+/// dataset's newest judged version.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GateFact {
     pub run_id: String,
+    /// Harness, model and elided flags, as `factory bench show` labels it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub configuration: String,
+    /// The agents it ran as.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<String>,
+    /// When its newest judged attempt ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<DateTime<Utc>>,
     pub cases: Vec<GateCase>,
@@ -1078,7 +1086,7 @@ pub const FACT_CATALOGUE: &[FactCatalogueEntry] = &[
     },
     FactCatalogueEntry {
         fact: "BenchResolutionFact", producer: "L5", readers: &["L6 metrics"],
-        lives_in_kernel: true, note: "newest settled benchmark counts and immutable evidence timestamps",
+        lives_in_kernel: true, note: "counts of the configuration judged last in the newest judged version, with its evidence timestamps",
     },
     FactCatalogueEntry {
         fact: "RenewalDeclarationsFact", producer: "L1", readers: &["L6 important dates"],

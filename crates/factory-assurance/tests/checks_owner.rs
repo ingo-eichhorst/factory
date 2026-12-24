@@ -77,7 +77,7 @@ fn complete_evidence() -> Evidence {
         )]),
         gates: BTreeMap::from([(
             "demo".into(),
-            GateFact {
+            vec![GateFact {
                 run_id: "bench".into(),
                 ended_at: Some(now()),
                 cases: vec![GateCase {
@@ -85,7 +85,8 @@ fn complete_evidence() -> Evidence {
                     gated: true,
                     verdicts: vec![BenchVerdict::Pass],
                 }],
-            },
+                ..Default::default()
+            }],
         )]),
         agents: Some(vec![]),
         secrets: BTreeMap::from([("scope_env".into(), false)]).into(),
@@ -159,6 +160,7 @@ fn all_thirteen_check_kinds_are_evaluated_by_the_owner() {
         },
         Check::Gate {
             dataset: "demo".into(),
+            agent: None,
             case: None,
             max_age: None,
         },

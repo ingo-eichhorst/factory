@@ -2,6 +2,26 @@
 //! `dispatch_request` match; `Request::level` decides which file a request lands in.
 use crate::engine::*;
 use super::misrouted;
+use factory_core::bench::{BenchRun, BenchStart};
+
+/// `[<scope>/]<agent>` down to its agent: what matters is the one that
+/// resolves in each case's own scope, not the scope a person happened to find
+/// it under in the Configurations roster. One named twice is one.
+fn trailing_names(agents: Vec<String>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for agent in &agents {
+        let name = agent.rsplit('/').next().unwrap_or(agent);
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
+fn bench_run_payload(run: BenchRun) -> Payload {
+    let results = run.results();
+    Payload::BenchRun { run, results }
+}
 
 impl Engine {
     pub(super) async fn route_l5(
@@ -159,20 +179,37 @@ impl Engine {
                 attempts,
                 concurrency,
                 cases,
+                note,
             } => {
-                // Only the trailing name matters: the agent that actually
-                // resolves in each case's own scope, not the scope a person
-                // happened to find it under in the Configurations roster.
-                let agents: Vec<String> = agents
-                    .iter()
-                    .map(|a| a.rsplit('/').next().unwrap_or(a).to_string())
-                    .collect();
                 let run = self
-                    .start_bench_run(&dataset, agents, attempts.unwrap_or(1), concurrency.unwrap_or(1), cases)
+                    .start_bench_run(BenchStart {
+                        dataset,
+                        agents: trailing_names(agents),
+                        attempts: attempts.unwrap_or(1),
+                        concurrency: concurrency.unwrap_or(1),
+                        cases,
+                        note,
+                    })
                     .await?;
-                let results = factory_core::bench::aggregate(&run.attempts);
-                Ok(Payload::BenchRun { run, results })
+                Ok(bench_run_payload(run))
             }
+            Request::BenchRunPlan {
+                dataset,
+                agents,
+                attempts,
+                cases,
+            } => Ok(Payload::BenchPlan {
+                plan: self
+                    .l5_service()
+                    .plan_bench_run(BenchStart {
+                        dataset,
+                        agents: trailing_names(agents),
+                        attempts: attempts.unwrap_or(1),
+                        cases,
+                        ..Default::default()
+                    })
+                    .await?,
+            }),
             Request::BenchRuns { dataset } => Ok(Payload::BenchRuns {
                 runs: self.l5.bench.runs(dataset.as_deref(), 200).await?,
             }),
@@ -180,31 +217,13 @@ impl Engine {
                 let run = self.l5.bench.get_run(&id).await?.ok_or_else(|| {
                     FactoryError::BadRequest(format!("no such bench run: {id:?}"))
                 })?;
-                let results = factory_core::bench::aggregate(&run.attempts);
-                Ok(Payload::BenchRun { run, results })
+                Ok(bench_run_payload(run))
             }
-            Request::BenchRunCancel { id } => {
-                let run = self.l5_service().cancel_bench_run(&id).await?;
-                let results = factory_core::bench::aggregate(&run.attempts);
-                Ok(Payload::BenchRun { run, results })
+            Request::BenchRunCancel { id, agent } => {
+                Ok(bench_run_payload(self.l5_service().cancel_bench_run(&id, agent.as_deref()).await?))
             }
-            Request::BenchRunClean { id } => {
-                let run = self.l5_service().clean_bench_run(&id).await?;
-                let results = factory_core::bench::aggregate(&run.attempts);
-                Ok(Payload::BenchRun { run, results })
-            }
-            Request::BenchRunCompose {
-                dataset,
-                from,
-                exclude,
-                note,
-            } => {
-                let run = self
-                    .l5_service()
-                    .compose_bench_run(&dataset, from, exclude, note)
-                    .await?;
-                let results = factory_core::bench::aggregate(&run.attempts);
-                Ok(Payload::BenchRun { run, results })
+            Request::BenchRunClean { id, agent } => {
+                Ok(bench_run_payload(self.l5_service().clean_bench_run(&id, agent.as_deref()).await?))
             }
             Request::Metrics { ids, scope, window } => {
                 let now = Utc::now();

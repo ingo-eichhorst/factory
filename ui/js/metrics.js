@@ -136,7 +136,7 @@ const metricOverlay = pageDetail("metric", "Metric", ([id], pane, view) => {
     setHtml(pane, `<p class="empty">${esc(failure || "No metric of this name is read here.")}</p>`);
     return;
   }
-  setHtml(pane, `<p><span class="metric-figure${row.value === null ? " none" : ""}">${esc(formatValue(row.value, row.unit))}</span>${row.value === null && row.reason ? ` <span class="sub">${esc(row.reason)}</span>` : ""}</p>
+  setHtml(pane, `<p><span class="metric-figure${row.value === null ? " none" : ""}">${esc(formatValue(row.value, row.unit))}</span>${row.reason ? ` <span class="sub">${esc(row.reason)}</span>` : ""}</p>
     ${freshnessHtml(row)}
     ${row.description ? `<h3 class="m-h">What it measures</h3><p>${esc(row.description)}</p>` : ""}
     <h3 class="m-h">Where it comes from</h3>${sourceHtml(row, true)}

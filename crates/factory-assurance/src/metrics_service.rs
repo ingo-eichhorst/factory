@@ -1011,30 +1011,37 @@ impl<'a, P: Ports> Service<'a, P> {
                 id: id.clone(),
                 value: None,
                 as_of: now,
-                reason: Some(format!("no settled bench run for dataset {dataset:?}")),
+                reason: Some(format!(
+                    "no configuration has finished a bench run of dataset {dataset:?}"
+                )),
             });
         };
         let (pass, fail) = (run.passed, run.failed);
+        let which = format!(
+            "{} ({}), judged last in {dataset}@{}",
+            run.configuration,
+            run.agents.join(", "),
+            run.dataset_revision
+        );
         if pass + fail == 0 {
             return Ok(MetricValue {
                 id: id.clone(),
                 value: None,
                 as_of: now,
-                reason: Some(format!(
-                    "nothing gated in the newest settled run of {dataset:?}"
-                )),
+                reason: Some(format!("nothing gated for {which}")),
             });
         }
-        // As of when that run settled, not when this was asked: a resolve
-        // rate is exactly as old as the run it came from, and a reader that
-        // holds it to a freshness window (a quality scenario's `max_age`)
-        // has to see that. A settled run with no end recorded falls back to
+        // As of when that configuration was judged, not when this was asked:
+        // a resolve rate is exactly as old as the attempts it came from, and
+        // a reader that holds it to a freshness window (a quality scenario's
+        // `max_age`) has to see that. One with no end recorded falls back to
         // its start, the older of the two, never to `now`.
         Ok(MetricValue {
             id: id.clone(),
             value: Some(f64::from(pass) / f64::from(pass + fail)),
             as_of: run.ended_at.unwrap_or(run.started_at),
-            reason: None,
+            // The value alone does not say whose it is.
+            reason: Some(which),
         })
     }
 

@@ -9,6 +9,8 @@
 //! use factory_core::policy::Applied;
 //! ```
 pub mod bench;
+pub mod bench_migration;
+pub mod bench_plan;
 pub mod bench_store;
 pub mod bench_timer;
 pub mod benchmark;

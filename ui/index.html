@@ -842,7 +842,7 @@
       <p class="env-note bad" id="bench-runs-error" hidden></p>
       <section>
         <table>
-          <thead><tr><th>Dataset</th><th>Agents</th><th>Started</th><th>Status</th><th>Progress</th></tr></thead>
+          <thead><tr><th>Dataset version</th><th>Agents</th><th>Last added</th><th>Status</th><th>Progress</th></tr></thead>
           <tbody id="bench-run-rows"></tbody>
         </table>
         <div id="bench-runs-more"></div>
@@ -890,18 +890,23 @@
           <h3 id="bench-run-title"></h3>
           <span class="sub" id="bench-run-status"></span>
           <span class="sp"></span>
-          <button class="btn" id="bench-run-cancel" hidden>Cancel run</button>
+          <button class="btn" id="bench-run-cancel" hidden>Cancel all</button>
           <span id="bench-run-menu"></span>
+        </div>
+
+        <div id="bench-going" hidden>
+          <h4 style="margin:14px 14px 4px">Going now</h4>
+          <ul id="bench-going-rows" class="bench-going"></ul>
         </div>
 
         <h4 style="margin:14px 14px 4px">Results</h4>
         <table class="bench-table">
           <thead><tr>
-            <th>Configuration</th><th>Resolve rate</th><th>Pass</th><th>Fail</th>
-            <th>Unverified</th><th>Skipped</th><th>Mean wall-clock</th><th>Cost</th>
+            <th>Configuration</th><th>Pass rate</th><th>Attempts</th><th>Mean time</th><th>Added</th><th>Note</th>
           </tr></thead>
           <tbody id="bench-results"></tbody>
         </table>
+        <div id="bench-run-notes" class="bench-run-notes"></div>
 
         <h4 style="margin:14px 14px 4px">Attempts</h4>
         <table>
@@ -910,9 +915,18 @@
         </table>
         <div class="empty" id="no-bench-attempts" hidden>No attempts in this run.</div>
 
-        <h4 style="margin:14px 14px 4px">Resolve rate vs. mean wall-clock</h4>
+        <details id="bench-left-out" class="bench-left-out" hidden>
+          <summary id="bench-left-out-count"></summary>
+          <table class="bench-table">
+            <thead><tr><th>Case</th><th>Agent</th><th>Attempt</th><th>Verdict</th><th>Why</th><th>Base</th></tr></thead>
+            <tbody id="bench-left-out-rows"></tbody>
+          </table>
+          <div id="bench-left-out-more"></div>
+        </details>
+
+        <h4 style="margin:14px 14px 4px">Pass rate vs. mean time</h4>
         <svg id="bench-scatter" viewBox="0 0 420 220" preserveAspectRatio="xMidYMid meet"
-          aria-label="Scatter of resolve rate against mean wall-clock, one point per configuration. Cost is not recorded and cannot be plotted."></svg>
+          aria-label="Scatter of pass rate against mean time, one point per configuration. Cost is not recorded and cannot be plotted."></svg>
         <p class="sub" id="bench-scatter-caption" style="margin:0 14px 12px"></p>
       </section>
   </template>

@@ -4,16 +4,23 @@ import { readFileSync } from "node:fs";
 
 import {
   agentChoices,
+  attemptCounts,
   attemptsByCell,
   attemptState,
   benchmarksTail,
   filterTasksForPicker,
+  goingLines,
   importFormat,
   isGitRevish,
+  isNamed,
   isSlug,
+  leftOut,
   matrixColumns,
+  planText,
   progress,
+  rateText,
   readBenchmarksTail,
+  runAgents,
   scatterPoints,
   splitImportErrors,
   ungated,
@@ -250,13 +257,119 @@ test("isGitRevish matches the daemon's own conservative base shape", () => {
 
 test("matrixColumns mirrors the results order verbatim, so the table and the matrix never disagree", () => {
   const results = [
-    { config_hash: "h1", label: "claude-code · opus" },
-    { config_hash: "", label: "(no configuration -- the agent never resolved)" },
+    { config_hash: "h1", label: "claude-code · opus", agents: ["careful"] },
+    { config_hash: "", label: "(no configuration -- the agent never resolved)", agents: [] },
   ];
   assert.deepEqual(matrixColumns(results), [
-    { config_hash: "h1", label: "claude-code · opus" },
-    { config_hash: "", label: "(no configuration -- the agent never resolved)" },
+    { config_hash: "h1", label: "claude-code · opus", head: "careful" },
+    {
+      config_hash: "",
+      label: "(no configuration -- the agent never resolved)",
+      head: "(no configuration -- the agent never resolved)",
+    },
   ]);
+});
+
+test("matrixColumns tells two configurations of one agent apart by what they are", () => {
+  const results = [
+    { config_hash: "h1", label: "pi · large", agents: ["solver"] },
+    { config_hash: "h2", label: "pi · small", agents: ["solver"] },
+    { config_hash: "h3", label: "pi · other", agents: ["checker"] },
+  ];
+  assert.deepEqual(matrixColumns(results).map((c) => c.head), ["pi · large", "pi · small", "checker"]);
+});
+
+test("an attempt that was left out is in no count and no cell, and says why it is not", () => {
+  const attempts = [
+    { id: "1", case_id: "a", verdict: "error", left_out: { reason: "replaced", by: "3" } },
+    { id: "2", case_id: "a", verdict: "pass", left_out: { reason: "other_base" } },
+    { id: "3", case_id: "a", verdict: "pass", config: { config_hash: "h" } },
+    { id: "4", case_id: "a", verdict: "pass", left_out: { reason: "something-newer" } },
+  ];
+  assert.deepEqual(progress(attempts), { settled: 1, total: 1 });
+  assert.deepEqual(attemptsByCell(attempts), { a: { h: [attempts[2]] } });
+  assert.deepEqual(leftOut(attempts).map((l) => [l.attempt.id, l.why]), [
+    ["1", "replaced by a later attempt"],
+    ["2", "ran from another base commit"],
+    ["4", "something-newer"],
+  ]);
+});
+
+test("a run answers to its own id and to every run folded into it", () => {
+  const run = { id: "new", merged_from: ["old-1", "old-2"] };
+  assert.ok(isNamed(run, "new") && isNamed(run, "old-2"));
+  assert.ok(!isNamed(run, "other") && !isNamed(run, null) && !isNamed(null, "new"));
+  assert.ok(isNamed({ id: "new" }, "new"), "a run nothing was folded into carries no list");
+});
+
+test("runAgents lists every agent once, in the order each was first added", () => {
+  const run = { additions: [{ agents: ["b", "a"] }, { agents: ["a", "c"] }] };
+  assert.deepEqual(runAgents(run), ["b", "a", "c"]);
+  assert.deepEqual(runAgents(null), []);
+});
+
+test("goingLines has a line per agent that is going, which is what its cancel stops", () => {
+  const run = {
+    additions: [
+      { id: "one", agents: ["done"], status: "done", started_at: "t0", concurrency: 1 },
+      { id: "two", agents: ["slow", "quick"], status: "running", started_at: "t1", concurrency: 2, note: "local" },
+    ],
+    attempts: [
+      { addition: "one", agent: "done", verdict: "pass" },
+      { addition: "two", agent: "slow", verdict: "pass" },
+      { addition: "two", agent: "slow", verdict: null },
+      { addition: "two", agent: "quick", verdict: "fail" },
+    ],
+  };
+  assert.deepEqual(goingLines(run), [
+    { agent: "slow", started_at: "t1", concurrency: 2, note: "local", settled: 1, total: 2 },
+  ]);
+  assert.deepEqual(goingLines(null), []);
+});
+
+test("attemptCounts names only what there is", () => {
+  assert.equal(attemptCounts({ pass: 16, fail: 2, unverified: 0, error: 1, going: 3 }), "16 pass · 2 fail · 1 error · 3 going");
+  assert.equal(attemptCounts({}), "none");
+});
+
+test("rateText says not gated only of attempts that ran without a gate", () => {
+  assert.equal(rateText({ resolve_rate: 11 / 12 }), "91.7%");
+  assert.equal(rateText({ resolve_rate: 0 }), "0.0%");
+  assert.equal(rateText({ resolve_rate: null, unverified: 2 }), "not gated");
+  assert.equal(rateText({ resolve_rate: null, unverified: 0, going: 12 }), "—");
+});
+
+test("planText says before a start whether it adds to a version and what is missing", () => {
+  const plan = {
+    dataset: "demo",
+    dataset_revision: 4,
+    run_id: "r",
+    new_cases: ["late", "later"],
+    agents: [
+      { agent: "a", missing: 2, judged: 1, going: 0, replaces: 1 },
+      { agent: "b", missing: 0, judged: 3, going: 0, replaces: 0 },
+    ],
+  };
+  assert.deepEqual(planText(plan), {
+    headline: "Adds to the bench run of demo@4. 2 cases join it: late, later.",
+    agents: [
+      { agent: "a", text: "starts 2 attempts, 1 judged already, replaces 1 never judged", missing: 2 },
+      { agent: "b", text: "nothing missing, 3 judged already", missing: 0 },
+    ],
+    refusal: "",
+  });
+  const first = planText({ ...plan, run_id: null, agents: [], refusal: "no room" });
+  assert.match(first.headline, /^demo@4 has not run yet\. This creates its bench run/);
+  assert.equal(first.refusal, "no room");
+  assert.equal(planText(null).headline, "");
+});
+
+test("the bench page has no compose left and asks for the plan before it starts", () => {
+  const js = (name) => readFileSync(new URL(`../js/${name}.js`, import.meta.url), "utf8");
+  for (const name of ["bench-runs", "bench-model", "datasets"]) assert.doesNotMatch(js(name), /compose/i, name);
+  assert.match(js("datasets"), /\/api\/bench\/plan/);
+  // The dialog opens the run it started; it used to call this without importing it.
+  assert.match(js("datasets"), /import \{[^}]*\bopenBenchRun\b[^}]*\} from "\.\/bench-runs\.js"/);
 });
 
 test("attemptsByCell groups by case id then config_hash, folding a missing config to the empty hash", () => {

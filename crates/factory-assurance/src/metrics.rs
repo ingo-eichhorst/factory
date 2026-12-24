@@ -605,10 +605,10 @@ fn bench_resolve_rate_def(dataset: &str) -> MetricDef {
     instance_wide(fixed(
         &format!("bench.resolve_rate.{dataset}"),
         &format!("Bench resolve rate ({dataset})"),
-        &format!("The newest settled bench run's resolve rate for dataset {dataset}; an unverified run never counts."),
+        &format!("The share of gated attempts that passed, for the configuration judged last within the newest version of dataset {dataset} that has a finished one. The value's reason names it; an unverified attempt never counts."),
         Unit::Ratio,
         Better::Higher,
-        "bench::aggregate's newest settled BenchResult.resolve_rate",
+        "bench::BenchRun::judged_configurations' first BenchResult.resolve_rate",
     ))
 }
 

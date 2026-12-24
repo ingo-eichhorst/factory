@@ -1603,12 +1603,17 @@ pub fn gathered(check: &Check, evidence: &Evidence) -> bool {
         // A settled run with nothing gated to judge -- no gated case at all,
         // or a named case missing or ungated -- is policy's `open` too, but
         // it says nothing about the product: no data, not a failure.
-        Check::Gate { dataset, case, .. } => {
-            evidence.gates.get(dataset).is_some_and(|fact| match case {
+        Check::Gate {
+            dataset,
+            agent,
+            case,
+            ..
+        } => evidence
+            .gate(dataset, agent.as_deref())
+            .is_some_and(|fact| match case {
                 Some(id) => fact.cases.iter().any(|c| &c.id == id && c.gated),
                 None => fact.cases.iter().any(|c| c.gated),
-            })
-        }
+            }),
         Check::Roles { .. } | Check::Sandbox => evidence.agents.is_some(),
         // The same default location `checks::evaluate` reads for an empty
         // `absent`.
@@ -2469,11 +2474,12 @@ mod tests {
         let evidence = Evidence {
             gates: BTreeMap::from([(
                 "smoke".to_string(),
-                GateFact {
+                vec![GateFact {
                     run_id: "b1".into(),
                     ended_at: Some(now()),
                     cases: vec![],
-                },
+                    ..Default::default()
+                }],
             )]),
             agents: Some(vec![]),
             ..Default::default()
@@ -2494,7 +2500,7 @@ mod tests {
             let evidence = Evidence {
                 gates: BTreeMap::from([(
                     "smoke".to_string(),
-                    GateFact {
+                    vec![GateFact {
                         run_id: "b1".into(),
                         ended_at: Some(now()),
                         cases: vec![GateCase {
@@ -2502,7 +2508,8 @@ mod tests {
                             gated,
                             verdicts: vec![verdict],
                         }],
-                    },
+                        ..Default::default()
+                    }],
                 )]),
                 ..Default::default()
             };
@@ -2519,7 +2526,7 @@ mod tests {
         let evidence = Evidence {
             gates: BTreeMap::from([(
                 "smoke".to_string(),
-                GateFact {
+                vec![GateFact {
                     run_id: "b1".into(),
                     ended_at: Some(now()),
                     cases: vec![GateCase {
@@ -2527,7 +2534,8 @@ mod tests {
                         gated: true,
                         verdicts: vec![Verdict::Pass],
                     }],
-                },
+                    ..Default::default()
+                }],
             )]),
             ..Default::default()
         };

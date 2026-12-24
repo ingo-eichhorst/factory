@@ -6,7 +6,7 @@ mod learning;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
-use factory_core::bench::{BenchResult, BenchRun, Verdict};
+use factory_core::bench::{BenchAttempt, BenchResult, BenchRun, Verdict};
 use factory_core::dataset::{Case, Dataset, DatasetFinding, DatasetSummary};
 use factory_core::dependencies::{AttachmentKind, DependenciesReport};
 use factory_core::event::Event;
@@ -1119,7 +1119,15 @@ enum TemplateCmd {
 
 #[derive(Subcommand)]
 enum BenchCmd {
-    /// Start a bench run: dataset@revision x agents x attempts.
+    /// Add agents to the bench run of the dataset's current revision, or
+    /// create that run if nothing has run at this revision yet.
+    ///
+    /// A dataset has one bench run per revision. Its cases and the commit each
+    /// starts from are frozen when a case first runs, so an agent added weeks
+    /// later still compares. Only what is missing is started: attempts that
+    /// ended `error`, `skipped` or `cancelled` were not judged, and are run
+    /// again. Refused when nothing is missing, and when the dataset's cases
+    /// changed without a new revision.
     Run {
         dataset: String,
         /// `[<scope>/]<agent>`, repeatable. Only the trailing name is used --
@@ -1127,46 +1135,48 @@ enum BenchCmd {
         /// happened to be found under in the roster.
         #[arg(long = "agent", required = true)]
         agents: Vec<String>,
+        /// Judged attempts per case for each agent's configuration, counting
+        /// those the run already has.
         #[arg(long, default_value_t = 1)]
         attempts: u32,
+        /// How many attempts of this start run at once. Every start has its
+        /// own, so agents started apart never wait for each other.
         #[arg(long, default_value_t = 1)]
         concurrency: u32,
         /// A case id to attempt, repeatable. Omit for every case.
         #[arg(long = "case")]
         cases: Vec<String>,
+        /// Free text kept with this start and shown beside its results.
+        #[arg(long)]
+        note: Option<String>,
     },
-    /// List bench runs, most recently updated first.
+    /// List bench runs, one per dataset revision, most recently updated first.
     Runs {
         #[arg(long)]
         dataset: Option<String>,
     },
-    /// One bench run: its results table and every attempt.
+    /// One bench run: a result per configuration, every start that added to
+    /// it, and every attempt. An id from before runs of one revision were
+    /// folded together still leads to the run they are in.
     Show { id: String },
-    /// Cancel a bench run still going: cancels every in-flight attempt and
-    /// marks the rest cancelled.
-    Cancel { id: String },
-    /// Remove each named finished run's worktrees and branches, one request
-    /// per id (`#387`). Owner only; refused while a run is still going, and
-    /// for a composed run -- a bad id among several never stops the rest.
+    /// Cancel what is still going in a bench run: every in-flight attempt is
+    /// cancelled and the rest marked so.
+    Cancel {
+        id: String,
+        /// Only this agent's attempts; every other agent runs on.
+        #[arg(long)]
+        agent: Option<String>,
+    },
+    /// Remove the worktrees and branches of every agent that has finished in
+    /// each named run, one request per id (`#387`). Owner only. An agent still
+    /// going keeps its worktrees, and a bad id among several never stops the
+    /// rest.
     Clean {
         #[arg(required = true)]
         ids: Vec<String>,
-    },
-    /// Make one finished run from the settled attempts of existing runs of
-    /// the dataset, to read their results side by side. Dispatches nothing,
-    /// makes no worktree and runs no gate. Owner only.
-    Compose {
-        dataset: String,
-        /// A finished bench run of the dataset, repeatable, in the order the
-        /// composed run lists them.
-        #[arg(long = "from", required = true)]
-        from: Vec<String>,
-        /// An attempt id of one of those runs to leave out, repeatable.
-        #[arg(long = "exclude")]
-        exclude: Vec<String>,
-        /// Free text kept with the composed run.
+        /// Only this agent's worktrees; refused while it is still going.
         #[arg(long)]
-        note: Option<String>,
+        agent: Option<String>,
     },
 }
 
@@ -1230,7 +1240,7 @@ enum CaseCmd {
         #[arg(long)]
         instructions: String,
         /// A commit to branch attempts from. Absent means the scope's HEAD
-        /// when the bench run starts.
+        /// when the case first runs at this revision.
         #[arg(long)]
         base: Option<String>,
         /// Runs in the attempt worktree before the agent starts.
@@ -5964,7 +5974,7 @@ fn stats_text(report: &OperationsReport) -> String {
 
 async fn bench_cmd(json: bool, client: &Client, cmd: BenchCmd) -> Result<()> {
     match cmd {
-        BenchCmd::Run { dataset, agents, attempts, concurrency, cases } => {
+        BenchCmd::Run { dataset, agents, attempts, concurrency, cases, note } => {
             let payload = client
                 .send(Request::BenchRunStart {
                     dataset,
@@ -5972,6 +5982,7 @@ async fn bench_cmd(json: bool, client: &Client, cmd: BenchCmd) -> Result<()> {
                     attempts: Some(attempts),
                     concurrency: Some(concurrency),
                     cases: if cases.is_empty() { None } else { Some(cases) },
+                    note,
                 })
                 .await?;
             print(&payload, json, |p| match p {
@@ -5997,28 +6008,25 @@ async fn bench_cmd(json: bool, client: &Client, cmd: BenchCmd) -> Result<()> {
                 _ => None,
             })
         }
-        BenchCmd::Cancel { id } => {
-            let payload = client.send(Request::BenchRunCancel { id }).await?;
+        BenchCmd::Cancel { id, agent } => {
+            let payload = client.send(Request::BenchRunCancel { id, agent }).await?;
             print(&payload, json, |p| match p {
                 Payload::BenchRun { run, results } => Some(bench_run_detail(run, results)),
                 _ => None,
             })
         }
-        BenchCmd::Clean { ids } => {
+        BenchCmd::Clean { ids, agent } => {
             // `#387`: freeing more than one old run's worktrees used to be
             // one invocation per id; this is still one `BenchRunClean`
             // request per id -- no wire change -- but one command, and a
-            // refused id (still running, composed, unknown) is reported and
-            // skipped rather than aborting the rest.
+            // refused id (still running, unknown) is reported and skipped
+            // rather than aborting the rest.
             let mut failed = Vec::new();
             for id in ids {
-                match client.send(Request::BenchRunClean { id: id.clone() }).await {
+                let request = Request::BenchRunClean { id: id.clone(), agent: agent.clone() };
+                match client.send(request).await {
                     Ok(payload) => print(&payload, json, |p| match p {
-                        Payload::BenchRun { run, .. } => Some(format!(
-                            "cleaned {} worktree(s) for {}",
-                            run.attempts.iter().filter(|a| a.run_id.is_some()).count(),
-                            run.id
-                        )),
+                        Payload::BenchRun { run, .. } => Some(bench_clean_text(run, agent.as_deref())),
                         _ => None,
                     })?,
                     Err(e) => {
@@ -6033,53 +6041,28 @@ async fn bench_cmd(json: bool, client: &Client, cmd: BenchCmd) -> Result<()> {
                 bail!("could not clean: {}", failed.join(", "))
             }
         }
-        BenchCmd::Compose {
-            dataset,
-            from,
-            exclude,
-            note,
-        } => {
-            let payload = client
-                .send(Request::BenchRunCompose {
-                    dataset,
-                    from,
-                    exclude,
-                    note,
-                })
-                .await?;
-            print(&payload, json, |p| match p {
-                Payload::BenchRun { run, results } => Some(bench_run_detail(run, results)),
-                _ => None,
-            })
-        }
     }
+}
+
+/// What a clean removed, and which agents it left alone because they are
+/// still going.
+fn bench_clean_text(run: &BenchRun, agent: Option<&str>) -> String {
+    let (going, finished): (Vec<String>, Vec<String>) = run
+        .agents()
+        .into_iter()
+        .filter(|name| agent.is_none_or(|only| only == name))
+        .partition(|name| run.is_going(name));
+    // No number: the answer does not say how many were still there.
+    let mut out = format!("cleaned the worktrees of {} in {}", finished.join(", "), run.version());
+    if !going.is_empty() {
+        out.push_str(&format!("; {} still going, left alone", going.join(", ")));
+    }
+    out
 }
 
 /// The first eight characters of a run id, the way `bench runs` lists it.
 fn short_id(id: &str) -> &str {
     &id[..8.min(id.len())]
-}
-
-/// #388: `finance@3 (ca6bc9d0, ad614d2c), finance@4 (7f40d36b)` -- each
-/// source revision with the sources at it, in `--from` order -- or `None`
-/// when every source is at the same revision and there is nothing to say.
-fn source_revisions_line(r: &BenchRun) -> Option<String> {
-    let mut by_revision: std::collections::BTreeMap<u64, Vec<&str>> = Default::default();
-    for id in &r.composed_from {
-        if let Some(revision) = r.source_revisions.get(id) {
-            by_revision.entry(*revision).or_default().push(short_id(id));
-        }
-    }
-    if by_revision.len() < 2 {
-        return None;
-    }
-    Some(
-        by_revision
-            .iter()
-            .map(|(revision, ids)| format!("{}@{revision} ({})", r.dataset, ids.join(", ")))
-            .collect::<Vec<_>>()
-            .join(", "),
-    )
 }
 
 fn knowledge_write_text(p: &Payload) -> Option<String> {
@@ -6115,52 +6098,43 @@ fn knowledge_write_text(p: &Payload) -> Option<String> {
 }
 
 fn bench_run_line(r: &BenchRun) -> String {
-    let settled = r.attempts.iter().filter(|a| a.verdict.is_some()).count();
+    let counted = || r.attempts.iter().filter(|a| a.left_out.is_none());
     format!(
-        "{}  {}@{}  agents={}  {:<9} {}/{} settled{}",
+        "{}  {}  agents={}  {:<9} {}/{} settled",
         short_id(&r.id),
-        r.dataset,
-        r.dataset_revision,
-        r.agents.join(","),
+        r.version(),
+        r.agents().join(","),
         r.status.as_str(),
-        settled,
-        r.attempts.len(),
-        if r.is_composed() { "  composed" } else { "" },
+        counted().filter(|a| a.verdict.is_some()).count(),
+        counted().count(),
     )
 }
 
 fn bench_run_detail(r: &BenchRun, results: &[BenchResult]) -> String {
-    let settled = r.attempts.iter().filter(|a| a.verdict.is_some()).count();
+    let counted: Vec<&BenchAttempt> = r.attempts.iter().filter(|a| a.left_out.is_none()).collect();
+    let settled = counted.iter().filter(|a| a.verdict.is_some()).count();
     let mut out = format!(
-        "{}\n  dataset    {}@{}\n  agents     {}\n  status     {}\n  progress   {}/{} settled\n  started    {}\n",
+        "{}\n  dataset    {}\n  agents     {}\n  status     {}\n  progress   {settled}/{} settled\n  started    {}\n",
         r.id,
-        r.dataset,
-        r.dataset_revision,
-        r.agents.join(", "),
+        r.version(),
+        r.agents().join(", "),
         r.status.as_str(),
-        settled,
-        r.attempts.len(),
+        counted.len(),
         r.started_at.to_rfc3339(),
     );
     if let Some(ended) = r.ended_at {
         out.push_str(&format!("  ended      {}\n", ended.to_rfc3339()));
     }
-    if r.is_composed() {
-        out.push_str(&format!(
-            "  composed   from {}\n",
-            r.composed_from.join(", ")
-        ));
-        if let Some(revisions) = source_revisions_line(r) {
-            out.push_str(&format!("  revisions  the sources differ: {revisions}\n"));
-        }
+    if !r.merged_from.is_empty() {
+        out.push_str(&format!("  merged     from {}\n", r.merged_from.join(", ")));
     }
-    if let Some(note) = &r.note {
-        out.push_str(&format!("  note       {note}\n"));
+    for note in &r.notes {
+        out.push_str(&format!("  note       {}\n", note.text));
     }
     out.push_str("\nRESULTS\n");
     for res in results {
         out.push_str(&format!(
-            "  {:<40} attempts={:<3} pass={:<3} fail={:<3} unverified={:<3} skipped={:<3} cancelled={:<3} error={:<3} resolve_rate={} mean_wall_clock={} cost=not recorded\n",
+            "  {:<40} attempts={:<3} pass={:<3} fail={:<3} unverified={:<3} skipped={:<3} cancelled={:<3} error={:<3} resolve_rate={} mean_wall_clock={} cost=not recorded{}\n",
             res.label,
             res.attempts,
             res.pass,
@@ -6171,28 +6145,54 @@ fn bench_run_detail(r: &BenchRun, results: &[BenchResult]) -> String {
             res.error,
             res.resolve_rate.map(|r| format!("{r:.3}")).unwrap_or_else(|| "n/a".into()),
             res.mean_wall_clock_seconds.map(|s| format!("{s:.0}s")).unwrap_or_else(|| "n/a".into()),
+            match res.going {
+                0 => String::new(),
+                n => format!(" going={n}"),
+            },
+        ));
+        if let Some(note) = &res.note {
+            out.push_str(&format!("      {note}\n"));
+        }
+    }
+    out.push_str("\nADDED\n");
+    for a in &r.additions {
+        out.push_str(&format!(
+            "  {}  {:<9} {}  attempts={} concurrency={}{}\n",
+            a.started_at.format("%Y-%m-%d %H:%M UTC"),
+            a.status.as_str(),
+            a.agents.join(", "),
+            a.attempts_per_case,
+            a.concurrency,
+            a.note.as_deref().map(|n| format!("  {n}")).unwrap_or_default(),
         ));
     }
-    out.push_str("\nATTEMPTS\n");
-    for a in &r.attempts {
-        let source = a
-            .source_run
-            .as_deref()
-            .map(|s| format!("  from {}", short_id(s)))
-            .unwrap_or_default();
+    let attempt_lines = |out: &mut String, a: &BenchAttempt| {
         out.push_str(&format!(
-            "  {:<24} {:<12} #{:<2} {:<10} {}{source}\n",
+            "  {:<24} {:<12} #{:<2} {:<10} {}\n",
             a.case_id,
             a.agent,
             a.attempt,
             a.verdict.map(verdict_str).unwrap_or("pending"),
             a.task_id.as_deref().unwrap_or("--"),
         ));
+        if let Some(why) = &a.left_out {
+            out.push_str(&format!("      {}\n", why.describe()));
+        }
         if a.reported.as_deref() == Some("blocked") {
             out.push_str("      judged on a blocked report\n");
         }
         if let Some(reason) = &a.reason {
             out.push_str(&format!("      {reason}\n"));
+        }
+    };
+    out.push_str("\nATTEMPTS\n");
+    for a in &counted {
+        attempt_lines(&mut out, a);
+    }
+    if counted.len() < r.attempts.len() {
+        out.push_str("\nNOT IN THE RESULTS\n");
+        for a in r.attempts.iter().filter(|a| a.left_out.is_some()) {
+            attempt_lines(&mut out, a);
         }
     }
     out.trim_end().to_string()
@@ -8386,8 +8386,8 @@ fn describe_event(e: &Event) -> String {
             "bench run  {}  {}  {}/{} settled",
             run.id,
             run.dataset,
-            run.attempts.iter().filter(|a| a.verdict.is_some()).count(),
-            run.attempts.len(),
+            run.attempts.iter().filter(|a| a.left_out.is_none() && a.verdict.is_some()).count(),
+            run.attempts.iter().filter(|a| a.left_out.is_none()).count(),
         ),
         Event::TaskEntry { id, entry } => format!(
             "entry    {}  {:<8} {}",
@@ -8478,157 +8478,99 @@ where
 
 #[cfg(test)]
 mod tests {
+    fn bench_run(attempts: Vec<BenchAttempt>) -> BenchRun {
+        let mut dataset = factory_core::dataset::Dataset::new("demo", None);
+        dataset.revision = 3;
+        let mut run = BenchRun::of_version("8f16d6d2-0000-0000-0000-000000000000".into(), &dataset, chrono::Utc::now());
+        let mut agents: Vec<String> = attempts.iter().map(|a| a.agent.clone()).collect();
+        agents.dedup();
+        run.additions.push(factory_core::bench::BenchAddition {
+            id: "one".into(),
+            agents,
+            attempts_per_case: 1,
+            concurrency: 2,
+            note: Some("after the prompt fix".into()),
+            status: factory_core::bench::BenchRunStatus::Done,
+            started_at: "2026-11-01T10:00:00Z".parse().unwrap(),
+            ended_at: None,
+        });
+        run.attempts = attempts;
+        run
+    }
+
+    fn bench_attempt(agent: &str, n: u32, verdict: Option<Verdict>) -> BenchAttempt {
+        let mut a = BenchAttempt::pending(format!("a-{agent}-{n}"), "boundary".into(), agent.into(), n);
+        a.task_id = Some(format!("task-{agent}-{n}"));
+        a.run_id = verdict.map(|_| format!("run-{agent}-{n}"));
+        a.addition = "one".into();
+        a.verdict = verdict;
+        a
+    }
+
     /// #381: `bench show` says which attempts were judged on a blocked
     /// report, and says nothing of the kind for the others.
     #[test]
     fn bench_show_names_an_attempt_judged_on_a_blocked_report() {
-        use factory_core::bench::{BenchAttempt, BenchRunStatus};
-        let attempt = |agent: &str, reported: &str| {
-            let mut a = BenchAttempt::pending(format!("a-{agent}"), "boundary".into(), agent.into(), 1);
-            a.task_id = Some(format!("task-{agent}"));
-            a.verdict = Some(Verdict::Pass);
-            a.reported = Some(reported.into());
-            a
-        };
-        let run = BenchRun {
-            id: "8f16d6d2-0000-0000-0000-000000000000".into(),
-            dataset: "finance".into(),
-            dataset_revision: 3,
-            cases: Vec::new(),
-            case_bases: Default::default(),
-            agents: vec!["claude".into(), "kolibri".into()],
-            attempts_per_case: 1,
-            concurrency: 2,
-            status: BenchRunStatus::Done,
-            attempts: vec![attempt("claude", "blocked"), attempt("kolibri", "done")],
-            started_at: chrono::Utc::now(),
-            ended_at: None,
-            composed_from: Vec::new(),
-            source_revisions: Default::default(),
-            note: None,
-        };
+        let mut blocked = bench_attempt("first", 1, Some(Verdict::Pass));
+        blocked.reported = Some("blocked".into());
+        let run = bench_run(vec![blocked, bench_attempt("second", 1, Some(Verdict::Pass))]);
         let text = bench_run_detail(&run, &[]);
         let attempts = text.split("ATTEMPTS").nth(1).unwrap();
-        let (claude, kolibri) = attempts.split_once("kolibri").unwrap();
-        assert!(claude.contains("judged on a blocked report"), "{text}");
-        assert!(!kolibri.contains("blocked"), "{text}");
+        let (first, second) = attempts.split_once("second").unwrap();
+        assert!(first.contains("judged on a blocked report"), "{text}");
+        assert!(!second.contains("blocked"), "{text}");
     }
 
-    /// #388: a composed run says where it came from, its note, which source
-    /// each attempt is from, and -- only when they differ -- the sources'
-    /// dataset revisions.
+    /// Who was added, when and with which settings; what is not in the
+    /// results stands apart and says why.
     #[test]
-    fn bench_show_says_a_run_was_composed_and_from_what() {
-        use factory_core::bench::{BenchAttempt, BenchRunStatus};
-        let attempt = |id: &str, agent: &str, source: &str| {
-            let mut a = BenchAttempt::pending(id.into(), "boundary".into(), agent.into(), 1);
-            a.verdict = Some(Verdict::Pass);
-            a.source_run = Some(source.into());
-            a
-        };
-        let mut run = BenchRun {
-            id: "c0c0c0c0-0000-0000-0000-000000000000".into(),
-            dataset: "finance".into(),
-            dataset_revision: 4,
-            cases: Vec::new(),
-            case_bases: Default::default(),
-            agents: vec!["sonnet".into(), "qwen".into()],
-            attempts_per_case: 1,
-            concurrency: 0,
-            status: BenchRunStatus::Done,
-            attempts: vec![
-                attempt("x1", "sonnet", "ca6bc9d0-6337-4cc9-b265-c19f00c87842"),
-                attempt("x2", "qwen", "7f40d36b-38a2-4c40-a70e-607937037f61"),
-            ],
-            started_at: chrono::Utc::now(),
-            ended_at: None,
-            composed_from: vec![
-                "ca6bc9d0-6337-4cc9-b265-c19f00c87842".into(),
-                "ad614d2c-8ce2-4754-9851-836e169815a6".into(),
-                "7f40d36b-38a2-4c40-a70e-607937037f61".into(),
-            ],
-            source_revisions: [
-                ("ca6bc9d0-6337-4cc9-b265-c19f00c87842".to_string(), 3),
-                ("ad614d2c-8ce2-4754-9851-836e169815a6".to_string(), 3),
-                ("7f40d36b-38a2-4c40-a70e-607937037f61".to_string(), 4),
-            ]
-            .into(),
-            note: Some("latest of each".into()),
-        };
-        let text = bench_run_detail(&run, &[]);
-        assert!(
-            text.contains(
-                "composed   from ca6bc9d0-6337-4cc9-b265-c19f00c87842, ad614d2c-8ce2-4754-9851-836e169815a6, \
-                 7f40d36b-38a2-4c40-a70e-607937037f61"
-            ),
-            "{text}"
-        );
-        assert!(text.contains("note       latest of each"), "{text}");
-        assert!(text.contains("revisions  the sources differ: finance@3 (ca6bc9d0, ad614d2c), finance@4 (7f40d36b)"), "{text}");
-        let attempts = text.split("ATTEMPTS").nth(1).unwrap();
-        let (sonnet, qwen) = attempts.split_once("qwen").unwrap();
-        assert!(sonnet.contains("from ca6bc9d0"), "{text}");
-        assert!(qwen.contains("from 7f40d36b"), "{text}");
-        assert!(
-            bench_run_line(&run).ends_with("  composed"),
-            "{}",
-            bench_run_line(&run)
-        );
-
-        // One revision among the sources: nothing to point out.
-        run.source_revisions.values_mut().for_each(|r| *r = 4);
-        assert!(!bench_run_detail(&run, &[]).contains("revisions"));
-
-        // An ordinary run says none of it.
-        run.composed_from.clear();
-        run.source_revisions.clear();
-        run.note = None;
-        run.attempts.iter_mut().for_each(|a| a.source_run = None);
-        let text = bench_run_detail(&run, &[]);
-        assert!(
-            !text.contains("composed") && !text.contains("from ") && !text.contains("note"),
-            "{text}"
-        );
-        assert!(!bench_run_line(&run).contains("composed"));
+    fn bench_show_lists_every_start_and_sets_replaced_attempts_apart() {
+        let mut replaced = bench_attempt("x", 1, Some(Verdict::Error));
+        replaced.left_out = Some(factory_core::bench::LeftOut::Replaced { by: "a-x-2".into() });
+        let mut run = bench_run(vec![replaced, bench_attempt("x", 2, Some(Verdict::Pass))]);
+        run.merged_from = vec!["an-older-run".into()];
+        let text = bench_run_detail(&run, &run.results());
+        assert!(text.contains("dataset    demo@3"), "{text}");
+        assert!(text.contains("progress   1/1 settled"), "{text}");
+        assert!(text.contains("merged     from an-older-run"), "{text}");
+        assert!(text.contains("2026-11-01 10:00 UTC  done      x  attempts=1 concurrency=2  after the prompt fix"), "{text}");
+        let (kept, apart) = text.split_once("NOT IN THE RESULTS").unwrap();
+        assert!(kept.contains("#2") && !kept.contains("#1 "), "{text}");
+        assert!(apart.contains("#1") && apart.contains("replaced by a later attempt"), "{text}");
+        assert!(bench_run_line(&run).ends_with("1/1 settled"), "{}", bench_run_line(&run));
+        assert!(!bench_run_detail(&bench_run(vec![bench_attempt("x", 1, None)]), &[]).contains("NOT IN THE RESULTS"));
     }
 
     #[test]
-    fn bench_compose_takes_repeated_from_and_exclude() {
-        let cli = Cli::try_parse_from([
-            "factory",
-            "bench",
-            "compose",
-            "finance",
-            "--from",
-            "r1",
-            "--from",
-            "r2",
-            "--exclude",
-            "a1",
-            "--note",
-            "side by side",
-        ])
-        .unwrap();
-        let Command::Bench { cmd: Some(cmd) } = cli.command else {
-            panic!("bench")
-        };
-        let BenchCmd::Compose {
-            dataset,
-            from,
-            exclude,
-            note,
-        } = cmd
-        else {
-            panic!("bench compose")
-        };
-        assert_eq!(dataset, "finance");
-        assert_eq!(from, ["r1", "r2"]);
-        assert_eq!(exclude, ["a1"]);
-        assert_eq!(note.as_deref(), Some("side by side"));
-        assert!(
-            Cli::try_parse_from(["factory", "bench", "compose", "finance"]).is_err(),
-            "--from is required"
+    fn bench_clean_says_what_it_left_alone() {
+        let run = bench_run(vec![bench_attempt("done", 1, Some(Verdict::Pass)), bench_attempt("slow", 1, None)]);
+        assert_eq!(
+            bench_clean_text(&run, None),
+            "cleaned the worktrees of done in demo@3; slow still going, left alone"
         );
+        assert_eq!(bench_clean_text(&run, Some("done")), "cleaned the worktrees of done in demo@3");
+    }
+
+    #[test]
+    fn bench_takes_a_note_and_an_agent_to_cancel_or_clean_and_compose_is_gone() {
+        let parse = |args: &[&str]| {
+            let cli = Cli::try_parse_from(["factory", "bench"].iter().chain(args)).ok()?;
+            match cli.command {
+                Command::Bench { cmd } => cmd,
+                _ => None,
+            }
+        };
+        assert!(matches!(
+            parse(&["run", "demo", "--agent", "x", "--note", "why"]),
+            Some(BenchCmd::Run { note: Some(n), attempts: 1, concurrency: 1, .. }) if n == "why"
+        ));
+        assert!(matches!(parse(&["cancel", "r1", "--agent", "x"]), Some(BenchCmd::Cancel { agent: Some(a), .. }) if a == "x"));
+        assert!(matches!(parse(&["cancel", "r1"]), Some(BenchCmd::Cancel { agent: None, .. })));
+        assert!(matches!(
+            parse(&["clean", "r1", "r2", "--agent", "x"]),
+            Some(BenchCmd::Clean { ids, agent: Some(_) }) if ids == ["r1", "r2"]
+        ));
+        assert!(parse(&["compose", "demo", "--from", "r1"]).is_none());
     }
 
     #[test]
