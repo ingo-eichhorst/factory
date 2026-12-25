@@ -9,7 +9,7 @@
 //! A run that has ended has no session left to mirror. Then this falls back to
 //! the transcript the daemon kept, fetched once: nothing is changing any more.
 
-import { $, esc, api, state } from "./core.js";
+import { $, esc, api, beforeReconnect, state } from "./core.js";
 
 export function terminalBlock(label) {
   return `
@@ -105,11 +105,15 @@ function openTermSocket() {
     el.style.setProperty("--cols", msg.cols);
     el.innerHTML = renderFrame(msg.frame);
   };
-  ws.onclose = () => {
+  ws.onclose = (e) => {
     if (state.termSocket !== ws || !state.term) return;
     state.termSocket = null;
-    // A daemon restart or a dropped connection should not leave a dead screen.
-    setTimeout(() => { if (state.term && state.term.id === target.id) openTermSocket(); }, 1200);
+    // A daemon restart, a dropped connection or a login that ended should not
+    // leave a dead screen.
+    setTimeout(async () => {
+      await beforeReconnect(e.code);
+      if (state.term && state.term.id === target.id && !state.termSocket) openTermSocket();
+    }, 1200);
   };
 }
 

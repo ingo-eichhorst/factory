@@ -17,7 +17,7 @@ use factory_core::operations::{self as ops, HealthWindow, OperationsReport};
 use factory_core::policy::{self, ControlRef};
 use factory_core::reporting_clock::{self, ClockDeadlineKind, ClockItemRef, ClockMark};
 use factory_core::protocol::{
-    Decision, GoalsReport, Payload, PolicyControlDetail, PolicyReport, Request, Response, ScenarioPromoteResult, ScenarioResult, ScenariosReport,
+    Decision, GoalsReport, Password, Payload, PolicyControlDetail, PolicyReport, Request, Response, ScenarioPromoteResult, ScenarioResult, ScenariosReport,
 };
 use factory_core::scenario;
 use factory_core::usage::{CostRowExt, TokenSumsExt};
@@ -53,7 +53,8 @@ struct Cli {
     /// http://host:port. For an agent that cannot see the socket -- a run in
     /// an OpenShell sandbox, which Factory starts with FACTORY_URL set. The
     /// same request and token go to the same handler, so roles apply as over
-    /// the socket.
+    /// the socket. Without an agent's token it is refused: over http only a
+    /// browser that has logged in is the owner.
     #[arg(long, global = true, env = "FACTORY_URL")]
     url: Option<String>,
 
@@ -76,6 +77,9 @@ enum Command {
     Status,
     /// Which adapters are registered, and where each came from.
     Adapters,
+    /// The web interface's login: one password, the owner's.
+    #[command(subcommand)]
+    Login(LoginCmd),
     /// The scopes, their agents, and what each is doing right now.
     Agents,
     /// L1 Infrastructure: the host, the daemon on it, and which declared AI
@@ -1262,6 +1266,19 @@ enum CaseCmd {
 }
 
 #[derive(Subcommand)]
+enum LoginCmd {
+    /// Set the web interface's password, or replace it, which logs every
+    /// browser out. Asks for it twice, without showing it. Works over the
+    /// control socket only, so it is also the way back in when the password
+    /// is forgotten.
+    SetPassword,
+    /// Whether a password is set, since when, and how many logins are open.
+    Status,
+    /// End every login. The password stays.
+    LogoutEverywhere,
+}
+
+#[derive(Subcommand)]
 enum AgentCmd {
     /// Bring a declared standing agent up: every instance it keeps
     /// (`start <scope> <name>`), or one -- `--instance 2`, or its id
@@ -1316,6 +1333,17 @@ enum AgentCmd {
         /// `3`, `+1` or `-1`.
         #[arg(allow_hyphen_values = true)]
         instances: String,
+    },
+    /// Declare an agent in a scope's own config, or replace the declaration
+    /// that has its name. The file holds one declaration as it stands under
+    /// `agents:`, in YAML or JSON:
+    ///
+    ///   { name: reviewer, harness: claude-code, role: worker }
+    Configure {
+        scope: String,
+        /// The declaration; `-` reads it from stdin.
+        #[arg(long)]
+        file: PathBuf,
     },
     /// Rename an agent this scope's own config declares. Its `name:` is
     /// rewritten, tasks still waiting for it move to the new name, and its idle
@@ -2373,6 +2401,7 @@ async fn main() -> Result<()> {
         }
 
         Command::Agent(cmd) => agent_cmd(cli.json, &client, cmd).await,
+        Command::Login(cmd) => login_cmd(cli.json, &client, cmd).await,
         Command::Run(cmd) => run_cmd(cli.json, &client, cmd).await,
         Command::Decision(cmd) => {
             let (task, decision) = match cmd {
@@ -6221,6 +6250,66 @@ fn verdict_str(v: Verdict) -> &'static str {
     v.as_str()
 }
 
+/// One agent as `agents:` declares it. YAML reads JSON too. An unknown field
+/// is refused here; everything else the daemon checks.
+fn agent_declaration(file: &std::path::Path) -> Result<factory_core::config::ScopeAgent> {
+    serde_yaml_ng::from_str(&read_file_or_stdin(file)?)
+        .map_err(|e| anyhow!("{} is not one agent declaration: {e}", file.display()))
+}
+
+async fn login_cmd(json: bool, client: &Client, cmd: LoginCmd) -> Result<()> {
+    let request = match cmd {
+        LoginCmd::Status => Request::LoginStatus,
+        LoginCmd::LogoutEverywhere => Request::LogoutEverywhere,
+        LoginCmd::SetPassword => {
+            if let client::Endpoint::Http(url) = &client.endpoint {
+                bail!(
+                    "the password is set over the control socket, on the machine that runs Factory, not over {url}: \
+                     leave out --url and FACTORY_URL"
+                );
+            }
+            // Asked first, so nobody types a password for a daemon that is not
+            // there or that will not take it from them.
+            let Payload::Login { login } = client.send(Request::LoginStatus).await? else {
+                bail!("the daemon does not know about logins; it is older than this command");
+            };
+            if login.password_set {
+                eprintln!("This replaces the password and logs every browser out.");
+            }
+            Request::LoginSetPassword { password: ask_new_password(|prompt| Ok(rpassword::prompt_password(prompt)?))? }
+        }
+    };
+    let payload = client.send(request).await?;
+    print(&payload, json, |p| match p {
+        Payload::Login { login } => Some(login_text(login)),
+        _ => None,
+    })
+}
+
+/// A new password, asked for twice. `ask` shows a prompt and reads one line
+/// without echo.
+fn ask_new_password(mut ask: impl FnMut(&str) -> Result<String>) -> Result<Password> {
+    let password = Password::new(ask(&format!("New password (at least {} characters): ", Password::MIN_CHARS))?);
+    if let Some(why) = password.refusal() {
+        bail!("{why}; nothing was changed");
+    }
+    if Password::new(ask("The same again: ")?) != password {
+        bail!("the two are not the same; nothing was changed");
+    }
+    Ok(password)
+}
+
+fn login_text(login: &factory_core::protocol::LoginReport) -> String {
+    if let Some(why) = &login.unreadable {
+        return format!("nobody can log in: {why}\nset a new password: factory login set-password");
+    }
+    if !login.password_set {
+        return "no password is set: on a loopback address the web interface lets in whoever uses this machine, on any other no browser\nset one: factory login set-password".into();
+    }
+    let since = login.password_changed_at.map(|at| format!(" since {}", at.format("%Y-%m-%d %H:%M UTC"))).unwrap_or_default();
+    format!("a password is set{since}\nopen logins: {}", login.sessions)
+}
+
 async fn agent_cmd(json: bool, client: &Client, cmd: AgentCmd) -> Result<()> {
     match cmd {
         AgentCmd::Start { scope, name, instance } => {
@@ -6269,6 +6358,15 @@ async fn agent_cmd(json: bool, client: &Client, cmd: AgentCmd) -> Result<()> {
             let payload = client.send(Request::AgentScale { scope, name, instances, by }).await?;
             print(&payload, json, |p| match p {
                 Payload::Scaled { scale } => Some(scale.summary()),
+                _ => None,
+            })
+        }
+        AgentCmd::Configure { scope, file } => {
+            let agent = agent_declaration(&file)?;
+            let done = format!("{} is declared in {scope}", agent.name());
+            let payload = client.send(Request::AgentConfigure { scope, agent }).await?;
+            print(&payload, json, |p| match p {
+                Payload::Ok => Some(done.clone()),
                 _ => None,
             })
         }
@@ -8840,6 +8938,39 @@ mod tests {
         ));
     }
 
+
+    #[test]
+    fn a_new_password_is_asked_for_twice_and_never_taken_as_an_argument() {
+        assert!(Cli::try_parse_from(["factory", "login", "set-password", "a long enough password"]).is_err());
+        assert!(matches!(
+            Cli::try_parse_from(["factory", "login", "set-password"]).unwrap().command,
+            Command::Login(LoginCmd::SetPassword)
+        ));
+        let typed = |lines: &'static [&'static str]| {
+            let mut lines = lines.iter();
+            ask_new_password(move |_| Ok(lines.next().expect("asked once too often").to_string()))
+        };
+        assert_eq!(typed(&["correct horse battery", "correct horse battery"]).unwrap().reveal(), "correct horse battery");
+        let error = typed(&["correct horse battery", "correct horse batterz"]).unwrap_err().to_string();
+        assert!(error.contains("not the same") && !error.contains("horse"), "{error}");
+        assert!(typed(&["short"]).unwrap_err().to_string().contains("at least 12"), "refused before it is asked again");
+    }
+
+    #[test]
+    fn an_agent_declaration_is_read_as_yaml_or_json_and_a_stray_field_is_refused() {
+        let dir = std::env::temp_dir().join(format!("factory-cli-declare-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let read = |text: &str| {
+            let file = dir.join("agent.yaml");
+            std::fs::write(&file, text).unwrap();
+            agent_declaration(&file)
+        };
+        let yaml = read("name: reviewer\nharness: pi\nargs: [--model, local]\n").unwrap();
+        assert_eq!((yaml.name().as_str(), yaml.harness.as_str(), yaml.args.len()), ("reviewer", "pi", 2));
+        assert_eq!(read(r#"{"name": "reviewer", "harness": "pi"}"#).unwrap().name(), "reviewer");
+        assert!(read("name: reviewer\nharness: pi\nmodle: x\n").unwrap_err().to_string().contains("modle"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn release_recording_accepts_an_explicit_producing_run_scope_and_comparison() {

@@ -2,6 +2,8 @@
 //! HTTP call and the socket. Nothing here knows that a task or roster
 //! page exists -- `connect` hands events back to whoever wired it up.
 
+import { formHtml, wireForm } from "./login-form.js";
+
 export const $ = (id) => document.getElementById(id);
 export const esc = (s) => String(s ?? "").replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 export const TERMINAL = ["done", "failed", "cancelled"];
@@ -57,6 +59,7 @@ export const state = {
   dependenciesFocus: null,  // a service row to highlight, when a link (the Metrics tab's, #333) asked for one
   infrastructure: null,   // last /api/infrastructure answer: { host, daemon, providers, unassigned }
   infrastructureError: null,
+  login: null,            // last /api/login answer's `login`, for the Infrastructure page
   infrastructureUnavailable: false, // the daemon predates the endpoint (a bare 404), not a fault
   doctor: null,           // last /api/doctor answer's report
   doctorError: null,
@@ -107,11 +110,86 @@ export const state = {
 // ---------------------------------------------------------------- transport
 
 export async function api(path, opts) {
-  const res = await fetch(path, { headers: { "content-type": "application/json" }, ...opts });
-  const body = await res.json().catch(() => null);
+  let answer = asking ? null : await send(path, opts);
+  if (!answer || answer.res.status === 401) answer = await sendAfterLogin(path, opts);
+  const { res, body } = answer;
   if (!body) throw new Error(`${res.status} ${res.statusText}`);
   if (body.status === "error") throw new Error(body.message);
   return body.data;
+}
+
+async function send(path, opts) {
+  const res = await fetch(path, { headers: { "content-type": "application/json" }, ...opts });
+  return { res, body: await res.json().catch(() => null) };
+}
+
+/// The login on screen, while there is one.
+let asking = null;
+/// What waits for it, once each: a page that polls asks for the same thing
+/// again and again.
+const waiting = new Map();
+const MOST_WAITING = 200;
+const STILL_MEANT_MS = 5 * 60 * 1000;
+
+/// The login ended while this page was open. The daemon refused the request
+/// before it did anything, so it is sent again after the login, and whoever
+/// asked gets an answer rather than an error. Something pressed long before
+/// the login is not: it may no longer be meant.
+function sendAfterLogin(path, opts) {
+  const method = opts?.method || "GET";
+  const key = opts?.body && typeof opts.body !== "string" ? Symbol(path) : `${method} ${path} ${opts?.body || ""}`;
+  if (waiting.has(key)) return waiting.get(key);
+  if (waiting.size >= MOST_WAITING) return Promise.reject(new Error("Log in to go on"));
+  const since = Date.now();
+  const answer = (async () => {
+    for (;;) {
+      await loginAgain();
+      if (method !== "GET" && Date.now() - since > STILL_MEANT_MS) {
+        throw new Error("The login had ended, so nothing was sent. Do it again if you still want it.");
+      }
+      const again = await send(path, opts);
+      if (again.res.status !== 401) return again;
+    }
+  })().finally(() => waiting.delete(key));
+  waiting.set(key, answer);
+  return answer;
+}
+
+/// Ask for the password over the page as it stands, so nothing typed into it
+/// is lost. Resolves once somebody logged in.
+export function loginAgain() {
+  asking ??= new Promise((resolve) => {
+    const back = document.activeElement;
+    const box = document.createElement("dialog");
+    box.className = "login-over";
+    box.setAttribute("aria-label", "Log in");
+    box.innerHTML = `<div class="login"><h1>Factory</h1><p>Your login has ended. Log in to go on where you were.</p>${formHtml()}</div>`;
+    // There is nothing behind it to go back to without a login.
+    box.oncancel = (e) => e.preventDefault();
+    // Its keys are its own: the page's Escape would close what lies under it.
+    box.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Escape") e.preventDefault(); };
+    document.body.appendChild(box);
+    box.showModal();
+    wireForm(box.querySelector("form"), () => {
+      box.close();
+      box.remove();
+      asking = null;
+      if (back?.isConnected) back.focus?.();
+      resolve();
+    });
+  });
+  return asking;
+}
+
+/// The code the daemon closes a socket with when its login has ended.
+const LOGIN_ENDED = 4401;
+
+/// Before a socket is opened again: is it the login that ended? A daemon that
+/// does not answer at all is not, and is simply tried again.
+export async function beforeReconnect(code) {
+  if (code === LOGIN_ENDED) return loginAgain();
+  const status = await fetch("/api/login", { cache: "no-store" }).then((res) => res.status, () => 0);
+  if (status === 401) await loginAgain();
 }
 
 /// The socket, and nothing about what is on it. `handlers.snapshot` gets the
@@ -126,9 +204,9 @@ export function connect(handlers) {
     $("dot").classList.add("live"); $("conn").textContent = "live";
     if (handlers.open) handlers.open();
   };
-  ws.onclose = () => {
+  ws.onclose = (e) => {
     $("dot").classList.remove("live"); $("conn").textContent = "reconnecting";
-    setTimeout(() => connect(handlers), 1500);
+    setTimeout(async () => { await beforeReconnect(e.code); connect(handlers); }, e.code === LOGIN_ENDED ? 0 : 1500);
   };
   ws.onmessage = (m) => {
     let msg; try { msg = JSON.parse(m.data); } catch { return; }

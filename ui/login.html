@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory · Log in</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="/ui/app.css">
+<script src="/ui/js/theme-boot.js"></script>
+</head>
+<!-- What `/` answers to whoever has not logged in (`ui.rs`). It loads nothing of
+     the app: these files and the login call are all the daemon gives away.
+     The daemon writes `unset` here while there is no password to ask for. -->
+<body class="login-page" data-login="ask">
+<main class="login">
+  <h1>Factory</h1>
+  <!-- `login.js` puts the form here, once it knows it is needed. -->
+  <div id="login-ask"></div>
+  <div id="login-unset">
+    <h2>This web interface has no password yet</h2>
+    <p>Until it has one it lets no browser in. On the machine that runs Factory, run</p>
+    <pre><code>factory login set-password</code></pre>
+    <button class="btn primary" type="button" id="login-again">Try again</button>
+  </div>
+  <noscript><p>Factory's web interface needs JavaScript.</p></noscript>
+</main>
+<script type="module" src="/ui/js/login.js"></script>
+</body>
+</html>

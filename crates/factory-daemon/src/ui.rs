@@ -8,6 +8,21 @@
 
 pub const INDEX_HTML: &str = include_str!("../../../ui/index.html");
 
+/// What `/` answers to whoever has not logged in.
+const LOGIN_HTML: &str = include_str!("../../../ui/login.html");
+
+/// The files of the login page, and with it all the UI serves without a login.
+pub const LOGIN_ASSETS: [&str; 4] = ["app.css", "js/theme-boot.js", "js/login.js", "js/login-form.js"];
+
+/// The login page, or, while there is no password to log in with, the same
+/// page saying how to set one.
+pub fn login_page(password_set: bool) -> std::borrow::Cow<'static, str> {
+    match password_set {
+        true => LOGIN_HTML.into(),
+        false => LOGIN_HTML.replace(r#"data-login="ask""#, r#"data-login="unset""#).into(),
+    }
+}
+
 /// Everything the page asks for after the first byte, by request path.
 const ASSETS: &[(&str, &str, &str)] = &[
     // `#343`: the head's theme script, a file of its own so the UI's CSP
@@ -15,6 +30,8 @@ const ASSETS: &[(&str, &str, &str)] = &[
     ("js/theme-boot.js", "text/javascript; charset=utf-8", include_str!("../../../ui/js/theme-boot.js")),
     ("js/pages.js", "text/javascript; charset=utf-8", include_str!("../../../ui/js/pages.js")),
     ("js/pages-model.js", "text/javascript; charset=utf-8", include_str!("../../../ui/js/pages-model.js")),
+    ("js/login.js", "text/javascript; charset=utf-8", include_str!("../../../ui/js/login.js")),
+    ("js/login-form.js", "text/javascript; charset=utf-8", include_str!("../../../ui/js/login-form.js")),
     (
         "js/budget.js",
         "text/javascript; charset=utf-8",
@@ -462,6 +479,26 @@ mod tests {
                 "ui/vendor/{name} is not in the served list"
             );
         }
+    }
+
+    /// The login page is served to anyone, so what it names has to be open,
+    /// and what is open has to exist.
+    #[test]
+    fn the_login_page_asks_for_nothing_but_its_own_files() {
+        let page = super::login_page(true);
+        for (at, _) in page.match_indices("/ui/") {
+            let file: String = page[at + 4..].chars().take_while(|c| *c != '"').collect();
+            assert!(super::LOGIN_ASSETS.contains(&file.as_str()), "{file} is behind the login");
+        }
+        for file in super::LOGIN_ASSETS {
+            let (_, body) = super::asset(file).unwrap_or_else(|| panic!("{file} is not served"));
+            for (at, _) in body.match_indices(" from \"./") {
+                let module: String = body[at + 9..].chars().take_while(|c| *c != '"').collect();
+                assert!(super::LOGIN_ASSETS.contains(&format!("js/{module}").as_str()), "{file} imports {module}");
+            }
+        }
+        assert!(super::login_page(false).contains(r#"data-login="unset""#));
+        assert!(super::login_page(false).contains("factory login set-password"));
     }
 
     #[test]

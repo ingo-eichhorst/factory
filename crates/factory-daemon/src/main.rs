@@ -83,6 +83,7 @@ mod site;
 mod stores;
 mod suggestions;
 mod learning;
+mod login;
 mod memory;
 #[cfg(test)]
 mod storage_owner_tests;

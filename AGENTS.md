@@ -20,7 +20,9 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/                      the web UI, compiled into the daemon
     ui/index.html              the page skeleton and the two view containers
     ui/app.css                 every style
-    ui/js/core.js              DOM helpers, client state, the HTTP call, the socket
+    ui/login.html              what `/` answers without a login; it may load only `ui.rs`'s LOGIN_ASSETS
+    ui/js/{login,login-form}.js  that page, and the form it shares with the login an open page asks for
+    ui/js/core.js              DOM helpers, client state, the HTTP call, the socket, asking for the login again
     ui/js/{ui,ui-model}.js     what every view shares (#403): pageHelp, confirm/prompt dialogs, toast, the … menu,
                                time/number/id/path text and folded long text; page tabs, links, paged and
                                filtered lists (#415); the model is the pure half, the layer kinds among it
@@ -277,6 +279,14 @@ something impossible.
 - Roles bound what an agent does by accident, not what it could do. Every agent
   runs as the owner and can reach the socket; one that omits its token is the
   owner. Never write anything that implies otherwise.
+- Over HTTP nobody is the owner without a login. `interfaces/login.rs` is the
+  one check, in front of the router: a new route is closed by default, and a
+  test asks every route `http.rs` names for its 401. Open a path or accept an
+  agent's token on one only in `is_open` or `takes_a_token`; a handler that
+  takes a token calls `owner_or_token`. Never except an address, loopback
+  included, and never trust a forwarded header: a reverse proxy connects from
+  this machine. A password or a login's secret never goes into a log, the
+  journal, an error or an argument.
 - A role is data, not a match arm: role definitions, grant expansion and reach live in L3's `factory-agents/src/role.rs` (re-exported by `factory-core/src/role.rs`)
   and are checked in one place. A new request has to say which grant it needs --
   the match in `access.rs` has no wildcard arm, so the compiler asks.

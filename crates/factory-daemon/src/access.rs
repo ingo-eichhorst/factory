@@ -2,7 +2,9 @@
 //!
 //! An agent says which agent it is by presenting the token Factory gave it: a
 //! run token for a task agent, an identity token for a standing one. No token
-//! means the owner -- the person at the socket.
+//! means the owner -- the person at the socket. Over HTTP a request without
+//! one is refused before it gets here unless it comes with a login
+//! (`interfaces/login.rs`).
 //!
 //! This is not a wall. Every agent runs as the owner of the instance and can
 //! reach the same socket, so an agent that simply leaves the token out is
@@ -455,6 +457,9 @@ impl Engine {
             // Explicit, destructive, and rare: only the owner cleans a bench
             // run's worktrees and branches away.
             Request::BenchRunClean { .. } => return Needs::Owner,
+            // The web interface's login is the owner's way in: an agent that
+            // could set its password could be the owner there.
+            Request::LoginStatus | Request::LoginSetPassword { .. } | Request::LogoutEverywhere => return Needs::Owner,
             // Restore materializes the whole company into a new root. Unlike
             // run/verify, no role grant opens it: choosing a cutover candidate
             // is the owner's decision alone (#153).

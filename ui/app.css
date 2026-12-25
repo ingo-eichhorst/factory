@@ -738,6 +738,36 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
 .btn.primary.danger { background: var(--st-failed); border-color: var(--st-failed); color: var(--on-signal); }
 .btn.primary.danger:hover:not(:disabled) { background: var(--st-failed); color: var(--on-signal); filter: brightness(1.1); }
 
+/* -------------------------------------------------------------- login */
+/* The login page, and the same form over a page whose login has ended. */
+.login-page { min-height: 100dvh; display: grid; place-items: center; padding: var(--sp-4); }
+.login {
+  display: block; width: min(340px, 100%); padding: var(--sp-5);
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-2);
+}
+.login h1 { margin: 0 0 var(--sp-5); font: 700 var(--fs-4)/1 var(--cond); letter-spacing: .14em; text-transform: uppercase; }
+.login h2 { margin: 0 0 var(--sp-2); font: 600 var(--fs-4)/1.35 var(--sans); }
+.login p { margin: 0 0 var(--sp-3); color: var(--ink-2); }
+.login pre {
+  margin: 0 0 var(--sp-4); padding: var(--sp-2) var(--sp-3); overflow-x: auto; user-select: all;
+  background: var(--sunk); border: 1px solid var(--line); border-radius: var(--r-1); font: 400 var(--fs-2)/1.5 var(--mono);
+}
+.login-page[data-login="ask"] #login-unset, .login-page[data-login="unset"] #login-ask { display: none; }
+.login-form { position: relative; }
+.login-form label { margin-top: 0; }
+/* 16px, or an iPhone zooms the page when the field takes the focus. */
+.login-form input { font-size: 16px; padding: 9px 10px; }
+.login-form .btn { width: 100%; margin-top: var(--sp-4); padding: 9px 10px; font-size: var(--fs-3); }
+.login-form .login-err { margin: var(--sp-2) 0 0; color: var(--fault); }
+/* There for a password manager, which skips what is not displayed. */
+.login-name { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; }
+/* Opaque: what the page shows is not for whoever has no login. */
+.login-over {
+  position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: var(--sp-4);
+  border: 0; background: var(--canvas); color: var(--ink); overflow: auto;
+}
+.login-over[open] { display: grid; place-items: center; }
+
 #toasts {
   position: fixed; right: var(--sp-4); bottom: var(--sp-4); z-index: 50;
   display: flex; flex-direction: column; gap: var(--sp-2); max-width: min(420px, calc(100vw - 2 * var(--sp-4)));
@@ -2028,6 +2058,7 @@ button.linklike:hover { color: var(--signal); }
 .infra-card-head h3 { margin: 0; padding: 0; border: 0; font: 600 var(--fs-4)/1.3 var(--sans); color: var(--ink); }
 .infra-card-head .sp { margin-left: auto; }
 .infra-card > .disc { margin-top: var(--sp-2); }
+.infra-login-acts { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-3); }
 .infra-codex-models .tag[data-served="true"] { color: var(--run); border-color: var(--run); }
 .infra-codex-models .tag[data-served="false"] { color: var(--fault); border-color: var(--fault); }
 .infra-codex-models .tag[data-served="null"] { color: var(--muted); }

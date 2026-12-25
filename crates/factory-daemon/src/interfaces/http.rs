@@ -2,11 +2,12 @@
 //! the event stream, and the web UI on `/`.
 //!
 //! Bound to loopback unless the config says otherwise. Nothing here decides
-//! anything -- every route builds a `Request` and hands it to the engine.
+//! anything -- every route builds a `Request` and hands it to the engine. Who
+//! may ask at all is decided in front of the router, in `login.rs`.
 
 use async_trait::async_trait;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response as AxumResponse};
 use axum::routing::{delete, get, patch, post, put};
@@ -23,7 +24,9 @@ use factory_core::workflow::WorkflowDraft;
 use futures_util::{sink::SinkExt, stream::StreamExt};
 use std::sync::Arc;
 
+use super::login;
 use crate::engine::Engine;
+use crate::login::Access;
 use crate::pages::ConferenceChoice;
 
 pub struct HttpInterface;
@@ -46,8 +49,6 @@ impl Interface<Engine> for HttpInterface {
     ) -> Result<()> {
         let bind = ctx.config.http_bind();
 
-        let app = router(engine);
-
         let listener = tokio::net::TcpListener::bind(&bind)
             .await
             .map_err(|e| FactoryError::Other(anyhow::anyhow!("binding {bind}: {e}")))?;
@@ -55,22 +56,32 @@ impl Interface<Engine> for HttpInterface {
             .local_addr()
             .map_err(|e| FactoryError::Other(anyhow::anyhow!("reading bound address: {e}")))?;
 
-        if addr.ip().is_loopback() {
+        let loopback = addr.ip().is_loopback();
+        if !engine.shared.login.password_is_set() {
+            // Said on every start, because of what is behind it: whoever is
+            // let in can start a task, and a task runs commands as whoever
+            // runs the daemon.
+            if loopback {
+                tracing::warn!(
+                    "the web interface has no password: whoever can use this machine can start tasks and type into \
+                     running agents' terminals, as you. Set one with `factory login set-password`"
+                );
+            } else {
+                tracing::warn!(
+                    "the web interface has no password and is reachable from the network, so it answers agents and \
+                     nobody else. Set one with `factory login set-password`"
+                );
+            }
+        }
+        if loopback {
             tracing::info!(url = %format!("http://{addr}"), "http interface listening");
         } else {
-            // Bound past loopback, and this interface has no authentication:
-            // anyone who can reach it can start a task, and a task runs
-            // commands as whoever runs the daemon. Say so every time, with the
-            // address a person would actually type.
-            tracing::warn!(
-                "http interface is reachable from the network and has no \
-                 authentication -- anyone who can reach it can start tasks and \
-                 type directly into running agents' terminals, as you"
-            );
+            // The address a person would actually type.
             for url in reachable_urls(addr.port()) {
                 tracing::info!(url = %url, "http interface listening");
             }
         }
+        let app = login::guard(router(engine.clone()), engine.clone(), loopback);
 
         axum::serve(listener, app)
             .with_graceful_shutdown(async move {
@@ -82,6 +93,7 @@ impl Interface<Engine> for HttpInterface {
             })
             .await
             .map_err(|e| FactoryError::Other(anyhow::anyhow!("http server: {e}")))?;
+        engine.flush_failed_logins().await;
 
         Ok(())
     }
@@ -104,10 +116,19 @@ fn reachable_urls(port: u16) -> Vec<String> {
     urls
 }
 
-fn router(engine: Arc<Engine>) -> Router {
+pub(super) fn router(engine: Arc<Engine>) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/ui/{*path}", get(asset))
+        // What `login::guard` lets through without a login is named there.
+        .merge(
+            Router::new()
+                .route("/api/login", get(login::status).post(login::login))
+                .layer(DefaultBodyLimit::max(16 * 1024))
+                .with_state(engine.clone()),
+        )
+        .route("/api/logout", post(login::logout))
+        .route("/api/logout-everywhere", post(login::logout_everywhere))
         .route("/ws", get(ws_upgrade))
         .route("/ws/term", get(term_upgrade))
         .route("/api/status", get(status))
@@ -308,7 +329,7 @@ fn router(engine: Arc<Engine>) -> Router {
 /// The largest request body `POST /api/rpc` and `POST /api/pages/publish`
 /// take: the largest page any declaration may allow (`MAX_BYTES_CEILING`),
 /// with room for JSON escaping and its envelope.
-const PUBLISH_BODY_LIMIT: usize = 3 * factory_process::pages::MAX_BYTES_CEILING as usize;
+pub(super) const PUBLISH_BODY_LIMIT: usize = 3 * factory_process::pages::MAX_BYTES_CEILING as usize;
 
 /// The UI's own baseline Content-Security-Policy (`#343`): its scripts and
 /// styles from itself (styles inline too -- the views write `style=`), the
@@ -330,7 +351,18 @@ fn ui_csp(host: Option<&str>) -> String {
     )
 }
 
-async fn index(headers: axum::http::HeaderMap) -> impl IntoResponse {
+/// The UI for whoever has access, and the login page at the same address for
+/// everybody else: the page a link opens is in its hash, which stays in the
+/// address while the login is asked for.
+async fn index(
+    State(engine): State<Arc<Engine>>,
+    access: Option<Extension<Access>>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    let page = match access {
+        Some(_) => crate::ui::INDEX_HTML.into(),
+        None => crate::ui::login_page(engine.shared.login.password_is_set()),
+    };
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
     (
         [
@@ -338,8 +370,10 @@ async fn index(headers: axum::http::HeaderMap) -> impl IntoResponse {
             (header::CONTENT_SECURITY_POLICY, ui_csp(host)),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
             (header::REFERRER_POLICY, "same-origin".to_string()),
+            // One address, two pages: neither may be shown from a cache.
+            (header::CACHE_CONTROL, "no-store".to_string()),
         ],
-        crate::ui::INDEX_HTML,
+        page,
     )
 }
 
@@ -368,7 +402,7 @@ async fn run_as(engine: &Arc<Engine>, request: Request, token: Option<String>) -
     (code, Json(response)).into_response()
 }
 
-fn status_for(response: &Response) -> StatusCode {
+pub(super) fn status_for(response: &Response) -> StatusCode {
     match response {
         Response::Ok { .. } => StatusCode::OK,
         Response::Error { code, .. } => match code.as_str() {
@@ -382,7 +416,23 @@ fn status_for(response: &Response) -> StatusCode {
 
 /// The raw envelope, token and all. This is the one route an agent uses when
 /// it is not going through the CLI.
-async fn rpc(State(engine): State<Arc<Engine>>, Json(env): Json<Envelope>) -> AxumResponse {
+async fn rpc(
+    State(engine): State<Arc<Engine>>,
+    Extension(access): Extension<Access>,
+    Json(env): Json<Envelope>,
+) -> AxumResponse {
+    if let Some(refusal) = login::owner_or_token(&access, &env.token) {
+        return refusal;
+    }
+    // A browser left open must not be a way to take the interface from its
+    // owner, so the password changes over the socket alone.
+    if matches!(env.request, Request::LoginSetPassword { .. }) {
+        let refusal = Response::error(
+            "denied",
+            "the password is set on the machine itself, over the control socket: factory login set-password",
+        );
+        return (status_for(&refusal), Json(refusal)).into_response();
+    }
     // Boxed for the same reason `run_as` boxes: unboxed, the whole request
     // future sits on axum's own frames, and a debug build overflows the
     // worker's stack on it. This is the route a sandboxed run reports
@@ -1434,8 +1484,8 @@ struct IntakeSecurityBody {
 }
 
 /// `POST /api/intake/{id}/security` -- `{verdict, evidence?}` (`#170`).
-/// Confirming or dismissing is the owner's alone: the UI sends no token, so
-/// every browser caller already is the owner (`run`, below).
+/// Confirming or dismissing is the owner's alone: the UI sends no token, and a
+/// browser that got past the login is the owner (`run`, below).
 async fn intake_security(
     State(engine): State<Arc<Engine>>,
     Path(id): Path<String>,
@@ -1453,8 +1503,8 @@ async fn intake_security_reports(State(engine): State<Arc<Engine>>, Query(q): Qu
 
 /// `POST /api/intake/{id}/publish` -- approve and post a decided GitHub
 /// item's triage comment and labels to the issue it came from (`#171`).
-/// Every browser caller is the owner (`run`, above, sends no token), which
-/// always passes; posting here *is* the approval.
+/// A browser that got past the login is the owner (`run`, above, sends no
+/// token), which always passes; posting here *is* the approval.
 async fn intake_publish(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> AxumResponse {
     run(&engine, Request::IntakePublish { id }).await
 }
@@ -1728,15 +1778,20 @@ async fn suggestion_ask(
 }
 
 /// `POST /api/tasks/{id}/suggest` -- the sandboxed path's way to file a
-/// suggestion, mirroring `report_task`: no envelope token, so
-/// `suggestion.token` (checked by `Engine::check_run_token` inside
-/// `file_suggestion`) is the only thing standing guard.
+/// suggestion, mirroring `report_task`: `suggestion.token` says which agent
+/// this is, and `Engine::check_run_token` inside `file_suggestion` holds it
+/// to the run it names.
 async fn suggest_task(
     State(engine): State<Arc<Engine>>,
+    Extension(access): Extension<Access>,
     Path(id): Path<String>,
     Json(suggestion): Json<SuggestionReport>,
 ) -> AxumResponse {
-    run(&engine, Request::TaskSuggest { id, suggestion }).await
+    let token = suggestion.token.clone();
+    if let Some(refusal) = login::owner_or_token(&access, &token) {
+        return refusal;
+    }
+    run_as(&engine, Request::TaskSuggest { id, suggestion }, token).await
 }
 
 // ------------------------------------------------------------ pages (#343)
@@ -1826,14 +1881,21 @@ struct PagePublishBody {
     data: Option<serde_json::Value>,
     /// A run's token, when a run publishes this way rather than through
     /// `factory page publish`: it says which run and scope this is, exactly
-    /// as the envelope's token does. Absent is the owner.
+    /// as the envelope's token does. Absent is the owner, behind a login.
     #[serde(default)]
     token: Option<String>,
 }
 
 /// `POST /api/pages/publish` -- `Request::PagePublish` over REST, the same
 /// handler `factory page publish` reaches through the socket or `/api/rpc`.
-async fn page_publish(State(engine): State<Arc<Engine>>, Json(body): Json<PagePublishBody>) -> AxumResponse {
+async fn page_publish(
+    State(engine): State<Arc<Engine>>,
+    Extension(access): Extension<Access>,
+    Json(body): Json<PagePublishBody>,
+) -> AxumResponse {
+    if let Some(refusal) = login::owner_or_token(&access, &body.token) {
+        return refusal;
+    }
     let request = Request::PagePublish {
         scope: body.scope,
         name: body.name,
@@ -1854,7 +1916,7 @@ struct PageVersionQuery {
 /// the page's own strict CSP (sandboxed even when opened on its own, never
 /// on the UI's origin), no sniffing, no referrer, no DNS prefetching, and no
 /// caching -- the current version changes under the same URL.
-fn page_headers(content_type: &'static str) -> [(header::HeaderName, &'static str); 6] {
+pub(super) fn page_headers(content_type: &'static str) -> [(header::HeaderName, &'static str); 6] {
     [
         (header::CONTENT_TYPE, content_type),
         (header::CONTENT_SECURITY_POLICY, factory_process::pages::PAGE_CSP),
@@ -2279,12 +2341,20 @@ async fn skip_next_task(
     }
 }
 
+/// `POST /api/tasks/{id}/report` -- `report.token` is the caller as well as
+/// the proof that the run is its own, so the report is the agent's, held to
+/// its role, and never the owner's.
 async fn report_task(
     State(engine): State<Arc<Engine>>,
+    Extension(access): Extension<Access>,
     Path(id): Path<String>,
     Json(report): Json<TaskReport>,
 ) -> AxumResponse {
-    run(&engine, Request::TaskReport { id, report }).await
+    let token = report.token.clone();
+    if let Some(refusal) = login::owner_or_token(&access, &token) {
+        return refusal;
+    }
+    run_as(&engine, Request::TaskReport { id, report }, token).await
 }
 
 #[derive(serde::Deserialize)]
@@ -2810,8 +2880,20 @@ async fn answer_task(
     run(&engine, Request::TaskAnswer { id, text: body.text, reason: body.reason }).await
 }
 
-async fn ws_upgrade(State(engine): State<Arc<Engine>>, ws: WebSocketUpgrade) -> AxumResponse {
-    ws.on_upgrade(move |socket| ws_stream(engine, socket))
+/// Why a socket was closed: its login ended. The page shows the login rather
+/// than trying the socket again.
+const LOGIN_ENDED: u16 = 4401;
+
+fn login_ended() -> Message {
+    Message::Close(Some(CloseFrame { code: LOGIN_ENDED, reason: "the login ended".into() }))
+}
+
+async fn ws_upgrade(
+    State(engine): State<Arc<Engine>>,
+    Extension(access): Extension<Access>,
+    ws: WebSocketUpgrade,
+) -> AxumResponse {
+    ws.on_upgrade(move |socket| ws_stream(engine, access, socket))
 }
 
 #[derive(serde::Deserialize)]
@@ -2823,10 +2905,11 @@ struct TermTarget {
 
 async fn term_upgrade(
     State(engine): State<Arc<Engine>>,
+    Extension(access): Extension<Access>,
     Query(target): Query<TermTarget>,
     ws: WebSocketUpgrade,
 ) -> AxumResponse {
-    ws.on_upgrade(move |socket| term_stream(engine, socket, target))
+    ws.on_upgrade(move |socket| term_stream(engine, access, socket, target))
 }
 
 /// A terminal, not a transcript.
@@ -2840,7 +2923,7 @@ async fn term_upgrade(
 /// them -- `ESC [ A` for an arrow, `\x03` for Ctrl-C. herdr passes them to the
 /// pane untouched, so there is no table of key names in the middle to fall
 /// behind what a keyboard can do.
-async fn term_stream(engine: Arc<Engine>, socket: WebSocket, target: TermTarget) {
+async fn term_stream(engine: Arc<Engine>, access: Access, socket: WebSocket, target: TermTarget) {
     /// Fast enough to feel live, slow enough that a person typing does not
     /// race their own echo. One poll per viewer, which is the prototype's
     /// trade: two people watching one agent is two polls.
@@ -2850,9 +2933,17 @@ async fn term_stream(engine: Arc<Engine>, socket: WebSocket, target: TermTarget)
     let mut ticker = tokio::time::interval(std::time::Duration::from_millis(FRAME_MS));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last: Option<String> = None;
+    let ended = engine.shared.login.ended(&access);
+    tokio::pin!(ended);
 
     loop {
         tokio::select! {
+            // First, so that nothing typed after the login ended arrives.
+            biased;
+            _ = &mut ended => {
+                let _ = tx.send(login_ended()).await;
+                return;
+            }
             incoming = rx.next() => {
                 match incoming {
                     Some(Ok(Message::Text(bytes))) => {
@@ -2909,9 +3000,11 @@ async fn term_stream(engine: Arc<Engine>, socket: WebSocket, target: TermTarget)
 
 /// Live events, plus a snapshot first so a page that connects late is not
 /// looking at an empty table until something happens.
-async fn ws_stream(engine: Arc<Engine>, socket: WebSocket) {
+async fn ws_stream(engine: Arc<Engine>, access: Access, socket: WebSocket) {
     let (mut tx, mut rx) = socket.split();
     let mut events = engine.shared.bus.subscribe();
+    let ended = engine.shared.login.ended(&access);
+    tokio::pin!(ended);
 
     let snapshot = engine
         .handle_request(Request::TaskList(TaskFilter::default()))
@@ -2924,6 +3017,11 @@ async fn ws_stream(engine: Arc<Engine>, socket: WebSocket) {
 
     loop {
         tokio::select! {
+            biased;
+            _ = &mut ended => {
+                let _ = tx.send(login_ended()).await;
+                return;
+            }
             incoming = rx.next() => {
                 match incoming {
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
@@ -2991,6 +3089,12 @@ mod tests {
     use std::path::PathBuf;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    /// The interface as `serve` mounts it, on loopback and without a
+    /// password: what these tests ask is behind the login, not about it.
+    fn app(engine: Arc<Engine>) -> Router {
+        login::guard(router(engine.clone()), engine, true)
+    }
+
     fn engine_with_quality() -> Arc<Engine> {
         let root = std::env::temp_dir().join(format!("factory-http-test-{}", uuid::Uuid::new_v4()));
         let dir = root.join(".factory").join("quality");
@@ -3019,7 +3123,7 @@ mod tests {
     async fn request(engine: Arc<Engine>, method: &str, path: &str, body: Option<&str>) -> (u16, serde_json::Value) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, router(engine)).await.unwrap() });
+        tokio::spawn(async move { axum::serve(listener, app(engine)).await.unwrap() });
 
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         let body = body.unwrap_or("");
@@ -3042,7 +3146,7 @@ mod tests {
     async fn raw(engine: Arc<Engine>, method: &str, path: &str, body: Option<&str>) -> (u16, String, String) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, router(engine)).await.unwrap() });
+        tokio::spawn(async move { axum::serve(listener, app(engine)).await.unwrap() });
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         let body = body.unwrap_or("");
         let head = format!(
@@ -3276,7 +3380,7 @@ mod tests {
             "token": run.token,
         }))
         .unwrap();
-        assert!(rpc(State(engine.clone()), Json(envelope)).now_or_never().is_none(), "still in flight when dropped");
+        assert!(rpc(State(engine.clone()), Extension(Access::Open), Json(envelope)).now_or_never().is_none(), "still in flight when dropped");
         let mut status = None;
         for _ in 0..100 {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -3910,7 +4014,7 @@ mod tests {
         let engine = Arc::new(Engine::new(Factory { root, config }, Registry::with_builtins(), store, PathBuf::from("factory"), Vec::new()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, router(engine)).await.unwrap() });
+        tokio::spawn(async move { axum::serve(listener, app(engine)).await.unwrap() });
         addr
     }
 
@@ -3919,7 +4023,7 @@ mod tests {
         let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
         let ct = if content_type { "Content-Type: application/json\r\n" } else { "" };
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n{ct}Content-Length: {}\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n{ct}Content-Length: {}\r\n\r\n{body}",
             body.len()
         );
         stream.write_all(request.as_bytes()).await.unwrap();
