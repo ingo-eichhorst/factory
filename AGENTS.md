@@ -60,7 +60,8 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/js/{backup,backup-model}.js                               the L1 Backup tab and its pure shaping logic
     ui/js/{mac,mac-model}.js                                     the L1 Mac tab: the host's power mode control and its pure state machine (#260)
     ui/js/{dates,dates-model}.js                                 Important Dates, shared dependency badges and renewal Inbox shaping (#236)
-    ui/js/{environments,environments-model}.js                   the L1 Operations tab (#185) and its pure shaping logic
+    ui/js/{environments,environments-model}.js                   the Operations tab (#185, in Process since #431) and its pure shaping logic
+    ui/js/{web-analysis,web-analysis-model}.js                   its Web analysis tab (#431): visits to the public sites, and the pure half
     ui/js/{doctor,doctor-model}.js                               the L1 Doctor dependency view and its pure shaping logic
     ui/js/dashboard-model.js                                     the dashboard's tile vocabulary, default layout and row packing (#163), pure
     ui/js/dashboard-tiles-model.js                                metric-tile and view-tile shaping, and which endpoints a layout needs (#162), pure
@@ -69,6 +70,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/vendor/three.min.js     vendored so the site plan draws offline
     examples/plugins         a worked example of an out-of-process adapter
     examples/pages           the reference scope page (#343): calendar/roadmap, map and table over invented data
+    examples/web-analysis    the visit counter for a public site (#431): collector, page snippet, systemd unit
     examples/openshell       `sandbox: openshell` (#218): the image recipe, provider profiles, the awesome-herdr block
 
 `README.md` explains the architecture and the plugin protocol. Read it before

@@ -69,7 +69,10 @@ visitor's device, which needs consent in Germany (§ 25 TDDDG).
 
 4. On the measured page: `snippet.html` with the server's name, and that name in
    `connect-src` if the page has a Content-Security-Policy.
-5. Fetch: `curl -H "Authorization: Bearer $(cat token)" https://<server>/stats/export?from=2027-01-01`
+5. Fetch: `curl -H "Authorization: Bearer $(cat token)" https://<server>/stats/export?from=2027-01-01`,
+   on a schedule, into the file the scope names under `web_analysis:` (README,
+   "Operations"). Write it under another name first and rename it, so that nobody
+   reads half a document.
 
 To delete a site with its data, take it out of `WEB_ANALYSIS_SITES`, run
 `DELETE FROM totals WHERE site = '…'; DELETE FROM recent WHERE site = '…';` on the

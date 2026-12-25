@@ -48,6 +48,7 @@ impl Engine {
             Request::Environments { scope } => Ok(Payload::Environments {
                 report: Box::new(self.environments_report(scope).await?),
             }),
+            Request::WebAnalysis { scope } => Ok(Payload::WebAnalysis { report: self.l1_service().web_analysis(scope.as_deref())? }),
             Request::EnvironmentPromote(req) => Ok(Payload::WorkflowRun {
                 run: self.promote_environment(caller, req).await?,
             }),

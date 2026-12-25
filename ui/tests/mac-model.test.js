@@ -166,7 +166,7 @@ test("changes read newest first", () => {
 
 test("the tab sits in L1 after Backup, with its unavailable note and error element", () => {
   assert.match(page, /<button id="tab-backup" hidden>Backup<\/button>\s*<button id="tab-mac" hidden>Mac<\/button>/);
-  assert.match(app, /infra: \["infrastructure", "doctor", "environments", "backup", "mac", "dates"\]/);
+  assert.match(app, /infra: \["infrastructure", "doctor", "backup", "mac", "dates"\]/);
   const block = page.slice(page.indexOf('<div id="view-mac" hidden>'));
   assert.ok(block.length > 0);
   assert.match(block, /id="mac-unavailable" hidden>[\s\S]*?<code>\/api\/host\/power-mode<\/code>/);

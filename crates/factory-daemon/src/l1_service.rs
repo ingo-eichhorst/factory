@@ -89,6 +89,19 @@ impl<'s> L1Service<'s> {
         }
         Provide::<factory_kernel::CodexModelsFact>::get(&provider, &()).await.ok()
     }
+
+    /// The visitor totals (`#431`) of the public sites a scope and everything
+    /// below it declare: the declared files, read fresh. L1 keeps no copy.
+    pub(crate) fn web_analysis(&self, scope: Option<&str>) -> factory_core::error::Result<factory_infrastructure::web_analysis::WebAnalysisReport> {
+        let snapshot = self.wiring.snapshot();
+        let (_, within) = factory_kernel::scope_subtree(&snapshot.config.scopes, scope)?;
+        Ok(factory_infrastructure::web_analysis::WebAnalysisReport {
+            scopes: within
+                .into_iter()
+                .filter_map(|s| Some(factory_infrastructure::web_analysis::read(&snapshot.root, &s.name, &s.path, s.web_analysis.as_ref()?)))
+                .collect(),
+        })
+    }
 }
 
 /// Test-only forwarders so the existing tests keep calling `engine.<method>`.
@@ -137,5 +150,57 @@ mod test_forwarders {
         pub(crate) async fn environment_samples(&self, query: SampleQuery) -> Result<SamplePage> {
             self.l1_service().environment_samples(query).await
         }
+    }
+}
+
+#[cfg(test)]
+mod web_analysis_tests {
+    use crate::engine::Engine;
+    use factory_core::config::{Config, Factory, Instance, Scope};
+    use factory_infrastructure::web_analysis::WebAnalysisDecl;
+    use factory_plugins::{Registry, SqliteStore};
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    fn scope(name: &str, file: Option<&str>) -> Scope {
+        Scope {
+            name: name.rsplit('/').next().unwrap().into(),
+            path: PathBuf::from(name),
+            web_analysis: file.map(|f| WebAnalysisDecl { file: Some(f.into()) }),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_scope_shows_its_own_and_its_childrens_sites() {
+        let root = std::env::temp_dir().join(format!("factory-l1-web-analysis-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("projects/site/blog")).unwrap();
+        let document = r#"{"version":1,"generated_at":"2026-12-26T10:00:00Z","sites":{"example.org":{"days":{}}}}"#;
+        std::fs::write(root.join("projects/site/blog/web.json"), document).unwrap();
+        let config = Config {
+            instance: Instance { id: "test".into(), name: "test".into() },
+            scopes: vec![
+                scope("projects/site", Some("missing.json")),
+                scope("projects/site/blog", Some("web.json")),
+                scope("projects/plain", None),
+            ],
+            ..Default::default()
+        };
+        let engine = Arc::new(Engine::new(
+            Factory { root: root.clone(), config },
+            Registry::with_builtins(),
+            Arc::new(SqliteStore::in_memory().unwrap()),
+            PathBuf::from("/bin/factory"),
+            Vec::new(),
+        ));
+        let rows = |scope: Option<&str>| engine.l1_service().web_analysis(scope).unwrap().scopes;
+        let names = |scope| rows(scope).into_iter().map(|r| r.scope).collect::<Vec<_>>();
+        assert_eq!(names(None), ["site", "blog"], "a scope that declares nothing has no row");
+        assert_eq!(names(Some("site")), ["site", "blog"]);
+        assert_eq!(names(Some("blog")), ["blog"]);
+        assert!(names(Some("plain")).is_empty());
+        assert!(rows(Some("site"))[0].reason.is_some() && rows(Some("blog"))[0].sites.contains_key("example.org"));
+        assert!(engine.l1_service().web_analysis(Some("nowhere")).is_err());
+        std::fs::remove_dir_all(root).ok();
     }
 }
