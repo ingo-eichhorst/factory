@@ -127,6 +127,7 @@ fn router(engine: Arc<Engine>) -> Router {
         .route("/api/important-dates", get(important_dates))
         .route("/api/infrastructure", get(infrastructure))
         .route("/api/environments", get(environments))
+        .route("/api/web-analysis", get(web_analysis))
         .route("/api/environments/promote", post(environment_promote))
         .route("/api/environments/recover", post(environment_recover))
         .route("/api/environments/check", post(environment_check))
@@ -507,6 +508,11 @@ struct EnvironmentsQuery {
 /// `GET /api/environments?scope=` -- the Operations tab (`#185`).
 async fn environments(State(engine): State<Arc<Engine>>, Query(q): Query<EnvironmentsQuery>) -> AxumResponse {
     run(&engine, Request::Environments { scope: q.scope }).await
+}
+
+/// `GET /api/web-analysis?scope=` -- visitor totals of the public sites.
+async fn web_analysis(State(engine): State<Arc<Engine>>, Query(q): Query<EnvironmentsQuery>) -> AxumResponse {
+    run(&engine, Request::WebAnalysis { scope: q.scope }).await
 }
 
 async fn environment_promote(

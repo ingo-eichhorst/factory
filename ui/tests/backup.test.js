@@ -140,8 +140,8 @@ const REPORT = {
 test("L1 gains a Backup tab after Infrastructure, with a view and a sub-label that names it", () => {
   assert.match(page, /id="tab-infrastructure"[^>]*>Infrastructure<\/button>[\s\S]*<button id="tab-backup" hidden>Backup<\/button>/);
   assert.match(page, /id="view-backup"/);
-  assert.match(page, /title="L1 · Host, daemon, Doctor, operations, backup and Mac">Infrastructure<\/button>/);
-  assert.match(app, /infra: \["infrastructure", "doctor", "environments", "backup", "mac", "dates"\]/);
+  assert.match(page, /title="L1 · Host, daemon, Doctor, backup and Mac">Infrastructure<\/button>/);
+  assert.match(app, /infra: \["infrastructure", "doctor", "backup", "mac", "dates"\]/);
   assert.match(app, /backup: \{ onShow: startBackup, onHide: stopAgentPoll, tail: backupTabs\.tail\(\) \}/);
   assert.match(app, /state\.tab === "backup"/, "the rail's re-render names every tab");
   assert.match(app, /isBackupEvent\(ev\) && state\.tab === "backup"/, "backup_* events refetch the page");

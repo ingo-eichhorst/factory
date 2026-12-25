@@ -1,4 +1,6 @@
-//! L1 Operations (#185): the environments the systems Factory builds run in.
+//! Operations (#185, a Process tab since #431): the environments the systems
+//! Factory builds run in, and in its Web analysis tab who visits the public
+//! sites (`web-analysis.js`).
 //! One answer from `/api/environments`, drawn as a card per environment in
 //! promotion order -- its status, what release runs there, uptime against
 //! its SLO, error budget, each check's last day and the four DORA keys --
@@ -18,6 +20,7 @@ import { formatDay, formatTime } from "./ui-model.js";
 import { disclose, stat } from "./infra-model.js";
 import { dateBadges, loadDateBadges } from "./dates.js";
 import { scrim, dropModal, closeModal } from "./modal.js";
+import { loadWebAnalysis, wireWebAnalysis } from "./web-analysis.js";
 import {
   CONFIG_SNIPPET,
   MISSING,
@@ -269,6 +272,7 @@ export async function refreshEnvironments() {
   try {
     const [loaded] = await Promise.all([loadEnvironments(), loadDateBadges()]);
     if (loaded) renderEnvironments();
+    if (environmentTabs.current === "web") await loadWebAnalysis();
   } finally {
     if (button) button.disabled = false;
   }
@@ -549,7 +553,7 @@ function empty() {
 
 // ------------------------------------------------------------------ the view
 
-export const environmentTabs = pageTabs(["environments", "deployments", "releases", "effectiveness", "recovery"], "Operations");
+export const environmentTabs = pageTabs(["environments", "web", "deployments", "releases", "effectiveness", "recovery"], "Operations");
 
 /// The evidence behind one deployment or release, over the page.
 const releaseOverlay = pageDetail("release", "Release evidence", async ([scope, commit, deployment], pane, view) => {
@@ -622,6 +626,8 @@ export function renderEnvironments() {
   if (stamp) stamp.textContent = report ? `as of ${formatTime(report.generated_at)}` : "";
   const page = $("environments");
   if (!page) return;
+  const web = $("web-analysis");
+  if (web) web.hidden = !report;
   if (!report) {
     page.innerHTML = "";
     page.hidden = true;
@@ -646,7 +652,8 @@ export function renderEnvironments() {
   const down = report.environments.filter(c => statusTone(c.status) === "bad").length;
   const tab = (id, label, more = {}) => (panes[id] ? [{ id, label, ...more, els: [pane(id)] }] : []);
   environmentTabs.apply(page.querySelector?.("#sys-tabs"), [
-    ...tab("environments", "Environments", { count: down || undefined, dot: down > 0 }),
+    ...tab("environments", "Server status", { count: down || undefined, dot: down > 0 }),
+    { id: "web", label: "Web analysis", els: [$("web-analysis")] },
     ...tab("deployments", "Deployments", { dot: report.environments.some(c => c.running) }),
     ...tab("releases", "Releases"),
     ...tab("effectiveness", "Effectiveness"),
@@ -683,5 +690,10 @@ export function wireEnvironments() {
   const page = $("environments");
   if (!page) return;
   page.onclick = handle;
-  if (page.addEventListener) onMore(page, renderEnvironments);
+  if (page.addEventListener) {
+    onMore(page, renderEnvironments);
+    // Its data is only asked for while somebody looks at it.
+    page.addEventListener("ui-tab", event => { if (event.detail === "web") void loadWebAnalysis(); });
+  }
+  wireWebAnalysis();
 }

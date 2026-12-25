@@ -2143,7 +2143,40 @@ button.linklike:hover { color: var(--signal); }
   .dates-when { grid-column: 2; grid-row: 1 / span 2; max-width: 150px; }
 }
 
-/* ======================================================= L1 operations (#185):
+/* ================================================ Operations: web analysis (#431)
+   Visits as thin columns and rankings with a bar for the share: one measure,
+   so one colour. The columns share the Line page's axes. */
+.wa { padding: var(--sp-3) 14px 14px; }
+section.wa > :is(p, h4, dl) { margin-inline: 0; }
+.wa table { margin: 0; }
+#environments:has(#sys-pane-environments.tab-off) { gap: 0; }
+.wa-head, .wa-range { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin-bottom: var(--sp-3); }
+.wa-head .sp { flex: 1; }
+.wa-site, .wa-range label { display: flex; align-items: center; gap: var(--sp-2); margin: 0; }
+b.wa-site { font: 600 var(--fs-4)/1.3 var(--sans); }
+.wa-site select, .wa-range input { width: auto; margin: 0; }
+.wa-range { font-size: var(--fs-2); color: var(--ink-2); }
+.wa-range .seg { flex-wrap: wrap; flex-shrink: 1; }
+.wa h4 { margin: var(--sp-4) 0 var(--sp-2); font: 600 var(--fs-3)/1.3 var(--sans); }
+.wa h4 .sub { font-weight: 400; margin-left: 6px; }
+.wa-figs { display: flex; flex-wrap: wrap; gap: var(--sp-3) var(--sp-6); margin: 0; }
+.wa-fig dt { font-size: var(--fs-2); color: var(--muted); }
+.wa-fig dd { margin: 2px 0; font: 600 var(--fs-6)/1.1 var(--sans); color: var(--ink); }
+.wa-plot { flex: 1; min-width: 0; height: 160px; display: flex; align-items: stretch; border-bottom: 1px solid var(--line); }
+.wa-col { flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; justify-content: center; }
+.wa-col i { display: block; width: calc(100% - 2px); max-width: 24px; background: var(--chart-1); border-radius: 3px 3px 0 0; }
+.wa-col:hover { background: var(--signal-wash); }
+.wa-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr)); gap: 0 var(--sp-6); }
+.wa-list, .wa-hours { min-width: 0; }
+@media (min-width: 900px) { .wa-hours { grid-column: span 2; } }
+.wa-list ul { list-style: none; margin: 0; padding: 0; }
+.wa-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--sp-2); padding: 3px 0; font-size: var(--fs-2); color: var(--ink-2); }
+.wa-l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wa-n { font: 500 var(--fs-2)/1.5 var(--mono); color: var(--ink); }
+.wa-list li i { grid-column: 1 / -1; display: block; height: 4px; min-width: 1px; background: var(--chart-1); border-radius: 0 3px 3px 0; }
+.wa-code { max-height: 320px; overflow: auto; font: 400 var(--fs-1)/1.5 var(--mono); }
+
+/* ======================================================= Operations (#185):
    one card per environment, its left edge and dot the status -- green,
    amber, red from the shared `--run`/`--wait`/`--fault`, muted for unknown
    -- then each check's last day as 48 half-hour slots, the deployment

@@ -1,0 +1,82 @@
+# Web analysis: the collector
+
+Counts visits to public sites without a third party. A measured page reports to
+this small service on a public server; Factory fetches the totals and shows them
+in Process → Operations → Web analysis. The service never calls Factory, because
+the daemon's HTTP interface has no authentication and must not be public.
+
+| File | What it is |
+|---|---|
+| `collector.mjs` | the service: Node 22.13 or newer, no dependencies, one SQLite file |
+| `snippet.html` | what a measured page carries |
+| `web-analysis.service` | the systemd unit, with no network access beyond localhost |
+| `collector.test.mjs` | `node --test examples/web-analysis/collector.test.mjs` |
+
+## What is counted
+
+- **View:** every page load.
+- **Visit:** an arrival from another site, or from none, that stayed 4.5 seconds.
+  Another arrival of the same visitor within 30 minutes of their last page is the
+  same visit. counter.dev uses the same rule, but marks the session in the
+  browser; two tabs opened within 30 minutes are two visits there and one here.
+- **Visitor:** counted once a day.
+- Per day also: page, first page of a visit, referring host, country, language,
+  browser, platform, device (computer, phone, tablet) and hour, plus how many
+  requests were left out because they came from a bot or an objecting browser.
+- The last 30 visits, with time, country, referring host, device and platform.
+
+A field keeps at most 200 different values a day; the rest is `Other`.
+
+## What it does with personal data
+
+- **Nothing is stored in the browser.** The page sends its path and the host the
+  visitor came from. Everything else comes from the request's own headers.
+- **The IP address stays in memory.** It gives the country (from a local file) and
+  part of a key: HMAC-SHA-256 of site, address and User-Agent with a random
+  secret. The key recognises a visitor within one day. Secret and keys are
+  replaced at midnight and at every restart, and neither they nor the address
+  reach the disk or a log. The privacy notice of a measured site has to say this.
+- **An objection is honoured:** a browser that sends `DNT: 1` or `Sec-GPC: 1` is
+  not counted (Art. 21(5) GDPR).
+- The reverse proxy must not log these requests either. Caddy does not unless a
+  site has a `log` directive.
+
+Screen sizes, which counter.dev shows, are left out: reading them queries the
+visitor's device, which needs consent in Germany (§ 25 TDDDG).
+
+## Setting it up
+
+1. Make a token and keep it where Factory fetches from. The server only gets its hash.
+
+       umask 077; openssl rand -hex 32 > token; printf %s "$(cat token)" | shasum -a 256
+
+2. On the server: `collector.mjs` to `/opt/web-analysis/`, the unit to
+   `/etc/systemd/system/`, `apt install geoip-database` for the countries, and
+   `/etc/web-analysis.env`:
+
+       WEB_ANALYSIS_SITES=example.org
+       WEB_ANALYSIS_TOKEN_SHA256=<the hash>
+       WEB_ANALYSIS_DB=/var/lib/web-analysis/totals.sqlite
+
+3. In the site block of the reverse proxy. The service trusts the last entry of
+   `X-Forwarded-For`, which Caddy sets to the address it sees:
+
+       handle /stats/* {
+           reverse_proxy 127.0.0.1:3110 {
+               header_up -Cookie
+           }
+       }
+
+4. On the measured page: `snippet.html` with the server's name, and that name in
+   `connect-src` if the page has a Content-Security-Policy.
+5. Fetch: `curl -H "Authorization: Bearer $(cat token)" https://<server>/stats/export?from=2027-01-01`,
+   on a schedule, into the file the scope names under `web_analysis:` (README,
+   "Operations"). Write it under another name first and rename it, so that nobody
+   reads half a document.
+
+To delete a site with its data, take it out of `WEB_ANALYSIS_SITES`, run
+`DELETE FROM totals WHERE site = '…'; DELETE FROM recent WHERE site = '…';` on the
+database, and restart the service.
+
+The country file is Ubuntu's `geoip-database`: this product includes GeoLite data
+created by MaxMind, available from <http://maxmind.com/>.

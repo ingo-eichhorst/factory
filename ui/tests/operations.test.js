@@ -22,14 +22,14 @@ const REPORT = JSON.parse(readFileSync(new URL("./fixtures/operations-report.jso
 
 // ------------------------------------------------------------- the frame
 
-test("Line is L4's last tab, after Tasks, Intake and Workflows, and is served", () => {
+test("Line is an L4 tab after Tasks, Intake and Workflows, and is served", () => {
   // `#185` renamed it from Operations, which now means the running systems.
   assert.match(page, /id="tab-workflows"[^>]*>Workflows<\/button>\s*<button id="tab-line"[^>]*>Line<\/button>/);
   assert.match(page, /id="view-line"/);
   assert.match(page, /<div id="view-line" hidden>\s*<div class="bar">\s*<h2>Line<\/h2>/);
   assert.doesNotMatch(page, /id="tab-operations"/);
-  assert.match(page, /title="L4 · Tasks, intake, workflows, line">Process<\/button>/);
-  assert.match(wiring, /proc: \["tasks", "intake", "workflows", "line"\]/);
+  assert.match(page, /title="L4 · Tasks, intake, workflows, line, operations">Process<\/button>/);
+  assert.match(wiring, /proc: \["tasks", "intake", "workflows", "line", "environments"\]/);
   // Its tab is part of the address since #415.
   assert.match(wiring, /line: \{ onShow: showOperations, onHide: hideOperations, tail: \{ write: operationsTail, read: readOperationsTail \} \}/);
   // An old link to the tab lands on it under its new name.
