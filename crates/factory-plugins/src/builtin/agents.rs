@@ -143,9 +143,15 @@ impl Agent for HarnessAgent {
     }
 
     /// `<harness> --version`: the one flag every harness this build ships
-    /// answers without starting a session, a model call, or an update.
+    /// answers without starting a session, a model call, or an update. And
+    /// for codex, the programs it starts from its own folder, by the same
+    /// names `scripts/repair-harness` has for them.
     fn health_probe(&self) -> Option<HealthProbe> {
-        Some(HealthProbe::version(self.harness.clone()))
+        let probe = HealthProbe::version(self.harness.clone());
+        Some(match Path::new(&self.harness).file_name().and_then(|name| name.to_str()) {
+            Some("codex") => probe.with_companions(&["codex-code-mode-host", "codex-exec-server"]),
+            _ => probe,
+        })
     }
 
     /// Recorded identities only; never an interactive picker or "latest".
@@ -699,6 +705,21 @@ mod tests {
     use factory_core::adapter::agent::TaskBinding;
     use factory_core::task::{Task, TaskStatus};
     use std::path::PathBuf;
+
+    #[test]
+    fn codex_alone_is_probed_with_the_programs_it_starts_beside_itself() {
+        let companions = |harness: &str| HarnessAgent::new("x", harness, "test").health_probe().unwrap().companions;
+        let codex = ["codex-code-mode-host", "codex-exec-server"];
+        assert_eq!(companions("codex"), codex);
+        assert_eq!(companions("/opt/homebrew/bin/codex"), codex, "a path is the same harness");
+        for harness in ["claude", "pi", "opencode"] {
+            assert!(companions(harness).is_empty(), "{harness} starts nothing beside itself");
+        }
+        // What `repair-harness codex` checks and signs for: a companion only
+        // one of the two knows is held without a repair, or repaired unseen.
+        let script = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/repair-harness")).unwrap();
+        assert!(script.contains(&format!("companions=\"{}\"", codex.join(" "))), "the script's own list differs");
+    }
 
     #[test]
     fn resume_specs_use_only_recorded_identities() {

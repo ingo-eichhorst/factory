@@ -14,7 +14,13 @@
 //!   always did;
 //! - the answer is cached per binary, both ways, and one probe runs at a
 //!   time: five dispatches to one harness in the same tick probe it once,
-//!   and the other four wait for that answer rather than asking again.
+//!   and the other four wait for that answer rather than asking again;
+//! - a harness that starts other programs from its own folder
+//!   (`HealthProbe::companions`) is only as healthy as each of them, asked
+//!   `--help`. macOS can hold one again within minutes of a repair, so a
+//!   healthy answer that covered a companion is shared by whoever was already
+//!   waiting for it and then never trusted again: every later dispatch asks
+//!   for itself.
 //!
 //! One lock for every binary, not one each: probes are rare (a few minutes
 //! apart per binary at most) and bounded by their timeout, and a harness that
@@ -49,6 +55,8 @@ pub use factory_kernel::HarnessVerdict as Verdict;
 struct Entry {
     harness: String,
     outcome: Result<String, String>,
+    /// The harness has companions, so a healthy `outcome` is not cached.
+    companions: bool,
     /// When it was probed, for the cache.
     checked: Instant,
     checked_at: DateTime<Utc>,
@@ -122,6 +130,15 @@ pub fn binary_of(probe: &HealthProbe) -> String {
         .unwrap_or_else(|| probe.program().to_string())
 }
 
+/// The companions of `probe` this install has: beside the real binary, which
+/// a Homebrew or npm link on `PATH` only points at.
+fn companions_of(probe: &HealthProbe) -> Vec<PathBuf> {
+    let Some(binary) = resolve(probe.program()).and_then(|p| p.canonicalize().ok()) else {
+        return Vec::new();
+    };
+    probe.companions.iter().map(|name| binary.with_file_name(name)).filter(|path| path.exists()).collect()
+}
+
 impl HarnessHealth {
     pub fn new() -> Self {
         Self::default()
@@ -157,8 +174,9 @@ impl HarnessHealth {
         if let Some(resolved) = resolve(probe.program()) {
             command[0] = resolved.display().to_string();
         }
-        let shown = command.join(" ");
-        let outcome = match tokio::spawn(run_probe(command, timeout)).await {
+        let companions = companions_of(probe);
+        let has_companions = !companions.is_empty();
+        let outcome = match tokio::spawn(run_probes(command, companions, timeout)).await {
             Ok(outcome) => outcome,
             Err(error) => {
                 // Not the harness's fault, so nothing is cached and nothing
@@ -168,20 +186,7 @@ impl HarnessHealth {
                 return Verdict::Healthy;
             }
         };
-        let outcome = match outcome {
-            Ok(version) => Ok(version),
-            Err(ProbeError::NotFound) => Err(format!(
-                "`{}` was not found on the daemon's PATH",
-                probe.program()
-            )),
-            Err(ProbeError::Spawn(e)) => Err(format!("`{shown}` could not be started: {e}")),
-            Err(ProbeError::TimedOut) => Err(format!("`{shown}` did not answer in {}s", timeout.as_secs())),
-            Err(ProbeError::Exited(status, said)) => Err(match said {
-                Some(said) => format!("`{shown}` exited with {status}: {said}"),
-                None => format!("`{shown}` exited with {status}"),
-            }),
-        };
-        self.record(harness, &binary, outcome)
+        self.record(harness, &binary, outcome, has_companions)
     }
 
     fn cached(
@@ -200,6 +205,7 @@ impl HarnessHealth {
         } else {
             let age = entry.checked.elapsed();
             match entry.outcome {
+                Ok(_) if entry.companions => false,
                 Ok(_) => age < Duration::from_secs(config.cache_seconds),
                 Err(_) => trust_failure && age < Duration::from_secs(config.retry_seconds),
             }
@@ -207,7 +213,7 @@ impl HarnessHealth {
         fresh.then(|| verdict_of(binary, &entry.outcome))
     }
 
-    fn record(&self, harness: &str, binary: &str, outcome: Result<String, String>) -> Verdict {
+    fn record(&self, harness: &str, binary: &str, outcome: Result<String, String>, companions: bool) -> Verdict {
         let now = Utc::now();
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let previous = cache.get(binary);
@@ -228,6 +234,7 @@ impl HarnessHealth {
             Entry {
                 harness: harness.to_string(),
                 outcome,
+                companions,
                 checked: Instant::now(),
                 checked_at: now,
                 unhealthy_since,
@@ -359,7 +366,34 @@ enum ProbeError {
     Exited(String, Option<String>),
 }
 
-/// Run the probe once: its first line of output when it exits zero in time.
+/// The harness's own probe, then each companion by `--help`, up to the first
+/// that does not answer: the harness's version, or what went wrong. Each has
+/// the whole timeout to itself -- one that answers takes milliseconds, and
+/// only the last one asked can use it up.
+async fn run_probes(command: Vec<String>, companions: Vec<PathBuf>, timeout: Duration) -> Result<String, String> {
+    let version = probe_or_why(command, timeout).await?;
+    for companion in companions {
+        probe_or_why(vec![companion.display().to_string(), "--help".into()], timeout)
+            .await
+            .map_err(|why| format!("its companion {why}"))?;
+    }
+    Ok(version)
+}
+
+/// `run_probe`, with a failure put in words that name the command.
+async fn probe_or_why(command: Vec<String>, timeout: Duration) -> Result<String, String> {
+    let (program, shown) = (command[0].clone(), command.join(" "));
+    run_probe(command, timeout).await.map_err(|error| match error {
+        ProbeError::NotFound if program.contains('/') => format!("`{program}` was not found"),
+        ProbeError::NotFound => format!("`{program}` was not found on the daemon's PATH"),
+        ProbeError::Spawn(e) => format!("`{shown}` could not be started: {e}"),
+        ProbeError::TimedOut => format!("`{shown}` did not answer in {}s", timeout.as_secs()),
+        ProbeError::Exited(status, Some(said)) => format!("`{shown}` exited with {status}: {said}"),
+        ProbeError::Exited(status, None) => format!("`{shown}` exited with {status}"),
+    })
+}
+
+/// Run one command once: its first line of output when it exits zero in time.
 async fn run_probe(command: Vec<String>, timeout: Duration) -> Result<String, ProbeError> {
     let program = &command[0];
     if !program.contains('/') {
@@ -739,6 +773,88 @@ pub(crate) mod tests {
         assert_eq!(probes(&dir, "codex"), 2, "a repair makes the next ask probe again");
         std::fs::remove_dir_all(dir).ok();
     }
+
+    /// `<dir>/bin/codex`, a link to `<dir>/cask/codex` the way Homebrew
+    /// installs one, with `codex-code-mode-host` beside the real file. The
+    /// host answers `--help` alone, and hangs on it while `<dir>/held` is
+    /// there. Answers the link.
+    fn fake_codex(dir: &Path) -> PathBuf {
+        let cask = dir.join("cask");
+        let codex = fake_harness(&cask, "codex", "echo 'codex-cli 0.180.0'");
+        fake_harness(
+            &cask,
+            "codex-code-mode-host",
+            &format!("[ \"$1\" = --help ] || exit 2\n[ -e '{}' ] && sleep 30; echo 'Usage: host'", dir.join("held").display()),
+        );
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let link = dir.join("bin/codex");
+        std::os::unix::fs::symlink(codex, &link).unwrap();
+        link
+    }
+
+    fn codex_probe(link: &Path) -> HealthProbe {
+        HealthProbe::version(link.display().to_string()).with_companions(&["codex-code-mode-host", "codex-exec-server"])
+    }
+
+    #[tokio::test]
+    async fn a_held_companion_makes_a_harness_that_answers_its_version_unhealthy() {
+        let dir = scratch("companion");
+        let link = fake_codex(&dir);
+        std::fs::write(dir.join("held"), "").unwrap();
+        let health = HarnessHealth::new();
+        let started = Instant::now();
+        let verdict = health.check("codex", &codex_probe(&link), &fast(), true).await;
+        assert!(started.elapsed() < Duration::from_secs(10), "bounded by the timeout, not the sleep");
+        let Verdict::Unhealthy { binary, problem } = verdict else { panic!("a held companion is unhealthy") };
+        assert_eq!(binary, link.display().to_string(), "the harness is what is unhealthy, by its own binary");
+        assert!(problem.contains("/cask/codex-code-mode-host --help` did not answer in 3s"), "names the companion: {problem}");
+        assert_eq!(probes(&dir.join("cask"), "codex"), 1, "and the harness itself was asked first");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_companion_the_install_does_not_have_is_not_missed() {
+        let dir = scratch("companion-none");
+        let bin = fake_harness(&dir, "codex", "echo 'codex-cli 0.157.0'");
+        let health = HarnessHealth::new();
+        let probe = codex_probe(&bin);
+        assert_eq!(health.check("codex", &probe, &fast(), true).await, Verdict::Healthy);
+        assert_eq!(health.check("codex", &probe, &fast(), true).await, Verdict::Healthy);
+        assert_eq!(probes(&dir, "codex"), 1, "with nothing beside it, a healthy answer is cached as ever");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The hold came back within five minutes of a repair (2026-12-25), so a
+    /// healthy answer from before this ask says nothing about a companion.
+    #[tokio::test]
+    async fn a_companion_held_since_the_last_healthy_answer_is_found_at_the_next_ask() {
+        let dir = scratch("companion-again");
+        let link = fake_codex(&dir);
+        let health = Arc::new(HarnessHealth::new());
+        let probe = codex_probe(&link);
+        let checks: Vec<_> = (0..5)
+            .map(|_| {
+                let (health, probe) = (health.clone(), probe.clone());
+                tokio::spawn(async move { health.check("codex", &probe, &fast(), true).await })
+            })
+            .collect();
+        for check in checks {
+            assert_eq!(check.await.unwrap(), Verdict::Healthy);
+        }
+        let rows = health.rows(&[("codex".into(), probe.clone())], None);
+        assert_eq!(rows[0].version.as_deref(), Some("codex-cli 0.180.0"), "the version is still the harness's own");
+        assert_eq!(probes(&dir.join("cask"), "codex-code-mode-host"), 1, "five at once share one probe");
+
+        std::fs::write(dir.join("held"), "").unwrap();
+        assert!(fast().cache_seconds > 60, "well within what a healthy answer is trusted for");
+        assert!(matches!(health.check("codex", &probe, &fast(), true).await, Verdict::Unhealthy { .. }));
+        // Unhealthy is cached like any other: every task on it is held on
+        // this one answer rather than waiting out a timeout of its own.
+        assert!(matches!(health.check("codex", &probe, &fast(), true).await, Verdict::Unhealthy { .. }));
+        assert_eq!(probes(&dir.join("cask"), "codex-code-mode-host"), 2);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     // -- the daemon's side: a dispatch to a harness that does not start -----
 
     mod dispatch {
@@ -1210,6 +1326,102 @@ pub(crate) mod tests {
             engine.l4_service().start_run(&t.id, Trigger::Schedule).await;
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert_eq!(probes(&dir, "repair-harness"), 0, "auto_repair is off by default");
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        /// The incident: codex answers `--version`, macOS holds the host its
+        /// tool calls go through, and every run dies as an `ack_timeout`.
+        #[tokio::test]
+        async fn a_companion_held_after_a_good_dispatch_blocks_the_next_task_with_no_run() {
+            let dir = scratch("gate-companion");
+            let link = fake_codex(&dir);
+            let engine = engine(&dir, &link, fast());
+            let first = task(&engine, "fake").await;
+            engine.l4_service().start_run(&first.id, Trigger::Schedule).await;
+            assert_eq!(engine.l4.store.runs(&first.id, 10).await.unwrap().len(), 1, "codex and its host answer");
+
+            std::fs::write(dir.join("held"), "").unwrap();
+            let t = task(&engine, "fake").await;
+            engine.l4_service().start_run(&t.id, Trigger::Schedule).await;
+            let now = engine.l4.store.get(&t.id).await.unwrap().unwrap();
+            assert_eq!(now.status, TaskStatus::Blocked, "blocked, never failed");
+            let why = now.error.unwrap_or_default();
+            assert!(why.contains("codex-code-mode-host --help"), "names the companion: {why}");
+            assert!(why.contains("scripts/repair-harness codex"), "repairs the harness, not the companion: {why}");
+            assert!(engine.l4.store.runs(&t.id, 10).await.unwrap().is_empty(), "no run was started");
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[tokio::test]
+        async fn the_automatic_repair_acts_on_a_held_companion_and_the_task_is_then_released() {
+            let dir = scratch("gate-companion-auto");
+            let link = fake_codex(&dir);
+            std::fs::write(dir.join("held"), "").unwrap();
+            let repair = fake_harness(
+                &dir,
+                "repair-harness",
+                &format!("[ \"$1\" = codex ] || exit 2\nrm -f '{}'; echo swapped", dir.join("held").display()),
+            );
+            let config = HarnessHealthConfig {
+                retry_seconds: 0,
+                auto_repair: true,
+                repair_script: Some(repair.display().to_string()),
+                ..fast()
+            };
+            let engine = engine(&dir, &link, config.clone());
+            let t = task(&engine, "fake").await;
+            engine.l4_service().start_run(&t.id, Trigger::Schedule).await;
+            assert_eq!(engine.l4.store.get(&t.id).await.unwrap().unwrap().status, TaskStatus::Blocked);
+            let e = engine.clone();
+            eventually(|| {
+                let e = e.clone();
+                async move { e.l3.harness.rows(&[], None)[0].auto_repair.is_some() }
+            })
+            .await;
+            engine.release_recovered(&config).await;
+            let (e, id) = (engine.clone(), t.id.clone());
+            eventually(|| {
+                let (e, id) = (e.clone(), id.clone());
+                async move { e.l4.store.runs(&id, 10).await.unwrap().len() == 1 }
+            })
+            .await;
+            assert_eq!(probes(&dir, "repair-harness"), 1, "run once");
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        /// Asking afresh is for a dispatch. The recheck asks once per binary,
+        /// however many tasks wait on it.
+        #[tokio::test]
+        async fn a_recheck_probes_a_companion_once_for_all_its_held_tasks() {
+            let dir = scratch("gate-companion-recheck");
+            let link = fake_codex(&dir);
+            std::fs::write(dir.join("held"), "").unwrap();
+            let engine = engine(&dir, &link, fast());
+            for n in 0..3 {
+                let t = engine
+                    .l4_service()
+                    .create(NewTask {
+                        title: format!("every second, {n}"),
+                        instructions: "true".into(),
+                        scope: Some("demo".into()),
+                        agent: Some("fake".into()),
+                        worktree: Some(false),
+                        schedule: Some(Schedule::Every { seconds: 1 }),
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap();
+                engine.l4_service().start_run(&t.id, Trigger::Schedule).await;
+                assert_eq!(engine.l4.store.get(&t.id).await.unwrap().unwrap().status, TaskStatus::Blocked);
+            }
+            // Past their next slot, so the release leaves them to the
+            // scheduler and no dispatch adds a probe of its own.
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            std::fs::remove_file(dir.join("held")).unwrap();
+            let before = probes(&dir.join("cask"), "codex-code-mode-host");
+            engine.release_recovered(&fast()).await;
+            assert_eq!(engine.l4_service().due_now().await.unwrap().len(), 3, "all three are released");
+            assert_eq!(probes(&dir.join("cask"), "codex-code-mode-host"), before + 1);
             std::fs::remove_dir_all(dir).ok();
         }
     }
