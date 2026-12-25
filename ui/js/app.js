@@ -3,6 +3,7 @@
 //! file that knows about all of them.
 
 import { $, api, state, connect, setTheme, currentTheme, toggleTheme, revealActive, TERMINAL } from "./core.js";
+import { settle } from "./login-form.js";
 import { initRail, writeHash, setRouter, readHash, applyRoute } from "./scopes.js";
 import { dropModal } from "./modal.js";
 import { applyLayer, layerNow } from "./detail.js";
@@ -603,6 +604,7 @@ function startInbox() {
 // ---------------------------------------------------------------------- boot
 
 async function boot() {
+  settle();
   // Before anything loads, so a returning visitor never sees the other shape
   // flash up first.
   applyTasksView(currentTasksView());

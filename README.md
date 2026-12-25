@@ -66,7 +66,9 @@ factory task create "heartbeat" -i "date >> beat.txt" --agent shell --schedule "
 factory watch
 ```
 
-The web UI is at <http://127.0.0.1:8787>.
+The web UI is at <http://127.0.0.1:8787>. Give it a password with
+`factory login set-password` (see "The login"); a daemon bound past loopback
+answers no browser until it has one.
 
 ## Task agents and standing agents
 
@@ -400,8 +402,9 @@ scope:
   scope's own worker or whichever agent it names, never as the triager.
 
 An agent says which one it is by presenting the token Factory put in its
-session as `FACTORY_TOKEN`; the CLI sends it on every request. No token means
-the owner.
+session as `FACTORY_TOKEN`; the CLI sends it on every request. Over the socket
+no token means the owner; over HTTP it means nobody, unless the request comes
+from a browser that has logged in (see "The login").
 
 Those three are not the whole list. A role is a **name**, a set of **grants**,
 and a **reach**, and an instance names as many as its way of working needs:
@@ -937,7 +940,9 @@ lifecycle follow-up, pending whether herdr can reattach `sandbox exec --tty`.
   included, to the http interface's `POST /api/rpc` -- the same
   `Engine::handle` the socket reaches, so roles and grants apply exactly as
   they do there. `factory task report` and the `Stop`/`StopFailure` hooks'
-  `factory task turn-ended` both work over it. `--url` does the same by hand.
+  `factory task turn-ended` both work over it. `--url` does the same by hand,
+  with an agent's token: without one it is refused, because over HTTP only a
+  login is the owner (see "The login").
   The daemon has to serve the http interface (it does by default).
 - **The binaries.** The image carries its own Linux `factory` and `herdr`.
   `examples/openshell/build-image.sh` builds it: Factory's CLI cross-compiled
@@ -3977,8 +3982,8 @@ person, or a role given the standing permission, has to ask for it.
   posted twice even after a crash between the GitHub write and the local
   one.
 - **Surfaces.** CLI: `factory intake publish <id>`. HTTP: `POST
-  /api/intake/{id}/publish`, beside the other intake routes -- every browser
-  caller is the owner, which always passes. UI: "Approve and post to GitHub"
+  /api/intake/{id}/publish`, beside the other intake routes -- a browser
+  that has logged in is the owner, which always passes. UI: "Approve and post to GitHub"
   on a decided GitHub card (needs-info or, since a released item still shows
   its card for the ready window, ready too), with the state, the comment
   link, and any skipped labels or the last error. The agent guide's
@@ -6743,6 +6748,79 @@ owner writes into `task.create`, `task.run`, `task.update`, `task.list`,
 `intake.add` and `notify` envelopes, handled as the owner's -- see "Taking
 messages in".
 
+### The login
+
+The web interface has one user, the owner, and one password. Set it on the
+machine that runs Factory:
+
+```sh
+factory login set-password       # asks twice, shows nothing
+factory login status             # set since when, how many logins are open
+factory login logout-everywhere  # every browser has to log in again
+```
+
+There is no default password, and these three work for the owner only.
+`set-password` works over the control socket only, never from a browser, so it
+is also the way back in when the password is forgotten. It ends every login.
+
+**Who is let in.** `interfaces/login.rs` checks every request before the
+router sees it, so a route added later is closed until somebody opens it there.
+
+| | a browser that logged in | an agent's token | anything else |
+|---|---|---|---|
+| `GET /` | the UI | the login page | the login page, with 200 |
+| the login page's own files, `POST /api/login` | open | open | open |
+| `POST /api/rpc`, `/api/pages/publish`, `/api/tasks/{id}/report`, `/api/tasks/{id}/suggest` | the owner, or the agent whose token the body carries | that agent, with its role | 401; an unknown or expired token 403 |
+| everything else, both WebSockets included | the owner | 401 | 401 |
+
+So `factory --url` without an agent's token is refused, and so is a script that
+calls the API with `curl`. On the machine itself leave `--url` out: the control
+socket asks for no login. `factory agent configure <scope> --file agent.yaml`
+does there what `POST /api/agents/configure` does for the UI.
+
+**Without a password** a listener past loopback answers agents and nobody else,
+and its page names the command to run. A loopback listener works as it did
+before there was a login, with a warning at every start, but only for a browser
+that asked for `localhost` or a loopback address. A request for any other name
+came through a proxy, or from a site that pointed its own name at this machine,
+and is refused. **With a password** there is no exception for any address, and
+no header such as `X-Forwarded-For` or `Tailscale-User-Login` counts: anyone on
+the network can send one.
+
+**A login** is a random secret in a cookie that scripts cannot read
+(`HttpOnly`, `SameSite=Strict`, and `Secure` when the browser came over https).
+It lasts 30 days from its last use and survives a restart of the daemon. Log
+out under L1 Infrastructure, "Daemon and Mac". When a login ends, its open
+sockets close, and an open page asks for the password over what it shows, so
+nothing typed into it is lost.
+
+**Where a request comes from.** Every changing request and both WebSockets have
+to come from the interface's own page: the browser's `Origin` has to match the
+`Host` it asked for. A reverse proxy therefore has to pass the browser's `Host`
+on, which `tailscale serve` does.
+
+**Guessing** slows down for everyone at once, because behind a proxy every
+address looks the same. After five wrong passwords the next try waits 1 s, then
+2 s, and so on up to a minute; a quarter of an hour without a failure starts
+over. During a wait the right password is not checked either, so somebody who
+keeps guessing can keep others from logging in. Open logins go on working, and
+`set-password` clears the wait.
+
+**What is kept.** `.factory/secrets/login.json`, mode 0600: the password as an
+Argon2id hash, each login as the SHA-256 of its secret. No backup contains it,
+so a restored instance needs a password set. A file that cannot be read lets
+nobody in until a new password is set. `factory task log factory:login` shows
+logins, failures (the first at once, the rest counted every ten minutes),
+log-outs and new passwords, without password, secret or address.
+
+**What it protects against** is other devices and people on the network. It does
+not protect against a process that runs as the same user: that one can use the
+control socket, which asks for no login. It does not encrypt either. Over plain
+`http://` the password and the cookie can be read on the way, so put https in
+front of it (`tailscale serve`, or a reverse proxy) on a network you do not
+trust. A daemon older than the login ignores the password: going back to one
+opens the interface again.
+
 ## The web UI
 
 The header is one slim row (`#403`): the wordmark, the instance's name (its
@@ -7149,20 +7227,18 @@ liveness bridge are all at zero. What remains counted is deliberate: the pages
   a different feature, with its own questions about whose transcript is whose.
 - **The socket is the security boundary.** It is `0600` in `.factory/`, and the
   callback token only stops one running agent from closing another's run by
-  mistake. The HTTP interface has no authentication at all. It binds to
-  loopback by default; `bind: 0.0.0.0:8787` puts it on the local network, where
-  anyone who can reach it can start a task **and has a full keyboard on every
-  agent's terminal** — arrows, Ctrl-C, and whatever escape hatch the agent
-  itself offers, which for most of them is a shell. That bypasses the scope and
-  agent config entirely and runs as whoever runs the daemon. The daemon warns
-  on every start when it is bound past loopback, and prints the address a
-  person would actually type. The warning is the whole of the protection: put
-  this on a network you would hand a shell to, or leave it on loopback.
+  mistake. Whatever runs as the same user can use it, and is the owner there.
+  The HTTP interface lets in the owner's login and agents with their token (see
+  "The login"). That is worth a good password: whoever logs in can start a task
+  **and has a full keyboard on every agent's terminal** — arrows, Ctrl-C, and
+  whatever escape hatch the agent itself offers, which for most of them is a
+  shell. That bypasses the scope and agent config entirely and runs as whoever
+  runs the daemon.
 - **A scope's task engine is configuration, not a control.** The Roster says
   which engine a scope's tasks live in; changing it means editing
   that scope's `.factory/config.yaml` and restarting. A selector that rewrote the
-  configuration over an interface with no authentication is a different
-  decision, and it has not been made.
+  configuration from a browser is a different decision, and it has not been
+  made.
 - **First-run agent prompts.** An agent that has never seen a directory may ask
   a human to trust it before it will read the task. Factory cannot answer that
   for you. For a harness whose runtime reports through a lifecycle hook (`pi`,

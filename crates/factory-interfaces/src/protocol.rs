@@ -1466,6 +1466,74 @@ pub enum Request {
     /// answers this; HTTP uses its WebSocket instead.
     #[serde(rename = "subscribe")]
     Subscribe,
+    /// Whether the web interface has a password, since when, and how many
+    /// logins are open. The owner's alone, like the two below.
+    #[serde(rename = "login.status")]
+    LoginStatus,
+    /// Set the one password of the web interface, or replace it, which ends
+    /// every login. Over the control socket only: the http interface refuses
+    /// it even from a logged-in browser, so whoever finds one open cannot
+    /// lock the owner out. Journaled without the password.
+    #[serde(rename = "login.set_password")]
+    LoginSetPassword { password: Password },
+    /// End every login of the web interface; the password stays.
+    #[serde(rename = "login.logout_everywhere")]
+    LogoutEverywhere,
+}
+
+/// The web interface's password on its way to the daemon. It prints as
+/// nothing: a request can be logged whole without it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Password(String);
+
+impl Password {
+    /// The shortest one the daemon takes, in characters.
+    pub const MIN_CHARS: usize = 12;
+    /// The longest, in bytes: hashing is slow on purpose, and nobody's
+    /// password manager makes one this long.
+    pub const MAX_BYTES: usize = 1024;
+
+    pub fn new(password: impl Into<String>) -> Self {
+        Self(password.into())
+    }
+
+    /// The password itself, for the one place that hashes it.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+
+    /// Why this cannot be a new password, if it cannot.
+    pub fn refusal(&self) -> Option<String> {
+        if self.0.chars().count() < Self::MIN_CHARS {
+            return Some(format!("the password needs at least {} characters", Self::MIN_CHARS));
+        }
+        (self.0.len() > Self::MAX_BYTES).then(|| format!("the password is longer than {} bytes", Self::MAX_BYTES))
+    }
+}
+
+impl std::fmt::Debug for Password {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Password(hidden)")
+    }
+}
+
+/// `Request::LoginStatus`: the state of the web interface's login.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoginReport {
+    pub password_set: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_changed_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Logins that are open now, over every browser.
+    pub sessions: usize,
+    /// When the login that asked ends unless it is used again. Only the http
+    /// interface knows which one that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The login file is there and cannot be read, and why: nobody can log
+    /// in until a new password is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
 }
 
 /// The level that serves a request: the routing table the six level routers
@@ -1669,6 +1737,9 @@ impl Request {
             // Router
             Request::Status |
             Request::Adapters |
+            Request::LoginStatus |
+            Request::LoginSetPassword { .. } |
+            Request::LogoutEverywhere |
             Request::Subscribe => Router,
         }
     }
@@ -1702,6 +1773,10 @@ pub struct PageContentBody {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Payload {
+    /// The answer to every `login.*` request.
+    Login {
+        login: LoginReport,
+    },
     RunProvenance {
         records: Vec<factory_kernel::ArtifactProvenance>,
     },
@@ -2216,7 +2291,8 @@ pub enum Payload {
 /// the person at the socket. That is not a security boundary: every agent runs
 /// as the owner and can read the socket, so one that leaves the token out is
 /// indistinguishable from a person. It keeps agents inside their role by
-/// accident, not against intent.
+/// accident, not against intent. The http interface is the exception: there an
+/// absent token is the owner only behind a login.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Envelope {
     #[serde(flatten)]

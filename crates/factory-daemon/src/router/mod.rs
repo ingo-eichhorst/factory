@@ -97,7 +97,7 @@ mod tests {
         let table = table();
         assert_eq!(
             table.len(),
-            172,
+            175,
             "the routing table covers every Request variant"
         );
         let mut seen = BTreeSet::new();
@@ -113,6 +113,6 @@ mod tests {
                 assert!(seen.insert(name.clone()), "{name} has arms in two routers");
             }
         }
-        assert_eq!(seen.len(), 172);
+        assert_eq!(seen.len(), 175);
     }
 }

@@ -255,6 +255,7 @@ impl Engine {
         let (capacity_release_tx, capacity_release_rx) = tokio::sync::mpsc::unbounded_channel();
         let power = crate::power::PowerAssertions::new(factory.config.daemon.power_assertion);
         let workspaces = worktree::Owner::new(factory.worktrees_dir());
+        let login = crate::login::Login::load(&factory.factory_dir());
         Self {
             l1: crate::state::L1State {
                 backups: crate::backup::BackupStore::in_memory()
@@ -346,6 +347,7 @@ impl Engine {
                 started: Instant::now(),
                 booted_at: Utc::now(),
                 interfaces,
+                login,
                 site_walks: Default::default(),
                 site_memory: Default::default(),
             },

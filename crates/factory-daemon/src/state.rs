@@ -33,6 +33,8 @@ pub struct Shared {
     /// could not have been dispatched before it -- see `Engine::due_for`.
     pub(crate) booted_at: chrono::DateTime<Utc>,
     pub(crate) interfaces: Vec<String>,
+    /// The web interface's password and logins -- see `crate::login`.
+    pub(crate) login: crate::login::Login,
     /// The last walk of each scope's directory, with when it was taken. The
     /// site view asks for a scope's size on every run and agent event now, and
     /// a repository does not change size between two of them -- see
