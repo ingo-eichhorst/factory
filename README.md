@@ -5660,10 +5660,24 @@ serialization, post-upgrade checks, and alerting, are separate work tracked in
   `SIGKILL`ed with its group at the timeout, in a task of its own so a panic is
   a logged `JoinError` -- so a probe that hangs or panics cannot stall or take
   down the daemon.
+- **A harness is as healthy as the programs it starts from its own folder.**
+  codex answers `--version` while macOS holds the `codex-code-mode-host` every
+  one of its tool calls goes through, and each run then dies as an
+  `ack_timeout`. So the probe also names companions -- for codex,
+  `codex-code-mode-host` and `codex-exec-server`, the list `repair-harness`
+  has -- and each one that sits beside the real binary is asked `--help`, with
+  the same timeout. One that does not answer makes the harness unhealthy, and
+  everything below follows: the task is held, the reason names the companion,
+  the repair is `repair-harness codex`, and `auto_repair` acts on it when it is
+  on. A companion the installed version does not have is skipped.
 - **Cached per binary, one probe at a time.** The program is resolved on the
   daemon's `PATH` (a name with a `/` is used as it is), and the answer is kept
   per resolved path: a healthy one for `cache_seconds`, an unhealthy one for
-  `retry_seconds`. Five dispatches in one tick probe once.
+  `retry_seconds`. Five dispatches in one tick probe once. A healthy answer
+  that covered companions is the exception: only the dispatches already
+  waiting for it share it, and the next one probes again. macOS has held a
+  companion again within five minutes of a repair, and a probe that answers
+  costs milliseconds.
 - **A harness that does not answer, or exits non-zero, blocks the task before
   a run exists.** No run row, no session, nothing failed: the task goes to
   `blocked` with a reason naming the binary and the repair, e.g. ``codex does
@@ -5687,8 +5701,11 @@ serialization, post-upgrade checks, and alerting, are separate work tracked in
   and the expected developer team (OpenAI `2DC432GLL2` for codex, Anthropic
   `Q6L2SF6YDW` for Claude Code) and refuses on any mismatch, copies the folder
   beside itself without extended attributes, checks the copy answers
-  `--version`, and swaps it in by rename, keeping the old folder as
-  `<version>.stuck`. It never deletes anything. It overrides a decision macOS
+  `--version` and its companions `--help`, and swaps it in by rename, keeping
+  the old folder as `<version>.stuck`. It never deletes anything, so every
+  repair leaves one more copy of the install on disk. A codex that is already
+  running is not stopped: its process stays on the old files, now under the
+  `.stuck` name, until it is restarted. The repair overrides a decision macOS
   is holding, so the daemon runs it only when the owner sets `auto_repair:
   true` with a `repair_script` -- once per unhealthy stretch, bounded, the
   signature check applying all the same. v1 supports cask installs only:
@@ -5699,8 +5716,8 @@ serialization, post-upgrade checks, and alerting, are separate work tracked in
 daemon:
   harness_health:
     enabled: true            # the default
-    timeout_seconds: 10      # how long `--version` may take
-    cache_seconds: 180       # how long a healthy answer is trusted
+    timeout_seconds: 10      # how long `--version`, and each companion's `--help`, may take
+    cache_seconds: 180       # how long a healthy answer is trusted; one that covered companions never is
     retry_seconds: 60        # how often an unhealthy one is probed again
     repair_script: /Users/me/factory/scripts/repair-harness   # named in the reason
     auto_repair: false       # opt-in: run it without a person
