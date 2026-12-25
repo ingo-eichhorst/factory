@@ -248,11 +248,13 @@ is not up, or a surplus one a scale-down is draining, is refused as well.
 
 The conversation is the one the runtime's usage saw this instance's harness
 running as -- the same reading `factory task run --continue` resumes a run
-from -- and, when that names none, the one the harness itself keeps for the
-process in the session: Claude Code's `~/.claude/sessions/<pid>.json`
-(`CLAUDE_CONFIG_DIR` if set), or the `thread-writer-locks/<thread>.lock` a
-codex process holds open in `~/.codex` (`CODEX_HOME` if set; asked of `lsof`,
-of `/proc` on Linux), with herdr naming the pane's processes. It is written on
+from -- and, when that names none (Irrlicht lists a process whose
+conversation it does not know as `proc-<pid>`, which is never taken for one),
+the one the harness itself keeps for the process in the session: Claude Code's
+`~/.claude/sessions/<pid>.json` (`CLAUDE_CONFIG_DIR` if set), or the
+`thread-writer-locks/<thread>.lock` a codex process holds open in `~/.codex`
+(`CODEX_HOME` if set; asked of `lsof`, of `/proc` on Linux), with herdr naming
+the pane's processes. It is written on
 the instance's row before anything is stopped. codex writes a thread's
 rollout at its first turn, so a thread with none under `sessions/` or
 `archived_sessions/` has had nothing said in it: there is nothing to resume
@@ -5807,7 +5809,8 @@ journal entry naming the one reason it fell back.
   the launch, ahead of anything `launch_spec` or a scope's own declared args
   add, so a subcommand like codex's stays first.
 - **Which session.** The previous run's newest usage snapshot entry whose
-  `adapter` matches this run's, or -- failing that -- the session id a
+  `adapter` matches this run's and which names a conversation, not a process
+  (`proc-<pid>`), or -- failing that -- the session id a
   `turn-ended` hook payload named (Claude Code's `Stop`/`StopFailure` always
   carries one), kept on the run. Never "the latest session in this
   directory."

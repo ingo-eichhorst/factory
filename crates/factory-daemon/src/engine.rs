@@ -6281,6 +6281,33 @@ edges: [{id: next, from: implement, to: review}]
         }
 
         #[tokio::test]
+        async fn continue_never_resumes_a_process_the_usage_lists_by_its_pid() {
+            let scope_dir = temp_dir("continue-process-placeholder");
+            let (engine, runtime) = continue_engine(scope_dir.clone(), true, RuntimeStatus::Gone);
+            let task = task_for(&engine, false).await;
+            let prev = dispatched_then_failed(&engine, &task, FailKind::AckTimeout).await;
+            seed_session_id(&engine, &prev, "proc-4242").await;
+            let prev = engine.l4.store.get_run(&prev.id).await.unwrap().unwrap();
+
+            let run = engine.l4_service().dispatch(&task.id, Trigger::Manual, Due::now(), Some(prev.clone())).await.unwrap();
+
+            assert_eq!(run.resumed_session, None);
+            let args = runtime.starts.lock().unwrap().last().unwrap().launch.args.clone();
+            assert!(!args.iter().any(|a| a == "--resume"), "{args:?}");
+            let reasons = continue_fallback_reasons(&engine, &task.id).await;
+            assert!(reasons.iter().any(|r| r.contains("no session id was recorded")), "{reasons:?}");
+
+            // The conversation the harness's own hook named is still used.
+            seed_session_id(&engine, &run, "proc-5150").await;
+            engine.l4_service().fail_run(&run.id, FailKind::AckTimeout, "infra hiccup").await;
+            let mut hooked = engine.l4.store.get_run(&run.id).await.unwrap().unwrap();
+            hooked.turn_ended_session_id = Some("from-the-hook".into());
+            let run = engine.l4_service().dispatch(&task.id, Trigger::Manual, Due::now(), Some(hooked)).await.unwrap();
+            assert_eq!(run.resumed_session.as_deref(), Some("from-the-hook"));
+            std::fs::remove_dir_all(&scope_dir).ok();
+        }
+
+        #[tokio::test]
         async fn continue_falls_back_to_fresh_when_the_adapter_declares_no_resume() {
             let scope_dir = temp_dir("continue-no-resume-spec");
             let (engine, _runtime) = continue_engine(scope_dir.clone(), false, RuntimeStatus::Gone);

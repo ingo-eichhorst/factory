@@ -769,7 +769,7 @@ impl L3Service<'_> {
         match runtime.usage(session).await {
             Ok(Some(usage)) => match usage.session_for_adapter(harness) {
                 Some(id) => return Found::In(id.to_string()),
-                None => unknown.push(format!("the runtime's usage names no {harness} session")),
+                None => unknown.push(format!("the runtime's usage names no {harness} conversation")),
             },
             Ok(None) => unknown.push("the runtime reports no usage".to_string()),
             Err(e) => unknown.push(format!("its usage could not be read: {e}")),
@@ -1881,10 +1881,16 @@ pub(crate) mod tests {
         /// The usage `id`'s session reports: one harness session of
         /// `adapter`, in conversation `conversation`.
         fn set_usage(&self, id: &str, adapter: &str, conversation: &str) {
-            let usage = factory_core::usage::SessionUsage::parse(
-                &serde_json::json!({"schema": 1, "sessions": [{"session_id": conversation, "adapter": adapter}]}).to_string(),
-            )
-            .unwrap();
+            self.set_usage_listing(id, adapter, &[conversation]);
+        }
+
+        /// The same with several sessions of `adapter`, in this order.
+        fn set_usage_listing(&self, id: &str, adapter: &str, session_ids: &[&str]) {
+            let sessions: Vec<_> =
+                session_ids.iter().map(|session| serde_json::json!({"session_id": session, "adapter": adapter})).collect();
+            let usage =
+                factory_core::usage::SessionUsage::parse(&serde_json::json!({"schema": 1, "sessions": sessions}).to_string())
+                    .unwrap();
             self.usages.lock().unwrap().insert(Self::handle(id), usage);
         }
 
@@ -2512,6 +2518,44 @@ pub(crate) mod tests {
         let starts = stub.starts.lock().unwrap().clone();
         let last = starts.last().unwrap();
         assert_eq!((last.id.as_str(), &last.launch.args[..2]), ("demo/one", &["--session".to_string(), "by-pid".to_string()][..]));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_process_the_usage_lists_by_its_pid_is_never_the_conversation_a_restart_resumes() {
+        let (engine, stub, root) =
+            recording_engine("name: demo\npath: .\nruntime: stub\nagents:\n  - name: one\n    harness: bypid\n    lifetime: permanent\n");
+        engine.l3_service().reconcile_agents().await;
+        // What Irrlicht answers for a process whose conversation it does not
+        // know, and a harness that keeps no record of that process either.
+        stub.set_status("demo/one", RuntimeStatus::Idle);
+        stub.set_usage("demo/one", "bypid", "proc-17");
+        stub.set_processes("demo/one", &[17]);
+        let before = row(&engine, "demo/one").await;
+
+        let e = restart(&engine, "demo/one", false).await.unwrap_err();
+        assert!(e.contains("no conversation is known for demo/one"), "{e}");
+        assert!(e.contains("the runtime's usage names no bypid conversation"), "says why: {e}");
+        assert!(e.contains("nothing was stopped"), "{e}");
+        assert_eq!(row(&engine, "demo/one").await, before, "and nothing written down as its conversation");
+        assert!(stub.stopped_handles().is_empty(), "nothing stopped");
+        assert_eq!(stub.starts.lock().unwrap().len(), 1, "nothing started");
+
+        // The harness knows which conversation the process is in.
+        let resumed = |stub: &StubRuntime| stub.starts.lock().unwrap().last().unwrap().launch.args[..2].to_vec();
+        stub.set_usage("demo/one", "bypid", "proc-4242");
+        stub.set_processes("demo/one", &[17, 4242]);
+        let restarted = restart(&engine, "demo/one", false).await.unwrap();
+        assert_eq!(restarted.conversation.as_deref(), Some("by-pid"));
+        assert_eq!(resumed(&stub), ["--session", "by-pid"]);
+
+        // A conversation the usage does name wins, listed after a process or not.
+        stub.set_status("demo/one", RuntimeStatus::Idle);
+        stub.set_usage_listing("demo/one", "bypid", &["proc-4242", CONVERSATION]);
+        let restarted = restart(&engine, "demo/one", false).await.unwrap();
+        assert_eq!(restarted.conversation.as_deref(), Some(CONVERSATION));
+        assert_eq!(resumed(&stub), ["--session", CONVERSATION]);
+        assert_eq!(instance(&engine, "demo/one").await.conversation.as_deref(), Some(CONVERSATION));
         std::fs::remove_dir_all(root).ok();
     }
 
