@@ -110,6 +110,18 @@ pub struct HarnessUsage {
     pub unavailable: BTreeMap<String, String>,
 }
 
+impl HarnessUsage {
+    /// Whether `session_id` stands for a process rather than naming a
+    /// conversation: Irrlicht lists a harness process whose conversation it
+    /// does not know as `proc-<pid>`. What such an entry used counts like any
+    /// other's, but there is nothing by that name a harness could resume.
+    pub fn is_process_placeholder(&self) -> bool {
+        self.session_id
+            .strip_prefix("proc-")
+            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+    }
+}
+
 /// The runtime's answer to "what has this session used?" -- the #117
 /// contract, schema 1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -158,14 +170,15 @@ impl SessionUsage {
     }
 
     /// The harness conversation this answer saw running as `adapter`, if it
-    /// saw one: the first session whose `adapter` is that one. Never "the
-    /// latest conversation in this directory" -- only what this session was
-    /// actually seen running. The one rule `factory task run --continue`
+    /// saw one: the first session whose `adapter` is that one and which names
+    /// a conversation at all (`HarnessUsage::is_process_placeholder`). Never
+    /// "the latest conversation in this directory" -- only what this session
+    /// was actually seen running. The one rule `factory task run --continue`
     /// (#178) and `factory agent restart` both pick a conversation by.
     pub fn session_for_adapter(&self, adapter: &str) -> Option<&str> {
         self.sessions
             .iter()
-            .find(|s| s.adapter.as_deref() == Some(adapter))
+            .find(|s| s.adapter.as_deref() == Some(adapter) && !s.is_process_placeholder())
             .map(|s| s.session_id.as_str())
     }
 }
@@ -202,6 +215,34 @@ mod tests {
         assert!(wire["sessions"][0].get("message").is_none());
         assert_eq!(wire["sessions"][0]["cost"]["pricing_source"], "snapshotted");
         assert!(wire["sessions"][0]["rate_limit"]["windows"][0]["used_percent"].is_null());
+    }
+
+    #[test]
+    fn a_process_listed_in_place_of_its_conversation_is_never_the_conversation() {
+        let seen = |sessions: &[(&str, &str)]| {
+            let sessions: Vec<_> = sessions
+                .iter()
+                .map(|(adapter, id)| json!({"session_id": id, "adapter": adapter}))
+                .collect();
+            SessionUsage::parse(&json!({"schema": 1, "sessions": sessions}).to_string()).unwrap()
+        };
+        let conversation = "59edd824-a565-46f8-a94a-b0555ddc645b";
+
+        let usage = seen(&[("claude-code", "proc-4242")]);
+        assert_eq!(usage.session_for_adapter("claude-code"), None);
+        assert_eq!(usage.sessions.len(), 1, "still listed, for whoever counts what it used");
+        // A conversation listed after it is the one, and of the same harness only.
+        let usage = seen(&[
+            ("claude-code", "proc-4242"),
+            ("codex", "someone-elses"),
+            ("claude-code", conversation),
+        ]);
+        assert_eq!(usage.session_for_adapter("claude-code"), Some(conversation));
+
+        // Only `proc-` and a pid: an id that merely starts like one is an id.
+        for id in ["proc-", "proc-4242-b", "proc-59edd824", "process-1", "4242"] {
+            assert_eq!(seen(&[("pi", id)]).session_for_adapter("pi"), Some(id));
+        }
     }
 
     #[test]
