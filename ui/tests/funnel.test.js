@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { biggestLoss, funnelRows, funnelSteps, overall } from "../js/funnel-model.js";
+import { funnelRows, funnelSteps, losses, overall } from "../js/funnel-model.js";
 import { state } from "../js/core.js";
 
 globalThis.document = { addEventListener() {}, getElementById: () => null };
@@ -71,12 +71,12 @@ test("a trend needs a period before that was counted", () => {
   assert.equal(byId(funnelSteps(FUNNEL, "2026-12-30", 60)).account.trend, "-85 %");
 });
 
-test("the biggest loss is on the main path and not said on a handful of visitors", () => {
-  assert.equal(biggestLoss(funnelSteps(FUNNEL, NOW, 30)).id, "paid");
+test("losses are on the main path, the worst first, and not said on a handful of visitors", () => {
+  assert.deepEqual(losses(funnelSteps(FUNNEL, NOW, 30)).map((r) => r.id), ["paid", "click", "account"]);
   const few = { steps: [{ id: "a", label: "A", days: { [NOW]: 9 } }, { id: "b", label: "B", days: {} }] };
-  assert.equal(biggestLoss(funnelSteps(few, NOW, 30)), null);
+  assert.deepEqual(losses(funnelSteps(few, NOW, 30)), []);
   const more = { steps: [{ id: "a", label: "A", days: { [NOW]: 20 } }, { id: "b", label: "B", days: { [NOW]: 30 } }] };
-  assert.equal(biggestLoss(funnelSteps(more, NOW, 30)), null, "nobody is lost where more arrive");
+  assert.deepEqual(losses(funnelSteps(more, NOW, 30)), [], "nobody is lost where more arrive");
 });
 
 test("first to last covers the days every step of the path was counted", () => {
@@ -95,6 +95,8 @@ test("the page draws every step from one scoped read, and a period is picked wit
   const html = funnelHTML(new Date("2026-12-30T10:00:00Z"));
   for (const { label } of FUNNEL.steps) assert.ok(html.includes(label), label);
   assert.match(html, /Most are lost before <b>Paid<\/b>: 13 of 15/);
+  assert.match(html, /Then before <b>Went on<\/b>: 80 of 100\./);
+  assert.match(html, /<b>20 %<\/b> of “Website opened” since 27 Dec/);
   assert.match(html, /Shop: 15/);
   assert.doesNotMatch(html, /App: 0/);
   assert.match(html, /web\.json does not exist yet/);

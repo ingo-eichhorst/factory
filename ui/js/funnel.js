@@ -6,7 +6,7 @@ import { $, api, esc, state } from "./core.js";
 import { num, scopeLink, setHtml, timeText } from "./ui.js";
 import { formatDay } from "./ui-model.js";
 import { percentText, problems, today } from "./web-analysis-model.js";
-import { FEW, FUNNEL_SNIPPET, PERIODS, biggestLoss, funnelRows, funnelSteps, overall } from "./funnel-model.js";
+import { FEW, FUNNEL_SNIPPET, PERIODS, funnelRows, funnelSteps, losses, overall } from "./funnel-model.js";
 
 let asked = 0;
 let answer = null;  // { report } or { error }
@@ -30,28 +30,35 @@ export async function loadFunnel() {
 const dayText = (day) => formatDay(`${day}T12:00:00Z`);
 
 /// "42 % of “Created an account”", or why there is no share.
-function shareText(row) {
+function shareHTML(row) {
   if (!row.base) return "";
   if (!row.compared) return "not counted yet";
-  if (!row.compared.of) return `nobody at “${row.base.label}” yet`;
-  const said = row.share > 1 ? `more than at “${row.base.label}”: some came here directly` : `${percentText(row.share)} of “${row.base.label}”`;
-  return `${said}${row.sharedSince ? ` since ${dayText(row.sharedSince)}` : ""}`;
+  const base = `“${esc(row.base.label)}”`;
+  if (!row.compared.of) return `nobody at ${base} yet`;
+  const said = row.share > 1 ? `more than at ${base}: some came here directly` : `<b>${percentText(row.share)}</b> of ${base}`;
+  return `${said}${row.sharedSince ? ` since ${esc(dayText(row.sharedSince))}` : ""}`;
 }
 
+/// `trendText` says "3 before" where a percentage would be noise.
+const trendSaid = (trend) => (trend.endsWith(" before") ? `${trend.slice(0, -7)} in the period before` : `${trend} against the period before`);
+
 function step(row, most) {
-  const notes = [row.since && `counted since ${dayText(row.since)}`, row.trend && `${row.trend} against the period before`].filter(Boolean);
+  const since = row.since && row.since !== row.sharedSince ? `counted since ${dayText(row.since)}` : "";
+  const share = shareHTML(row);
   const parts = row.parts.filter((p) => p.count).map((p) => `${esc(p.label)}: ${num(p.count)}`).join(" · ");
   return `<li class="fn-step${row.branch ? " branch" : ""}">
     <div class="fn-top"><span class="fn-l" title="${esc(row.hint)}">${esc(row.label)}</span><b class="fn-n">${num(row.count)}</b></div>
     <div class="fn-bar"><i style="width:${most ? (row.count / most) * 100 : 0}%"></i></div>
-    <div class="fn-sub"><span>${esc(shareText(row))}</span>${parts ? `<span>${parts}</span>` : ""}${notes.length ? `<span class="sub">${esc(notes.join(", "))}</span>` : ""}</div></li>`;
+    <div class="fn-sub">${[share, parts].filter(Boolean).map((html) => `<span>${html}</span>`).join("")}${[since, row.trend && trendSaid(row.trend)].filter(Boolean).map((text) => `<span class="fn-note">${esc(text)}</span>`).join("")}</div></li>`;
 }
 
 function verdict(rows, whole) {
-  const loss = biggestLoss(rows);
+  const [loss, next] = losses(rows);
   const lines = [];
-  if (loss) lines.push(`Most are lost before <b>${esc(loss.label)}</b>: ${num(loss.compared.of - loss.compared.n)} of ${num(loss.compared.of)} at “${esc(loss.base.label)}” do not get there.`);
-  else lines.push(`Too few visitors yet to say where most are lost: a step needs at least ${FEW}.`);
+  const gone = (r) => `${num(r.compared.of - r.compared.n)} of ${num(r.compared.of)}`;
+  if (loss) lines.push(`Most are lost before <b>${esc(loss.label)}</b>: ${gone(loss)} at “${esc(loss.base.label)}” do not get there.`);
+  if (next) lines.push(`Then before <b>${esc(next.label)}</b>: ${gone(next)}.`);
+  if (!loss) lines.push(`Too few visitors yet to say where most are lost: a step needs at least ${FEW}.`);
   if (whole?.of) lines.push(`From “${esc(whole.from)}” to “${esc(whole.to)}”: ${num(whole.n)} of ${num(whole.of)} since ${esc(dayText(whole.start))}.`);
   return `<p class="fn-verdict">${lines.join(" ")}</p>`;
 }

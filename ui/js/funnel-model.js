@@ -53,12 +53,11 @@ export function funnelSteps(funnel, now, length) {
   });
 }
 
-/// The step of the main path most visitors do not take, null while a base is
-/// too small to say so or nobody is lost.
-export function biggestLoss(rows) {
-  const sure = rows.filter((r) => !r.branch && r.share !== null && r.compared.of >= FEW && r.share < 1);
-  return sure.sort((a, b) => a.share - b.share)[0] || null;
-}
+/// The steps of the main path fewest take, the worst first. Without those whose
+/// base is too small to say so and those where nobody is lost.
+export const losses = (rows) => rows
+  .filter((r) => !r.branch && r.share !== null && r.compared.of >= FEW && r.share < 1)
+  .sort((a, b) => a.share - b.share);
 
 /// First to last step of the main path, over the days both were counted.
 export function overall(funnel, now, length) {

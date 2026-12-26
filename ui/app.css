@@ -2185,6 +2185,7 @@ b.wa-site { font: 600 var(--fs-4)/1.3 var(--sans); }
 .fn-bar i { display: block; height: 100%; background: var(--chart-1); border-radius: 0 3px 3px 0; }
 .fn-step.branch .fn-bar { height: 8px; }
 .fn-sub { display: flex; flex-wrap: wrap; gap: 0 var(--sp-4); font-size: var(--fs-2); color: var(--ink-2); }
+.fn-note { color: var(--muted); }
 .wa-code { max-height: 320px; overflow: auto; font: 400 var(--fs-1)/1.5 var(--mono); }
 
 /* ======================================================= Operations (#185):
