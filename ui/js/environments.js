@@ -21,6 +21,7 @@ import { disclose, stat } from "./infra-model.js";
 import { dateBadges, loadDateBadges } from "./dates.js";
 import { scrim, dropModal, closeModal } from "./modal.js";
 import { loadWebAnalysis, wireWebAnalysis } from "./web-analysis.js";
+import { loadFunnel, wireFunnel } from "./funnel.js";
 import {
   CONFIG_SNIPPET,
   MISSING,
@@ -628,6 +629,8 @@ export function renderEnvironments() {
   if (!page) return;
   const web = $("web-analysis");
   if (web) web.hidden = !report;
+  const funnel = $("funnel");
+  if (funnel) funnel.hidden = !report;
   if (!report) {
     page.innerHTML = "";
     page.hidden = true;
@@ -654,6 +657,7 @@ export function renderEnvironments() {
   environmentTabs.apply(page.querySelector?.("#sys-tabs"), [
     ...tab("environments", "Server status", { count: down || undefined, dot: down > 0 }),
     { id: "web", label: "Web analysis", els: [$("web-analysis")] },
+    { id: "funnel", label: "Funnel", els: [$("funnel")] },
     ...tab("deployments", "Deployments", { dot: report.environments.some(c => c.running) }),
     ...tab("releases", "Releases"),
     ...tab("effectiveness", "Effectiveness"),
@@ -693,7 +697,11 @@ export function wireEnvironments() {
   if (page.addEventListener) {
     onMore(page, renderEnvironments);
     // Its data is only asked for while somebody looks at it.
-    page.addEventListener("ui-tab", event => { if (event.detail === "web") void loadWebAnalysis(); });
+    page.addEventListener("ui-tab", event => {
+      if (event.detail === "web") void loadWebAnalysis();
+      if (event.detail === "funnel") void loadFunnel();
+    });
   }
   wireWebAnalysis();
+  wireFunnel();
 }

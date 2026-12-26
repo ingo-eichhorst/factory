@@ -5,6 +5,7 @@
 // fetches the totals with a token. It never calls Factory.
 //
 //   POST /stats/hit      from a measured page: kind=view|visit|compare, page, from
+//                        or kind=step, step=<name> once or more
 //   GET  /stats/export   the totals, for the holder of the token
 //   GET  /stats/health   200 while it runs
 //
@@ -13,6 +14,11 @@
 // key is an HMAC with a random secret that exists only in memory and is thrown
 // away at midnight, together with the keys. Neither the address nor the key is
 // written to disk or to a log.
+//
+// A step is something a visitor did on the way to a goal, such as opening the
+// purchase page: a name from WEB_ANALYSIS_STEPS, totalled once per visitor and
+// day. A server behind the site may report one for its visitor; it passes on the
+// visitor's address, User-Agent and objection, and the site as `Origin`.
 //
 // A visit is counted as counter.dev counts it: an arrival from another site
 // (or none) that stayed 4.5 seconds, once per session. counter.dev marks the
@@ -183,12 +189,16 @@ export class Store {
 export class Visitors {
   constructor() { this.day = null; }
 
+  /** Forgets everybody when the day is over. */
+  turn(day) {
+    if (day === this.day) return;
+    this.day = day;
+    this.secret = randomBytes(32);
+    this.seen = new Map();
+  }
+
   key(site, day, ip, ua) {
-    if (day !== this.day) {
-      this.day = day;
-      this.secret = randomBytes(32);
-      this.seen = new Map();
-    }
+    this.turn(day);
     return createHmac("sha256", this.secret).update(`${site}\n${ip}\n${ua}`).digest("base64url");
   }
 
@@ -197,7 +207,7 @@ export class Visitors {
     let one = this.seen.get(key);
     if (!one) {
       if (this.seen.size >= MAX_VISITORS) return null;
-      this.seen.set(key, one = { visited: false, counted: false, compared: false, session: 0, minute: 0, hits: 0 });
+      this.seen.set(key, one = { viewed: false, visited: false, counted: false, compared: false, steps: new Set(), session: 0, minute: 0, hits: 0 });
     }
     const minute = Math.floor(now / 60_000);
     if (one.minute !== minute) Object.assign(one, { minute, hits: 0 });
@@ -215,7 +225,7 @@ export function clock(zone) {
   };
 }
 
-export function handler({ sites, tokenHash, store, country = () => null, zone = "Europe/Berlin", now = Date.now }) {
+export function handler({ sites, steps = [], tokenHash, store, country = () => null, zone = "Europe/Berlin", now = Date.now }) {
   const at = clock(zone);
   const visitors = new Visitors();
   const wanted = Buffer.from(tokenHash, "hex");
@@ -226,7 +236,8 @@ export function handler({ sites, tokenHash, store, country = () => null, zone = 
     const { day, time, hour } = at(moment);
     const kind = form.get("kind");
     const page = cleanPage(form.get("page"));
-    if (!["view", "visit", "compare"].includes(kind) || !page) return 400;
+    const named = form.getAll("step");
+    if (kind === "step" ? !named.length || !named.every((name) => steps.includes(name)) : !["view", "visit", "compare"].includes(kind) || !page) return 400;
     const ua = headers["user-agent"] || "";
     const who = agent(ua);
     if (!who) { store.count(site, day, { skipped: `bot ${kind}` }); return 204; }
@@ -236,12 +247,22 @@ export function handler({ sites, tokenHash, store, country = () => null, zone = 
     const one = visitors.touch(visitors.key(site, day, ip, ua), moment);
     if (!one) return 429;
 
+    if (kind === "step") {
+      for (const name of new Set(named)) {
+        if (one.steps.has(name)) continue;
+        one.steps.add(name);
+        store.count(site, day, { step: name });
+      }
+      return 204;
+    }
+
     const active = moment - one.session < SESSION_MS;
     one.session = moment;
     if (kind === "view") {
       // The page load of an arrival opens the session its visit is counted in.
       if (!active) one.counted = one.compared = false;
-      store.count(site, day, { views: "all", page });
+      store.count(site, day, { views: "all", viewers: one.viewed ? null : "all", page });
+      one.viewed = true;
       return 204;
     }
     const mark = kind === "visit" ? "counted" : "compared";
@@ -263,7 +284,7 @@ export function handler({ sites, tokenHash, store, country = () => null, zone = 
     return !!token && timingSafeEqual(createHash("sha256").update(token).digest(), wanted);
   };
 
-  return (request, response) => {
+  const listener = (request, response) => {
     const url = new URL(request.url, "http://collector");
     const answer = (status, body, headers = {}) => {
       response.writeHead(status, { "Cache-Control": "no-store", ...(body ? { "Content-Type": "application/json" } : {}), ...headers });
@@ -291,6 +312,9 @@ export function handler({ sites, tokenHash, store, country = () => null, zone = 
       catch (error) { console.error(`hit failed: ${error.code || error.name}`); answer(500, null, cors); }
     });
   };
+  // Without it the keys of the last visitor would stay until the next one comes.
+  listener.forget = () => visitors.turn(at(now()).day);
+  return listener;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
@@ -301,10 +325,13 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
     process.exit(2);
   }
   const geo = env.WEB_ANALYSIS_GEOIP || "/usr/share/GeoIP";
-  const server = createServer({ requestTimeout: 10_000, headersTimeout: 10_000, maxHeaderSize: 8192 }, handler({
-    sites, tokenHash: env.WEB_ANALYSIS_TOKEN_SHA256, zone: env.WEB_ANALYSIS_ZONE || "Europe/Berlin",
+  const steps = (env.WEB_ANALYSIS_STEPS || "").split(/[\s,]+/).filter(Boolean);
+  const listener = handler({
+    sites, steps, tokenHash: env.WEB_ANALYSIS_TOKEN_SHA256, zone: env.WEB_ANALYSIS_ZONE || "Europe/Berlin",
     store: new Store(env.WEB_ANALYSIS_DB), country: countryLookup({ v4: `${geo}/GeoIP.dat`, v6: `${geo}/GeoIPv6.dat` }),
-  }));
+  });
+  setInterval(listener.forget, 30_000).unref();
+  const server = createServer({ requestTimeout: 10_000, headersTimeout: 10_000, maxHeaderSize: 8192 }, listener);
   const port = Number(env.WEB_ANALYSIS_PORT || 3110);
   server.listen(port, "127.0.0.1", () => console.log(`web-analysis on 127.0.0.1:${port} for ${sites.join(", ")}`));
   for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => server.close(() => process.exit(0)));

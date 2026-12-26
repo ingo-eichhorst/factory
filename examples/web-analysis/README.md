@@ -20,6 +20,14 @@ the daemon's HTTP interface has no authentication and must not be public.
   same visit. counter.dev uses the same rule, but marks the session in the
   browser; two tabs opened within 30 minutes are two visits there and one here.
 - **Visitor:** counted once a day.
+- **Viewer:** anyone who opened a page, counted once a day, also when they left
+  within 4.5 seconds: where a funnel starts.
+- **Step** (`kind=step`, optional): something a visitor did on the way to a goal,
+  such as opening the shop. Its name must be in `WEB_ANALYSIS_STEPS`; one request
+  may carry several. Each is counted once per visitor and day. The site's own
+  server may report a step for its visitor: it sends the site as `Origin` and
+  passes on the visitor's address as `X-Forwarded-For`, their User-Agent, `DNT`
+  and `Sec-GPC`, and never says who is signed in.
 - **Compared** (`kind=compare`, optional): for a page that loads the service being
   replaced only after consent. The page sends it when that service counts, 4.5
   seconds after its script has loaded. It is totalled apart from the visits, once
@@ -38,7 +46,7 @@ A field keeps at most 200 different values a day; the rest is `Other`.
 - **The IP address stays in memory.** It gives the country (from a local file) and
   part of a key: HMAC-SHA-256 of site, address and User-Agent with a random
   secret. The key recognises a visitor within one day. Secret and keys are
-  replaced at midnight and at every restart, and neither they nor the address
+  thrown away within 30 seconds of midnight and at every restart, and neither they nor the address
   reach the disk or a log. The privacy notice of a measured site has to say this.
 - **An objection is honoured:** a browser that sends `DNT: 1` or `Sec-GPC: 1` is
   not counted (Art. 21(5) GDPR).
@@ -61,6 +69,7 @@ visitor's device, which needs consent in Germany (§ 25 TDDDG).
        WEB_ANALYSIS_SITES=example.org
        WEB_ANALYSIS_TOKEN_SHA256=<the hash>
        WEB_ANALYSIS_DB=/var/lib/web-analysis/totals.sqlite
+       WEB_ANALYSIS_STEPS=click,shop          # optional, the steps that may be reported
 
 3. In the site block of the reverse proxy. The service trusts the last entry of
    `X-Forwarded-For`, which Caddy sets to the address it sees:

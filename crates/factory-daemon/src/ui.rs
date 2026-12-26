@@ -412,6 +412,16 @@ const ASSETS: &[(&str, &str, &str)] = &[
         include_str!("../../../ui/js/web-analysis-model.js"),
     ),
     (
+        "js/funnel.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/funnel.js"),
+    ),
+    (
+        "js/funnel-model.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/funnel-model.js"),
+    ),
+    (
         "js/environments-model.js",
         "text/javascript; charset=utf-8",
         include_str!("../../../ui/js/environments-model.js"),
