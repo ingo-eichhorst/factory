@@ -37,9 +37,12 @@ A field keeps at most 200 different values a day; the rest is `Other`.
   visitor came from. Everything else comes from the request's own headers.
 - **The IP address stays in memory.** It gives the country (from a local file) and
   part of a key: HMAC-SHA-256 of site, address and User-Agent with a random
-  secret. The key recognises a visitor within one day. Secret and keys are
-  replaced at midnight and at every restart, and neither they nor the address
-  reach the disk or a log. The privacy notice of a measured site has to say this.
+  secret. The key recognises a visitor within one day. At midnight a timer
+  overwrites the secret and drops the keys, whether or not anybody visits; a
+  restart does the same. Midnight is that of `WEB_ANALYSIS_ZONE` (default
+  `Europe/Berlin`), which also decides the day a visit is counted on. Neither
+  secret, keys nor address reach the disk or a log. The privacy notice of a
+  measured site has to say this.
 - **An objection is honoured:** a browser that sends `DNT: 1` or `Sec-GPC: 1` is
   not counted (Art. 21(5) GDPR).
 - The reverse proxy must not log these requests either. Caddy does not unless a

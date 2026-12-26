@@ -10,9 +10,10 @@
 //
 // What it does with an IP address: it looks up the country and builds a key
 // from the address and the browser's name, to count a visitor once a day. The
-// key is an HMAC with a random secret that exists only in memory and is thrown
-// away at midnight, together with the keys. Neither the address nor the key is
-// written to disk or to a log.
+// key is an HMAC with a random secret that exists only in memory. At midnight of
+// the configured zone a timer overwrites the secret and drops the keys, whether
+// or not anybody visits. Neither the address nor the key is written to disk or
+// to a log.
 //
 // A visit is counted as counter.dev counts it: an arrival from another site
 // (or none) that stayed 4.5 seconds, once per session. counter.dev marks the
@@ -23,7 +24,7 @@
 // consent: the page sends it when that service counts, and it is totalled apart,
 // once per session. All visits could never agree with the visits of those who
 // consented.
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomFillSync, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { isIP } from "node:net";
@@ -181,14 +182,22 @@ export class Store {
 
 /** Visitors of the current day, in memory only. */
 export class Visitors {
-  constructor() { this.day = null; }
+  constructor() {
+    this.day = null;
+    this.secret = Buffer.alloc(32);
+    this.seen = new Map();
+  }
+
+  /** Forget everybody when `day` is another day. */
+  turn(day) {
+    if (day === this.day) return;
+    this.day = day;
+    randomFillSync(this.secret); // over the old one
+    this.seen.clear();
+  }
 
   key(site, day, ip, ua) {
-    if (day !== this.day) {
-      this.day = day;
-      this.secret = randomBytes(32);
-      this.seen = new Map();
-    }
+    this.turn(day); // the timer may be late
     return createHmac("sha256", this.secret).update(`${site}\n${ip}\n${ua}`).digest("base64url");
   }
 
@@ -215,11 +224,21 @@ export function clock(zone) {
   };
 }
 
-export function handler({ sites, tokenHash, store, country = () => null, zone = "Europe/Berlin", now = Date.now }) {
+export function handler({
+  sites, tokenHash, store, country = () => null, zone = "Europe/Berlin", visitors = new Visitors(),
+  now = Date.now, later = (run, ms) => setTimeout(run, ms).unref(),
+}) {
   const at = clock(zone);
-  const visitors = new Visitors();
   const wanted = Buffer.from(tokenHash, "hex");
   if (wanted.length !== 32) throw new Error("the token's SHA-256 must be 64 hex digits");
+
+  // Every full minute, because midnight is one of them: also on a day of 23 or
+  // 25 hours, and when the server's clock was set in between.
+  (function tick() {
+    const moment = now();
+    visitors.turn(at(moment).day);
+    later(tick, 60_000 - (moment % 60_000));
+  })();
 
   function hit(site, headers, form) {
     const moment = now();

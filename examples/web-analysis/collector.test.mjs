@@ -1,5 +1,6 @@
 // node --test examples/web-analysis/collector.test.mjs
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -7,20 +8,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { Store, agent, countryLookup, handler, language, siteOf } from "./collector.mjs";
+import { Store, Visitors, agent, countryLookup, handler, language, siteOf } from "./collector.mjs";
 
 const CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1";
 const TOKEN = "test-token";
 const SITE = "https://example.org";
 
-async function running(t, more = {}) {
+async function running(t, { start = "2026-12-25T10:00:00Z", ...more } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "web-analysis-"));
-  const state = { now: Date.parse("2026-12-25T10:00:00Z") };
+  const state = { now: Date.parse(start) };
   const store = new Store(join(dir, "totals.sqlite"));
   const server = createServer(handler({
     sites: ["example.org", "second.example"], tokenHash: createHash("sha256").update(TOKEN).digest("hex"),
-    store, country: (ip) => (ip === "203.0.113.7" ? "de" : null), now: () => state.now, ...more,
+    store, country: (ip) => (ip === "203.0.113.7" ? "de" : null), now: () => state.now,
+    later: (run, ms) => { state.timer = { run, at: state.now + ms }; }, ...more,
   }));
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   t.after(() => server.close());
@@ -99,6 +101,81 @@ test("the next day the same visitor is new, because the secret behind the key is
   const days = (await totals())["example.org"].days;
   assert.deepEqual(Object.keys(days), ["2026-12-25", "2026-12-26"]);
   assert.equal(days["2026-12-26"].visitors.all, 1);
+});
+
+/** A service one visitor came to, whose timer runs when `until` passes its time. */
+async function visited(t, more) {
+  const visitors = new Visitors();
+  const service = await running(t, { visitors, ...more });
+  const { state } = service;
+  const until = (moment) => {
+    while (state.timer.at <= Date.parse(moment)) { state.now = state.timer.at; state.timer.run(); }
+    state.now = Date.parse(moment);
+  };
+  await service.hit("visit");
+  const secret = Buffer.from(visitors.secret);
+  const kept = () => ({ keys: visitors.seen.size, secret: secret.equals(visitors.secret) });
+  return { ...service, until, kept };
+}
+
+test("secret and keys are gone at midnight without any request", async (t) => {
+  const { until, kept } = await visited(t);
+  until("2026-12-25T22:59:59.999Z");
+  assert.deepEqual(kept(), { keys: 1, secret: true });
+  until("2026-12-25T23:00:00Z");
+  assert.deepEqual(kept(), { keys: 0, secret: false });
+});
+
+test("secret and keys are gone at midnight when only bots and objections follow", async (t) => {
+  const { hit, until, kept, totals } = await visited(t);
+  until("2026-12-25T23:00:01Z");
+  await hit("view", { ua: "curl/8.7" });
+  await hit("view", { headers: { "Sec-GPC": "1" } });
+  assert.deepEqual(kept(), { keys: 0, secret: false });
+  assert.deepEqual((await totals())["example.org"].days["2026-12-26"], { skipped: { "bot view": 1, "objection view": 1 } });
+});
+
+for (const [what, zone, start, last, end] of [
+  ["the day of 23 hours", "Europe/Berlin", "2027-03-27T23:00:00Z", "2027-03-28T21:59:59.999Z", "2027-03-28T22:00:00Z"],
+  ["the day of 25 hours", "Europe/Berlin", "2026-10-24T22:00:00Z", "2026-10-25T22:59:59.999Z", "2026-10-25T23:00:00Z"],
+  ["a day in another zone", "Asia/Kolkata", "2026-12-24T18:30:00Z", "2026-12-25T18:29:59.999Z", "2026-12-25T18:30:00Z"],
+]) {
+  test(`secret and keys last to the end of ${what} and no longer`, async (t) => {
+    const { until, kept } = await visited(t, { zone, start });
+    until(last);
+    assert.deepEqual(kept(), { keys: 1, secret: true });
+    until(end);
+    assert.deepEqual(kept(), { keys: 0, secret: false });
+  });
+}
+
+test("a hit just after midnight counts the visitor anew, also when the timer is late", async (t) => {
+  for (const late of [false, true]) {
+    await t.test(late ? "late" : "on time", async (t) => {
+      const { hit, until, kept, state, totals } = await visited(t, { start: "2026-12-25T22:59:50Z" });
+      if (late) state.now = Date.parse("2026-12-25T23:00:00.001Z");
+      else until("2026-12-25T23:00:00.001Z");
+      await hit("visit");
+      assert.deepEqual(kept(), { keys: 1, secret: false });
+      const { days } = (await totals())["example.org"];
+      assert.deepEqual(Object.values(days).map((day) => [day.visits.all, day.visitors.all]), [[1, 1], [1, 1]]);
+    });
+  }
+});
+
+test("the service sets the timer itself", async () => {
+  const visitors = new Visitors();
+  const ahead = Date.parse("2026-12-25T22:59:59.900Z") - Date.now();
+  handler({ sites: [], tokenHash: "0".repeat(64), store: null, visitors, now: () => Date.now() + ahead });
+  assert.equal(visitors.day, "2026-12-25");
+  for (let i = 0; i < 100 && visitors.day === "2026-12-25"; i++) await new Promise((done) => setTimeout(done, 50));
+  assert.equal(visitors.day, "2026-12-26");
+});
+
+test("the timer does not keep the process alive", () => {
+  const code = `import { handler } from ${JSON.stringify(new URL("./collector.mjs", import.meta.url).href)};
+    handler({ sites: [], tokenHash: "0".repeat(64), store: null });`;
+  assert.equal(spawnSync(process.execPath, ["--input-type=module", "-e", code], { timeout: 10_000 }).status, 0);
 });
 
 test("bots and visitors who object are not counted, only how many were left out", async (t) => {
