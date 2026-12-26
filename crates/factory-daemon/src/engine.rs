@@ -6621,7 +6621,9 @@ edges: [{id: next, from: implement, to: review}]
             async fn prompt(&self, ctx: &AgentContext) -> Result<String> {
                 let binding = ctx.binding()?;
                 if let Some(session_id) = &binding.resumed_session {
-                    return Ok(format!("Resumed session {session_id}. Working directory: {}\n", ctx.cwd.display()));
+                    let since: String = binding.upstream.iter().filter(|u| u.node_id == "resume-context")
+                        .filter_map(|u| u.result.clone()).collect();
+                    return Ok(format!("Resumed session {session_id}. Working directory: {}\n{since}\n", ctx.cwd.display()));
                 }
                 Ok(format!("Working directory: {}\n", ctx.cwd.display()))
             }
@@ -7031,6 +7033,194 @@ edges: [{id: next, from: implement, to: review}]
                 entries.iter().map(|e| (&e.kind, &e.message)).collect::<Vec<_>>()
             );
             std::fs::remove_dir_all(&scope_dir).ok();
+            std::fs::remove_dir_all(&tools).ok();
+        }
+
+        /// A `git` for a test's own repositories, whatever the shell around
+        /// the suite has set.
+        fn git(dir: &Path, args: &[&str]) -> String {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+
+        /// A scope that is a clone, and the working copy somebody else
+        /// pushes from: `(root, scope, elsewhere)`.
+        fn cloned_scope(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+            let root = temp_dir(name);
+            git(&root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+            git(&root, &["clone", "-q", "origin.git", "elsewhere"]);
+            let elsewhere = root.join("elsewhere");
+            git(&elsewhere, &["checkout", "-q", "-B", "main"]);
+            push(&elsewhere, "one.txt");
+            git(&root, &["clone", "-q", "origin.git", "scope"]);
+            (root.clone(), root.join("scope"), elsewhere)
+        }
+
+        /// Commit `file` and publish it: what merging a pull request does to
+        /// the upstream. Answers the commit.
+        fn push(elsewhere: &Path, file: &str) -> String {
+            std::fs::write(elsewhere.join(file), file).unwrap();
+            git(elsewhere, &["add", "."]);
+            git(elsewhere, &["commit", "-q", "-m", &format!("add {file}")]);
+            git(elsewhere, &["push", "-q", "origin", "HEAD:main"]);
+            git(elsewhere, &["rev-parse", "HEAD"])
+        }
+
+        /// `fake_cli`, whose `sandbox upload` also keeps what it was given
+        /// under `uploaded/`, as the sandbox would.
+        fn fake_cli_keeping_uploads(dir: &Path) -> PathBuf {
+            let path = fake_cli(dir);
+            let script = std::fs::read_to_string(&path).unwrap().replace(
+                "esac\n",
+                &format!(
+                    "'sandbox upload') mkdir -p '{kept}' && rm -rf \"{kept}/$(basename \"$4\")\" && cp -R \"$4\" '{kept}/' ;;\nesac\n",
+                    kept = dir.join("uploaded").display()
+                ),
+            );
+            std::fs::write(&path, script).unwrap();
+            path
+        }
+
+        fn set_fast_forward(engine: &Arc<Engine>) {
+            for agent in &mut engine.shared.factory.write().unwrap().config.scopes[0].agents {
+                if let Some(config) = &mut agent.openshell {
+                    config.fast_forward = true;
+                }
+            }
+        }
+
+        async fn sandbox_notes(engine: &Arc<Engine>, run: &Run) -> Vec<String> {
+            let entries = engine.l4.store.run_entries(&run.id, 100).await.unwrap();
+            entries.into_iter().filter(|e| e.kind == "sandbox").map(|e| e.message).collect()
+        }
+
+        /// What was merged since the last run ended is what the next run
+        /// works on: the checkout is levelled before the upload, not only
+        /// after the run.
+        #[tokio::test]
+        async fn a_commit_pushed_since_the_last_teardown_is_in_what_gets_uploaded() {
+            let (root, scope, elsewhere) = cloned_scope("openshell-ff-before");
+            let tools = temp_dir("openshell-ff-before-cli");
+            let cli = fake_cli_keeping_uploads(&tools);
+            let (engine, _) = engine_with(scope.clone(), &cli.display().to_string());
+            set_fast_forward(&engine);
+            let merged = push(&elsewhere, "two.txt");
+
+            let task = boxed_task(&engine).await;
+            let run = engine.l4_service().dispatch(&task.id, Trigger::Manual, Due::now(), None).await.unwrap();
+
+            assert!(tools.join("uploaded/scope/two.txt").is_file(), "the merged file went in with the tree");
+            let notes = sandbox_notes(&engine, &run).await;
+            assert!(notes.iter().any(|n| n.starts_with("fast-forwarded ")), "{notes:?}");
+            assert!(
+                notes.iter().any(|n| n.contains("is ready") && n.contains(&merged[..12])),
+                "the journal names the commit that was uploaded: {notes:?}"
+            );
+            std::fs::remove_dir_all(&root).ok();
+            std::fs::remove_dir_all(&tools).ok();
+        }
+
+        /// A checkout that cannot be levelled never costs the run: it starts
+        /// with the checkout as it is, and the journal says why and where.
+        #[tokio::test]
+        async fn a_checkout_that_cannot_be_fast_forwarded_still_dispatches_and_says_why() {
+            type Break = fn(&Path, &Path);
+            let cases: [(&str, Break, &str); 3] = [
+                ("diverged", |_, scope| {
+                    git(scope, &["commit", "-q", "--allow-empty", "-m", "local"]);
+                }, "git merge failed"),
+                ("no-upstream", |_, scope| {
+                    git(scope, &["checkout", "-q", "-b", "own"]);
+                }, "no upstream"),
+                ("no-remote", |root, _| {
+                    std::fs::rename(root.join("origin.git"), root.join("gone.git")).unwrap();
+                }, "git fetch failed"),
+            ];
+            for (name, break_it, reason) in cases {
+                let (root, scope, elsewhere) = cloned_scope(&format!("openshell-ff-{name}"));
+                let tools = temp_dir(&format!("openshell-ff-{name}-cli"));
+                let cli = fake_cli_keeping_uploads(&tools);
+                let (engine, runtime) = engine_with(scope.clone(), &cli.display().to_string());
+                set_fast_forward(&engine);
+                push(&elsewhere, "two.txt");
+                break_it(&root, &scope);
+                let before = git(&scope, &["rev-parse", "HEAD"]);
+
+                let task = boxed_task(&engine).await;
+                let run = engine.l4_service().dispatch(&task.id, Trigger::Manual, Due::now(), None).await.unwrap();
+
+                assert_eq!(runtime.starts.lock().unwrap().len(), 1, "{name}: the run started");
+                assert_eq!(git(&scope, &["rev-parse", "HEAD"]), before, "{name}: the checkout is as it was");
+                assert_eq!(git(&scope, &["status", "--porcelain"]), "", "{name}");
+                let notes = sandbox_notes(&engine, &run).await;
+                assert!(
+                    notes.iter().any(|n| n.starts_with("not fast-forwarded: ") && n.contains(reason) && n.contains("as it is")),
+                    "{name}: {notes:?}"
+                );
+                assert!(notes.iter().any(|n| n.contains("is ready") && n.contains(&before[..12])), "{name}: {notes:?}");
+                std::fs::remove_dir_all(&root).ok();
+                std::fs::remove_dir_all(&tools).ok();
+            }
+        }
+
+        #[tokio::test]
+        async fn without_fast_forward_nothing_is_fetched_before_the_upload() {
+            let (root, scope, elsewhere) = cloned_scope("openshell-ff-off");
+            let tools = temp_dir("openshell-ff-off-cli");
+            let cli = fake_cli_keeping_uploads(&tools);
+            let (engine, _) = engine_with(scope.clone(), &cli.display().to_string());
+            let before = git(&scope, &["rev-parse", "HEAD"]);
+            push(&elsewhere, "two.txt");
+
+            let task = boxed_task(&engine).await;
+            let run = engine.l4_service().dispatch(&task.id, Trigger::Manual, Due::now(), None).await.unwrap();
+
+            assert_eq!(git(&scope, &["rev-parse", "origin/main"]), before, "not even the remote branch was asked for");
+            assert!(!tools.join("uploaded/scope/two.txt").exists());
+            let notes = sandbox_notes(&engine, &run).await;
+            assert!(!notes.iter().any(|n| n.contains("fast-forwarded")), "{notes:?}");
+            assert!(notes.iter().any(|n| n.contains("is ready") && n.contains(&before[..12])), "{notes:?}");
+            std::fs::remove_dir_all(&root).ok();
+            std::fs::remove_dir_all(&tools).ok();
+        }
+
+        /// `--continue`: the resumed conversation is told what the checkout
+        /// it now gets has that the previous run's did not, and is not told
+        /// that nothing was fetched.
+        #[tokio::test]
+        async fn a_resumed_run_is_told_what_the_fast_forward_brought() {
+            let (root, scope, elsewhere) = cloned_scope("openshell-ff-resume");
+            let tools = temp_dir("openshell-ff-resume-cli");
+            let cli = fake_cli_keeping_uploads(&tools);
+            let (engine, _) = engine_with(scope.clone(), &cli.display().to_string());
+            set_fast_forward(&engine);
+            let task = boxed_claude_task(&engine).await;
+            let first = engine.l4_service().dispatch(&task.id, Trigger::Manual, Due::now(), None).await.unwrap();
+            let session = engine.l4.store.get_run(&first.id).await.unwrap().unwrap().session.unwrap();
+            let sandbox = crate::openshell::Teardown::from_meta(&session.meta).unwrap().sandbox;
+            seed_session_id(&engine, &first, "resumed-session").await;
+            end_and_wait_for_teardown(&engine, &task.id, &first, &tools, &sandbox).await;
+            push(&elsewhere, "two.txt");
+
+            let previous = engine.l4.store.get_run(&first.id).await.unwrap().unwrap();
+            let second = engine
+                .l4_service()
+                .dispatch(&task.id, Trigger::Manual, Due::now(), Some(previous))
+                .await
+                .unwrap();
+            assert_eq!(second.resumed_session.as_deref(), Some("resumed-session"));
+            let session = engine.l4.store.get_run(&second.id).await.unwrap().unwrap().session.unwrap();
+            let teardown = crate::openshell::Teardown::from_meta(&session.meta).unwrap();
+            let prompt = std::fs::read_to_string(teardown.state_dir.join(".factory-run/prompt.md")).unwrap();
+            assert!(prompt.contains("add two.txt"), "{prompt}");
+            assert!(!prompt.contains("No merge, fetch or reset was performed"), "{prompt}");
+            std::fs::remove_dir_all(&root).ok();
             std::fs::remove_dir_all(&tools).ok();
         }
 

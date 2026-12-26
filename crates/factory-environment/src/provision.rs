@@ -17,6 +17,7 @@
 //! #[async_trait::async_trait]
 //! impl Provision for Wrong {
 //!     async fn gate(&self, _: &(String, String), _: &factory_environment::openshell::OpenshellConfig) -> Result<Resolved, String> { unreachable!() }
+//!     async fn refresh_checkout(&self, _: factory_environment::provision::Refresh<'_>, _: &dyn Notes) {}
 //!     async fn prepare(&self, _: PrepareRequest<'_>, _: &dyn Notes) -> factory_kernel::Result<Prepared> { unreachable!() }
 //!     async fn discard(&self, _: &factory_environment::openshell::Plan) {}
 //!     fn release(&self, _: &std::collections::BTreeMap<String, String>, _: String, _: String, _: std::sync::Arc<dyn Notes>) {}
@@ -73,6 +74,14 @@ pub trait RunLedger: Send + Sync {
     async fn active_runs(&self) -> Result<BTreeSet<String>>;
 }
 
+/// The host checkout a run is about to be uploaded from.
+pub struct Refresh<'a> {
+    pub task_id: &'a str,
+    pub run_id: &'a str,
+    pub cwd: &'a Path,
+    pub config: &'a OpenshellConfig,
+}
+
 /// Everything `prepare` needs, as plain data.
 pub struct PrepareRequest<'a> {
     pub instance_id: &'a str,
@@ -123,6 +132,11 @@ pub trait Provision: CommandPort<Level = L2> + Send + Sync {
     /// What dispatch asks before it makes a run's sandbox: what the run is made from, or
     /// the reason it must not start. The key is `(canonical scope, agent name)`.
     async fn gate(&self, key: &(String, String), config: &OpenshellConfig) -> std::result::Result<Resolved, String>;
+    /// With `fast_forward`, bring the checkout level with its upstream before the run is
+    /// uploaded from it, and say through `notes` where it is now or why it was not moved.
+    /// Its own command, because dispatch tells a resumed run what its checkout has gained
+    /// and has to look after this, not before. It cannot fail a run.
+    async fn refresh_checkout(&self, request: Refresh<'_>, notes: &dyn Notes);
     /// Plan the run's sandbox, make it, and say so through `notes`. An `Err` fails the run
     /// with the reason; nothing here ever falls back to the host.
     async fn prepare(&self, request: PrepareRequest<'_>, notes: &dyn Notes) -> Result<Prepared>;
@@ -141,6 +155,20 @@ pub trait Provision: CommandPort<Level = L2> + Send + Sync {
     async fn keep_awake(&self, run_id: &str);
     /// A run just ended, however it ended: let go of its share of the host.
     async fn allow_sleep(&self, run_id: &str);
+}
+
+/// `Provision::refresh_checkout`. Nothing without `fast_forward`, and nothing with
+/// `upload: none`: no run would see the difference.
+pub async fn refresh_checkout(request: Refresh<'_>, notes: &dyn Notes) {
+    let Refresh { task_id, run_id, cwd, config } = request;
+    if !config.levels_before_upload() {
+        return;
+    }
+    let note = match crate::checkout::fast_forward(cwd, &crate::checkout::BEFORE_UPLOAD).await {
+        Ok(moved) => moved,
+        Err(reason) => format!("{reason}. The run gets {} as it is", cwd.display()),
+    };
+    notes.note(Note::new(task_id, run_id, note)).await;
 }
 
 /// Plan the run's sandbox, make it, and say so. `launch`/`prompt` are always what a fresh
@@ -230,18 +258,21 @@ pub async fn prepare_sandbox(request: PrepareRequest<'_>, notes: &dyn Notes) -> 
         base: plan.base.clone(),
         teardown: teardown.clone(),
     }.save().map_err(|e| FactoryError::BadRequest(format!("could not persist OpenShell cleanup record: {e}")))?;
-    let restore_outcome = Box::pin(crate::sandbox_runtime::prepare(&plan, providers, restore.as_ref())).await?;
+    let crate::sandbox_runtime::Ready { restore: restore_outcome, commit } =
+        Box::pin(crate::sandbox_runtime::prepare(&plan, providers, restore.as_ref())).await?;
     if let crate::sandbox_runtime::RestoreOutcome::FellBack(reason) = &restore_outcome {
         notes
             .note(Note::new(task_id, run_id, format!("preserved conversation not restored: {reason}; launching fresh")))
             .await;
     }
+    let at = commit.as_ref().map(|commit| format!(", uploaded at commit {commit:.12}")).unwrap_or_default();
     notes
-        .note(Note::new(task_id, run_id, format!("sandbox {} is ready; the harness runs in {}", plan.sandbox, plan.workdir)).with_data(serde_json::json!({
+        .note(Note::new(task_id, run_id, format!("sandbox {} is ready; the harness runs in {}{at}", plan.sandbox, plan.workdir)).with_data(serde_json::json!({
             "sandbox": plan.sandbox,
             "image": image,
             "providers": providers,
             "workdir": plan.workdir,
+            "commit": commit,
         })))
         .await;
     Ok(Prepared { plan, teardown, restore: restore_outcome })

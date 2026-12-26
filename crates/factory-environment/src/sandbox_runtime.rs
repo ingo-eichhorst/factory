@@ -444,7 +444,7 @@ async fn run(
 
 /// OpenShell's error text, without the box drawing and spinner lines, on one
 /// line short enough to be a run's failure reason.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     let joined = text
         .lines()
         .map(|l| {
@@ -539,7 +539,7 @@ pub fn write_files(plan: &Plan) -> std::io::Result<()> {
 /// tentative resume (`#274`), upload. On any failure past `create`, the
 /// sandbox is deleted before the reason is returned, so a failed dispatch
 /// leaves nothing running.
-pub async fn prepare(plan: &Plan, providers: &[String], restore: Option<&Restore>) -> Result<RestoreOutcome> {
+pub async fn prepare(plan: &Plan, providers: &[String], restore: Option<&Restore>) -> Result<Ready> {
     let fail = |reason: String| {
         FactoryError::BadRequest(format!(
             "{reason}. The run was not started on the host instead"
@@ -610,6 +610,12 @@ pub async fn prepare(plan: &Plan, providers: &[String], restore: Option<&Restore
         },
     };
 
+    // Held from reading the commit to the last upload, so the commit named
+    // is the one that went in, whole.
+    let (held, commit) = match &plan.upload_from {
+        Some(cwd) => (crate::checkout::hold(cwd).await, crate::checkout::head(cwd).await),
+        None => (None, None),
+    };
     for upload in &plan.uploads {
         if let Err(reason) = run(
             upload,
@@ -622,11 +628,12 @@ pub async fn prepare(plan: &Plan, providers: &[String], restore: Option<&Restore
             return Err(fail(reason));
         }
     }
+    drop(held);
     // The env file carries the run token. It is inside the sandbox now; the
     // host copy has done its job.
     let _ = std::fs::remove_file(plan.stage_dir.join("env"));
     settle(plan).await;
-    Ok(outcome)
+    Ok(Ready { restore: outcome, commit })
 }
 
 /// Hold the harness back until the sandbox's supervisor has made its first
@@ -790,7 +797,8 @@ pub async fn finish(teardown: &Teardown) -> Vec<String> {
         }
     }
     if teardown.fast_forward {
-        notes.push(fast_forward(&teardown.cwd).await);
+        let moved = crate::checkout::fast_forward(&teardown.cwd, &crate::checkout::AFTER_RUN).await;
+        notes.push(moved.unwrap_or_else(|reason| reason));
     }
     match run(
         &teardown.delete,
@@ -1034,6 +1042,15 @@ pub struct Restore {
     pub override_files: Vec<(PathBuf, String, u32)>,
 }
 
+/// What `prepare` made, beyond the sandbox itself.
+#[derive(Debug)]
+pub struct Ready {
+    pub restore: RestoreOutcome,
+    /// The commit the uploaded working directory was at, in full. `None` when
+    /// nothing was uploaded, or it is not a git checkout.
+    pub commit: Option<String>,
+}
+
 /// What happened to a tentative resume, once `prepare` returns.
 #[derive(Debug)]
 pub enum RestoreOutcome {
@@ -1164,62 +1181,6 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<usize> {
     let mut count = 0;
     walk(from, &root, &mut count)?;
     Ok(count)
-}
-
-/// `git fetch` then `git merge --ff-only @{u}` in the run's host checkout --
-/// how a run whose work landed by being pushed and merged leaves the host
-/// level with what it published. Never forced: a checkout that cannot be
-/// fast-forwarded is left exactly as it was, and the reason is the note.
-async fn fast_forward(cwd: &Path) -> String {
-    let git = |args: &[&str]| {
-        let mut argv = vec![
-            "git".to_string(),
-            "-C".to_string(),
-            cwd.display().to_string(),
-        ];
-        argv.extend(args.iter().map(|a| a.to_string()));
-        argv
-    };
-    if let Err(reason) = run(
-        &git(&["fetch", "--quiet"]),
-        TRANSFER,
-        "not fast-forwarded: git fetch failed",
-    )
-    .await
-    {
-        return reason;
-    }
-    match run(
-        &git(&["merge", "--ff-only", "@{u}"]),
-        QUICK,
-        "not fast-forwarded",
-    )
-    .await
-    {
-        Ok(out) => {
-            let head = run(
-                &git(&["rev-parse", "--short", "HEAD"]),
-                QUICK,
-                "reading HEAD",
-            )
-            .await
-            .unwrap_or_default();
-            if out.contains("Already up to date") {
-                format!(
-                    "{} is already level with its upstream ({})",
-                    cwd.display(),
-                    head.trim()
-                )
-            } else {
-                format!(
-                    "fast-forwarded {} to its upstream ({})",
-                    cwd.display(),
-                    head.trim()
-                )
-            }
-        }
-        Err(reason) => reason,
-    }
 }
 
 /// Every sandbox this instance made, as `(name, run id)`, from the labels
@@ -1853,43 +1814,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fast_forward_moves_a_clean_checkout_to_its_upstream_and_refuses_otherwise() {
-        let dir = tempdir();
-        let sh = |cwd: &Path, script: &str| {
-            let out = std::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(script)
-                .current_dir(cwd)
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "{script}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        };
-        let origin = dir.0.join("origin.git");
-        let work = dir.0.join("work");
-        let host = dir.0.join("host");
-        sh(&dir.0, &format!(
-            "git init -q --bare -b main {o} && git clone -q {o} {w} 2>/dev/null && cd {w} && git -c user.email=a@b -c user.name=a commit -q --allow-empty -m one && git push -q origin HEAD:main && cd .. && git clone -q {o} {h}",
-            o = origin.display(), w = work.display(), h = host.display()
-        ));
-        sh(&work, "git -c user.email=a@b -c user.name=a commit -q --allow-empty -m two && git push -q origin HEAD:main");
-        let note = fast_forward(&host).await;
-        assert!(note.starts_with("fast-forwarded"), "{note}");
-        assert!(fast_forward(&host).await.contains("already level"));
-        // Diverged: a local commit the upstream does not have.
-        sh(
-            &host,
-            "git -c user.email=a@b -c user.name=a commit -q --allow-empty -m local",
-        );
-        sh(&work, "git -c user.email=a@b -c user.name=a commit -q --allow-empty -m three && git push -q origin HEAD:main");
-        let note = fast_forward(&host).await;
-        assert!(note.starts_with("not fast-forwarded"), "{note}");
-    }
-
-    #[tokio::test]
     async fn reconcile_lists_by_this_instances_label() {
         let dir = tempdir();
         let cli = fake_cli(&dir.0, "connected", None, false);
@@ -2166,7 +2090,7 @@ mod tests {
             ],
         };
         let outcome = prepare(&plan, &[], Some(&restore)).await.unwrap();
-        assert!(matches!(outcome, RestoreOutcome::Restored { .. }));
+        assert!(matches!(outcome.restore, RestoreOutcome::Restored { .. }));
         let log = calls(&dir.0);
         let restore_upload = log
             .iter()
@@ -2213,7 +2137,7 @@ mod tests {
             override_files: vec![(override_launch.clone(), "exec claude --resume session-abc\n".into(), 0o644)],
         };
         let outcome = prepare(&plan, &[], Some(&restore)).await.unwrap();
-        let reason = match outcome {
+        let reason = match outcome.restore {
             RestoreOutcome::FellBack(reason) => reason,
             other => panic!("expected FellBack, got {other:?}"),
         };

@@ -714,7 +714,7 @@ scope:
         # - factory-legacy   # a bare name: created by hand on the gateway
       upload: workdir        # the run's directory -> /sandbox/work/<its name> (default)
       download: none         # or `workdir`: copy the tree back, never .git
-      fast_forward: true     # afterwards, git merge --ff-only @{u} on the host checkout
+      fast_forward: true     # git merge --ff-only on the host checkout, before the upload and after the run
       # factory_bin: /usr/local/bin/factory   (default: the image's Linux CLI)
       # callback: http://host.openshell.internal:8787   (default: derived from the http bind)
       # gateway: openshell   (default: the CLI's active gateway)
@@ -868,8 +868,7 @@ When the run ends -- done, failed, blocked timeout, cancelled -- `close_session`
 closes the pane, and then, in the background so the run's own status is
 written first, optionally downloads the working tree back into the run's
 directory (never `.git`), optionally fast-forwards the host checkout to its
-upstream (`git fetch`, then `git merge --ff-only @{u}`, never forced; a
-refusal is journaled with git's reason), and deletes the sandbox. Each step
+upstream again (`fast_forward`, below), and deletes the sandbox. Each step
 is a `sandbox` entry on the run's journal. Before creation the daemon saves
 an owner-only cleanup record outside the uploaded files. On start it lists
 this instance's sandboxes at both current and previously used gateways;
@@ -956,11 +955,26 @@ lifecycle follow-up, pending whether herdr can reattach `sandbox exec --tty`.
   `image:` is rebuilt by hand.
 - **The working directory.** OpenShell has no bind mounts. The tree goes in
   by upload; work comes back through git's remote, with `fast_forward`
-  leaving the host checkout level with what was published, or, for output
+  keeping the host checkout level with what was published, or, for output
   that is not a repository, through `download: workdir`, which never copies
   `.git` back over a live repository. A run in a git worktree is refused --
   its `.git` is a pointer into a repository the sandbox never receives --
   with the way out in the reason: run the task with `--no-worktree`.
+
+**Keeping the checkout level (`fast_forward`).** The host checkout is
+fast-forwarded to its branch's upstream twice: before the upload, so a run
+works on what was merged since the last one -- the sandbox itself needs no
+access to the repository for that -- and after the run, for what the run
+published. `git fetch`, then `git merge --ff-only`, never forced. It never
+fails or holds up a dispatch: a branch without an upstream, a diverged
+checkout, a local change in the way, a held git lock, or a fetch that fails
+or takes longer than 60 seconds is a `not fast-forwarded: ...` entry on the
+run's journal, and the run gets the checkout as it is. The `sandbox ... is
+ready` entry names the commit that was uploaded, with or without
+`fast_forward`. In a partial clone the new commit's files are fetched before
+the merge starts, those inside the sparse checkout only: files outside it,
+and those of older commits, are still not there. A checkout is not moved
+while another run is being uploaded from it.
 
 The image recipe pins its NVIDIA base by digest and verifies the official
 herdr/jq release asset SHA-256 values. Downloads and redirects must use HTTPS;
