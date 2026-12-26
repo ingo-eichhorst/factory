@@ -66,13 +66,13 @@ const keyText = (key) => (key.length === 7 ? monthText(key) : formatDay(`${key}T
 
 // ------------------------------------------------------------------ pieces
 
-function head({ rows, row }, now) {
+function head({ rows, row }, day, now) {
   const picker = rows.length > 1
     ? `<label class="wa-site">Site <select id="wa-site">${rows.map((r) => `<option${r === row ? " selected" : ""}>${esc(r.site)}</option>`).join("")}</select></label>`
     : `<b class="wa-site">${esc(row.site)}</b>`;
-  const link = connection(row);
-  const own = range === "custom" ? `<label>From <input type="date" id="wa-from" max="${now}" value="${esc(custom.from || "")}"></label>
-    <label>to <input type="date" id="wa-to" max="${now}" value="${esc(custom.to || "")}"></label>` : "";
+  const link = connection(row, now.getTime());
+  const own = range === "custom" ? `<label>From <input type="date" id="wa-from" max="${day}" value="${esc(custom.from || "")}"></label>
+    <label>to <input type="date" id="wa-to" max="${day}" value="${esc(custom.to || "")}"></label>` : "";
   return `<div class="wa-head">${picker}
       <span class="stat" data-tone="${link.tone}"><i></i>${esc(link.text)}</span>
       <span class="sub">${scopeLink(row.scope)}${row.generated_at ? ` · as of ${timeText(row.generated_at)}` : ""}</span>
@@ -180,7 +180,7 @@ export function webAnalysisHTML(now = new Date()) {
   const before = cut.previous && totals(row.days, cut.previous.from, cut.previous.to);
   const page = (r) => `<a class="ref" href="${esc(`https://${row.site}${r.value.startsWith("/") ? r.value : "/"}`)}" target="_blank" rel="noopener noreferrer">${esc(r.label)}</a>`;
   const skipped = skippedText(sums);
-  return `${failed}<section class="bk-section wa">${head(found, day)}
+  return `${failed}<section class="bk-section wa">${head(found, day, now)}
     ${figures(sums, before)}
     ${chart(columns(row.days, cut.from, cut.to))}
     <div class="wa-grid">

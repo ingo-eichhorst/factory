@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { Store, agent, countryLookup, handler, language, siteOf } from "./collector.mjs";
+import { Store, Visitors, agent, countryLookup, handler, language, siteOf } from "./collector.mjs";
 
 const CHROME = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1";
@@ -18,21 +18,22 @@ async function running(t, more = {}) {
   const dir = mkdtempSync(join(tmpdir(), "web-analysis-"));
   const state = { now: Date.parse("2026-12-25T10:00:00Z") };
   const store = new Store(join(dir, "totals.sqlite"));
-  const server = createServer(handler({
-    sites: ["example.org", "second.example"], tokenHash: createHash("sha256").update(TOKEN).digest("hex"),
+  const listener = handler({
+    sites: ["example.org", "second.example"], steps: ["click", "click_shop", "offers"], tokenHash: createHash("sha256").update(TOKEN).digest("hex"),
     store, country: (ip) => (ip === "203.0.113.7" ? "de" : null), now: () => state.now, ...more,
-  }));
+  });
+  const server = createServer(listener);
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   t.after(() => server.close());
   const base = `http://127.0.0.1:${server.address().port}`;
-  const hit = (kind, { page = "/", from = "", ip = "203.0.113.7", ua = CHROME, origin = SITE, headers = {} } = {}) =>
+  const hit = (kind, { page = "/", from = "", step = [], ip = "203.0.113.7", ua = CHROME, origin = SITE, headers = {} } = {}) =>
     fetch(`${base}/stats/hit`, {
-      method: "POST", body: new URLSearchParams({ kind, page, from }),
+      method: "POST", body: new URLSearchParams([["kind", kind], ["page", page], ["from", from], ...step.map((name) => ["step", name])]),
       headers: { Origin: origin, "User-Agent": ua, "X-Forwarded-For": ip, "Accept-Language": "de-DE,de;q=0.9", ...headers },
     });
   const totals = async (query = "") => (await (await fetch(`${base}/stats/export${query}`, { headers: { Authorization: `Bearer ${TOKEN}` } })).json()).sites;
   const arrive = async (more) => { await hit("view", more); state.now += 4500; return hit("visit", more); };
-  return { base, dir, state, hit, arrive, totals };
+  return { base, dir, state, hit, arrive, totals, forget: listener.forget };
 }
 
 test("an arrival counts one view, one visit and one visitor, with what the headers say", async (t) => {
@@ -43,7 +44,7 @@ test("an arrival counts one view, one visit and one visitor, with what the heade
   const site = (await totals())["example.org"];
   assert.deepEqual(site.days["2026-12-25"], {
     browser: { Chrome: 1 }, country: { de: 1 }, device: { Computer: 1 }, hour: { 11: 1 }, lang: { German: 1 }, loc: { "/faq": 1 },
-    page: { "/faq": 1 }, platform: { Windows: 1 }, ref: { "google.com": 1 }, views: { all: 1 }, visitors: { all: 1 }, visits: { all: 1 },
+    page: { "/faq": 1 }, platform: { Windows: 1 }, ref: { "google.com": 1 }, viewers: { all: 1 }, views: { all: 1 }, visitors: { all: 1 }, visits: { all: 1 },
   });
   assert.deepEqual(site.recent, [{ day: "2026-12-25", time: "11:00", country: "de", ref: "google.com", device: "Computer", platform: "Windows" }]);
 });
@@ -72,6 +73,56 @@ test("compare is totalled apart from visits, once per visit", async (t) => {
   await hit("compare");
   day = (await totals())["example.org"].days["2026-12-25"];
   assert.deepEqual([day.visits.all, day.compared.all, day.visitors.all], [3, 2, 2]);
+});
+
+test("a step is totalled once per visitor and day, and leaves visits alone", async (t) => {
+  const { hit, state, totals } = await running(t);
+  await hit("view");
+  await hit("view", { page: "/faq" });
+  assert.equal((await hit("step", { step: ["click", "click_shop"] })).status, 204);
+  await hit("step", { step: ["click", "click"] });
+  await hit("step", { step: ["click"], ip: "198.51.100.8" });
+  await hit("step", { step: ["offers"], page: "" }); // from the site's own server, which has no page
+  let days = (await totals())["example.org"].days;
+  assert.deepEqual(days["2026-12-25"], { page: { "/": 1, "/faq": 1 }, step: { click: 2, click_shop: 1, offers: 1 }, viewers: { all: 1 }, views: { all: 2 } });
+  state.now += 24 * 3600_000;
+  await hit("step", { step: ["click"] });
+  days = (await totals())["example.org"].days;
+  assert.deepEqual(days["2026-12-26"], { step: { click: 1 } });
+});
+
+test("a step nobody declared, a bot's and an objecting visitor's are not counted", async (t) => {
+  const { hit, totals } = await running(t);
+  assert.equal((await hit("step", { step: ["anything"] })).status, 400);
+  assert.equal((await hit("step", { step: ["click", "anything"] })).status, 400);
+  assert.equal((await hit("step")).status, 400);
+  await hit("step", { step: ["click"], ua: "curl/8.7" });
+  await hit("step", { step: ["click"], headers: { DNT: "1" } });
+  assert.deepEqual((await totals())["example.org"].days["2026-12-25"], { skipped: { "bot step": 1, "objection step": 1 } });
+});
+
+test("the keys are gone at midnight without waiting for the next visitor", () => {
+  const visitors = new Visitors();
+  const key = visitors.key("example.org", "2026-12-25", "203.0.113.7", CHROME);
+  visitors.touch(key, 0);
+  const { secret } = visitors;
+  visitors.turn("2026-12-25");
+  assert.equal(visitors.seen.size, 1);
+  visitors.turn("2026-12-26");
+  assert.equal(visitors.seen.size, 0);
+  assert.notDeepEqual(visitors.secret, secret);
+});
+
+test("the service's own clock ends the day", async (t) => {
+  const { hit, state, totals, forget } = await running(t);
+  await hit("view");
+  forget();
+  await hit("view");
+  assert.equal((await totals())["example.org"].days["2026-12-25"].viewers.all, 1);
+  state.now += 24 * 3600_000;
+  forget();
+  await hit("view");
+  assert.equal((await totals())["example.org"].days["2026-12-26"].viewers.all, 1);
 });
 
 test("consent given after a long pause does not swallow the next visit", async (t) => {

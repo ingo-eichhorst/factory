@@ -4743,6 +4743,17 @@ files. The page cuts everything else out of the daily totals: periods, trend,
 origins, sources, countries, pages, languages, devices, browsers, hours,
 weekdays, the latest visits and a CSV download.
 
+**Funnel** is the section after it, from the same file: how many visitors reach
+each step on the way to a site's goal, and where most are lost. Only the scope
+knows its steps, so its fetch writes them, per site:
+`funnel: { note?, steps: [{ id, label, hint?, since?, of?, days: { "2026-12-26":
+3 }, parts?: [{ label, days }] }] }`. A step is held against the one before it; a
+step with `of` branches off and is held against the step it names. `since` is the
+first day a step was counted: a share covers only the days both of its steps
+were, and what is not counted yet is never shown as zero. The collector counts
+steps before there is an account (`kind=step`, once per visitor and day); the
+rest is whatever totals the site's own database gives.
+
 **Factory's own environments.** `.claude/skills/release/scripts/release.sh`
 records every release with the company daemon, whichever environment it went
 to: `deploy start` before the swap, `deploy finish` once the environment is
@@ -7619,6 +7630,7 @@ the command ladder between them are in place (#193); see Architecture.
     ui/js/{budget,budget-model}.js                               the L6 Budget tab and its pure shaping logic (#164)
     ui/js/{environments,environments-model}.js                   the Operations tab (#185, in Process since #431) and its pure shaping logic
     ui/js/{web-analysis,web-analysis-model}.js                   its Web analysis tab (#431): visits to the public sites, and the pure half
+    ui/js/{funnel,funnel-model}.js                               its Funnel tab: where visitors stop on the way to a goal, and the pure half
     ui/js/{doctor,doctor-model}.js                               the L1 Doctor dependency view and its pure shaping logic
     ui/vendor/three.min.js     vendored so the site plan draws offline
     examples/plugins         a worked example of an out-of-process adapter
