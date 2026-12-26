@@ -4188,8 +4188,12 @@ read too -- so a parent shows its children's work:
   either cap counts in `queue_depth` as an ordinary queued item, aged from
   when the hold began.
 - `aging` -- every run in progress with its age against the p50/p70/p85/p95
-  of the same task's finished runs (five or more), else its scope's, else
-  "not enough history" and no colour at all.
+  of the scope's finished runs, and its pace. The pace is judged against the
+  task's estimate when it has one (late past the high bound, badly late past
+  1.5 times that), else the same task's finished runs (five or more), else
+  those of the same agent in the same scope (five or more), else "not enough
+  history" and no colour at all. Never against the whole scope: one gate that
+  ends in seconds and fires all day would make every coding run look late.
 - `health` -- over the window and the one before it: throughput per day,
   cycle time p50/p85, first-pass yield, rework, scrap and fail rates,
   scrap by `fail_kind`, time to recover, queue wait, and interventions per
@@ -4222,9 +4226,9 @@ to process attention.
 | kind | when | severity |
 |---|---|---|
 | `blocked` | the run is `Blocked`, said by its agent or a lifecycle hook; the reason is its own words | high |
-| `suspected_stuck` | the runtime suspects the run is waiting, or it has said nothing past the p95 of its history -- always marked a **suspicion**, never a status | medium |
+| `suspected_stuck` | the runtime suspects the run is waiting, or it has said nothing past the p95 line of its pace -- always marked a **suspicion**, never a status | medium |
 | `failed_exhausted` | the newest run failed and no retry is left; a failing run that will be retried is a `retrying` count in Flow instead. If its agent's last word was a `blocked` question nobody answered, the reason leads with that question and **Answer** is offered first | high |
-| `aging` | running past the p85 (medium) or p95 (high) of its history | medium/high |
+| `aging` | running past the p85 (medium) or p95 (high) of its history, or with an estimate past its high bound (medium) or 1.5 times that (high) | medium/high |
 | `schedule_late` | a slot passed two ticks ago and nothing was dispatched | medium |
 | `schedule_missed` | slots the scheduler passed over (`schedule_skipped`) in the last day | medium |
 | `liveness_lost` | a **permanent** agent's session is gone -- never judged on being quiet | high |

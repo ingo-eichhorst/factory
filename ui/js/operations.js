@@ -440,7 +440,7 @@ function agingChartHtml(group, elapsed) {
   const xLabels = g.columns.map((c) => `<span style="left:${c.cx}%">${esc(c.stage)}</span>`).join("");
   return `<div class="ops-aging">
     <div class="ops-aging-head"><b>${scopeLink(group.scope)}</b>
-      <span class="sub">${group.lines ? `lines from ${group.lines.samples} finished runs` : "not enough history — fewer than 5 finished runs, so no lines and no pace colour"}</span></div>
+      <span class="sub">${group.lines ? `lines from ${group.lines.samples} finished runs` : "not enough history — fewer than 5 finished runs, so no lines"}</span></div>
     <div class="ops-plot-row">
       <div class="ops-yaxis">${yLabels}</div>
       <div class="ops-plot" style="height:240px">
@@ -465,7 +465,7 @@ function agingHtml() {
   // charts in a column are not read (#415).
   const list = paged("aging", [...groups].sort((a, b) => b.items.length - a.items.length), 4);
   return `<section class="dcard ops-card">
-    <h3>Aging WIP${hint("Age of work still in progress against past cycle times, on a log scale. Dashed lines are the scope's p50, p70, p85 and p95 cycle times. A dot's colour is judged against its own task's history when it has five finished runs, else its scope's — hover a dot to see which. Click one to open its run.")}</h3>
+    <h3>Aging WIP${hint("Age of work still in progress against past cycle times, on a log scale. Dashed lines are the scope's p50, p70, p85 and p95 cycle times. A dot's colour is judged against its task's estimate when it has one, else the task's own history once it has five finished runs, else its agent's in this scope — hover a dot to see which. Click one to open its run.")}</h3>
     <div class="chleg">${legend}</div><div class="ops-aging-grid">${list.rows.map((g) => agingChartHtml(g, since)).join("")}</div>
     ${list.more}
     ${table}
