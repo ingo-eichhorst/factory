@@ -13,6 +13,7 @@ import {
   agingByScope,
   agingGeometry,
   attentionRows,
+  basisText,
   blockedWorkflowNodes,
   bulkOffers,
   bulkPreview,
@@ -199,6 +200,15 @@ test("aging groups by scope, each with its own lines or none", () => {
   assert.deepEqual(groups.map((g) => g.scope).sort(), ["alpha", "beta", "gamma"]);
   assert.ok(groups.every((g) => g.lines && g.lines.samples >= 5));
   assert.equal(agingByScope({ items: [{ scope: "x", stage: "running", age_s: 5, task_id: "t", basis: "not_enough_history" }], percentiles: [{ scope: "x" }] }, all)[0].lines, null);
+});
+
+test("a dot says what its pace was judged against", () => {
+  // Every basis the daemon sends has words of its own, not its raw name.
+  for (const basis of ["estimate", "task", "agent", "not_enough_history", "not_paced"]) {
+    assert.notEqual(basisText(basis), basis.replaceAll("_", " "), basis);
+  }
+  assert.match(basisText("estimate"), /this task's estimate/);
+  assert.match(basisText("agent"), /its agent's finished runs/);
 });
 
 test("the aging chart puts a dot in its stage's column and higher when older", () => {

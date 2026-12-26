@@ -1,10 +1,16 @@
 //! Process-owned run history arithmetic, shared with outside-stack page projections.
 use crate::run::{Run, RunStatus, Trigger};
+use crate::task::TimeEstimateRange;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const MIN_HISTORY: usize = 5;
+
+/// How many times its estimate's high bound a run may take before the
+/// overrun is as serious as passing the p95 of a history -- see
+/// [`estimate_lines`].
+pub const ESTIMATE_OVERRUN: f64 = 1.5;
 
 /// `ended_at` is set. production.rs's *finished*.
 pub fn is_finished(run: &Run) -> bool {
@@ -110,6 +116,22 @@ pub fn age_percentiles(cycle_times: &[f64]) -> Option<AgePercentiles> {
     })
 }
 
+/// A task's own estimate as the lines [`pace`] reads: the expected time
+/// stands where the p50 would, the high bound where the p85 would (past it
+/// the run is over its estimate), and [`ESTIMATE_OVERRUN`] times the high
+/// bound where the p95 would. A point estimate is its own high bound.
+/// `samples` is zero: no finished run is behind these.
+pub fn estimate_lines(time: &TimeEstimateRange) -> AgePercentiles {
+    let (expected, high) = (time.expected as f64, time.high as f64);
+    AgePercentiles {
+        p50: expected,
+        p70: (expected + high) / 2.0,
+        p85: high,
+        p95: high * ESTIMATE_OVERRUN,
+        samples: 0,
+    }
+}
+
 /// Where an age sits against the percentile lines -- the Aging WIP dot's
 /// colour, green below p50 to red above p95. A value exactly on a line
 /// reads as still below it, the same "not yet past it" `scenario.rs`'s
@@ -138,15 +160,19 @@ pub fn pace(age_s: f64, lines: &AgePercentiles) -> Pace {
     }
 }
 
-/// Whose history a pace was judged against.
+/// What a pace was judged against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaceBasis {
-    /// The same task's own finished runs -- at least [`MIN_HISTORY`].
+    /// The task's own estimate, read as [`estimate_lines`].
+    Estimate,
+    /// No estimate: the same task's own finished runs -- at least
+    /// [`MIN_HISTORY`].
     Task,
-    /// The task had too few, so its scope's.
-    Scope,
-    /// Neither had [`MIN_HISTORY`]: shown as "not enough history".
+    /// The task had too few, so those of the same agent in its scope.
+    Agent,
+    /// No estimate, and neither had [`MIN_HISTORY`]: shown as "not enough
+    /// history".
     NotEnoughHistory,
     /// Not paced at all: a task waiting to be dispatched has no cycle
     /// time to be compared against yet.

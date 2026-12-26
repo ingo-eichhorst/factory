@@ -5911,8 +5911,9 @@ fn stats_text(report: &OperationsReport) -> String {
                 "{} ({})",
                 serde_json::to_value(p).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
                 match basis {
+                    ops::PaceBasis::Estimate => "vs its estimate",
                     ops::PaceBasis::Task => "vs this task",
-                    _ => "vs its scope",
+                    _ => "vs its agent",
                 }
             ),
             (None, ops::PaceBasis::NotPaced) => "not paced yet".into(),
