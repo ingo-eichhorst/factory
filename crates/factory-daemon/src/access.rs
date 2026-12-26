@@ -352,6 +352,8 @@ impl Engine {
             | Request::Backup
             // Samples and deployments folded on read; writes nothing.
             | Request::Environments { .. }
+            // Visitor totals from a file a scope declares; writes nothing.
+            | Request::WebAnalysis { .. }
             | Request::DeployMirrorPlan { .. }
             | Request::EnvironmentSamples(_)
             | Request::ReleaseDetail(_)

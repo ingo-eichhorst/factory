@@ -4705,7 +4705,9 @@ retry the current approved plan. Only one publication runs at a time.
 `GET /api/deployments/<id>/mirror-plan` is read-only; publication is the explicit
 `POST /api/deployments/<id>/publish` with `{ "approval": "<digest>" }`.
 
-**The tab** is L1 › Operations (`#<scope>/infra/environments`), narrowed by
+**The tab** is Process › Operations (`#<scope>/proc/environments`; a link to its
+old place under Infrastructure still opens it), its first section Server
+status, narrowed by
 the rail's scope: environment cards in promotion order (status and since,
 current and deploying release, uptime 24h / 7d / SLO window against target,
 error budget, last check, a 24-hour strip per check, incidents, the DORA keys
@@ -4713,6 +4715,33 @@ and MTTR); the deployment timeline, running first, failed and rolled-back ones
 standing out, with who, via, duration and verification; and the release
 catalogue. Polled every 30s and refetched on `deployment_updated` and
 `environment_status_changed`. `GET /api/environments?scope=` answers it.
+
+**Web analysis** (`#431`) is the tab's second section: who visits the public
+sites, counted without a third party and without storing anything in the
+browser. Three parts, and the daemon is only the last. A collector on a public
+server counts and keeps daily totals (`examples/web-analysis`). The scope's own
+tooling, a scheduled `shell` task, fetches the totals with a token and writes
+them to a file. The scope names that file and Factory reads it fresh on every
+call:
+
+```yaml
+scope:
+  web_analysis:
+    file: .factory/metrics/web-analysis.json   # relative to the scope
+```
+
+Nothing calls the daemon from outside: its HTTP interface has no
+authentication. The document is the collector's export (`version: 1`,
+`generated_at`, `zone`, `sites`), plus two optional keys the fetch may add:
+`collector`, its public address, which fills in the tracking code, and per site
+`comparison: { with, days: { "2026-12-26": { visits: [ours, theirs], views:
+[ours, theirs] } } }`, shown while an older service is being replaced. A file
+that is missing, over 16 MiB, outside the instance, in a `secrets` directory or
+not that document is a reason on the page, never a failed start or request.
+`GET /api/web-analysis?scope=` answers with the scope's and its descendants'
+files. The page cuts everything else out of the daily totals: periods, trend,
+origins, sources, countries, pages, languages, devices, browsers, hours,
+weekdays, the latest visits and a CSV download.
 
 **Factory's own environments.** `.claude/skills/release/scripts/release.sh`
 records every release with the company daemon, whichever environment it went
@@ -6719,7 +6748,8 @@ attributes" above),
 L4 Line tab under `GET /api/operations?scope=&window=`, skipping a
 schedule's next slot under `POST /api/tasks/{id}/skip-next` and answering
 a blocked run under `POST /api/runs/{id}/answer` (see "Line" above),
-the L1 Operations tab under `GET /api/environments?scope=`, a deployment's
+the Operations tab under `GET /api/environments?scope=` and its Web analysis
+under `GET /api/web-analysis?scope=`, a deployment's
 start and end under `POST /api/deployments` and
 `POST /api/deployments/{id}/finish`, and `POST /api/releases` (see
 "Operations" above),
@@ -7587,7 +7617,8 @@ the command ladder between them are in place (#193); see Architecture.
     ui/js/knowledge-graph.js                                     the knowledge graph's pure layout, filter and tail logic
     ui/js/{backup,backup-model}.js                               the L1 Backup tab and its pure shaping logic
     ui/js/{budget,budget-model}.js                               the L6 Budget tab and its pure shaping logic (#164)
-    ui/js/{environments,environments-model}.js                   the L1 Operations tab (#185) and its pure shaping logic
+    ui/js/{environments,environments-model}.js                   the Operations tab (#185, in Process since #431) and its pure shaping logic
+    ui/js/{web-analysis,web-analysis-model}.js                   its Web analysis tab (#431): visits to the public sites, and the pure half
     ui/js/{doctor,doctor-model}.js                               the L1 Doctor dependency view and its pure shaping logic
     ui/vendor/three.min.js     vendored so the site plan draws offline
     examples/plugins         a worked example of an out-of-process adapter

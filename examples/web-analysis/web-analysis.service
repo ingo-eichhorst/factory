@@ -1,0 +1,39 @@
+# /etc/systemd/system/web-analysis.service
+[Unit]
+Description=Visitor statistics collector (totals only)
+After=network.target
+
+[Service]
+Type=simple
+DynamicUser=true
+StateDirectory=web-analysis
+StateDirectoryMode=0700
+EnvironmentFile=/etc/web-analysis.env
+ExecStart=/usr/local/bin/node /opt/web-analysis/collector.mjs
+Restart=on-failure
+RestartSec=5
+UMask=0077
+MemoryMax=192M
+TasksMax=32
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

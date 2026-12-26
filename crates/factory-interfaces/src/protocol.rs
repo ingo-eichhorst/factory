@@ -728,6 +728,14 @@ pub enum Request {
         #[serde(default)]
         scope: Option<String>,
     },
+    /// Operations' Web analysis (`#431`): the visitor totals of the public
+    /// sites the scope and everything below it declare a file for, read from
+    /// those files on every call.
+    #[serde(rename = "web_analysis")]
+    WebAnalysis {
+        #[serde(default)]
+        scope: Option<String>,
+    },
     /// Owner-only: create and start a revision-frozen, policy-gated promotion
     /// workflow. Deployment still requires an explicit approval of its run.
     #[serde(rename = "environment.promote")]
@@ -1500,6 +1508,7 @@ impl Request {
             Request::Backup |
             Request::BackupRun |
             Request::Environments { .. } |
+            Request::WebAnalysis { .. } |
             Request::EnvironmentPromote(..) |
             Request::EnvironmentRecover(..) |
             Request::EnvironmentCheck { .. } |
@@ -1918,6 +1927,10 @@ pub enum Payload {
     /// for the same reason `Operations` is.
     Environments {
         report: Box<factory_infrastructure::environments::EnvironmentsReport>,
+    },
+    /// The answer to `Request::WebAnalysis`.
+    WebAnalysis {
+        report: factory_infrastructure::web_analysis::WebAnalysisReport,
     },
     #[serde(rename = "environment_verification")]
     EnvironmentVerification {

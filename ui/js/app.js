@@ -164,7 +164,7 @@ const VIEWS = {
     tail: knowledgeTabs.tail({ write: knowledgeTail, read: readKnowledgeTail }),
   },
   infrastructure: { onShow: startInfrastructure, onHide: stopAgentPoll, tail: infrastructureTabs.tail() },
-  // L1 Operations (`#185`): the environments the systems Factory builds run
+  // Operations (`#185`): the environments the systems Factory builds run
   // in. Polled -- a health check's answer arrives as a sample, not an event
   // -- and refetched on `deployment_updated` and
   // `environment_status_changed` (`onEvent` below).
@@ -242,8 +242,9 @@ const LEVEL_VIEWS = {
   // Direction: intent, its resource limits, rules, then what-if outcomes.
   dir: ["goals", "budget", "policy", "scenarios"],
   // The work first, then how it is running. Intake sits beside Tasks: it
-  // is the queue in front of them (`#119`).
-  proc: ["tasks", "intake", "workflows", "line"],
+  // is the queue in front of them (`#119`). Operations closes the row: what
+  // became of the work, running in public (`#431`; its facts are L1's).
+  proc: ["tasks", "intake", "workflows", "line", "environments"],
   harn: ["occupancy", "roster", "agent-runtime", "roles"],
   env: ["sandboxes", "secrets", "dependencies"],
   // Quality closes the row: benchmarks and knowledge are how the work gets
@@ -252,7 +253,7 @@ const LEVEL_VIEWS = {
   // (`#333`) closes it: the numbers every control, scenario and key result
   // above is judged against.
   imp: ["benchmarks", "knowledge", "quality", "suggestions", "metrics"],
-  infra: ["infrastructure", "doctor", "environments", "backup", "mac", "dates"],
+  infra: ["infrastructure", "doctor", "backup", "mac", "dates"],
 };
 
 /// The live level that claims `tab`, for backfilling `state.level` before any

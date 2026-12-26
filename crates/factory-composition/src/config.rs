@@ -1770,6 +1770,12 @@ pub struct Scope {
     /// like `environments`: nothing inherits down. Checked at load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<factory_process::pages::PageDecl>,
+    /// `#431`: the file this scope's own tooling writes its public sites'
+    /// visitor totals to, shown under Operations. Own-scope data; what is
+    /// wrong with it is said on read (`factory_infrastructure::web_analysis`),
+    /// never at parse time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_analysis: Option<factory_infrastructure::web_analysis::WebAnalysisDecl>,
 }
 
 /// `scope.metrics`, exactly as written -- plain strings, no validation.

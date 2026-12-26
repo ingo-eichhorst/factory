@@ -35,10 +35,10 @@
     <button id="lv-dash" class="lvl on" data-level="dash" title="Dashboard, pages, site plan, activity and inbox">Overview</button>
     <button id="lv-dir" class="lvl" data-level="dir" data-lv="6" title="L6 · Goals, budget, policy, scenarios">Direction</button>
     <button id="lv-imp" class="lvl" data-level="imp" data-lv="5" title="L5 · Benchmarks, knowledge and quality">Improvement</button>
-    <button id="lv-proc" class="lvl" data-level="proc" data-lv="4" title="L4 · Tasks, intake, workflows, line">Process</button>
+    <button id="lv-proc" class="lvl" data-level="proc" data-lv="4" title="L4 · Tasks, intake, workflows, line, operations">Process</button>
     <button id="lv-harn" class="lvl" data-level="harn" data-lv="3" title="L3 · Who may work">Agent</button>
     <button id="lv-env" class="lvl" data-level="env" data-lv="2" title="L2 · Sandboxes, secrets and dependencies">Environment</button>
-    <button id="lv-infra" class="lvl" data-level="infra" data-lv="1" title="L1 · Host, daemon, Doctor, operations, backup and Mac">Infrastructure</button>
+    <button id="lv-infra" class="lvl" data-level="infra" data-lv="1" title="L1 · Host, daemon, Doctor, backup and Mac">Infrastructure</button>
   </nav>
   <span class="meta conn"><span class="dot" id="dot"></span><span id="conn">connecting</span></span>
   <!-- Icon only; the label says what pressing it does (`setTheme`). -->
@@ -66,6 +66,7 @@
   <button id="tab-intake" hidden>Intake</button>
   <button id="tab-workflows" hidden>Workflows</button>
   <button id="tab-line" hidden>Line</button>
+  <button id="tab-environments" hidden>Operations</button>
   <button id="tab-occupancy" hidden>Occupancy</button>
   <button id="tab-roster" hidden>Roster</button>
   <button id="tab-agent-runtime" hidden>Agent-runtime</button>
@@ -80,7 +81,6 @@
   <button id="tab-metrics" hidden>Metrics</button>
   <button id="tab-infrastructure" hidden>Infrastructure</button>
   <button id="tab-doctor" hidden>Doctor</button>
-  <button id="tab-environments" hidden>Operations</button>
   <button id="tab-backup" hidden>Backup</button>
   <button id="tab-mac" hidden>Mac</button>
   <button id="tab-dates" hidden>Important dates</button>
@@ -1099,7 +1099,7 @@
     <div class="infra-stack" id="infrastructure" hidden></div>
   </div>
 
-  <!-- L1 Operations (#185): the environments the systems Factory builds run
+  <!-- Operations (#185, in Process since #431): the environments the systems Factory builds run
        in -- what runs where, whether it is healthy, whether it meets its SLO,
        and every deployment -- from `GET /api/environments`
        (`environments.js`). Not Factory's own line: that is L4 Line. -->
@@ -1119,6 +1119,8 @@
       before <code>/api/environments</code> existed. Rebuild and restart the daemon to see environments here.</p>
     <p class="env-note bad" id="environments-error" hidden></p>
     <div class="bk-page" id="environments" hidden></div>
+    <!-- Its Web analysis tab (#431), from `GET /api/web-analysis` (`web-analysis.js`). -->
+    <div class="bk-page" id="web-analysis" hidden></div>
   </div>
 
   <div id="view-doctor" hidden>

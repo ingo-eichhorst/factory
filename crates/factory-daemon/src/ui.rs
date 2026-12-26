@@ -402,6 +402,16 @@ const ASSETS: &[(&str, &str, &str)] = &[
         include_str!("../../../ui/js/environments.js"),
     ),
     (
+        "js/web-analysis.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/web-analysis.js"),
+    ),
+    (
+        "js/web-analysis-model.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/web-analysis-model.js"),
+    ),
+    (
         "js/environments-model.js",
         "text/javascript; charset=utf-8",
         include_str!("../../../ui/js/environments-model.js"),
