@@ -58,6 +58,39 @@ test("a reload is the same visit, a return after 30 minutes a new one of the sam
   assert.deepEqual([day.visits.all, day.visitors.all, day.views.all], [2, 1, 3]);
 });
 
+test("compare is totalled apart from visits, once per visit", async (t) => {
+  const { arrive, hit, state, totals } = await running(t);
+  await arrive({ from: "news.example" });
+  await hit("compare", { from: "news.example" });
+  await hit("compare", { from: "news.example" });
+  await arrive({ ip: "198.51.100.8" }); // did not consent: a visit, nothing to compare
+  await hit("compare", { ip: "198.51.100.9", from: "example.org" }); // came from the site itself
+  let day = (await totals())["example.org"].days["2026-12-25"];
+  assert.deepEqual([day.visits.all, day.compared.all, day.views.all], [2, 1, 2]);
+  state.now += 31 * 60_000;
+  await arrive();
+  await hit("compare");
+  day = (await totals())["example.org"].days["2026-12-25"];
+  assert.deepEqual([day.visits.all, day.compared.all, day.visitors.all], [3, 2, 2]);
+});
+
+test("consent given after a long pause does not swallow the next visit", async (t) => {
+  const { arrive, hit, state, totals } = await running(t);
+  await arrive();
+  state.now += 40 * 60_000;
+  await hit("compare");
+  state.now += 60_000;
+  await arrive({ from: "news.example" });
+  const day = (await totals())["example.org"].days["2026-12-25"];
+  assert.deepEqual([day.visits.all, day.compared.all], [2, 1]);
+});
+
+test("an objection keeps compare out as well", async (t) => {
+  const { hit, totals } = await running(t);
+  await hit("compare", { headers: { "Sec-GPC": "1" } });
+  assert.deepEqual((await totals())["example.org"].days["2026-12-25"], { skipped: { "objection compare": 1 } });
+});
+
 test("the next day the same visitor is new, because the secret behind the key is gone", async (t) => {
   const { arrive, state, totals } = await running(t);
   await arrive();

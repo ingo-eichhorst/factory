@@ -4,7 +4,7 @@
 // X-Forwarded-For. A measured page reports to it (snippet.html); Factory
 // fetches the totals with a token. It never calls Factory.
 //
-//   POST /stats/hit      from a measured page: kind=view|visit, page, from
+//   POST /stats/hit      from a measured page: kind=view|visit|compare, page, from
 //   GET  /stats/export   the totals, for the holder of the token
 //   GET  /stats/health   200 while it runs
 //
@@ -18,6 +18,11 @@
 // (or none) that stayed 4.5 seconds, once per session. counter.dev marks the
 // session in the browser's sessionStorage; this one stores nothing there, so a
 // session here is a visitor's activity without a pause of 30 minutes.
+//
+// `compare` is for a page that loads the service being replaced only after
+// consent: the page sends it when that service counts, and it is totalled apart,
+// once per session. All visits could never agree with the visits of those who
+// consented.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -192,7 +197,7 @@ export class Visitors {
     let one = this.seen.get(key);
     if (!one) {
       if (this.seen.size >= MAX_VISITORS) return null;
-      this.seen.set(key, one = { visited: false, session: 0, minute: 0, hits: 0 });
+      this.seen.set(key, one = { visited: false, counted: false, compared: false, session: 0, minute: 0, hits: 0 });
     }
     const minute = Math.floor(now / 60_000);
     if (one.minute !== minute) Object.assign(one, { minute, hits: 0 });
@@ -221,7 +226,7 @@ export function handler({ sites, tokenHash, store, country = () => null, zone = 
     const { day, time, hour } = at(moment);
     const kind = form.get("kind");
     const page = cleanPage(form.get("page"));
-    if (!["view", "visit"].includes(kind) || !page) return 400;
+    if (!["view", "visit", "compare"].includes(kind) || !page) return 400;
     const ua = headers["user-agent"] || "";
     const who = agent(ua);
     if (!who) { store.count(site, day, { skipped: `bot ${kind}` }); return 204; }
@@ -235,14 +240,17 @@ export function handler({ sites, tokenHash, store, country = () => null, zone = 
     one.session = moment;
     if (kind === "view") {
       // The page load of an arrival opens the session its visit is counted in.
-      if (!active) one.counted = false;
+      if (!active) one.counted = one.compared = false;
       store.count(site, day, { views: "all", page });
       return 204;
     }
-    if (active && one.counted) return 204;
+    const mark = kind === "visit" ? "counted" : "compared";
+    if (active && one[mark]) return 204;
     const ref = cleanHost(form.get("from"));
     if (ref === site) return 204;
-    one.counted = true;
+    if (!active) one.counted = one.compared = false;
+    one[mark] = true;
+    if (kind === "compare") { store.count(site, day, { compared: "all" }); return 204; }
     const visit = { ...who, ref, country: country(ip), lang: language(headers["accept-language"]) };
     store.count(site, day, { visits: "all", visitors: one.visited ? null : "all", hour, loc: page, ...visit });
     one.visited = true;
