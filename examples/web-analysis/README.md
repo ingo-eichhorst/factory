@@ -20,6 +20,10 @@ the daemon's HTTP interface has no authentication and must not be public.
   same visit. counter.dev uses the same rule, but marks the session in the
   browser; two tabs opened within 30 minutes are two visits there and one here.
 - **Visitor:** counted once a day.
+- **Compared** (`kind=compare`, optional): for a page that loads the service being
+  replaced only after consent. The page sends it when that service counts, 4.5
+  seconds after its script has loaded. It is totalled apart from the visits, once
+  per visit, and only this number is held against the old service.
 - Per day also: page, first page of a visit, referring host, country, language,
   browser, platform, device (computer, phone, tablet) and hour, plus how many
   requests were left out because they came from a bot or an objecting browser.
