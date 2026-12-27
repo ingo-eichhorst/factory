@@ -11,8 +11,9 @@
 #      cask's `<prefix>/Caskroom/<cask>/<version>`;
 #   2. verify the binary's code signature, and that of every companion
 #      program the harness starts from beside it, and that each was signed
-#      by the developer team this harness is expected to come from (OpenAI
-#      for codex, Anthropic for Claude Code) -- refuse on any mismatch;
+#      by the developer team this harness is expected to come from (the
+#      table below: OpenAI for codex, GitHub for copilot, and so on) --
+#      refuse on any mismatch;
 #   3. copy the folder beside itself, without extended attributes, clear
 #      the quarantine flag on the copy before it is ever run, and verify
 #      the copy's signatures the same way;
@@ -42,15 +43,16 @@
 #                            may take (default 10)
 #
 # Supported in v1: a harness installed as a Homebrew cask with a Developer ID
-# signature from the team in the table below. Anything else -- Claude Code's
-# own installer, an npm package, an ad-hoc signed formula -- is refused with
-# the reason, never guessed at.
+# signature from the team in the table below: codex, claude, copilot, kiro-cli
+# and junie. Anything else -- Claude Code's own installer, an npm package, an
+# ad-hoc signed formula, a cask that puts an unsigned wrapper on PATH
+# (antigravity-cli's `agy`) -- is refused with the reason, never guessed at.
 
 set -euo pipefail
 
 usage() {
     echo "usage: repair-harness [--dry-run] <name>" >&2
-    echo "  names: codex, claude (claude-code)" >&2
+    echo "  names: codex, claude (claude-code), copilot, kiro-cli, junie" >&2
     exit 2
 }
 
@@ -73,6 +75,12 @@ refuse() { echo "repair-harness: refusing: $*" >&2; exit 1; }
 # and the companion programs it starts from its own folder -- each probed
 # with `--help`, and only when the installed version has it. A harness not
 # in this table is refused: there is nothing to check its signature against.
+#
+# A row belongs here only when the program on PATH is itself the signed one.
+# Read its team with `codesign -dv --verbose=2 <binary>` and compare it with a
+# source other than that file. copilot, kiro-cli and junie were read on
+# 2026-12-27 and match the `expectedTeamID` Installomator lists for the same
+# vendor (labels githubdesktop, kirocli, jetbrainsintellijidea).
 case "$name" in
     codex)
         program=codex
@@ -83,6 +91,29 @@ case "$name" in
         program=claude
         team=Q6L2SF6YDW # Anthropic PBC
         companions=""
+        ;;
+    copilot)
+        program=copilot
+        team=VEKTX9H2N7 # GitHub
+        companions=""
+        ;;
+    kiro-cli)
+        program=kiro-cli
+        team=94KV3E626L # AMZN Mobile LLC
+        companions=""
+        ;;
+    junie)
+        # An app bundle: verifying its main program verifies the sealed jar
+        # and Java runtime with it.
+        program=junie
+        team=2ZEFAR8TH3 # JetBrains s.r.o.
+        companions=""
+        ;;
+    agy|antigravity|antigravity-cli)
+        # The wrapper starts `<version>/antigravity` by its absolute path, so
+        # a check of the wrapper says nothing about that program, and a copy
+        # of the folder would start the old one.
+        refuse "agy is an unsigned wrapper script around the signed program; repairing it is not supported"
         ;;
     *)
         refuse "no expected developer team is known for '$name'; add it to the table in $0 before repairing it"
@@ -218,6 +249,11 @@ say "the install does not answer: $answered"
 stamp="$(date +%Y%m%d%H%M%S)"
 copy="$folder.repair.$stamp"
 stuck="$folder.stuck"
+# Names the held file has besides the one in the folder. A copy is a new file,
+# so they keep the old one: kiro-cli links itself into its data folder
+# (`~/Library/Application Support/kiro-cli/run/chat-cli-<version>`) for its
+# sessions.
+other_links=$(($(/usr/bin/stat -f %l "$bin") - 1))
 [ -e "$stuck" ] && stuck="$folder.stuck.$stamp"
 [ -e "$copy" ] && refuse "$copy already exists"
 
@@ -260,6 +296,9 @@ say "swapped in; the old folder is kept at $stuck"
 
 if all_answer "$link" "$folder/$inner"; then
     say "repaired: $link --version answers ($answered)"
+    if [ "$other_links" -gt 0 ]; then
+        say "note: the old $program has $other_links other hard link(s), outside this swap; whatever starts through them still runs the old file"
+    fi
 else
     echo "repair-harness: swapped, but the install still does not answer ($answered)." >&2
     echo "  the old folder is at $stuck; nothing was deleted" >&2
