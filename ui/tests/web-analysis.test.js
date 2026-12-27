@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 
 import {
   agreeing, columns, comparisonRows, connection, countryName, csv, hours, origins, percentText, problems,
-  rangeOf, ranked, siteRows, snippet, today, total, totals, trendText, weekdays,
+  originOf, rangeOf, ranked, siteRows, snippet, sourceName, today, total, totals, trendText, weekdays,
 } from "../js/web-analysis-model.js";
 import { state } from "../js/core.js";
 
@@ -72,6 +72,12 @@ test("totals, rankings and origins are sums over the days", () => {
   assert.deepEqual(origins(sums).map((r) => [r.label, r.count]), [["Direct", 8], ["Search engines", 5], ["Social networks", 1], ["Other sites", 2]]);
   assert.equal(ranked(sums, "country", countryName)[0].label, "Germany");
   assert.equal(countryName("not a code"), "not a code");
+});
+
+test("an Android app is a source with a name", () => {
+  assert.deepEqual([sourceName("com.linkedin.android"), originOf("com.linkedin.android")], ["LinkedIn app", "Social networks"]);
+  assert.deepEqual([sourceName("com.google.android.googlequicksearchbox"), originOf("com.google.android.googlequicksearchbox")], ["Google app", "Search engines"]);
+  assert.deepEqual([sourceName("constructor"), originOf("constructor")], ["constructor", "Other sites"]);
 });
 
 test("the chart has every day, and months once a range is long", () => {

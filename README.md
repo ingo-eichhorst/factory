@@ -4744,13 +4744,18 @@ origins, sources, countries, pages, languages, devices, browsers, hours,
 weekdays, the latest visits and a CSV download.
 
 **Funnel** is the section after it, from the same file: how many visitors reach
-each step on the way to a site's goal, and where most are lost. Only the scope
+each step on the way to a site's goal, and where most are lost. The main path is
+drawn as a funnel, and so is each path that branches off it; below are a
+histogram per step over the same period, and where the visitors came from and
+which devices they use, out of the visit totals. Only the scope
 knows its steps, so its fetch writes them, per site:
 `funnel: { note?, steps: [{ id, label, hint?, since?, of?, days: { "2026-12-26":
 3 }, parts?: [{ label, days }] }] }`. A step is held against the one before it; a
 step with `of` branches off and is held against the step it names. `since` is the
 first day a step was counted: a share covers only the days both of its steps
-were, and what is not counted yet is never shown as zero. The collector counts
+were, and what is not counted yet is never shown as zero. A step counted for only
+part of the period is dashed instead of drawn to scale; the first period on the
+page, "Since …", begins on the day every step was counted. The collector counts
 steps before there is an account (`kind=step`, once per visitor and day); the
 rest is whatever totals the site's own database gives.
 

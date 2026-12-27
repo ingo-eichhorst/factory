@@ -1,17 +1,19 @@
 //! Operations' Funnel: where visitors of a public site stop on the way to its
-//! goal. It reads the answer Web analysis reads, `/api/web-analysis`; the
-//! steps in it are written by the scope's own fetch (`funnel-model.js`).
+//! goal, when they came to each step, and who they are. It reads the answer Web
+//! analysis reads, `/api/web-analysis`; the steps in it are written by the
+//! scope's own fetch (`funnel-model.js`).
 
 import { $, api, esc, state } from "./core.js";
-import { num, scopeLink, setHtml, timeText } from "./ui.js";
+import { num, onMore, scopeLink, setHtml, timeText } from "./ui.js";
 import { formatDay } from "./ui-model.js";
-import { percentText, problems, today } from "./web-analysis-model.js";
-import { FEW, FUNNEL_SNIPPET, PERIODS, funnelRows, funnelSteps, losses, overall } from "./funnel-model.js";
+import { asTable, list, plot } from "./web-analysis.js";
+import { addDays, countryName, origins, percentText, problems, ranked, sourceName, today, total, totals } from "./web-analysis-model.js";
+import { FEW, FUNNEL_SNIPPET, PERIODS, chains, everyStep, funnelRows, funnelSteps, histograms, losses, overall, shape } from "./funnel-model.js";
 
 let asked = 0;
 let answer = null;  // { report } or { error }
 let chosen = null;  // the picked site's name
-let length = 30;
+let period = 30;    // days, or "every": since the day every step was counted
 
 export async function loadFunnel() {
   const mine = ++asked;
@@ -29,27 +31,87 @@ export async function loadFunnel() {
 
 const dayText = (day) => formatDay(`${day}T12:00:00Z`);
 
-/// "42 % of “Created an account”", or why there is no share.
-function shareHTML(row) {
+/// "42 % of the step before", or why there is no share. A step held against an
+/// earlier one names it.
+function shareHTML(row, before) {
   if (!row.base) return "";
   if (!row.compared) return "not counted yet";
-  const base = `“${esc(row.base.label)}”`;
-  if (!row.compared.of) return `nobody at ${base} yet`;
-  const said = row.share > 1 ? `more than at ${base}: some came here directly` : `<b>${percentText(row.share)}</b> of ${base}`;
+  const base = row.base.id === before?.id ? "the step before" : `“${esc(row.base.label)}”`;
+  const { of, n } = row.compared;
+  if (!of) return `nobody at ${base} yet`;
+  let said = `<b>${percentText(row.share)}</b> of ${base}`;
+  if (row.share > 1) said = `more than at ${base}: some came here directly`;
+  else if (of < FEW) said = `${num(n)} of ${num(of)} at ${base}`;
   return `${said}${row.sharedSince ? ` since ${esc(dayText(row.sharedSince))}` : ""}`;
 }
 
 /// `trendText` says "3 before" where a percentage would be noise.
 const trendSaid = (trend) => (trend.endsWith(" before") ? `${trend.slice(0, -7)} in the period before` : `${trend} against the period before`);
 
-function step(row, most) {
+/// One step: what it is, its piece of the funnel, its number. The piece narrows
+/// to the width of the step after it. A branch does not repeat what the main
+/// path says about the step it leaves from.
+function stage(row, before, next) {
   const since = row.since && row.since !== row.sharedSince ? `counted since ${dayText(row.since)}` : "";
-  const share = shareHTML(row);
-  const parts = row.parts.filter((p) => p.count).map((p) => `${esc(p.label)}: ${num(p.count)}`).join(" · ");
-  return `<li class="fn-step${row.branch ? " branch" : ""}">
-    <div class="fn-top"><span class="fn-l" title="${esc(row.hint)}">${esc(row.label)}</span><b class="fn-n">${num(row.count)}</b></div>
-    <div class="fn-bar"><i style="width:${most ? (row.count / most) * 100 : 0}%"></i></div>
-    <div class="fn-sub">${[share, parts].filter(Boolean).map((html) => `<span>${html}</span>`).join("")}${[since, row.trend && trendSaid(row.trend)].filter(Boolean).map((text) => `<span class="fn-note">${esc(text)}</span>`).join("")}</div></li>`;
+  const parts = row.repeated ? "" : row.parts.filter((p) => p.count).map((p) => `${esc(p.label)}: ${num(p.count)}`).join(" · ");
+  const said = [before && shareHTML(row, before), parts].filter(Boolean).map((html) => `<span>${html}</span>`);
+  const notes = [since, !row.repeated && row.trend && trendSaid(row.trend)].filter(Boolean).map((text) => `<span class="fn-note">${esc(text)}</span>`);
+  const narrows = next && !(row.open && next.width === row.width);
+  const [top, foot] = [row.width * 100, (next ? next.width : row.width) * 100];
+  const taper = `${50 - top / 2},0 ${50 + top / 2},0 ${50 + foot / 2},10 ${50 - foot / 2},10`;
+  return `<li class="fn-stage${row.open ? " open" : ""}">
+    <div class="fn-what"><span class="fn-l" title="${esc(row.hint)}">${esc(row.label)}</span>
+      <div class="fn-sub">${[...said, ...notes].join("")}</div></div>
+    <div class="fn-shape" title="${esc(`${row.label}: ${row.count}`)}"><i style="width:${top}%"></i>${narrows ? `<svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><polygon points="${taper}"/></svg>` : ""}</div>
+    <b class="fn-n">${num(row.count)}</b></li>`;
+}
+
+function funnelShape(chain, title, branch) {
+  const rows = shape(chain);
+  rows[0].repeated = branch;
+  return `<div class="fn-funnel"><h4>${title}</h4><ol>${rows.map((r, i) => stage(r, rows[i - 1], rows[i + 1])).join("")}</ol>
+    ${rows.some((r) => r.open) ? `<p class="sub">Dashed: not counted over the whole period, so its number is not drawn to scale.</p>` : ""}</div>`;
+}
+
+const funnels = (rows) => `<div class="fn-funnels">${chains(rows).map((chain, i) => funnelShape(chain, i
+  ? `From “${esc(chain[0].label)}” to “${esc(chain.at(-1).label)}”` : `The way to “${esc(chain.at(-1).label)}”`, i > 0)).join("")}</div>`;
+
+const monthText = (day) => new Intl.DateTimeFormat("en", { month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`));
+
+/// A histogram per step over the same days, each on a scale of its own: a
+/// thousand visitors would flatten three purchases.
+function byTime(funnel, day, length) {
+  const { unit, bins, steps } = histograms(funnel, day, length);
+  const name = (b) => {
+    if (unit === "month") return monthText(b.from);
+    return b.from === b.to ? dayText(b.to) : `${dayText(b.from)} – ${dayText(b.to)}`;
+  };
+  const short = (b) => (unit === "month" ? monthText(b.from) : dayText(b.from));
+  const one = (s) => {
+    const all = s.counts.reduce((a, b) => a + b, 0);
+    return `<div class="fn-hist"><h4 title="${esc(s.hint || s.label)}"><span>${esc(s.label)}</span><span class="sub">${num(all)}</span></h4>
+      ${plot(bins.map((b, i) => ({ n: s.counts[i], label: short(b), words: `${name(b)}: ${s.counts[i] ?? "not counted yet"}` })), `${s.label} per ${unit}`, 3)}</div>`;
+  };
+  return `<h3>Per ${unit} <span class="sub">each step on its own scale${steps.some((s) => s.counts.includes(null)) ? "; grey: not counted yet" : ""}</span></h3>
+    <div class="fn-hists">${steps.map(one).join("")}</div>
+    ${asTable(["Period", ...steps.map((s) => esc(s.label))], bins.map((b, i) => [name(b), ...steps.map((s) => (s.counts[i] === null ? "—" : num(s.counts[i])))]).reverse())}`;
+}
+
+/// Who opened the site: the visit counter's totals over the same period.
+function visitors(row, day, length) {
+  const from = addDays(day, 1 - length);
+  const first = Object.keys(row.days).sort()[0];
+  const sums = totals(row.days, from, day);
+  const visits = total(sums, "visits");
+  const said = `${num(visits)} ${visits === 1 ? "visit" : "visits"}${first > from ? ` since ${dayText(first)}, when the count began` : ""}`;
+  return `<h3>Where visitors come from <span class="sub">${esc(said)}</span></h3>
+    <div class="wa-grid">${list("fn-origins", "How they arrived", origins(sums), { all: true })}
+      ${list("fn-ref", "Sources", ranked(sums, "ref", sourceName))}
+      ${list("fn-country", "Countries", ranked(sums, "country", countryName))}</div>
+    <h3>What they use</h3>
+    <div class="wa-grid">${list("fn-device", "Devices", ranked(sums, "device"))}
+      ${list("fn-platform", "Platforms", ranked(sums, "platform"))}
+      ${list("fn-browser", "Browsers", ranked(sums, "browser"))}</div>`;
 }
 
 function verdict(rows, whole) {
@@ -74,17 +136,22 @@ export function funnelHTML(now = new Date()) {
   const row = found.find((r) => r.site === chosen) || found[0];
   if (!row) return failed || empty();
   const day = today(row.zone, now);
+  const every = everyStep(row.funnel, day);
+  const length = period === "every" ? every?.length || 30 : period;
   const rows = funnelSteps(row.funnel, day, length);
-  const most = Math.max(...rows.map((r) => r.count));
+  const periods = every && every.length < 365 ? [["every", `Since ${dayText(every.start)}`, "The first day every step was counted"], ...PERIODS] : PERIODS;
+  const pressed = periods.some(([id]) => id === period) ? period : length;
   const picker = found.length > 1
     ? `<label class="wa-site">Site <select id="fn-site">${found.map((r) => `<option${r === row ? " selected" : ""}>${esc(r.site)}</option>`).join("")}</select></label>`
     : `<b class="wa-site">${esc(row.site)}</b>`;
   return `${failed}<section class="bk-section wa fn"><div class="wa-head">${picker}
       <span class="sub">${scopeLink(row.scope)}${row.generated_at ? ` · as of ${timeText(row.generated_at)}` : ""}</span><span class="sp"></span>
-      <span class="seg" role="group" aria-label="Period">${PERIODS.map(([days, label]) => `<button type="button" data-days="${days}" aria-pressed="${days === length}" class="${days === length ? "on" : ""}">${label}</button>`).join("")}</span></div>
+      <span class="seg" role="group" aria-label="Period">${periods.map(([days, label, hint = ""]) => `<button type="button" data-days="${days}" title="${esc(hint)}" aria-pressed="${days === pressed}" class="${days === pressed ? "on" : ""}">${esc(label)}</button>`).join("")}</span></div>
     ${verdict(rows, overall(row.funnel, day, length))}
-    <ol class="fn-steps">${rows.map((r) => step(r, most)).join("")}</ol>
-    ${row.funnel.note ? `<p class="sub">${esc(row.funnel.note)}</p>` : ""}</section>`;
+    ${funnels(rows)}
+    ${row.funnel.note ? `<p class="sub">${esc(row.funnel.note)}</p>` : ""}
+    ${byTime(row.funnel, day, length)}
+    ${visitors(row, day, length)}</section>`;
 }
 
 export function renderFunnel(options) {
@@ -95,9 +162,10 @@ export function renderFunnel(options) {
 export function wireFunnel() {
   const host = $("funnel");
   if (!host?.addEventListener) return;
+  onMore(host, () => renderFunnel());
   host.addEventListener("click", (e) => {
     const pick = e.target.closest?.("[data-days]");
-    if (pick) { length = Number(pick.dataset.days); renderFunnel(); }
+    if (pick) { period = Number(pick.dataset.days) || "every"; renderFunnel(); }
   });
   host.addEventListener("change", (e) => {
     if (e.target.id === "fn-site") { chosen = e.target.value; renderFunnel({ force: true }); }
