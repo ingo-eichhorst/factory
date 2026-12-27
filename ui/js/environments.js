@@ -274,6 +274,7 @@ export async function refreshEnvironments() {
     const [loaded] = await Promise.all([loadEnvironments(), loadDateBadges()]);
     if (loaded) renderEnvironments();
     if (environmentTabs.current === "web") await loadWebAnalysis();
+    if (environmentTabs.current === "funnel") await loadFunnel();
   } finally {
     if (button) button.disabled = false;
   }
@@ -554,7 +555,7 @@ function empty() {
 
 // ------------------------------------------------------------------ the view
 
-export const environmentTabs = pageTabs(["environments", "web", "deployments", "releases", "effectiveness", "recovery"], "Operations");
+export const environmentTabs = pageTabs(["environments", "web", "funnel", "deployments", "releases", "effectiveness", "recovery"], "Operations");
 
 /// The evidence behind one deployment or release, over the page.
 const releaseOverlay = pageDetail("release", "Release evidence", async ([scope, commit, deployment], pane, view) => {

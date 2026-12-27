@@ -27,6 +27,7 @@ import {
   ranked,
   siteRows,
   snippet,
+  sourceName,
   today,
   total,
   totals,
@@ -93,19 +94,20 @@ function figures(sums, before) {
     ${one("views", "Page views", "Every page load")}</dl>`;
 }
 
-/// Thin columns on one axis: `{ n, label, words }` each. The whole column is
-/// the hover target, its numbers in `title`; a table next to it says the same.
-function plot(cols, title, labels) {
+/// Thin columns on one axis: `{ n, label, words }` each, `n: null` where nothing
+/// was counted yet. The whole column is the hover target, its numbers in
+/// `title`; a table next to it says the same.
+export function plot(cols, title, labels) {
   const top = Math.max(1, ...cols.map((c) => c.n));
   const half = top >= 4 ? Math.round(top / 2) : null;
   const every = Math.max(1, Math.ceil(cols.length / (narrow() ? Math.ceil(labels / 2) : labels)));
   return `<div class="ops-plot-row"><div class="ops-yaxis"><span style="top:0">${num(top)}</span>${half ? `<span style="top:${100 - (half / top) * 100}%">${num(half)}</span>` : ""}<span style="top:100%">0</span></div>
       <div class="wa-plot" role="img" aria-label="${esc(title)}; the numbers are in the table below">
-        ${cols.map((c) => `<span class="wa-col" title="${esc(c.words)}"><i style="height:${(c.n / top) * 100}%"></i></span>`).join("")}</div></div>
+        ${cols.map((c) => `<span class="wa-col${c.n === null ? " off" : ""}" title="${esc(c.words)}"><i style="height:${(c.n / top) * 100}%"></i></span>`).join("")}</div></div>
     <div class="ops-xaxis">${cols.map((c, i) => (i % every ? "" : `<span style="left:${((i + 0.5) / cols.length) * 100}%">${esc(c.label)}</span>`)).join("")}</div>`;
 }
 
-const asTable = (headings, rows) => `<details class="ops-table"><summary>As a table</summary><div class="ops-tscroll"><table><thead><tr>${headings.map((h) => `<th>${h}</th>`).join("")}</tr></thead>
+export const asTable = (headings, rows) => `<details class="ops-table"><summary>As a table</summary><div class="ops-tscroll"><table><thead><tr>${headings.map((h) => `<th>${h}</th>`).join("")}</tr></thead>
       <tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details>`;
 
 /// Visits per day, or per month over a long range.
@@ -122,13 +124,13 @@ function hourChart(rows) {
     ${asTable(["Hour", "Visits"], rows.map((r) => [r.label, num(r.count)]))}</div>`;
 }
 
-/// One ranking: label, a bar for the share, the count.
-function list(id, title, rows, { link, note, all = false } = {}) {
+/// One ranking: label, a bar for the share, the count and the share itself.
+export function list(id, title, rows, { link, note, all = false } = {}) {
   const most = Math.max(...rows.map((r) => r.count), 1);
   const { rows: shown, more } = all ? { rows, more: "" } : paged(`wa-${id}`, rows, 8);
   const body = shown.map((r) => {
     const label = link ? link(r) : esc(r.label);
-    return `<li title="${esc(`${r.label}: ${r.count}, ${percentText(r.share)}`)}"><span class="wa-l">${label}</span><span class="wa-n">${num(r.count)}</span><i style="width:${(r.count / most) * 100}%"></i></li>`;
+    return `<li title="${esc(`${r.label}: ${r.count}, ${percentText(r.share)}`)}"><span class="wa-l">${label}</span><span class="wa-n">${num(r.count)}<small>${percentText(r.share)}</small></span><i style="width:${(r.count / most) * 100}%"></i></li>`;
   }).join("");
   return `<div class="wa-list"><h4>${esc(title)}</h4>${rows.some((r) => r.count) ? `<ul>${body}</ul>${more}` : `<p class="sub">None in this period.</p>`}${note ? `<p class="sub">${esc(note)}</p>` : ""}</div>`;
 }
@@ -138,7 +140,7 @@ function latest(row) {
   const { rows, more } = paged("wa-recent", row.recent, 10);
   return `<div class="wa-wide"><h4>Latest visits <span class="sub">the last ${row.recent.length}, whatever the period</span></h4>
     <div class="ops-tscroll"><table><thead><tr><th>Date</th><th>Time</th><th>From</th><th>Country</th><th>Device</th><th>Platform</th></tr></thead><tbody>${rows.map((v) => `<tr>
-      <td class="bk-nowrap">${esc(formatDay(`${v.day}T12:00:00Z`))}</td><td class="mono">${esc(v.time)}</td><td>${v.ref ? esc(v.ref) : "direct"}</td>
+      <td class="bk-nowrap">${esc(formatDay(`${v.day}T12:00:00Z`))}</td><td class="mono">${esc(v.time)}</td><td>${v.ref ? esc(sourceName(v.ref)) : "direct"}</td>
       <td>${v.country ? esc(countryName(v.country)) : "—"}</td><td>${esc(v.device || "—")}</td><td>${esc(v.platform || "—")}</td></tr>`).join("")}</tbody></table></div>${more}</div>`;
 }
 
@@ -185,7 +187,7 @@ export function webAnalysisHTML(now = new Date()) {
     ${chart(columns(row.days, cut.from, cut.to))}
     <div class="wa-grid">
       ${list("origins", "How visitors arrived", origins(sums), { all: true })}
-      ${list("ref", "Sources", ranked(sums, "ref"))}
+      ${list("ref", "Sources", ranked(sums, "ref", sourceName))}
       ${list("country", "Countries", ranked(sums, "country", countryName))}
       ${list("page", "Pages by views", ranked(sums, "page"), { link: page })}
       ${list("loc", "Entry pages", ranked(sums, "loc"), { link: page })}

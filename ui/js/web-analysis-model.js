@@ -130,7 +130,22 @@ export function hours(sums) {
 const SEARCH = /(^|\.)(google|bing|duckduckgo|ecosia|qwant|startpage|yahoo|yandex|baidu|brave|kagi|naver|seznam|ask|aol|metager|mojeek)\.[a-z.]+$/;
 const SOCIAL = /(^|\.)(facebook\.com|fb\.com|instagram\.com|linkedin\.com|lnkd\.in|twitter\.com|t\.co|x\.com|reddit\.com|youtube\.com|youtu\.be|pinterest\.[a-z.]+|tiktok\.com|xing\.com|whatsapp\.com|wa\.me|telegram\.org|t\.me|threads\.(net|com)|bsky\.app|mastodon\.[a-z.]+|discord\.com|tumblr\.com|medium\.com|substack\.com|news\.ycombinator\.com|meetup\.com|slack\.com|quora\.com|twitch\.tv|vk\.com)$/;
 
-export const originOf = (host) => (SEARCH.test(host) ? "Search engines" : SOCIAL.test(host) ? "Social networks" : "Other sites");
+/// Android apps name their package where a browser names a host.
+const APPS = {
+  "com.google.android.googlequicksearchbox": ["Google app", "Search engines"],
+  "com.linkedin.android": ["LinkedIn app", "Social networks"],
+  "com.facebook.katana": ["Facebook app", "Social networks"],
+  "com.instagram.android": ["Instagram app", "Social networks"],
+  "com.twitter.android": ["X app", "Social networks"],
+  "com.reddit.frontpage": ["Reddit app", "Social networks"],
+  "com.slack": ["Slack app", "Social networks"],
+  "org.telegram.messenger": ["Telegram app", "Social networks"],
+  "com.google.android.gm": ["Gmail app", "Other sites"],
+};
+const app = (host) => (Object.hasOwn(APPS, host) ? APPS[host] : null);
+
+export const sourceName = (host) => app(host)?.[0] || host;
+export const originOf = (host) => app(host)?.[1] || (SEARCH.test(host) ? "Search engines" : SOCIAL.test(host) ? "Social networks" : "Other sites");
 
 /// Direct, search, social, other: always all four, so a zero is said.
 export function origins(sums) {

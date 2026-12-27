@@ -2173,17 +2173,35 @@ b.wa-site { font: 600 var(--fs-4)/1.3 var(--sans); }
 .wa-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--sp-2); padding: 3px 0; font-size: var(--fs-2); color: var(--ink-2); }
 .wa-l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wa-n { font: 500 var(--fs-2)/1.5 var(--mono); color: var(--ink); }
+.wa-n small { display: inline-block; min-width: 6ch; font-size: inherit; font-weight: 400; color: var(--muted); text-align: right; }
 .wa-list li i { grid-column: 1 / -1; display: block; height: 4px; min-width: 1px; background: var(--chart-1); border-radius: 0 3px 3px 0; }
 .fn-verdict { margin: 0 0 var(--sp-3); max-width: 75ch; }
-.fn-steps { list-style: none; margin: 0; padding: 0; max-width: 860px; }
-.fn-step { padding: var(--sp-2) 0 var(--sp-3); }
-.fn-step.branch { margin-left: var(--sp-5); padding-left: var(--sp-3); border-left: 1px solid var(--line); }
-.fn-top { display: flex; justify-content: space-between; gap: var(--sp-3); align-items: baseline; }
+/* The funnel: a centred piece per step as wide as its share of the widest one,
+   narrowing to the next. The pieces touch, so the outline reads as one shape. */
+.fn-funnels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 0 var(--sp-6); align-items: start; }
+.fn-funnel { min-width: 0; }
+.fn .seg { flex-wrap: wrap; flex-shrink: 1; }
+.fn-funnel ol { list-style: none; margin: 0; padding: 0; }
+.fn-stage { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 6fr) 56px; gap: 0 var(--sp-3); }
+.fn-what { padding: 2px 0 var(--sp-4); min-height: 58px; }
 .fn-l { font: 500 var(--fs-3)/1.4 var(--sans); }
-.fn-n { font: 600 var(--fs-3)/1.4 var(--mono); }
-.fn-bar { height: 14px; margin: 3px 0; background: var(--signal-wash); border-radius: 0 3px 3px 0; }
-.fn-bar i { display: block; height: 100%; background: var(--chart-1); border-radius: 0 3px 3px 0; }
-.fn-step.branch .fn-bar { height: 8px; }
+.fn-n { font: 600 var(--fs-4)/1.4 var(--mono); text-align: right; }
+.fn-shape { display: flex; flex-direction: column; align-items: center; }
+.fn-shape i { display: block; flex: 1; min-width: 2px; min-height: 30px; background: var(--chart-1); }
+.fn-shape svg { display: block; width: 100%; height: 22px; fill: var(--chart-1); opacity: .35; }
+.fn-stage.open .fn-shape i { background: none; border: 1px dashed var(--muted); border-block-width: 0; }
+.fn-stage.open .fn-shape svg { fill: var(--muted); opacity: .14; }
+.fn-stage.open .fn-n { color: var(--muted); }
+section.fn > h3 { margin: var(--sp-5) 0 0; padding-inline: 0; font: 600 var(--fs-4)/1.3 var(--sans); }
+section.fn > h3 .sub { font-weight: 400; margin-left: 6px; }
+.fn-hists { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 0 var(--sp-6); }
+.fn-hist { min-width: 0; }
+.fn-hist h4 { display: flex; white-space: nowrap; }
+.fn-hist h4 span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.fn-hist .wa-plot { height: 72px; }
+.fn-hist .wa-col i { width: calc(100% - 1px); border-radius: 2px 2px 0 0; }
+.wa-col.off { background: var(--sunk); }
+.fn .ops-table td:first-child { white-space: nowrap; }
 .fn-sub { display: flex; flex-wrap: wrap; gap: 0 var(--sp-4); font-size: var(--fs-2); color: var(--ink-2); }
 .fn-note { color: var(--muted); }
 .wa-code { max-height: 320px; overflow: auto; font: 400 var(--fs-1)/1.5 var(--mono); }
