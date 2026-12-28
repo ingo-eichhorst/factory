@@ -46,6 +46,18 @@ fn sandboxed(session: &factory_core::task::SessionRef) -> bool {
     session.meta.contains_key(crate::openshell::META_KEY)
 }
 
+/// Whether a run's stored usage already says what was just worked out.
+/// `stored` has been through JSON, which can change a float's last digit, so
+/// the new figures are compared as the store would hand them back; without
+/// that, a run whose share is 1/3 looks changed on every pass.
+fn already_stored(stored: Option<&RunUsage>, usage: &RunUsage) -> bool {
+    let Some(stored) = stored else { return false };
+    stored == usage
+        || serde_json::to_string(usage)
+            .and_then(|json| serde_json::from_str::<RunUsage>(&json))
+            .is_ok_and(|read_back| read_back == *stored)
+}
+
 impl L4Service<'_> {
     /// Ask the run's runtime what its session has used, keep the answer (or
     /// why there was none), and bring the run's derived `usage` up to date.
@@ -194,6 +206,13 @@ impl L4Service<'_> {
                 } else {
                     format!("{} provider-window gaps: {}", usage.plan_share_unknowns.len(), reasons.into_iter().collect::<Vec<_>>().join("; "))
                 });
+            }
+            // One snapshot moves few runs' figures, and an instance has
+            // hundreds in the window: a run it did not move is neither
+            // written nor announced, since every `RunUpdated` makes each
+            // open page refetch.
+            if recent_run.id != run.id && already_stored(recent_run.usage.as_ref(), &usage) {
+                continue;
             }
             let patch = RunPatch { usage: Some(usage), ..Default::default() };
             match self.state.store.update_run(&recent_run.id, &patch).await {
@@ -1213,6 +1232,141 @@ mod tests {
         let u = ended.usage.unwrap();
         assert_eq!(u.state, UsageState::Unknown);
         assert!(u.reason.unwrap().contains("plugin exploded"));
+    }
+
+    /// A reading of a provider window beside the session's own counts.
+    fn usage_in_window(input: u64, usd: f64, used_percent: f64) -> SessionUsage {
+        let mut measured = usage(input, usd);
+        measured.sessions[0].rate_limit = Some(factory_core::usage::RateLimit {
+            provider: Some("anthropic".into()),
+            plan_type: Some("max".into()),
+            attribution_quality: Some("confirmed".into()),
+            windows: vec![factory_core::usage::RateLimitWindow {
+                window_minutes: Some(300),
+                used_percent: Some(used_percent),
+                resets_at: Some("2026-12-28T05:00:00Z".into()),
+            }],
+        });
+        measured
+    }
+
+    /// `pairs` times two finished runs side by side on one account, so each
+    /// has a plan share: a fraction whose last digit JSON does not keep.
+    async fn finished_runs_sharing_a_plan(engine: &Arc<Engine>, pairs: u64) -> Vec<String> {
+        let store = &engine.l4.store;
+        let mut ids = Vec::new();
+        for pair in 0..pairs {
+            let mut runs = Vec::new();
+            for _ in 0..2 {
+                let new = NewRun {
+                    task_id: format!("finished-{pair}"),
+                    trigger: Trigger::Manual,
+                    agent: "claude".into(),
+                    adapter: "claude-code".into(),
+                    runtime: "metered".into(),
+                    token: "tok".into(),
+                    queued_at: None,
+                    scheduled_for: None,
+                };
+                runs.push(store.create_run(&new).await.unwrap());
+            }
+            let from = runs[1].started_at + Duration::milliseconds(1);
+            let to = from + Duration::milliseconds(1);
+            for (n, run) in runs.iter().enumerate() {
+                let tokens = 1_000 + 370 * pair + 110 * n as u64;
+                for (point, at, reading) in [
+                    (SnapshotPoint::Dispatch, from, usage_in_window(0, 0.1, 0.0)),
+                    (SnapshotPoint::RunEnd, to, usage_in_window(tokens, 0.1 + tokens as f64 / 7_000.0, 0.7)),
+                ] {
+                    let snapshot = UsageSnapshot {
+                        run_id: run.id.clone(),
+                        task_id: run.task_id.clone(),
+                        point,
+                        at,
+                        runtime: "metered".into(),
+                        usage: Some(reading),
+                        unknown: None,
+                    };
+                    store.append_usage(&snapshot).await.unwrap();
+                }
+                let ended = RunPatch {
+                    status: Some(RunStatus::Done),
+                    provider_account: Some(format!("account-{pair}")),
+                    ended_at: Some(to),
+                    ..Default::default()
+                };
+                store.update_run(&run.id, &ended).await.unwrap();
+                ids.push(run.id.clone());
+            }
+        }
+        ids
+    }
+
+    /// The runs `RunUpdated` was published for since `events` was last read.
+    fn runs_updated(events: &mut tokio::sync::broadcast::Receiver<Event>) -> Vec<String> {
+        let mut ids = Vec::new();
+        loop {
+            match events.try_recv() {
+                Ok(Event::RunUpdated { run }) => ids.push(run.id),
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => return ids,
+                Err(e) => panic!("missed events: {e}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_publishes_only_the_runs_whose_usage_it_changed() {
+        let engine = engine(vec![
+            Ok(Some(usage(0, 0.0))),
+            Ok(Some(usage(100, 0.1))),
+            Ok(Some(usage(200, 0.2))),
+        ]);
+        let finished = finished_runs_sharing_a_plan(&engine, 30).await;
+        // The dispatch takes the first snapshot, which works out the usage
+        // of the finished runs: news about every one of them, once.
+        let mut events = engine.shared.bus.subscribe();
+        let (_, run) = dispatched(&engine, None).await;
+        let first = runs_updated(&mut events);
+        for id in &finished {
+            assert_eq!(first.iter().filter(|seen| *seen == id).count(), 1, "{id}");
+            let usage = engine.l4_service().require_run(id).await.unwrap().usage.unwrap();
+            assert_eq!(usage.plan_share.len(), 1, "{usage:?}");
+        }
+
+        for snapshots in [2, 3] {
+            engine.l4_service().capture_usage_snapshot(&run, SnapshotPoint::TurnEnded, Utc::now(), run.session.as_ref().unwrap()).await;
+            assert_eq!(runs_updated(&mut events), vec![run.id.clone()], "nothing about the finished runs changed");
+            let usage = engine.l4_service().require_run(&run.id).await.unwrap().usage.unwrap();
+            assert_eq!(usage.snapshots, snapshots);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_still_publishes_another_run_whose_plan_share_it_moved() {
+        let engine = engine(vec![
+            Ok(Some(usage_in_window(0, 0.0, 10.0))),
+            Ok(Some(usage_in_window(0, 0.0, 10.0))),
+            Ok(Some(usage_in_window(100, 0.1, 13.0))),
+        ]);
+        let mut runs = Vec::new();
+        for _ in 0..2 {
+            let (_, run) = dispatched(&engine, None).await;
+            let account = RunPatch { provider_account: Some("anthropic/max".into()), ..Default::default() };
+            runs.push(engine.l4.store.update_run(&run.id, &account).await.unwrap());
+        }
+        let before = engine.l4_service().require_run(&runs[0].id).await.unwrap().usage.unwrap();
+        let mut events = engine.shared.bus.subscribe();
+        let session = runs[1].session.as_ref().unwrap();
+        engine.l4_service().capture_usage_snapshot(&runs[1], SnapshotPoint::TurnEnded, Utc::now(), session).await;
+
+        let after = engine.l4_service().require_run(&runs[0].id).await.unwrap().usage.unwrap();
+        assert_ne!(before.plan_share_unknowns, after.plan_share_unknowns, "the interval closed on both runs");
+        let mut updated = runs_updated(&mut events);
+        updated.sort();
+        let mut both: Vec<String> = runs.iter().map(|run| run.id.clone()).collect();
+        both.sort();
+        assert_eq!(updated, both);
     }
 
     #[tokio::test]

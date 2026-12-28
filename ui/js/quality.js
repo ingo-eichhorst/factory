@@ -142,12 +142,6 @@ export async function loadQuality() {
   renderQuality();
 }
 
-/// A reload the socket asked for. Same as the Refresh button: the report is
-/// recomputed server-side on every read, so there is nothing to patch.
-export function reloadQuality() {
-  loadQuality();
-}
-
 export function wireQuality() {
   const refresh = $("qa-refresh");
   if (refresh) refresh.onclick = () => loadQuality();

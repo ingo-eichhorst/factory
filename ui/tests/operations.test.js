@@ -45,9 +45,9 @@ test("no browser dialogs: every action is confirmed in the app's own modal", () 
 });
 
 test("live updates are events, coalesced, and only for a tab someone is looking at", () => {
-  assert.match(wiring, /const OPS_REFRESH_MS = 1500;/);
-  assert.match(wiring, /if \(state\.tab !== "line" && state\.tab !== "inbox"\) return;/);
-  assert.match(wiring, /if \(document\.hidden\) return;/);
+  // What the guard itself does is `refresh.test.js`'s.
+  assert.match(wiring, /operations: refresher\([\s\S]*?\{ wanted: onTab\("line", "inbox"\) \}\)/);
+  assert.match(wiring, /refresh\.operations\.soon\(\)/);
   assert.match(wiring, /ev\.type !== "agent_activity"/);
   assert.doesNotMatch(view, /setInterval/, "no poll");
 });

@@ -27,6 +27,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/js/detail.js            overlays (#415): what opens over a page, its address and Back; every page with
                                more than one box uses `pageTabs`, and every tab names what it hides
     ui/js/app.js               the wiring: which page shows, what an event means
+    ui/js/refresh.js           the guard between events and refetches: one read per interval, never two at once, none unseen
     ui/js/{tasks,task-form,agents,occupancy,terminal,modal}.js   one per view (modal: the overlay box itself)
     ui/js/agents-model.js      the roster's standing-instance count, − / + and Start/Stop rules (#329) and Rename (#351), pure
     ui/js/schedule.js          a task's schedule between the wire and the form, pure

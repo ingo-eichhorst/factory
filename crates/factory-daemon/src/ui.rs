@@ -98,6 +98,7 @@ const ASSETS: &[(&str, &str, &str)] = &[
         "text/javascript; charset=utf-8",
         include_str!("../../../ui/js/schedule.js"),
     ),
+    ("js/refresh.js", "text/javascript; charset=utf-8", include_str!("../../../ui/js/refresh.js")),
     (
         "js/agents.js",
         "text/javascript; charset=utf-8",
