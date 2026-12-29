@@ -9,7 +9,9 @@
 //! the last started daemon bound, `serve` is Serve's target. The stub daemon
 //! refuses to start the way the real one does -- on an address the host does
 //! not have, or on one address twice -- and the Tailscale URL answers only
-//! while Serve's target listens.
+//! while Serve's target listens. What answers is `page`, the daemon's real
+//! login page unless a test puts another one there, and only on `/`: the stub
+//! has no login, like the scripts, so the rest is refused.
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -18,6 +20,7 @@ use std::process::{Command, Output};
 
 const OLD: &str = "192.168.188.92";
 const NEW: &str = "192.168.188.173";
+const LOGIN_PAGE: &str = include_str!("../../../ui/login.html");
 
 const DAEMON: &str = r#"#!/bin/bash
 root="$2"; config="$root/.factory/config.yaml"
@@ -45,8 +48,11 @@ const STUBS: &[(&str, &str)] = &[
     ("lsof", "#!/bin/sh\nfor a in \"$@\"; do case $a in -iTCP@*) grep -qx \"${a#-iTCP@}\" \"$MODEL/held\"; exit $?;; esac; done\nexit 1\n"),
     (
         "curl",
-        "#!/bin/sh\nfor url in \"$@\"; do :; done\nurl=\"${url%/api/status}\"\necho \"$url\" >> \"$MODEL/probes\"\n\
-         case $url in https:*) url=\"$(cat \"$MODEL/serve\")\";; esac\ngrep -qx \"$url\" \"$MODEL/listening\"\n",
+        "#!/bin/sh\nfor url in \"$@\"; do :; done\n\
+         case ${url#*://} in */) url=\"${url%/}\";; *) echo \"$url needs a login\" >> \"$MODEL/refused\"; exit 22;; esac\n\
+         echo \"$url\" >> \"$MODEL/probes\"\n\
+         case $url in https:*) url=\"$(cat \"$MODEL/serve\")\";; esac\n\
+         grep -qx \"$url\" \"$MODEL/listening\" || exit 7\ncat \"$MODEL/page\"\n",
     ),
     (
         "tailscale",
@@ -129,6 +135,7 @@ impl Host {
         for file in ["listening", "held", "serve", "probes", "starts", "pids", "recorded"] {
             std::fs::write(host.model(file), "").unwrap();
         }
+        host.shows(LOGIN_PAGE);
         host.has_addresses(addresses);
         for args in [
             &["init", "-q"][..],
@@ -151,6 +158,11 @@ impl Host {
     fn has_addresses(&self, addresses: &[&str]) {
         let lines: String = addresses.iter().map(|a| format!("{a}\n")).collect();
         std::fs::write(self.model("addresses"), lines).unwrap();
+    }
+
+    /// What `/` answers from now on.
+    fn shows(&self, page: &str) {
+        std::fs::write(self.model("page"), page).unwrap();
     }
 
     fn command(&self, program: &str) -> Command {
@@ -541,6 +553,45 @@ fn every_kind_of_release_on_the_lan_listens_on_both_and_points_serve_at_loopback
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(host.read("listening"), format!("http://{NEW}:8791\nhttp://127.0.0.1:8791\n"));
     assert_eq!(host.read("serve"), "http://127.0.0.1:8791\n");
+}
+
+/// Nobody the scripts could log in as: they ask the one address that answers
+/// without a login, and take what is there for Factory only when it is.
+#[test]
+fn an_environment_is_up_when_factorys_own_start_page_answers() {
+    let host = Host::new(&[NEW]);
+    host.production("127.0.0.1", &on(&["127.0.0.1:8790"]));
+    let status = || String::from_utf8_lossy(&host.script("status.sh", &["production"]).stdout).into_owned();
+    let hint = "production has no password yet";
+
+    // Behind a login, and as the UI itself, which a daemon older than the
+    // login shows to everybody.
+    for page in [LOGIN_PAGE, include_str!("../../../ui/index.html")] {
+        host.shows(page);
+        let output = host.release("production", &[]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(!stderr(&output).contains(hint), "{}", stderr(&output));
+        assert!(status().contains(" up "), "{}", status());
+    }
+
+    // The first release that has a login: it is up, and nobody gets in.
+    let unset = LOGIN_PAGE.replace(r#"data-login="ask""#, r#"data-login="unset""#);
+    assert_ne!(unset, LOGIN_PAGE);
+    host.shows(&unset);
+    let output = host.release("production", &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stderr(&output).contains(hint), "{}", stderr(&output));
+    let socket = host.env_file("production", "root/.factory/factory.sock");
+    assert!(stderr(&output).contains(&format!("--socket {} login set-password", socket.display())), "{}", stderr(&output));
+    assert!(!host.model("refused").exists(), "asked for more than `/`: {}", host.read("refused"));
+
+    // Some other server on the port.
+    host.shows("<!doctype html><title>It works!</title>");
+    assert!(status().contains(" wedged "), "{}", status());
+    assert!(!host.script("ensure.sh", &["production"]).status.success());
+    let output = host.release("production", &[]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("production did not come up"), "{}", stderr(&output));
 }
 
 #[test]

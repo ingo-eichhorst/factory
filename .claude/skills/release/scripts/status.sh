@@ -18,10 +18,9 @@ report() {
   tail_url="$(tailscale_url "$env" 2>/dev/null || echo unavailable)"
 
   if is_running "$env"; then
-    if ! curl --noproxy '*' -fsS -o /dev/null --max-time 2 "$base/api/status" 2>/dev/null; then
+    if ! factory_answers "$base"; then
       state="wedged"   # the process is alive and its local endpoint is not answering
-    elif [ "$tail_url" = unavailable ] \
-      || ! curl --noproxy '*' -fsS -o /dev/null --max-time 2 "$tail_url/api/status" 2>/dev/null; then
+    elif [ "$tail_url" = unavailable ] || ! factory_answers "$tail_url"; then
       state="partial"  # it is up locally but the promised Tailscale route is not
     else
       state="up"

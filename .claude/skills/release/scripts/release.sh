@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Put a commit in front of people: build it, install the binary into the
 # environment's own directory, restart the daemon on that environment's port,
-# and refuse to say it worked until `/api/status` answers.
+# and refuse to say it worked until its start page answers.
 #
 #   release.sh <env> <ref|worktree-path> [options]
 #
@@ -358,5 +358,10 @@ note "  local    $BASE/"
 note "  commit   $(git -C "$REPO" rev-parse --short "$SHA") ($DESCRIBE) from $SOURCE_DESC"
 note "  root     $ROOT"
 note "  log      $LOG"
+if lacks_password "$TAILSCALE_URL"; then
+  note ""
+  note "$ENV_NAME has no password yet, so it lets no browser in. Its owner sets one on this machine:"
+  note "  $(env_cli_bin) --socket $ROOT/.factory/factory.sock login set-password"
+fi
 note ""
 "$(dirname "${BASH_SOURCE[0]}")/status.sh"

@@ -7,9 +7,10 @@ description: Release a commit, branch or worktree of this repo to an environment
 
 Factory's UI is compiled into the daemon. Releasing is: build the commit,
 install the binaries by atomic rename, restart the target, publish its port
-through Tailscale Serve, and check `/api/status` through both Tailscale HTTPS
-and the environment's local address before claiming any of it worked. That
-address is `127.0.0.1`, or the LAN one for an environment put on the LAN.
+through Tailscale Serve, and check that Factory's start page answers through
+both Tailscale HTTPS and the environment's local address before claiming any of
+it worked. That address is `127.0.0.1`, or the LAN one for an environment put
+on the LAN.
 
 The scripts do all of that. Run them; do not re-derive the steps.
 
@@ -74,16 +75,24 @@ needs a line in both. The declaration in use:
       tier: production
       url: https://factory.taile2330c.ts.net:8790
       checks:
-        - { name: status, kind: http, path: /api/status, expect: 200, body: '"instance":"production"', every: 60s, timeout: 5s, slow_after_ms: 2000 }
+        - { name: status, kind: http, path: /, expect: 200, body: '<title>Factory', every: 60s, timeout: 5s, slow_after_ms: 2000 }
+        - { name: instance, kind: command, command: 'factory --root ~/factory-envs/production/root status | grep "^production "', every: 60s, timeout: 10s }
       slo: { availability: 99.5%, window: 28d }
     - name: staging
       tier: staging
       promotes_to: production
       url: https://factory.taile2330c.ts.net:8791
       checks:
-        - { name: status, kind: http, path: /api/status, expect: 200, body: '"instance":"business-factory"', every: 60s, timeout: 5s, slow_after_ms: 2000 }
+        - { name: status, kind: http, path: /, expect: 200, body: '<title>Factory', every: 60s, timeout: 5s, slow_after_ms: 2000 }
+        - { name: instance, kind: command, command: 'factory --root ~/business-factory status | grep "^business-factory "', every: 60s, timeout: 10s }
       slo: { availability: 99%, window: 28d }
 ```
+
+Over HTTP a check has no login, and `/` is the address that answers without
+one: 200, with the login page. Everything under `/api` answers 401. That page
+does not say which instance it belongs to, nor whether the engine behind it
+answers, so a second check asks for both over the control socket, which needs
+no login.
 
 ## What the scripts will not do for you
 
@@ -112,12 +121,18 @@ needs a line in both. The declaration in use:
   another port stays as it is: one on the LAN keeps listening there after
   `--bind 127.0.0.1` too. Never bind `0.0.0.0`: Tailscale owns the same port on its virtual
   address, so a wildcard conflicts with the HTTPS listener.
-- **These are trusted-network services.** The daemon can run shell commands and
-  has no application-level authentication. Tailscale ACLs are the access
-  control, and for an environment on the LAN everybody there has access too:
-  put one there only when its owner asked for that. The checks also need the
-  host to reach its own LAN address, which the macOS firewall can block. Never
-  enable Tailscale Funnel or a public port forward as part of a release.
+- **The password is the owner's to set.** The web interface asks for one (see
+  "The login" in the README), and every instance has its own. The first release
+  of an environment that has a login leaves it up but lets no browser in until
+  there is one; `release.sh` says so and names the command. Pass that on. Never
+  set a password yourself, and never ask for it.
+- **These are trusted-network services all the same.** Whoever is logged in can
+  run shell commands through the daemon. Tailscale ACLs decide who gets as far
+  as the login page, and for an environment on the LAN everybody there does,
+  over plain `http://`: put one there only when its owner asked for that. The
+  checks also need the host to reach its own LAN address, which the macOS
+  firewall can block. Never enable Tailscale Funnel or a public port forward as
+  part of a release.
 
 ## Keeping the two up
 
