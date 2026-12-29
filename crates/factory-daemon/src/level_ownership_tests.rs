@@ -154,6 +154,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("discovery.rs", Wiring), // instance discovery
     ("ui.rs", Wiring), // the embedded UI
     ("login.rs", Wiring), // the web interface's password and logins, which no level owns, journaled in L4's store
+    ("refusals.rs", Wiring), // requests refused at the door, journaled in L4's store
 ];
 
 /// (file, group, count): today's cross-level reach. May only shrink.
@@ -228,6 +229,7 @@ const PAGE_BASELINE: &[(&str, &str, usize)] = &[
     ("l2_pages.rs", "reach", 5),
     ("l2_pages.rs", "services", 2),
     ("login.rs", "reach", 1),
+    ("refusals.rs", "reach", 1),
     ("main.rs", "services", 5),
     ("metrics.rs", "services", 2),
     ("metrics_page.rs", "services", 1),

@@ -79,6 +79,15 @@ fn takes_a_token(method: &Method, path: &str) -> Option<usize> {
     }
 }
 
+/// The same routes without the id in them. Whoever knocks chooses that id, so
+/// it must not decide how many lines the journal of refusals gets.
+fn route_of(path: &str) -> String {
+    match path.split('/').collect::<Vec<_>>()[..] {
+        ["", "api", "tasks", _, last] => format!("/api/tasks/*/{last}"),
+        _ => path.to_string(),
+    }
+}
+
 async fn check(State(gate): State<Gate>, mut request: Request, next: Next) -> AxumResponse {
     let login = &gate.engine.shared.login;
     let path = request.uri().path().to_string();
@@ -124,6 +133,7 @@ async fn check(State(gate): State<Gate>, mut request: Request, next: Next) -> Ax
             Ok(Caller::Owner) => return refuse(login.password_is_set(), &path),
             // Unknown or out of date is not the same as absent, and says so.
             Err(e) => {
+                gate.engine.note_refusal(None, &route_of(&path), &e).await;
                 let refusal = Response::error(e.code(), e.to_string());
                 return (status_for(&refusal), Json(refusal)).into_response();
             }
