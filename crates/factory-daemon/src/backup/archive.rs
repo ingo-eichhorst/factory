@@ -1660,6 +1660,7 @@ mod tests {
 
     /// A generated identity, written to a file under `base` (never inside an
     /// instance's own `.factory/`), plus its public recipient.
+    #[allow(deprecated)]
     fn generated_identity(base: &Path) -> (PathBuf, String) {
         use age::secrecy::ExposeSecret;
         let identity = age::x25519::Identity::generate();
