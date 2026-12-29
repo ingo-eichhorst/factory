@@ -98,6 +98,10 @@ pub fn validate_config(factory: &Factory) -> Result<()> {
 /// recipient (`age1yubikey1…`) fails the very same bech32 HRP check the
 /// `age` crate applies to a native one, so refusing them needs no
 /// special-casing here -- only a clearer message than the crate's own.
+///
+/// The crate advises its post-quantum recipients for new keys. Taking those as
+/// well is a decision of its own; the keys people have configured stay valid.
+#[allow(deprecated)]
 pub fn parse_recipient(encrypt_to: &str) -> Result<age::x25519::Recipient> {
     encrypt_to.parse::<age::x25519::Recipient>().map_err(|e| {
         FactoryError::BadRequest(format!(
@@ -804,6 +808,7 @@ mod tests {
     /// the only test proving an SSH or plugin recipient is truly refused,
     /// not just deferred to nowhere.
     #[test]
+    #[allow(deprecated)]
     fn parse_recipient_accepts_only_a_native_x25519_recipient() {
         let recipient = age::x25519::Identity::generate().to_public().to_string();
         parse_recipient(&recipient).unwrap();
@@ -988,6 +993,7 @@ mod tests {
     /// independent of any one engine's own temp `base`, since the recipient
     /// has to exist before a config naming it can be built), plus its public
     /// recipient. The caller removes the file when it is done with it.
+    #[allow(deprecated)]
     fn generated_identity() -> (PathBuf, String) {
         use age::secrecy::ExposeSecret;
         let identity = age::x25519::Identity::generate();
