@@ -6,7 +6,7 @@
 
 use factory_core::agent::Lifetime;
 use factory_core::config::{
-    refuse_bad_instances, refuse_misplaced_scope_roles, AgentRef, Config, Scope, ScopeAgent,
+    refuse_bad_instances, refuse_misplaced_scope_roles, AgentRef, Config, Factory, Scope, ScopeAgent,
     CONFIG_FILE, FACTORY_DIR,
 };
 use factory_core::dashboard::{DashboardConfig, Tile};
@@ -20,6 +20,7 @@ use std::io::Write;
 use std::path::Path;
 
 use crate::engine::Engine;
+use crate::roles::is_instance_root;
 
 #[derive(Deserialize)]
 struct ScopeFile {
@@ -30,7 +31,12 @@ fn bad(message: impl Into<String>) -> FactoryError {
     FactoryError::BadRequest(message.into())
 }
 
-fn read_document(path: &Path) -> Result<(String, Value, Scope)> {
+/// The file `scope` is declared in, to be edited. The instance root's is not
+/// only a scope's own: the blocks the whole instance reads (`roles:`,
+/// `dashboard:`, `infrastructure:`, `secrets:` and the rest of `Config`) sit
+/// at its top level and belong there. Which of the two this is comes from the
+/// scope the daemon discovered, never from what the file says.
+fn read_document(factory: &Factory, scope: &Scope, path: &Path) -> Result<(String, Value, Scope)> {
     let text = fs::read_to_string(path).map_err(|error| {
         FactoryError::Other(anyhow::anyhow!(
             "reading scope config {}: {error}",
@@ -39,12 +45,11 @@ fn read_document(path: &Path) -> Result<(String, Value, Scope)> {
     })?;
     let document: Value = serde_yaml_ng::from_str(&text)
         .map_err(|error| bad(format!("parsing scope config {}: {error}", path.display())))?;
-    refuse_misplaced_scope_roles(&document, path)?;
-    // Deliberately no `refuse_misplaced_scope_infrastructure` here, unlike
-    // discovery's `read_scope`: this also reads the instance root's own file
-    // when the roster edits the root scope, and that file is exactly where
-    // `infrastructure:` belongs. Discovery never reads the root through its
-    // reader, so it can refuse the block outright.
+    // Discovery's `read_scope` refuses the other root-only blocks in a nested
+    // file as well, when the daemon starts.
+    if !is_instance_root(factory, scope) {
+        refuse_misplaced_scope_roles(&document, path)?;
+    }
     let parsed: ScopeFile = serde_yaml_ng::from_str(&text)
         .map_err(|error| bad(format!("parsing scope config {}: {error}", path.display())))?;
     Ok((text, document, parsed.scope))
@@ -813,6 +818,25 @@ fn without_empty_agents(document: &Value) -> Value {
     document
 }
 
+/// `daemon.orchestrator` names one of the root scope's agents, and a start
+/// refuses a config where that scope no longer declares it. So an edit that
+/// would take the declaration away from it is refused before it is written.
+/// `after` is the scope as the edit would leave it, `name` the agent it took.
+fn refuse_orphaned_orchestrator(factory: &Factory, after: &Scope, name: &str, path: &Path) -> Result<()> {
+    let named = factory.config.daemon.orchestrator.as_ref().is_some_and(|orchestrator| orchestrator.agent == name);
+    if !named
+        || !is_instance_root(factory, after)
+        || factory.config.refuse_undeclared_orchestrator(Some(after)).is_ok()
+    {
+        return Ok(());
+    }
+    Err(bad(format!(
+        "{name:?} is the agent daemon.orchestrator names, and Factory would not start again without it. \
+         Change both in {} by hand and restart Factory",
+        path.display()
+    )))
+}
+
 /// Replace `path` without ever exposing a truncated or half-written config.
 fn atomic_write(path: &Path, contents: &str) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
@@ -869,7 +893,7 @@ impl Engine {
         let current = factory.scope(scope_name)?.clone();
         let directory = factory.scope_path(&current.name)?;
         let path = directory.join(FACTORY_DIR).join(CONFIG_FILE);
-        let (text, mut document, mut from_file) = read_document(&path)?;
+        let (text, mut document, mut from_file) = read_document(&factory, &current, &path)?;
 
         // The path came from the discovered scope, and the identity in that
         // marker must still name the same scope. An external rename needs a
@@ -976,7 +1000,7 @@ impl Engine {
         let current = factory.scope(scope_name)?.clone();
         let directory = factory.scope_path(&current.name)?;
         let path = directory.join(FACTORY_DIR).join(CONFIG_FILE);
-        let (text, mut document, mut from_file) = read_document(&path)?;
+        let (text, mut document, mut from_file) = read_document(&factory, &current, &path)?;
         if from_file.id != current.id || from_file.name != current.name {
             return Err(bad(format!(
                 "scope config {} changed identity since startup; restart Factory before editing it",
@@ -998,6 +1022,7 @@ impl Engine {
                 from_file.agents.remove(index);
             }
         }
+        refuse_orphaned_orchestrator(&factory, &from_file, name, &path)?;
         let serialized = verified(
             remove_text(&text, &document, location, &path)?,
             &document,
@@ -1037,7 +1062,7 @@ impl Engine {
         let current = factory.scope(scope_name)?.clone();
         let directory = factory.scope_path(&current.name)?;
         let path = directory.join(FACTORY_DIR).join(CONFIG_FILE);
-        let (text, document, mut from_file) = read_document(&path)?;
+        let (text, document, mut from_file) = read_document(&factory, &current, &path)?;
         if from_file.id != current.id || from_file.name != current.name {
             return Err(bad(format!(
                 "scope config {} changed identity since startup; restart Factory before editing it",
@@ -1127,7 +1152,7 @@ impl Engine {
         let current = factory.scope(scope_name)?.clone();
         let directory = factory.scope_path(&current.name)?;
         let path = directory.join(FACTORY_DIR).join(CONFIG_FILE);
-        let (text, document, mut from_file) = read_document(&path)?;
+        let (text, document, mut from_file) = read_document(&factory, &current, &path)?;
         if from_file.id != current.id || from_file.name != current.name {
             return Err(bad(format!(
                 "scope config {} changed identity since startup; restart Factory before editing it",
@@ -1201,6 +1226,7 @@ impl Engine {
             AgentLocation::List(index) => from_file.agents[index].name = Some(to.clone()),
         }
         refuse_bad_instances(&from_file)?;
+        refuse_orphaned_orchestrator(&factory, &from_file, from, &path)?;
         renamed.changed = true;
         if !write {
             return Ok(renamed);
@@ -1804,7 +1830,7 @@ impl Engine {
         spec: Option<RoleSpec>,
         given: &HashMap<String, Role>,
         check: impl FnOnce(
-            &factory_core::config::Factory,
+            &Factory,
             &Scope,
             &BTreeMap<String, RoleSpec>,
             &RoleOrigin,
@@ -1844,7 +1870,7 @@ impl Engine {
                 config.roles
             }
             RoleFile::Scope => {
-                let (_, _, mut scope) = read_document(&path)?;
+                let (_, _, mut scope) = read_document(&factory, &current, &path)?;
                 if scope.id != current.id || scope.name != current.name {
                     return Err(bad(format!(
                         "scope config {} changed identity since startup; restart Factory before editing it",
@@ -1988,7 +2014,7 @@ impl Engine {
                 config.dashboard
             }
             DashboardFile::Scope => {
-                let (_, _, mut scope) = read_document(&path)?;
+                let (_, _, mut scope) = read_document(&factory, &current, &path)?;
                 if scope.id != current.id || scope.name != current.name {
                     return Err(bad(format!(
                         "scope config {} changed identity since startup; restart Factory before editing it",
@@ -2059,7 +2085,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use factory_core::config::{Config, Factory, Instance as InstanceInfo, Sandbox};
+    use factory_core::config::{Instance as InstanceInfo, Sandbox};
     use factory_core::role::Role;
     use factory_plugins::registry::Registry;
     use factory_plugins::SqliteStore;
@@ -3579,6 +3605,226 @@ mod tests {
         let engine = instance.engine();
         assert!(engine.set_dashboard("nope", vec![tile_yaml("throughput_week", "s")]).is_err());
         assert!(engine.reset_dashboard("nope").is_err());
+    }
+
+    // -- the root scope's roster ----------------------------------------------
+
+    /// An instance root the way a person keeps one: the scope in the middle,
+    /// every block only the root's file reads around it, and comments between.
+    const FULL_ROOT: &str = "\
+# The company's Factory.
+version: 1
+instance:
+  id: i   # never change this
+  name: test
+
+daemon:
+  tick_seconds: 5
+  orchestrator:
+    agent: decider
+
+# What an agent here may be.
+roles:
+  ops:
+    describe: runs the board   # not the owner
+    grants: [task.run, task.cancel]
+    reach: scope
+
+scope:
+  id: root
+  name: company
+  # The two that are always there.
+  agents:
+    - name: decider
+      harness: pi
+      lifetime: temporary   # started by hand
+      autostart: false
+    # Watches the board.
+    - name: watcher
+      harness: pi
+      role: ops
+      lifetime: permanent
+      instances: 1   # one is enough
+      autostart: false
+
+# The owner's front page.
+dashboard:
+  tiles:
+    - { metric: throughput_week, size: s }
+
+quality: []
+policies: {}
+
+infrastructure:
+  # Whose account pays.
+  providers:
+    - name: openrouter
+      vendor: openrouter
+      kind: api-key
+
+secrets:
+  - name: bot-token   # the owner's bot
+    kind: token
+    source: { from: file, path: ~/secrets/bot-token }
+
+channels:
+  - name: owner
+    kind: telegram
+    token: { secret: bot-token }
+    chat: { secret: bot-token }
+
+renewals: []
+# the end
+";
+
+    const NESTED: &str = "version: 1\nscope:\n  id: p\n  name: projects\n";
+
+    /// The snapshot's instance-wide blocks, which no roster edit may touch.
+    fn instance_blocks(engine: &Engine) -> Value {
+        let mut config = serde_yaml_ng::to_value(&engine.factory_snapshot().config).unwrap();
+        config.as_mapping_mut().unwrap().remove("scope");
+        config
+    }
+
+    /// Runs one roster edit against `FULL_ROOT` and holds it to exactly
+    /// `expected`: the file, the settings the daemon runs on, and the next
+    /// start reading the same agents the running daemon now has.
+    fn edits_the_root(tag: &str, expected: &str, edit: impl FnOnce(&Engine)) {
+        let instance = Instance::new(tag, FULL_ROOT, &[("projects", NESTED)]);
+        let engine = instance.engine();
+        let before = instance_blocks(&engine);
+
+        edit(&engine);
+
+        assert_eq!(instance.text(""), expected);
+        assert_eq!(instance_blocks(&engine), before, "the running daemon keeps its settings");
+        assert!(engine.roles_for("projects").contains(&Role::new("ops")));
+        let agents = |engine: &Engine| {
+            let config = engine.factory_snapshot().config;
+            let declared = |scope: &Scope| serde_yaml_ng::to_value(scope.declared_agents()).unwrap();
+            let own = declared(config.scope.as_ref().unwrap());
+            let listed = declared(config.scopes.iter().find(|s| s.id == "root").unwrap());
+            assert_eq!(own, listed, "both copies of the root scope");
+            own
+        };
+        assert_eq!(agents(&instance.engine()), agents(&engine), "a restart changes nothing");
+    }
+
+    #[test]
+    fn adding_to_the_root_scope_changes_only_the_agent_list() {
+        let expected = FULL_ROOT.replace(
+            "      instances: 1   # one is enough\n      autostart: false\n",
+            "      instances: 1   # one is enough\n      autostart: false\n    - name: second\n      harness: pi\n      \
+             lifetime: permanent\n      role: ops\n      provider: openrouter\n",
+        );
+        edits_the_root("root-add", &expected, |engine| {
+            let mut second = agent("second");
+            second.lifetime = Lifetime::Permanent;
+            second.role = Role::new("ops");
+            second.autostart = None;
+            second.args = vec![];
+            second.provider = Some("openrouter".into());
+            engine.configure_agent("company", second).unwrap();
+            assert_eq!(engine.resolve_agent("company", "second").unwrap().1, "pi");
+        });
+    }
+
+    #[test]
+    fn renaming_in_the_root_scope_changes_only_the_name() {
+        let expected = FULL_ROOT.replace("- name: watcher", "- name: lookout");
+        edits_the_root("root-rename", &expected, |engine| {
+            assert!(engine.rename_agent_declaration("company", "watcher", "lookout", false).unwrap().changed);
+            engine.rename_agent_declaration("company", "watcher", "lookout", true).unwrap();
+        });
+    }
+
+    #[test]
+    fn scaling_in_the_root_scope_changes_only_the_count() {
+        let expected = FULL_ROOT.replace("instances: 1   # one is enough", "instances: 3 # one is enough");
+        edits_the_root("root-scale", &expected, |engine| {
+            assert_eq!(engine.set_agent_instances("company", "watcher", Some(3), None).unwrap().2, 3);
+        });
+    }
+
+    #[test]
+    fn deleting_from_the_root_scope_removes_only_the_declaration() {
+        let start = FULL_ROOT.find("    - name: watcher").unwrap();
+        let end = FULL_ROOT.find("\n# The owner's front page.").unwrap();
+        let expected = format!("{}{}", &FULL_ROOT[..start], &FULL_ROOT[end..]);
+        edits_the_root("root-delete", &expected, |engine| {
+            engine.delete_agent_declaration("company", "watcher").unwrap();
+        });
+    }
+
+    /// A nested scope's top-level `roles:` is still refused, by every edit
+    /// that reads its file. Its own `instance:` block does not make it a root:
+    /// which file is the root's is the daemon's to say.
+    #[tokio::test]
+    async fn a_nested_scope_with_top_level_roles_is_refused_by_every_edit() {
+        let own = "version: 1\nscope:\n  id: p\n  name: projects\n  agents:\n    - name: watcher\n      harness: pi\n      lifetime: temporary\n      autostart: false\n";
+        let instance = Instance::new("nested-roles", FULL_ROOT, &[("projects", own)]);
+        let engine = instance.engine();
+        let written = format!("instance: {{ id: i, name: test }}\nroles:\n  ops: {{ grants: [task.run], reach: scope }}\n{own}");
+        fs::write(instance.file("projects"), &written).unwrap();
+
+        let refusals = [
+            engine.configure_agent("projects", agent("second")).unwrap_err(),
+            engine.rename_agent_declaration("projects", "watcher", "lookout", true).unwrap_err(),
+            engine.set_agent_instances("projects", "watcher", Some(2), None).unwrap_err(),
+            engine.delete_agent_declaration("projects", "watcher").unwrap_err(),
+            engine.define_role("projects", "runner", spec("runs", &["task.run"], "scope"), false).await.unwrap_err(),
+            engine.set_dashboard("projects", vec![tile_yaml("throughput_week", "s")]).unwrap_err(),
+        ];
+        for refusal in refusals {
+            let refusal = refusal.to_string();
+            assert!(
+                refusal.ends_with(
+                    "has a top-level `roles:` block, which a scope's own file does not read. Move it under `scope.roles`"
+                ),
+                "{refusal}"
+            );
+        }
+        assert_eq!(instance.text("projects"), written);
+    }
+
+    /// The snapshot holds the root scope twice, and an instance-wide edit is
+    /// checked against both: an agent the roster took away must not keep
+    /// holding its role in the one nobody updated.
+    #[tokio::test]
+    async fn a_role_goes_once_the_root_agent_that_held_it_is_deleted() {
+        let instance = Instance::new("root-role-freed", FULL_ROOT, &[]);
+        let engine = instance.engine();
+        let held = engine.delete_role("company", "ops").await.unwrap_err().to_string();
+        assert!(held.contains("watcher"), "{held}");
+
+        engine.delete_agent_declaration("company", "watcher").unwrap();
+        engine.delete_role("company", "ops").await.unwrap();
+
+        assert!(!instance.text("").contains("ops:"));
+        instance.engine();
+    }
+
+    /// `daemon.orchestrator` is a root-only setting that names a root agent: a
+    /// start refuses a file where it is gone, so no edit may leave one.
+    #[test]
+    fn the_orchestrators_declaration_cannot_be_taken_from_the_root() {
+        let instance = Instance::new("root-orchestrator", FULL_ROOT, &[]);
+        let engine = instance.engine();
+
+        for refusal in [
+            engine.rename_agent_declaration("company", "decider", "judge", false).unwrap_err(),
+            engine.rename_agent_declaration("company", "decider", "judge", true).unwrap_err(),
+            engine.delete_agent_declaration("company", "decider").unwrap_err(),
+        ] {
+            let refusal = refusal.to_string();
+            assert!(refusal.contains("\"decider\" is the agent daemon.orchestrator names"), "{refusal}");
+        }
+        assert_eq!(instance.text(""), FULL_ROOT);
+
+        let off = FULL_ROOT.replace("    agent: decider\n", "    agent: decider\n    enabled: false\n");
+        let instance = Instance::new("root-orchestrator-off", &off, &[]);
+        instance.engine().delete_agent_declaration("company", "decider").unwrap();
+        instance.engine();
     }
 }
 

@@ -42,6 +42,19 @@ fn written_by(roles: &Roles, origin: &RoleOrigin) -> Vec<RoleView> {
         .collect()
 }
 
+/// Whether `scope` is the instance root's own, whose file is the instance's
+/// config as well. Discovery refuses a second scope with the same id.
+pub(crate) fn is_instance_root(
+    factory: &factory_core::config::Factory,
+    scope: &factory_core::config::Scope,
+) -> bool {
+    factory
+        .config
+        .scope
+        .as_ref()
+        .is_some_and(|root| root.id == scope.id)
+}
+
 /// The layer a scope writes its roles into. The instance root's scope has no
 /// `scope.roles` of its own -- it writes the top-level `roles:` every scope
 /// starts from -- and every other scope writes its own block.
@@ -49,12 +62,7 @@ pub(crate) fn layer_written_by(
     factory: &factory_core::config::Factory,
     scope: &factory_core::config::Scope,
 ) -> RoleOrigin {
-    let is_root = factory
-        .config
-        .scope
-        .as_ref()
-        .is_some_and(|root| root.id == scope.id);
-    if is_root {
+    if is_instance_root(factory, scope) {
         RoleOrigin::Instance
     } else {
         RoleOrigin::Scope {
