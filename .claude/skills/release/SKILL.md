@@ -94,10 +94,14 @@ needs a line in both. The declaration in use:
   first release of an environment and ignored afterwards, because by then that
   file is somebody's environment. Staging's existing company config and
   database are preserved; `--scope` only applies to a fresh isolated instance.
-- **Every release is available through Tailscale and LAN.** The daemon binds
-  the machine's current LAN address and Tailscale Serve terminates HTTPS on the
-  tailnet DNS name. Do not bind `0.0.0.0`: Tailscale owns the same port on its
-  virtual address, so a wildcard conflicts with the HTTPS listener.
+- **Every release is available through Tailscale and LAN.** The daemon has two
+  `http` interfaces on the environment's port: the machine's current LAN
+  address, and `127.0.0.1`, which is the one Tailscale Serve proxies to while
+  it terminates HTTPS on the tailnet DNS name. So a new DHCP lease takes away
+  the LAN URL of a running daemon and not the Tailscale one. `release.sh`
+  writes both binds and no other line of the config; any further `http` entry
+  is yours and stays. Do not bind `0.0.0.0`: Tailscale owns the same port on
+  its virtual address, so a wildcard conflicts with the HTTPS listener.
 - **These are trusted-network services.** The daemon can run shell commands and
   has no application-level authentication. Tailscale ACLs and the LAN boundary
   are the access controls. Never enable Tailscale Funnel or a public port
@@ -111,6 +115,22 @@ moving forward. It exits non-zero when something that should be running is not,
 so it works on a timer (`/loop`, `cron`, a launch agent); wiring that up is a
 decision for whoever runs the machine, and this skill deliberately does not do
 it behind their back.
+
+**After a DHCP address change** an isolated environment would restart on an
+address the host no longer has, and exit. `ensure.sh` therefore moves it, only
+when the private address in `RELEASED` is gone from the host and the default
+route has another private one: it rewrites `bind` and `lan_url` in `RELEASED`
+and that one bind in the environment's config, and prints `rebound from ...
+to ...`. It never moves to or from a wildcard, loopback, tailnet, link-local or
+public address; with nowhere to go it says so and starts nothing. A daemon that
+is still running is not restarted for this. `ensure.sh` reports it, and
+`stop.sh <env>` followed by `ensure.sh <env>` makes the move. Staging's bind is
+the company config's: `ensure.sh` does not edit that one, so set the LAN entry
+to the new address, or release, before restarting it.
+
+An instance last released before the loopback interface existed gets it at its
+next release. Until then `ensure.sh` keeps Tailscale Serve on its LAN address
+and says so.
 
 Every restart or route repair first persists an offline action start in the
 company instance root, using the current `FACTORY_RECORD_CLI` (`factory` by
@@ -130,6 +150,8 @@ timer or changes a live declaration.
 
 `status.sh` reports `wedged` for a process that is alive while its LAN endpoint
 does not answer, and `partial` when LAN works but Tailscale does not. Either is
-worth inspecting with `logs.sh <env>`. A failed isolated release stops the
-daemon it started. Staging is launchd-managed and may be retried by launchd;
-inspect its log, fix forward, or re-release the commit named in `RELEASED`.
+worth inspecting with `logs.sh <env>`. `wedged` right after the host's LAN
+address changed usually means just that, see above. A failed isolated release
+stops the daemon it started. Staging is launchd-managed and may be retried by
+launchd; inspect its log, fix forward, or re-release the commit named in
+`RELEASED`.

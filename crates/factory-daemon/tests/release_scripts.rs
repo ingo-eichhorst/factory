@@ -1,0 +1,429 @@
+//! `.claude/skills/release/scripts/`: which address a released environment
+//! listens on and where Tailscale Serve points, when the host's LAN address
+//! changes and when it does not.
+//!
+//! Nothing here reaches a real environment. The skill is copied into a
+//! throwaway repository, `HOME` is a temporary directory, and every command
+//! that knows about the network, launchd or Tailscale is a stub on `PATH`
+//! over one small model: `addresses` is what the host has, `listening` is what
+//! the last started daemon bound, `serve` is Serve's target. The stub daemon
+//! refuses to start the way the real one does -- on an address the host does
+//! not have, or on one address twice -- and the Tailscale URL answers only
+//! while Serve's target listens.
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const OLD: &str = "192.168.188.92";
+const NEW: &str = "192.168.188.173";
+
+const DAEMON: &str = r#"#!/bin/bash
+root="$2"; config="$root/.factory/config.yaml"
+if [ "$3" = init ]; then
+  mkdir -p "$root/.factory"
+  printf 'version: 1\ninstance:\n  id: x\n  name: root\ndaemon:\n  interfaces:\n  - kind: cli\n  - kind: http\n    bind: 127.0.0.1:8787\n  tick_seconds: 5\nscopes:\n- name: root\n  path: .\n' > "$config"
+  exit 0
+fi
+: > "$MODEL/listening"
+for bind in $(sed -n 's/^ *bind: *\([^ ]*\).*/\1/p' "$config"); do
+  host="${bind%:*}"
+  if [ "$host" != 127.0.0.1 ] && ! grep -qx "$host" "$MODEL/addresses"; then echo "binding $bind: Can't assign requested address"; exit 1; fi
+  if grep -qx "http://$bind" "$MODEL/listening"; then echo "binding $bind: Address already in use"; exit 1; fi
+  echo "http://$bind" >> "$MODEL/listening"
+done
+echo started >> "$MODEL/starts"
+echo $$ >> "$MODEL/pids"
+exec sleep 120
+"#;
+
+const STUBS: &[(&str, &str)] = &[
+    ("ifconfig", "#!/bin/sh\nwhile read -r a; do echo \"\tinet $a netmask 0xffffff00\"; done < \"$MODEL/addresses\"\n"),
+    ("route", "#!/bin/sh\necho '  interface: en0'\n"),
+    ("ipconfig", "#!/bin/sh\n[ -s \"$MODEL/addresses\" ] || exit 1\nhead -1 \"$MODEL/addresses\"\n"),
+    ("lsof", "#!/bin/sh\nfor a in \"$@\"; do case $a in -iTCP@*) grep -qx \"${a#-iTCP@}\" \"$MODEL/held\"; exit $?;; esac; done\nexit 1\n"),
+    (
+        "curl",
+        "#!/bin/sh\nfor url in \"$@\"; do :; done\nurl=\"${url%/api/status}\"\necho \"$url\" >> \"$MODEL/probes\"\n\
+         case $url in https:*) url=\"$(cat \"$MODEL/serve\")\";; esac\ngrep -qx \"$url\" \"$MODEL/listening\"\n",
+    ),
+    (
+        "tailscale",
+        "#!/bin/sh\nif [ \"$1\" = status ]; then echo '{\"Self\":{\"DNSName\":\"host.example.ts.net.\"}}'; exit 0; fi\n\
+         for target in \"$@\"; do :; done\necho \"$target\" > \"$MODEL/serve\"\n",
+    ),
+    (
+        "launchctl",
+        "#!/bin/bash\nif [ \"$1\" = kickstart ]; then\n\
+         \"$HOME/.local/bin/factory-daemon\" --root \"$HOME/business-factory\" run >> \"$MODEL/launchd.log\" 2>&1 &\nfi\n",
+    ),
+    ("sleep", "#!/bin/sh\n[ \"$1\" = 0.1 ] && exec /bin/sleep 0.01\nexec /bin/sleep \"$@\"\n"),
+    (
+        "cargo",
+        "#!/bin/sh\nmkdir -p \"$CARGO_TARGET_DIR/release\"\nfor b in factory factory-daemon; do ln -sf \"$(command -v stub-daemon)\" \"$CARGO_TARGET_DIR/release/$b\"; done\n",
+    ),
+    ("record", "#!/bin/sh\necho \"$*\" >> \"$MODEL/recorded\"\necho action-1\n"),
+];
+
+fn write_exe(path: &Path, body: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn skill() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.claude/skills/release")
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// An `interfaces:` list the way production's config has it, and what is
+/// around it.
+fn config(interfaces: &str) -> String {
+    format!("version: 1\ndaemon:\n  interfaces:\n  - kind: cli\n{interfaces}  tick_seconds: 5\nscopes: []\n")
+}
+
+/// One set of stubs and one daemon for every fixture: macOS checks a new
+/// executable the first time it runs, which under load takes seconds each.
+/// They hold no state -- that is each fixture's own `$MODEL`.
+fn stubs() -> &'static Path {
+    static STUB_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    STUB_DIR.get_or_init(|| {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("release-scripts-stubs");
+        let staged = dir.with_extension(uuid::Uuid::new_v4().to_string());
+        for (name, body) in STUBS.iter().chain(&[("stub-daemon", DAEMON)]) {
+            write_exe(&staged.join(name), body);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::rename(&staged, &dir).unwrap();
+        dir
+    })
+}
+
+struct Host {
+    dir: PathBuf,
+}
+
+impl Host {
+    fn new(addresses: &[&str]) -> Self {
+        let host = Self { dir: std::env::temp_dir().join(format!("factory-release-{}", uuid::Uuid::new_v4())) };
+        let scripts = host.dir.join("repo/.claude/skills/release/scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        for entry in std::fs::read_dir(skill().join("scripts")).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                std::fs::copy(entry.path(), scripts.join(entry.file_name())).unwrap();
+            }
+        }
+        std::fs::write(host.dir.join("envs.conf"), "production 8790 any isolated\nstaging 8791 any company\n").unwrap();
+        std::fs::create_dir_all(host.dir.join("model")).unwrap();
+        for file in ["listening", "held", "serve", "probes", "starts", "pids", "recorded"] {
+            std::fs::write(host.model(file), "").unwrap();
+        }
+        host.has_addresses(addresses);
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "skill"],
+        ] {
+            assert!(host.command("git").arg("-C").arg(host.dir.join("repo")).args(args).status().unwrap().success());
+        }
+        host
+    }
+
+    fn model(&self, file: &str) -> PathBuf {
+        self.dir.join("model").join(file)
+    }
+
+    fn read(&self, file: &str) -> String {
+        std::fs::read_to_string(self.model(file)).unwrap()
+    }
+
+    fn has_addresses(&self, addresses: &[&str]) {
+        let lines: String = addresses.iter().map(|a| format!("{a}\n")).collect();
+        std::fs::write(self.model("addresses"), lines).unwrap();
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", stubs().display()))
+            .env("HOME", &self.dir)
+            .env("MODEL", self.dir.join("model"))
+            .env("FACTORY_ENVS", self.dir.join("envs"))
+            .env("FACTORY_ENVS_CONF", self.dir.join("envs.conf"))
+            .env("FACTORY_RELEASE_ROOT", self.dir.join("business-factory"))
+            // Not a service that exists, should the stub ever not be found.
+            .env("FACTORY_LAUNCHD_LABEL", "example.invalid.release-scripts-test")
+            .env("FACTORY_RECORD_CLI", stubs().join("record"));
+        cmd
+    }
+
+    fn script(&self, name: &str, args: &[&str]) -> Output {
+        let path = self.dir.join("repo/.claude/skills/release/scripts").join(name);
+        self.command("bash").arg(path).args(args).output().unwrap()
+    }
+
+    fn release(&self, env: &str, extra: &[&str]) -> Output {
+        let repo = self.dir.join("repo");
+        self.script("release.sh", &[&[env, repo.to_str().unwrap()], extra].concat())
+    }
+
+    fn env_file(&self, env: &str, file: &str) -> PathBuf {
+        self.dir.join("envs").join(env).join(file)
+    }
+
+    /// Production as an earlier release left it: installed, not running.
+    fn production(&self, released_on: &str, interfaces: &str) {
+        for dir in ["bin", "root/.factory"] {
+            std::fs::create_dir_all(self.env_file("production", dir)).unwrap();
+        }
+        std::os::unix::fs::symlink(stubs().join("stub-daemon"), self.env_file("production", "bin/factory-daemon")).unwrap();
+        std::fs::write(self.production_config(), config(interfaces)).unwrap();
+        std::fs::write(
+            self.env_file("production", "RELEASED"),
+            format!(
+                "env: production\ncommit: 17a535bc4\nbind: {released_on}\nport: 8790\n\
+                 lan_url: http://{released_on}:8790\nreleased_at: 2026-09-25T15:11:41Z\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn production_config(&self) -> PathBuf {
+        self.env_file("production", "root/.factory/config.yaml")
+    }
+
+    fn released(&self) -> String {
+        std::fs::read_to_string(self.env_file("production", "RELEASED")).unwrap()
+    }
+
+    /// `http_binds.py` on `before`: the file afterwards, and how it ended.
+    fn binds(&self, before: &str, args: &[&str]) -> (String, Output) {
+        let file = self.dir.join("case.yaml");
+        std::fs::write(&file, before).unwrap();
+        let output = self
+            .command("python3")
+            .arg(skill().join("scripts/http_binds.py"))
+            .arg(args[0])
+            .arg(&file)
+            .args(&args[1..])
+            .output()
+            .unwrap();
+        (std::fs::read_to_string(&file).unwrap(), output)
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        // Only the stub daemons this fixture started.
+        for pid in std::fs::read_to_string(self.model("pids")).unwrap_or_default().split_whitespace() {
+            let _ = Command::new("kill").arg(pid).stderr(std::process::Stdio::null()).status();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+const LOOPBACK_NOTE: &str = "             # loopback: Tailscale Serve proxies to this one";
+
+#[test]
+fn a_release_owns_the_lan_entry_and_one_loopback_entry_and_no_other_line() {
+    let host = Host::new(&[NEW]);
+    let both = |note: &str| {
+        config(&format!("  - kind: http\n    bind: {NEW}:8791\n  - kind: http{note}\n    bind: 127.0.0.1:8791\n"))
+    };
+    let cases = [
+        ("what `init` writes", config("  - kind: http\n    bind: 127.0.0.1:8787\n"), both(LOOPBACK_NOTE)),
+        ("no bind of its own", config("  - kind: http\n"), both(LOOPBACK_NOTE)),
+        ("no http entry", config(""), both(LOOPBACK_NOTE)),
+        ("a LAN entry alone", config(&format!("  - kind: http\n    bind: {OLD}:8791\n")), both(LOOPBACK_NOTE)),
+        ("a wildcard", config("  - kind: http\n    bind: 0.0.0.0:8791\n"), both(LOOPBACK_NOTE)),
+        ("both, bare", config(&format!("  - kind: http\n    bind: {OLD}:8791\n  - kind: http\n    bind: 127.0.0.1:8791\n")), both("")),
+        ("another port before", config(&format!("  - kind: http\n    bind: {OLD}:8790\n  - kind: http\n    bind: 127.0.0.1:8790\n")), both("")),
+        ("loopback alone", config("  - kind: http\n    bind: 127.0.0.1:8791\n"), both("")),
+        (
+            "somebody's own loopback port",
+            config(&format!("  - kind: http\n    bind: {OLD}:8791\n  - kind: http\n    bind: 127.0.0.1:9999\n")),
+            config(&format!(
+                "  - kind: http\n    bind: {NEW}:8791\n  - kind: http{LOOPBACK_NOTE}\n    bind: 127.0.0.1:8791\n  - kind: http\n    bind: 127.0.0.1:9999\n"
+            )),
+        ),
+    ];
+    for (name, before, after) in cases {
+        let (written, output) = host.binds(&before, &["release", NEW, "8791"]);
+        assert!(output.status.success(), "{name}: {}", stderr(&output));
+        assert_eq!(written, after, "{name}");
+        let (again, _) = host.binds(&written, &["release", NEW, "8791"]);
+        assert_eq!(again, written, "{name}: a second release changes nothing");
+    }
+}
+
+/// The company instance's own file, as it has been since 2026-12-24: comments
+/// between the entries, and an environment health check that is also spelled
+/// `- kind: http`.
+#[test]
+fn a_release_keeps_the_company_configs_comments_and_health_checks() {
+    let host = Host::new(&[NEW]);
+    let live = |lan: &str| {
+        format!(
+            "version: 1\n# interfaces: not this one\ndaemon:\n  task_store: sqlite\n  interfaces:\n    - kind: cli              # socket\n    \
+             - kind: http\n      bind: {lan}:8791   # the LAN\n    # Tailscale Serve proxies to this one.\n    \
+             - kind: http             # loopback\n      bind: 127.0.0.1:8791\n  tick_seconds: 5\nscope:\n  environments:\n    \
+             - name: site\n      checks:\n        - kind: http\n          path: /\n"
+        )
+    };
+    let (written, output) = host.binds(&live(OLD), &["release", NEW, "8791"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(written, live(NEW));
+}
+
+#[test]
+fn a_config_that_cannot_be_edited_safely_is_refused_and_left_alone() {
+    let host = Host::new(&[NEW]);
+    let on = |bind: &str| format!("  - kind: http\n    bind: {bind}\n");
+    let cases: [(&str, String, &[&str], &str); 6] = [
+        ("twice on one address", config(&on(&format!("{NEW}:8791")).repeat(2)), &["release", NEW, "8791"], "two http interfaces"),
+        ("flow style", config("  - { kind: http, bind: 127.0.0.1:8791 }\n"), &["release", NEW, "8791"], "several lines"),
+        ("no list", "version: 1\ndaemon:\n  tick_seconds: 5\n".into(), &["release", NEW, "8791"], "interfaces"),
+        ("rebind of a wildcard", config(&on("0.0.0.0:8790")), &["rebind", OLD, NEW], "no http interface listens on"),
+        ("rebind of loopback", config(&on("127.0.0.1:8790")), &["rebind", OLD, NEW], "no http interface listens on"),
+        (
+            "rebind onto a taken address",
+            config(&format!("{}{}", on(&format!("{OLD}:8790")), on(&format!("{NEW}:8790")))),
+            &["rebind", OLD, NEW],
+            "two http interfaces",
+        ),
+    ];
+    for (name, before, args, why) in cases {
+        let (written, output) = host.binds(&before, args);
+        assert!(!output.status.success(), "{name}");
+        assert!(stderr(&output).contains(why), "{name}: {}", stderr(&output));
+        assert_eq!(written, before, "{name}");
+    }
+}
+
+#[test]
+fn every_kind_of_release_listens_on_both_and_points_serve_at_loopback() {
+    // A fresh ad-hoc environment.
+    let host = Host::new(&[NEW]);
+    let output = host.release("review-1", &["--scope", "demo=/tmp/demo"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let written = std::fs::read_to_string(host.env_file("review-1", "root/.factory/config.yaml")).unwrap();
+    assert!(written.contains("  name: review-1\n") && written.contains("- name: demo\n  path: /tmp/demo"), "{written}");
+    assert!(!written.contains("8787"), "{written}");
+    assert_eq!(host.read("listening").lines().count(), 2);
+    assert!(host.read("serve").starts_with("http://127.0.0.1:88"), "{}", host.read("serve"));
+
+    // Production, last released before it had a loopback interface.
+    let host = Host::new(&[NEW]);
+    host.production(OLD, &format!("  - kind: http\n    bind: {OLD}:8790\n"));
+    let output = host.release("production", &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(host.read("listening"), format!("http://{NEW}:8790\nhttp://127.0.0.1:8790\n"));
+    assert_eq!(host.read("serve"), "http://127.0.0.1:8790\n");
+    let probes = host.read("probes");
+    for url in ["https://host.example.ts.net:8790", &format!("http://{NEW}:8790")] {
+        assert!(probes.lines().any(|probe| probe == url), "{url} was not probed: {probes}");
+    }
+    assert!(host.released().contains(&format!("bind: {NEW}\n")) && host.released().contains(&format!("lan_url: http://{NEW}:8790\n")));
+
+    // The company instance, with two bare entries: the shape that used to end
+    // with both on the LAN address and a daemon that did not start.
+    let host = Host::new(&[NEW]);
+    let company = host.dir.join("business-factory/.factory/config.yaml");
+    std::fs::create_dir_all(company.parent().unwrap()).unwrap();
+    std::fs::write(&company, config(&format!("  - kind: http\n    bind: {OLD}:8791\n  - kind: http\n    bind: 127.0.0.1:8791\n"))).unwrap();
+    let output = host.release("staging", &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(host.read("listening"), format!("http://{NEW}:8791\nhttp://127.0.0.1:8791\n"));
+    assert_eq!(host.read("serve"), "http://127.0.0.1:8791\n");
+}
+
+#[test]
+fn a_release_refuses_a_loopback_port_something_else_holds() {
+    let host = Host::new(&[NEW]);
+    std::fs::write(host.model("held"), "127.0.0.1:8790\n").unwrap();
+    let output = host.release("production", &[]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("127.0.0.1:8790 is still held"), "{}", stderr(&output));
+    assert_eq!(host.read("starts"), "");
+}
+
+#[test]
+fn ensure_moves_an_isolated_environment_off_an_address_the_host_lost() {
+    // Without a loopback interface, as production is until its next release:
+    // Serve has to stay on the LAN address, there is nothing else to reach.
+    let host = Host::new(&[NEW]);
+    host.production(OLD, &format!("  - kind: http\n    bind: {OLD}:8790\n"));
+    let output = host.script("ensure.sh", &["production"]);
+    let said = stderr(&output);
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains(&format!("production rebound from {OLD}, which this host no longer has, to {NEW}")), "{said}");
+    assert_eq!(std::fs::read_to_string(host.production_config()).unwrap(), config(&format!("  - kind: http\n    bind: {NEW}:8790\n")));
+    assert_eq!(
+        host.released(),
+        format!("env: production\ncommit: 17a535bc4\nbind: {NEW}\nport: 8790\nlan_url: http://{NEW}:8790\nreleased_at: 2026-09-25T15:11:41Z\n")
+    );
+    assert_eq!(host.read("serve"), format!("http://{NEW}:8790\n"));
+    assert!(said.contains("no loopback interface until its next release"), "{said}");
+    assert!(host.read("recorded").contains(&format!("rebind it from {OLD}")), "the receipt names the move: {}", host.read("recorded"));
+
+    // With one, the LAN entry moves and Serve goes to loopback.
+    let host = Host::new(&[NEW]);
+    let on = |lan: &str| config(&format!("  - kind: http\n    bind: {lan}:8790\n  - kind: http\n    bind: 127.0.0.1:8790\n"));
+    host.production(OLD, &format!("  - kind: http\n    bind: {OLD}:8790\n  - kind: http\n    bind: 127.0.0.1:8790\n"));
+    let output = host.script("ensure.sh", &["production"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(std::fs::read_to_string(host.production_config()).unwrap(), on(NEW));
+    assert_eq!(host.read("serve"), "http://127.0.0.1:8790\n");
+
+    // The next lease finds it running: it says what to do and restarts nothing.
+    host.has_addresses(&[OLD]);
+    std::fs::write(host.model("listening"), "http://127.0.0.1:8790\n").unwrap();
+    let output = host.script("ensure.sh", &["production"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("stop.sh production, then ensure.sh production"), "{}", stderr(&output));
+    assert_eq!(host.read("starts"), "started\n");
+    assert_eq!(std::fs::read_to_string(host.production_config()).unwrap(), on(NEW));
+}
+
+#[test]
+fn ensure_keeps_every_address_it_has_no_reason_to_leave() {
+    // Still there, though the default route is on another one by now.
+    let host = Host::new(&[NEW, OLD]);
+    host.production(OLD, &format!("  - kind: http\n    bind: {OLD}:8790\n"));
+    let (config_before, released_before) = (std::fs::read_to_string(host.production_config()).unwrap(), host.released());
+    let output = host.script("ensure.sh", &["production"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!stderr(&output).contains("rebound"), "{}", stderr(&output));
+    assert_eq!(std::fs::read_to_string(host.production_config()).unwrap(), config_before);
+    assert_eq!(host.released(), released_before);
+
+    // Gone, with nowhere to go: no address at all, a tailnet one, a public
+    // one, a self-assigned one. None of those is a LAN to move to.
+    for elsewhere in [&[][..], &["100.101.102.103"], &["203.0.113.7"], &["169.254.10.20"]] {
+        let host = Host::new(elsewhere);
+        host.production(OLD, &format!("  - kind: http\n    bind: {OLD}:8790\n"));
+        let output = host.script("ensure.sh", &["production"]);
+        assert_eq!(output.status.code(), Some(1), "{elsewhere:?}");
+        assert!(stderr(&output).contains("no other private LAN address"), "{elsewhere:?}: {}", stderr(&output));
+        assert_eq!(std::fs::read_to_string(host.production_config()).unwrap(), config_before, "{elsewhere:?}");
+        assert_eq!(host.released(), released_before, "{elsewhere:?}");
+        assert_eq!(host.read("starts"), "", "{elsewhere:?}");
+        assert_eq!(host.read("serve"), "", "{elsewhere:?}");
+    }
+
+    // A config that no longer says what RELEASED says is not widened or
+    // narrowed on the way: it is left, and not started.
+    let host = Host::new(&[NEW]);
+    host.production(OLD, "  - kind: http\n    bind: 0.0.0.0:8790\n");
+    let output = host.script("ensure.sh", &["production"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("could not rebind"), "{}", stderr(&output));
+    assert!(std::fs::read_to_string(host.production_config()).unwrap().contains("0.0.0.0:8790"));
+    assert_eq!(host.released(), released_before);
+    assert_eq!(host.read("starts"), "");
+}

@@ -7,7 +7,9 @@
 # environment's own directory -- and never builds anything. A machine that
 # rebooted, or a daemon that died, comes back on the same commit it was on,
 # which is the only honest thing to do without being told to release something
-# newer.
+# newer. The one thing it changes is an isolated environment's LAN address,
+# when this host no longer has the one it was released on: it moves to the
+# current one, and the output says so.
 #
 # Exits non-zero if anything that should be running is not, so it is safe to
 # put on a timer.
@@ -34,8 +36,13 @@ for env in "${targets[@]}"; do
       failed=1
       continue
     fi
-    local_ok=false; routes_ok=''; code=1
-    if wait_for_http "$(http_base "$env")"; then local_ok=true; fi
+    local_ok=false; routes_ok=''; code=1; tries=''
+    if released_address_gone "$env"; then
+      # A running daemon is not restarted here: that is a person's call.
+      note "$env is running on $(env_bind "$env"), which this host no longer has. A restart moves it to the current LAN address: stop.sh $env, then ensure.sh $env"
+      tries=1
+    fi
+    if wait_for_http "$(http_base "$env")" "$tries"; then local_ok=true; fi
     if [[ "$local_ok" = true ]]; then
       routes_ok=false
       if verify_network_access "$env"; then routes_ok=true; code=0; fi
@@ -67,22 +74,43 @@ for env in "${targets[@]}"; do
     failed=1
     continue
   fi
-  if [ "$(mode_for "$env")" != company ] && ! port_is_free "$bind" "$port"; then
-    note "$env: $bind:$port is held by something else"
-    failed=1
-    continue
+  moved_from=''; rebound=''
+  if released_address_gone "$env"; then
+    moved_from="$bind"
+    bind="$(lan_ipv4 || true)"
+    if ! is_private_ipv4 "$bind"; then
+      note "$env: this host no longer has $moved_from, and there is no other private LAN address to move to${bind:+ ($bind is not one)}; not started"
+      failed=1
+      continue
+    fi
+    rebound="rebind it from $moved_from, which this host no longer has, to $bind; "
+  fi
+  if [ "$(mode_for "$env")" != company ]; then
+    held=''
+    if ! port_is_free "$bind" "$port"; then held="$bind:$port"; fi
+    if has_loopback "$env" && ! port_is_free 127.0.0.1 "$port"; then held="127.0.0.1:$port"; fi
+    if [ -n "$held" ]; then
+      note "$env: $held is held by something else"
+      failed=1
+      continue
+    fi
   fi
 
-  if ! action="$(recovery_begin "$env" 'installed daemon was not running' 'restart the installed daemon and verify configured network routes')"; then
+  if ! action="$(recovery_begin "$env" 'installed daemon was not running' "${rebound}restart the installed daemon and verify configured network routes")"; then
     note "$env: could not persist a recovery start; no restart was attempted"
     failed=1
     continue
   fi
 
   launch_code=0
-  if [ "$(mode_for "$env")" = company ]; then
+  if [ -n "$moved_from" ] && ! rebind_released "$env" "$moved_from" "$bind"; then
+    note "$env: could not rebind it from $moved_from to $bind; not started"
+    launch_code=1
+  elif [ "$(mode_for "$env")" = company ]; then
     launchctl kickstart -k "gui/$(id -u)/$COMPANY_LABEL" || launch_code=$?
   else
+    [ -z "$moved_from" ] \
+      || note "$env rebound from $moved_from, which this host no longer has, to $bind"
     nohup "$bin" --root "$(env_root "$env")" run >>"$(env_log "$env")" 2>&1 &
     echo $! > "$(env_pid "$env")" || launch_code=$?
   fi
