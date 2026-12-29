@@ -18,3 +18,5 @@ serde_json.workspace = true
 serde_yaml_ng.workspace = true
 tokio.workspace = true
 uuid.workspace = true
+# `factory login set-password` reads the password without echoing it.
+rpassword = "7"

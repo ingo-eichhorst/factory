@@ -11,8 +11,9 @@
 //! file only puts their answers on screen.
 
 import { $, api, esc, state } from "./core.js";
+import { enter } from "./login-form.js";
 import { inScope } from "./scopes.js";
-import { agentLink, pageTabs, scopeLink, taskLink, timeText } from "./ui.js";
+import { agentLink, confirmDialog, pageTabs, scopeLink, taskLink, timeText, toast } from "./ui.js";
 import {
   MISSING,
   PROVIDERS_SNIPPET,
@@ -50,7 +51,10 @@ export async function loadInfrastructure() {
   const button = $("infrastructure-refresh");
   if (button) button.disabled = true;
   try {
-    state.infrastructure = await api("/api/infrastructure");
+    [state.infrastructure, state.login] = await Promise.all([
+      api("/api/infrastructure"),
+      api("/api/login").then((data) => data.login, () => null),
+    ]);
     state.infrastructureError = null;
     state.infrastructureUnavailable = false;
   } catch (error) {
@@ -125,6 +129,47 @@ function daemonCard(daemon) {
     </dl>
     ${disclose("infra-daemon", "Paths and interfaces", `<dl class="infra-facts">${row("Root", fact(d.root), true)}${row("Store", storeText, true)}${row("Socket", fact(d.socket), true)}${row("Interfaces", fmtInterfaces(d.interfaces), true)}</dl>`)}
   </article>`;
+}
+
+/// The login of this web interface, and the way out of it.
+export function loginCard(login) {
+  if (!login) return "";
+  const body = login.password_set
+    ? `<dl class="infra-facts">
+        <div class="infra-fact"><dt>Password set</dt><dd>${timeText(login.password_changed_at, { relative: true })}</dd></div>
+        ${row("Open logins", fact(login.sessions))}
+        ${login.expires_at ? `<div class="infra-fact"><dt>This one ends</dt><dd>${timeText(login.expires_at)}
+          <span class="sub">unless it is used</span></dd></div>` : ""}
+      </dl>
+      <div class="infra-login-acts">
+        <button class="btn" type="button" data-logout="here">Log out</button>
+        <button class="btn danger" type="button" data-logout="everywhere">Log out everywhere</button>
+      </div>`
+    : `<p class="infra-hint">Whoever can use this machine can use this page, and with it every agent's terminal. Set a
+        password on the machine: <code>factory login set-password</code></p>`;
+  return `<article class="infra-card infra-login"${login.password_set ? "" : ' data-tone="warn"'} aria-labelledby="infra-login-name">
+    <header class="infra-card-head">
+      <h3 id="infra-login-name">Login</h3>
+      <span class="tag${login.password_set ? "" : " warn"}">${login.password_set ? "web interface" : "no password"}</span>
+    </header>
+    ${body}
+  </article>`;
+}
+
+async function logOut(where) {
+  const everywhere = where === "everywhere";
+  if (everywhere && !(await confirmDialog({
+    title: "Log out everywhere?",
+    body: "Every browser has to log in again, this one too.",
+    action: "Log out everywhere",
+    danger: true,
+  }))) return;
+  try {
+    await api(everywhere ? "/api/logout-everywhere" : "/api/logout", { method: "POST" });
+    enter();
+  } catch (error) {
+    toast(error.message, "bad");
+  }
 }
 
 function agentItem(a) {
@@ -311,8 +356,9 @@ export function renderInfrastructure() {
       ? [layer("harnesses", "Harnesses", "checked with --version before a dispatch", programs)]
       : []),
     layer("daemon", "Daemon and Mac", "Factory, its store, and the machine underneath",
-      `<div class="infra-providers">${daemonCard(data.daemon)}${hostCard(data.host)}</div>`),
+      `<div class="infra-providers">${daemonCard(data.daemon)}${loginCard(state.login)}${hostCard(data.host)}</div>`),
   ].join("");
+  for (const button of stack.querySelectorAll?.("[data-logout]") || []) button.onclick = () => logOut(button.dataset.logout);
 
   const pane = (id) => stack.querySelector?.(`#infra-pane-${id}`);
   const unassigned = visibleAgents(data.unassigned, inScope).length;

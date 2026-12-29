@@ -43,3 +43,10 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 
 [profile.release]
 strip = true
+
+# Argon2id is slow on purpose; unoptimised it is slow enough to time tests out.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
