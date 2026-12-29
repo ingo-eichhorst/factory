@@ -117,6 +117,21 @@ the daemon is **adopted** rather than duplicated, a declared agent that is not
 up is **started** if it wants starting, and a session whose agent the config no
 longer declares is **closed** rather than left for somebody to find next week.
 
+A session outlives the daemon only if its harness does. After the host or
+herdr's server restarts, herdr opens every pane again under the id it had, but
+with an empty shell in it, so a pane that is there proves nothing: a standing
+agent's or a run's session is `gone` once herdr sees no agent in its pane,
+nothing but the pane's own shell is in the foreground, and no job of that shell
+is suspended (ctrl-z). A permanent agent found like that is brought back **on
+the conversation it was last in**, and the empty pane is closed, unless you
+have it open in Factory. While an instance is up its conversation is noted on
+its row about once a minute, from the harness's own record of the process (see
+"Restarting one on its own conversation"); that covers Claude Code and codex.
+pi and OpenCode keep no such record and start a new conversation, as does an
+agent nothing was said to. If the conversation does not open, or the session
+goes again within seconds of opening it, a new one is started and the daemon's
+log names the one it left.
+
 `lifetime` may also sit inside the singular `agent:` block, which is how
 instances written before standing agents existed already spell it.
 
@@ -257,8 +272,9 @@ the one the harness itself keeps for the process in the session: Claude Code's
 the pane's processes. It is written on
 the instance's row before anything is stopped. codex writes a thread's
 rollout at its first turn, so a thread with none under `sessions/` or
-`archived_sessions/` has had nothing said in it: there is nothing to resume
-and nothing to lose, and the restart starts it fresh without `--fresh` and
+`archived_sessions/` has had nothing said in it, and neither has a Claude Code
+conversation with no transcript under `~/.claude/projects/`: there is nothing to
+resume and nothing to lose, and the restart starts it fresh without `--fresh` and
 says so (`demo/codex restarted fresh: nothing had been said in conversation
 01a18d99-…`). With none found, or
 an adapter with no resume (`--resume <id>` for claude, `resume <id>` for

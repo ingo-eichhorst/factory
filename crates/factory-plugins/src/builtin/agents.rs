@@ -185,8 +185,7 @@ impl Agent for HarnessAgent {
                 .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(dir)))
         };
         let found = match self.harness.as_str() {
-            "claude" => claude_conversation_of(&home("CLAUDE_CONFIG_DIR", ".claude")?.join("sessions"), pid)
-                .map(LiveConversation::In),
+            "claude" => claude_conversation_of(&home("CLAUDE_CONFIG_DIR", ".claude")?, pid),
             "codex" => codex_conversation_of(&home("CODEX_HOME", ".codex")?, &open_files(pid)?),
             _ => None,
         }?;
@@ -605,16 +604,23 @@ fn shell_single_quote(s: &str) -> Option<String> {
     Some(format!("'{}'", s.replace('\'', r"'\''")))
 }
 
-/// The `sessionId` in Claude Code's `<sessions>/<pid>.json`, when that file
-/// is there and says it is this process's: a record left by an earlier
-/// process that happened to have the same pid names another `pid`.
-fn claude_conversation_of(sessions: &Path, pid: u32) -> Option<String> {
-    let text = std::fs::read_to_string(sessions.join(format!("{pid}.json"))).ok()?;
+/// The `sessionId` in Claude Code's `<config>/sessions/<pid>.json`, when that
+/// file is there and says it is this process's: a record left by an earlier
+/// process that happened to have the same pid names another `pid`. Claude Code
+/// writes a conversation's transcript, `<config>/projects/<folder>/<id>.jsonl`,
+/// once something is said in it, and refuses to resume one without. A config
+/// with no `projects` folder to look in says nothing about that.
+fn claude_conversation_of(config: &Path, pid: u32) -> Option<LiveConversation> {
+    let text = std::fs::read_to_string(config.join("sessions").join(format!("{pid}.json"))).ok()?;
     let record: serde_json::Value = serde_json::from_str(&text).ok()?;
     if record.get("pid").and_then(serde_json::Value::as_u64).is_some_and(|p| p != u64::from(pid)) {
         return None;
     }
-    record.get("sessionId").and_then(serde_json::Value::as_str).map(str::to_string)
+    let id = record.get("sessionId").and_then(serde_json::Value::as_str)?.to_string();
+    let transcript = format!("{id}.jsonl");
+    let unsaid = std::fs::read_dir(config.join("projects"))
+        .is_ok_and(|mut projects| !projects.any(|project| project.is_ok_and(|p| p.path().join(&transcript).exists())));
+    Some(if unsaid { LiveConversation::Empty(id) } else { LiveConversation::In(id) })
 }
 
 /// The thread a codex process writes, named by the one
@@ -736,7 +742,8 @@ mod tests {
 
     #[test]
     fn a_claude_process_names_its_conversation_by_its_own_pid_record_only() {
-        let sessions = std::env::temp_dir().join(format!("factory-claude-sessions-{}", uuid::Uuid::new_v4()));
+        let config = std::env::temp_dir().join(format!("factory-claude-sessions-{}", uuid::Uuid::new_v4()));
+        let sessions = config.join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
         std::fs::write(
             sessions.join("4242.json"),
@@ -746,18 +753,23 @@ mod tests {
         // A record a recycled pid left behind names a different process.
         std::fs::write(sessions.join("7.json"), r#"{"pid":8,"sessionId":"someone-else"}"#).unwrap();
         std::fs::write(sessions.join("9.json"), "not json").unwrap();
-        assert_eq!(
-            claude_conversation_of(&sessions, 4242).as_deref(),
-            Some("59edd824-a565-46f8-a94a-b0555ddc645b")
-        );
-        assert_eq!(claude_conversation_of(&sessions, 7), None);
-        assert_eq!(claude_conversation_of(&sessions, 9), None);
-        assert_eq!(claude_conversation_of(&sessions, 1), None, "no record at all");
+        let id = "59edd824-a565-46f8-a94a-b0555ddc645b".to_string();
+        assert_eq!(claude_conversation_of(&config, 4242), Some(LiveConversation::In(id.clone())), "no projects to look in");
+        assert_eq!(claude_conversation_of(&config, 7), None);
+        assert_eq!(claude_conversation_of(&config, 9), None);
+        assert_eq!(claude_conversation_of(&config, 1), None, "no record at all");
+        // Its transcript is there once something was said, whichever folder.
+        let project = config.join("projects/-x");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("another.jsonl"), "{}\n").unwrap();
+        assert_eq!(claude_conversation_of(&config, 4242), Some(LiveConversation::Empty(id.clone())));
+        std::fs::write(project.join(format!("{id}.jsonl")), "{}\n").unwrap();
+        assert_eq!(claude_conversation_of(&config, 4242), Some(LiveConversation::In(id)));
         // pi and OpenCode keep none; they say so rather than guess.
         for harness in ["pi", "opencode"] {
             assert_eq!(HarnessAgent::new(harness, harness, "test").live_conversation(4242), None);
         }
-        std::fs::remove_dir_all(sessions).ok();
+        std::fs::remove_dir_all(config).ok();
     }
 
     #[test]

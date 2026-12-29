@@ -639,6 +639,23 @@ impl HerdrRuntime {
         &session.handle
     }
 
+    /// Whether nothing is running in `pane` but the shell herdr opened it
+    /// with: the shell itself is in the foreground, and no job of it is
+    /// suspended -- a harness somebody put aside with ctrl-z is still there.
+    /// Anything that cannot be asked is `false`: this is what calls a session
+    /// gone, so it takes proof and never the lack of an answer.
+    async fn only_a_shell_in(&self, pane: &str) -> bool {
+        let Ok(got) = self.run(&[s("pane"), s("process-info"), s("--pane"), s(pane)]).await else {
+            return false;
+        };
+        let info = got.get("process_info").unwrap_or(&got);
+        let pid = |key: &str| info.get(key).and_then(Value::as_u64);
+        match (pid("shell_pid"), pid("foreground_process_group_id")) {
+            (Some(shell), Some(foreground)) if shell == foreground => has_suspended_child(shell).await == Some(false),
+            _ => false,
+        }
+    }
+
     /// Resolve or create this session's pane inside its scope's workspace,
     /// returning `(pane_id, workspace_id, tab_id)`. Locked so two `start()`s
     /// racing in the same scope -- the normal shape of a reconcile autostart
@@ -1175,7 +1192,7 @@ impl AgentRuntime for HerdrRuntime {
 
     /// Only a pane herdr holds an agent in. A shell pane would run the text.
     fn takes_messages(&self, session: &SessionRef) -> bool {
-        session.meta.get("mode").map(String::as_str) == Some("agent")
+        is_agent_session(session)
     }
 
     fn attach_command(&self, session: &SessionRef) -> Option<String> {
@@ -1223,6 +1240,11 @@ impl AgentRuntime for HerdrRuntime {
             // is free. What the agent *achieved* comes from its callback, and
             // never from here.
             "done" => RuntimeStatus::Idle,
+            // The pane is there and herdr sees no agent in it. After its
+            // server restarts -- a reboot -- herdr opens every pane again
+            // under the id it had, with a new shell in it and not the harness,
+            // so the pane alone does not say the session is still there.
+            _ if is_agent_session(session) && holds_no_agent(&got) && self.only_a_shell_in(pane).await => RuntimeStatus::Gone,
             _ => RuntimeStatus::Unknown,
         })
     }
@@ -1249,7 +1271,7 @@ impl AgentRuntime for HerdrRuntime {
             // costs nothing when that guess is right, and avoids a doomed
             // subprocess on every tick of every shell-agent run if it is
             // ever wrong.
-            RuntimeStatus::Idle => session.meta.get("mode").map(String::as_str) == Some("agent"),
+            RuntimeStatus::Idle => is_agent_session(session),
             _ => false,
         };
         if !ask_why {
@@ -1450,6 +1472,55 @@ impl AgentRuntime for HerdrRuntime {
         let tab = session.meta.get("tab_id").cloned().unwrap_or_default();
         self.close_tab_or_pane(&tab, Self::pane_of(session)).await
     }
+
+    /// The pane alone, never its tab: somebody may have split it. Looked at
+    /// again first, since a harness started in it by hand is not remains.
+    async fn clear_remains(&self, session: &SessionRef) -> Result<()> {
+        let pane = Self::pane_of(session);
+        let _guard = self.workspace_lock.lock().await;
+        let got = match self.call(&[s("pane"), s("get"), s(pane)]).await {
+            Ok(got) => got,
+            Err(refusal) if refusal.code.as_deref() == Some(PANE_NOT_FOUND) => return Ok(()),
+            Err(refusal) => return Err(refusal.error),
+        };
+        if is_agent_session(session) && holds_no_agent(&got) && self.only_a_shell_in(pane).await {
+            self.forget_session(pane);
+            self.run(&[s("pane"), s("close"), s(pane)]).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether herdr was given an agent to hold in this session's pane, rather
+/// than a shell command to run in it.
+fn is_agent_session(session: &SessionRef) -> bool {
+    session.meta.get("mode").map(String::as_str) == Some("agent")
+}
+
+/// Whether a `pane get` answer names no agent: none herdr sees running, and
+/// none it is about to resume there itself (`agent_session`).
+fn holds_no_agent(got: &Value) -> bool {
+    got.get("pane")
+        .is_some_and(|pane| ["agent", "agent_session"].iter().all(|key| pane.get(key).is_none_or(Value::is_null)))
+}
+
+/// Whether process `pid` has a child that is suspended, as `ps` lists them.
+/// `None` when `ps` does not say.
+async fn has_suspended_child(pid: u64) -> Option<bool> {
+    let listed = Command::new("ps")
+        .args(["-axo", "ppid=,stat="])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let out = tokio::time::timeout(Duration::from_secs(5), listed).await.ok()?.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let pid = pid.to_string();
+    Some(String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next() == Some(pid.as_str()) && fields.next().is_some_and(|stat| stat.starts_with('T'))
+    }))
 }
 
 /// The foreground processes in a `pane process-info` answer; one without a
@@ -1732,6 +1803,91 @@ fi
         let runtime = HerdrRuntime::with_bin(bin.to_string_lossy());
         assert_eq!(runtime.status(&agent_mode_session()).await.unwrap(), RuntimeStatus::Gone);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// What herdr 0.8 answers for a pane it opened again after its server
+    /// restarted: the id it had, a shell, and no agent.
+    #[cfg(unix)]
+    const RESTORED_PANE: &str = r#"{"pane":{"agent_status":"unknown","cwd":"/x","pane_id":"pane1","tab_id":"tab1"},"type":"pane_info"}"#;
+
+    /// A fake herdr whose `pane get` answers `pane`, whose `pane process-info`
+    /// says shell `shell` and foreground group `foreground`, and which writes
+    /// down every call but the session probe's.
+    #[cfg(unix)]
+    fn fake_herdr_pane_holding(pane: &str, shell: u32, foreground: u32) -> (std::path::PathBuf, std::path::PathBuf) {
+        let info = json!({"id": "cli:pane:process_info", "result": {"process_info": {
+            "pane_id": "pane1", "shell_pid": shell, "foreground_process_group_id": foreground, "foreground_processes": [],
+        }}});
+        let (bin, dir) = fake_herdr_pane_get(&format!(r#"printf '%s\n' '{{"id":"cli:pane:get","result":{pane}}}'"#));
+        let script = std::fs::read_to_string(&bin).unwrap().replace(
+            "else\n  exit 9",
+            &format!(
+                "elif [ \"$2\" = \"process-info\" ]; then\n  printf '%s\\n' '{info}'\nelif [ \"$2\" = \"close\" ]; then\n  \
+                 printf '%s\\n' \"$*\" >> '{}'\n  printf '%s\\n' '{{\"id\":\"x\",\"result\":{{}}}}'\nelse\n  exit 9",
+                dir.join("closed").display()
+            ),
+        );
+        std::fs::write(&bin, script).unwrap();
+        (bin, dir)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pane_herdr_opened_again_without_its_agent_is_a_session_gone_and_only_that_pane_is_cleared() {
+        // A process of our own with no children stands in for the shell.
+        let mut shell = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let (bin, dir) = fake_herdr_pane_holding(RESTORED_PANE, shell.id(), shell.id());
+        let runtime = HerdrRuntime::with_bin(bin.to_string_lossy());
+        let mut session = agent_mode_session();
+        session.meta.insert("tab_id".into(), "tab1".into());
+        assert_eq!(runtime.status(&session).await.unwrap(), RuntimeStatus::Gone);
+        runtime.clear_remains(&session).await.unwrap();
+        let closed = std::fs::read_to_string(dir.join("closed")).unwrap();
+        assert_eq!(closed.trim(), format!("pane close {}", session.handle));
+
+        // A session that never had an agent in it has only ever been a shell.
+        session.meta.insert("mode".into(), "shell".into());
+        assert_eq!(runtime.status(&session).await.unwrap(), RuntimeStatus::Unknown);
+        shell.kill().unwrap();
+        shell.wait().unwrap();
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pane_with_anything_still_in_it_is_never_gone_and_never_cleared() {
+        // A shell with a suspended job: what ctrl-z in a harness leaves.
+        let mut shell = std::process::Command::new("sh")
+            .args(["-c", "sleep 60 & kill -STOP $!; echo $!; wait"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut job = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(shell.stdout.take().unwrap()), &mut job).unwrap();
+        let resuming = r#"{"pane":{"agent_status":"unknown","agent_session":{"agent":"pi"},"pane_id":"pane1"}}"#;
+        let seen = r#"{"pane":{"agent_status":"unknown","agent":"claude","pane_id":"pane1"}}"#;
+        let me = std::process::id();
+        for (why, pane, shell, foreground) in [
+            ("a suspended job", RESTORED_PANE, shell.id(), shell.id()),
+            ("something in the foreground", RESTORED_PANE, me, me + 1),
+            ("an agent herdr is about to resume", resuming, me, me),
+            ("an agent herdr sees", seen, me, me),
+        ] {
+            let (bin, dir) = fake_herdr_pane_holding(pane, shell, foreground);
+            let runtime = HerdrRuntime::with_bin(bin.to_string_lossy());
+            assert_eq!(runtime.status(&agent_mode_session()).await.unwrap(), RuntimeStatus::Unknown, "{why}");
+            runtime.clear_remains(&agent_mode_session()).await.unwrap();
+            assert!(!dir.join("closed").exists(), "{why}");
+            std::fs::remove_dir_all(dir).ok();
+        }
+        // And a herdr that does not say what runs there proves nothing.
+        let (bin, dir) = fake_herdr_pane_get(&format!(r#"printf '%s\n' '{{"id":"x","result":{RESTORED_PANE}}}'"#));
+        let runtime = HerdrRuntime::with_bin(bin.to_string_lossy());
+        assert_eq!(runtime.status(&agent_mode_session()).await.unwrap(), RuntimeStatus::Unknown);
+        std::fs::remove_dir_all(dir).ok();
+
+        std::process::Command::new("kill").args(["-KILL", job.trim()]).status().unwrap();
+        shell.wait().unwrap();
     }
 
     #[cfg(unix)]
