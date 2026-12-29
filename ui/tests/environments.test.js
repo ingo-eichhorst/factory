@@ -24,6 +24,9 @@ import {
   recipeReason,
   releaseName,
   recoveryStatus,
+  serverInboxRows,
+  serverSummary,
+  serverScan,
   samplesSelection,
   samplesQuery,
   releaseRows,
@@ -661,4 +664,25 @@ test("late release evidence cannot replace a newer selection, and missing eviden
   assert.match(releaseDetailHTML(), /No Git comparison was captured/);
   assert.doesNotMatch(releaseDetailHTML(), /Captured changes/);
   state.scope = null;
+});
+
+test("outages reach the Inbox, and a critical scan counts separately from health", () => {
+  const up = { name: "app", scope: "cards", status: "up", server_metrics: "ai-cards" };
+  const site = { name: "site", scope: "docs", status: "down", status_since: "2026-12-29T09:30:00Z",
+    checks: [{ target: "https://example.org", last: { ok: false, detail: "timeout" } }] };
+  const now = "2026-12-29T10:00:00Z";
+  const values = [["scan_age_hours", 2], ["update_backlog_days", 0], ["critical_findings", 1]]
+    .map(([field, value]) => ({ id: `reported.ai-cards.server_${field}`, value, as_of: now }));
+  const report = { generated_at: now, environments: [site, up] };
+  assert.deepEqual(serverSummary(report.environments, { values }, now), {
+    up: 1, down: 1, attention: ["site", "app"], unknown: 0,
+  });
+  assert.equal(serverScan(up, null, now).critical, MISSING);
+  const rows = serverInboxRows(report, 20);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].scope, "docs");
+  assert.equal(rows[0].age, 1820);
+  assert.match(rows[0].reason, /timeout/);
+  site.status = "up";
+  assert.deepEqual(serverInboxRows(report), []);
 });

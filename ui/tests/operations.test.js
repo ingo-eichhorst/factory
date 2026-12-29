@@ -161,16 +161,23 @@ test("a failed read shows the daemon's message and draws nothing stale", async (
 test("the Inbox lists the attention queue, every scope, with the reason inline", async () => {
   const el = stubPage(["inbox"]);
   const requested = [];
-  globalThis.fetch = answering(REPORT, requested);
+  const fetchReport = answering(REPORT, requested);
+  globalThis.fetch = path => path === "/api/environments"
+    ? answering({ generated_at: REPORT.generated_at, environments: [
+        { scope: "alpha", name: "public-site", status: "down", checks: [{ target: "/", last: { ok: false, detail: "timeout" } }] },
+      ] }, requested)(path)
+    : fetchReport(path);
   state.scope = "gamma"; // the Inbox ignores the rail
   await loadInbox();
   // The reporting clock (`#157`/`#170` phase 2) is read alongside the
   // attention queue now -- `answering` hands both the same operations-
   // shaped body, so the clock side contributes nothing (`.clock` is
   // `undefined` on it), same as a daemon that predates the endpoint.
-  assert.deepEqual([...requested].sort(), ["/api/important-dates", "/api/operations", "/api/policy/clock", "/api/signposts", "/api/skills/proposals?state=open"]);
+  assert.deepEqual([...requested].sort(), ["/api/environments", "/api/important-dates", "/api/operations", "/api/policy/clock", "/api/signposts", "/api/skills/proposals?state=open"]);
   const html = el.inbox.innerHTML;
-  assert.equal((html.match(/class="item inbox-item"/g) || []).length, REPORT.attention.length);
+  assert.equal((html.match(/class="item inbox-item"/g) || []).length, REPORT.attention.length + 1);
+  assert.match(html, /href="#alpha\/(?:proc\/)?environments">public-site<\/a>/);
+  assert.match(html, /timeout/);
   assert.match(html, /summarise support inbox(<\/a>)?<\/b> — blocked/);
   // The scope sits on the title line, the reason folds under it (#403).
   assert.match(html, /class="it-scope">alpha<[\s\S]*?which vault entry should I use\?/);

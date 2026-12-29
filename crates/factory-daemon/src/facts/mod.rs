@@ -341,6 +341,13 @@ port!(
     ScopeCapacityFact,
     l1::settings_provider
 );
+port!(
+    WebTrafficFact,
+    factory_infrastructure::web_analysis::Provider,
+    Option<String>,
+    Vec<WebTrafficFact>,
+    l1::web_traffic_provider
+);
 port!(EnvironmentMetricFact, factory_infrastructure::environment_facts::Provider<'a>, Option<String>, BTreeMap<String, EnvironmentMetricFact>, l1::environment_provider);
 port!(SecretsPresence, factory_environment::credentials::Provider, BTreeSet<String>, BTreeMap<String, SecretsPresence>, l2::credentials_provider);
 port!(
@@ -850,6 +857,7 @@ mod tests {
         registered::<BackupFact>();
         registered::<ScopeCapacityFact>();
         registered::<EnvironmentMetricFact>();
+        registered::<WebTrafficFact>();
         registered::<SecretsPresence>();
         registered::<DependenciesFact>();
         registered::<SandboxServiceEvidenceFact>();

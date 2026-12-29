@@ -131,6 +131,12 @@ pub enum Tier {
 #[serde(deny_unknown_fields)]
 pub struct EnvironmentDecl {
     pub name: String,
+    /// Optional read-only metadata for public sites, independent of releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_pages: Option<String>,
+    /// Source id of the daily scan already declared in scope.metrics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_metrics: Option<String>,
     /// This scope explicitly opts this environment into approved GitHub mirrors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_deployments: Option<GitHubDeploymentMirror>,
@@ -428,6 +434,20 @@ pub fn validate<'a>(
     for (scope, envs) in &scopes {
         for env in envs.iter() {
             let here = format!("scope {scope:?}, environment {:?}", env.name);
+            if env
+                .github_pages
+                .as_deref()
+                .is_some_and(|repo| !valid_github_repository(repo))
+            {
+                return bad(format!("{here}: github_pages must be a GitHub owner/repo"));
+            }
+            if env
+                .server_metrics
+                .as_deref()
+                .is_some_and(|source| !factory_kernel::is_metric_segment(source))
+            {
+                return bad(format!("{here}: server_metrics must name a metrics source"));
+            }
             if env
                 .github_deployments
                 .as_ref()
@@ -1104,9 +1124,22 @@ pub struct SloView {
     pub window_days: i64,
 }
 
+/// Last successful GitHub Pages deployment observed by the health loop.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PagesDeployment {
+    pub sha: String,
+    pub at: DateTime<Utc>,
+}
+
 /// One environment on the page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EnvironmentCard {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_pages: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages_deployment: Option<PagesDeployment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_metrics: Option<String>,
     pub name: String,
     pub scope: String,
     pub tier: Tier,
@@ -1285,6 +1318,9 @@ pub fn report(
             })
             .unwrap_or_default();
         cards.push(EnvironmentCard {
+            github_pages: decl.and_then(|d| d.github_pages.clone()),
+            pages_deployment: None,
+            server_metrics: decl.and_then(|d| d.server_metrics.clone()),
             scope,
             tier: decl.map(|d| d.tier).unwrap_or_default(),
             url: decl.and_then(|d| d.url.clone()),

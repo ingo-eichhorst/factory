@@ -33,6 +33,7 @@ export function today(zone, now = new Date()) {
 export function siteRows(report) {
   return (report?.scopes || []).flatMap((s) => Object.entries(s.sites || {}).map(([site, data]) => ({
     scope: s.scope, site, zone: s.zone, collector: s.collector || null, generated_at: s.generated_at,
+    history: s.counterdev || {}, historyError: s.history_error,
     days: data?.days || {}, recent: data?.recent || [], comparison: data?.comparison || null,
   }))).sort((a, b) => a.site.localeCompare(b.site));
 }
@@ -206,12 +207,15 @@ const cell = (v) => {
 };
 
 /// One line per day, field and value: everything in the range.
-export function csv(days, from, to) {
+export function csv(days, from, to, history = {}) {
   const lines = ["day,field,value,count"];
   for (const day of within(days, from, to)) {
     for (const field of Object.keys(days[day]).sort()) {
       for (const [value, count] of Object.entries(days[day][field])) lines.push([day, field, value, count].map(cell).join(","));
     }
+  }
+  for (const day of within(history, from, to)) {
+    lines.push(`${day},counter.dev visits,all,${history[day]}`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -219,6 +223,7 @@ export function csv(days, from, to) {
 /// What a page of the site carries: `examples/web-analysis/snippet.html`.
 export const snippet = (collector) => `<script>
   (function () {
+    if (navigator.doNotTrack === "1" || navigator.globalPrivacyControl) return;
     var from = '';
     try { from = new URL(document.referrer).host; } catch (e) {}
     function send(kind) {

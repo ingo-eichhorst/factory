@@ -1,15 +1,17 @@
 //! Web analysis (#431): visits to the public sites, as totals a scope's own
 //! tooling fetched from the collector (`examples/web-analysis`) and wrote to a
 //! file. Factory only reads that file. Nothing visits the daemon: its HTTP
-//! interface has no authentication and must stay off the internet, which is
+//! interface must stay off the internet, which is
 //! why the collector runs elsewhere and is fetched from.
 //!
 //! Read fresh on every call, like every other view. A file that is missing,
 //! too large, outside the instance or not the expected document is a reason on
 //! that scope's row, never a failed request.
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
+use factory_kernel::{FactoryError, ScopeTree, WebTrafficDay, WebTrafficFact};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 
@@ -42,6 +44,11 @@ pub struct WebAnalysisScope {
     pub collector: Option<String>,
     #[serde(default)]
     pub sites: Map<String, Value>,
+    /// Historical visits stay separate from the collector's own counts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub counterdev: BTreeMap<NaiveDate, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_error: Option<String>,
     /// Why there is nothing to show.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -63,23 +70,158 @@ struct Document {
     sites: Map<String, Value>,
 }
 
+pub struct Provider {
+    pub root: std::path::PathBuf,
+    pub scopes: ScopeTree,
+    pub declarations: BTreeMap<String, WebAnalysisDecl>,
+}
+
+impl factory_kernel::FactProvider for Provider {
+    type Level = factory_kernel::L1;
+}
+
+impl Provider {
+    pub fn report(&self, scope: Option<&str>) -> factory_kernel::Result<WebAnalysisReport> {
+        let (_, within) = self.scopes.subtree_scopes(scope)?;
+        Ok(WebAnalysisReport {
+            scopes: within
+                .into_iter()
+                .filter_map(|s| {
+                    let decl = self.declarations.get(&s.name)?;
+                    Some(read(&self.root, &s.name, &s.path, decl))
+                })
+                .collect(),
+        })
+    }
+}
+
+fn counts(data: &Value) -> Result<BTreeMap<NaiveDate, WebTrafficDay>, String> {
+    let days = data["days"].as_object().ok_or("missing daily totals")?;
+    days.iter()
+        .map(|(day, fields)| {
+            let date = day.parse().map_err(|_| format!("invalid date {day}"))?;
+            let fields = fields
+                .as_object()
+                .ok_or_else(|| format!("invalid totals for {day}"))?;
+            let count = |field: &str| match fields.get(field) {
+                None => Ok(0), // The collector only writes nonzero counters.
+                Some(v) => v["all"]
+                    .as_u64()
+                    .ok_or_else(|| format!("invalid {field} on {day}")),
+            };
+            Ok((
+                date,
+                WebTrafficDay {
+                    visitors: count("visitors")?,
+                    views: count("views")?,
+                },
+            ))
+        })
+        .collect()
+}
+
+#[async_trait::async_trait]
+impl factory_kernel::Provide<WebTrafficFact> for Provider {
+    type Query = Option<String>;
+    type Value = Vec<WebTrafficFact>;
+    type Error = FactoryError;
+
+    async fn get(&self, scope: &Self::Query) -> factory_kernel::Result<Self::Value> {
+        let mut facts = Vec::new();
+        for row in self.report(scope.as_deref())?.scopes {
+            if row.sites.is_empty() {
+                facts.push(WebTrafficFact {
+                    scope: row.scope,
+                    site: String::new(),
+                    generated_at: row.generated_at,
+                    zone: row.zone,
+                    days: BTreeMap::new(),
+                    reason: row.reason.or_else(|| Some("no sites in the export".into())),
+                });
+                continue;
+            }
+            for (site, data) in row.sites {
+                let (days, reason) = match counts(&data) {
+                    Ok(days) => (days, None),
+                    Err(reason) => (BTreeMap::new(), Some(reason)),
+                };
+                facts.push(WebTrafficFact {
+                    scope: row.scope.clone(),
+                    site,
+                    generated_at: row.generated_at,
+                    zone: row.zone.clone(),
+                    days,
+                    reason,
+                });
+            }
+        }
+        Ok(facts)
+    }
+}
+
 /// One declaration's document. `scope_dir` is relative to the instance root.
 pub fn read(root: &Path, scope: &str, scope_dir: &Path, decl: &WebAnalysisDecl) -> WebAnalysisScope {
-    let mut row = WebAnalysisScope { scope: scope.to_string(), generated_at: None, zone: None, collector: None, sites: Map::new(), reason: None };
+    let mut row = WebAnalysisScope {
+        scope: scope.to_string(),
+        generated_at: None,
+        zone: None,
+        collector: None,
+        sites: Map::new(),
+        counterdev: BTreeMap::new(),
+        history_error: None,
+        reason: None,
+    };
     match document(root, scope_dir, decl) {
         Ok(found) => {
             row.generated_at = Some(found.generated_at);
             row.zone = found.zone;
             row.collector = found.collector;
             row.sites = found.sites;
+            if let Some(file) = decl.file.as_deref().and_then(|f| f.strip_suffix(".json")) {
+                let archive = format!("{file}-counterdev.json");
+                match history(root, scope_dir, &archive, row.sites.len()) {
+                    Ok(days) => row.counterdev = days,
+                    Err(reason) => row.history_error = Some(reason),
+                }
+            }
         }
         Err(reason) => row.reason = Some(reason),
     }
     row
 }
 
-fn document(root: &Path, scope_dir: &Path, decl: &WebAnalysisDecl) -> Result<Document, String> {
-    let file = decl.file.as_deref().filter(|f| !f.trim().is_empty()).ok_or("web_analysis names no file")?;
+fn history(
+    root: &Path,
+    scope_dir: &Path,
+    file: &str,
+    sites: usize,
+) -> Result<BTreeMap<NaiveDate, u64>, String> {
+    let path = root.join(scope_dir).join(file);
+    if !path.try_exists().map_err(|e| format!("{file}: {e}"))? {
+        return Ok(BTreeMap::new());
+    }
+    if sites != 1 {
+        return Err(format!("{file}: the archive requires one site per export"));
+    }
+    #[derive(Deserialize)]
+    struct Archive {
+        visits: Year,
+    }
+    #[derive(Deserialize)]
+    struct Year {
+        year: Days,
+    }
+    #[derive(Deserialize)]
+    struct Days {
+        date: BTreeMap<NaiveDate, u64>,
+    }
+    let text = read_file(root, scope_dir, file)?;
+    let archive: Archive = serde_json::from_str(&text)
+        .map_err(|e| format!("{file}: invalid counter.dev history: {e}"))?;
+    Ok(archive.visits.year.date)
+}
+
+fn read_file(root: &Path, scope_dir: &Path, file: &str) -> Result<String, String> {
     if Path::new(file).is_absolute() {
         return Err("the web_analysis file must be a path inside the scope".into());
     }
@@ -103,6 +245,16 @@ fn document(root: &Path, scope_dir: &Path, decl: &WebAnalysisDecl) -> Result<Doc
     if text.len() as u64 > MAX_BYTES {
         return Err(format!("{file} is larger than {MAX_BYTES} bytes"));
     }
+    Ok(text)
+}
+
+fn document(root: &Path, scope_dir: &Path, decl: &WebAnalysisDecl) -> Result<Document, String> {
+    let file = decl
+        .file
+        .as_deref()
+        .filter(|f| !f.trim().is_empty())
+        .ok_or("web_analysis names no file")?;
+    let text = read_file(root, scope_dir, file)?;
     let found: Document = serde_json::from_str(&text).map_err(|e| format!("{file} is not a web analysis document: {e}"))?;
     if found.version != 1 {
         return Err(format!("{file} has version {}, this daemon reads version 1", found.version));
@@ -157,6 +309,35 @@ mod tests {
         let row = read(root.path(), "site", Path::new("projects/site"), &decl("web.json"));
         assert_eq!((row.reason.as_deref(), row.zone.as_deref()), (None, Some("Europe/Berlin")));
         assert_eq!(row.sites["example.org"]["days"]["2026-12-26"]["visits"]["all"], 3);
+    }
+
+    #[test]
+    fn history_stays_separate_and_a_broken_archive_does_not_hide_the_live_counts() {
+        let root = instance(GOOD);
+        let path = root.path().join("projects/site/web-counterdev.json");
+        let load = || {
+            read(
+                root.path(),
+                "site",
+                Path::new("projects/site"),
+                &decl("web.json"),
+            )
+        };
+        std::fs::write(
+            &path,
+            r#"{"visits":{"year":{"date":{"2026-12-01":5,"2026-12-26":6}}}}"#,
+        )
+        .unwrap();
+        let row = load();
+        assert_eq!(row.counterdev.values().copied().collect::<Vec<_>>(), [5, 6]);
+        assert_eq!(
+            row.sites["example.org"]["days"]["2026-12-26"]["visits"]["all"],
+            3
+        );
+        std::fs::write(&path, r#"{"visits":{"year":{"date":{"2026-12-01":-1}}}}"#).unwrap();
+        let row = load();
+        assert!(row.history_error.is_some() && row.counterdev.is_empty());
+        assert!(row.reason.is_none());
     }
 
     #[test]

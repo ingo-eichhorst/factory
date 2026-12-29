@@ -871,7 +871,19 @@ mod tests {
             Ok(BTreeMap::new())
         }
     }
+    #[async_trait]
+    impl Provide<factory_kernel::WebTrafficFact> for Infrastructure {
+        type Query = Option<String>;
+        type Value = Vec<factory_kernel::WebTrafficFact>;
+        type Error = FactoryError;
+        async fn get(&self, q: &Self::Query) -> Result<Self::Value> {
+            self.0
+                .record("web_traffic", vec![q.clone().unwrap_or_default()])?;
+            Ok(Vec::new())
+        }
+    }
     impl crate::metrics_service::Ports for Inputs {
+        capability!(WebTraffic, web_traffic, infrastructure, Infrastructure);
         capability!(Production, production, process, Process);
         capability!(Process, process, process, Process);
         capability!(Environments, environments, infrastructure, Infrastructure);

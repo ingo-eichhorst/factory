@@ -52,7 +52,21 @@ impl Engine {
 
         let catalogue =
             factory_assurance::reported::validate(&snapshot.root, &reported_configuration(&snapshot));
-        let ids = metrics_catalogue::listed_ids(&readers, &catalogue, &members);
+        let mut ids = metrics_catalogue::listed_ids(&readers, &catalogue, &members);
+        if snapshot
+            .config
+            .scopes
+            .iter()
+            .any(|s| members.contains(&s.name) && s.web_analysis.is_some())
+        {
+            for name in ["web_visitors", "web_page_views"] {
+                let id = factory_kernel::MetricId::new(name).unwrap();
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            ids.sort();
+        }
         let metrics = if ids.is_empty() {
             Metrics {
                 values: Vec::new(),

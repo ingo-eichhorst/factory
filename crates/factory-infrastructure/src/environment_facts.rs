@@ -71,7 +71,13 @@ impl Provider<'_> {
             .into_iter()
             .filter(|(s, _, _)| within(s))
             .collect();
-        let report = env::report(&declared, &samples, &deployments, &added, now);
+        let mut report = env::report(&declared, &samples, &deployments, &added, now);
+        for card in &mut report.environments {
+            card.pages_deployment = card
+                .github_pages
+                .as_deref()
+                .and_then(|repo| self.store.pages(repo));
+        }
 
         Ok(History {
             report,

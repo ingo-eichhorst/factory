@@ -85,7 +85,12 @@ mod stats;
 mod workspace;
 pub use facts::DeploymentPublicationFact;
 pub use facts::{DeploymentMirrorFact, DeploymentMirrorPhase, DeploymentMirrorPlan};
-pub use facts::{EnvironmentMetricFact, FunctionaryRosterFact, KnowledgeTags, ScopeCapacityFact, StandingAgentLiveFact, HarnessHealthFact, HarnessVerdict, EffectiveRoleFact, HarnessVersionFact, StandingAgentAction, StandingAgentActionsFact, StandingAgentObservation, StandingAgentObservationsFact, SessionStatusFact};
+pub use facts::{
+    EffectiveRoleFact, EnvironmentMetricFact, FunctionaryRosterFact, HarnessHealthFact,
+    HarnessVerdict, HarnessVersionFact, KnowledgeTags, ScopeCapacityFact, SessionStatusFact,
+    StandingAgentAction, StandingAgentActionsFact, StandingAgentLiveFact, StandingAgentObservation,
+    StandingAgentObservationsFact, WebTrafficDay, WebTrafficFact,
+};
 pub use facts::{
     EnvironmentRecoveryFact, RECOVERY_COMMIT_LABEL, RECOVERY_ENVIRONMENT_LABEL,
     RECOVERY_REASON_LABEL,

@@ -3,7 +3,7 @@
 Counts visits to public sites without a third party. A measured page reports to
 this small service on a public server; Factory fetches the totals and shows them
 in Process → Operations → Web analysis. The service never calls Factory, because
-the daemon's HTTP interface has no authentication and must not be public.
+the daemon's HTTP interface must stay on the private network.
 
 | File | What it is |
 |---|---|
@@ -53,8 +53,11 @@ A field keeps at most 200 different values a day; the rest is `Other`.
 - The reverse proxy must not log these requests either. Caddy does not unless a
   site has a `log` directive.
 
-Screen sizes, which counter.dev shows, are left out: reading them queries the
-visitor's device, which needs consent in Germany (§ 25 TDDDG).
+Device classes come from the request headers. The snippet never queries the
+screen. For sharing, use the CSV download within your own network. The
+collector has no public statistics link. Localhost, IP origins, known
+translation proxies and requests with a missing or loopback client address
+are excluded.
 
 ## Setting it up
 
@@ -87,9 +90,19 @@ visitor's device, which needs consent in Germany (§ 25 TDDDG).
    "Operations"). Write it under another name first and rename it, so that nobody
    reads half a document.
 
-To delete a site with its data, take it out of `WEB_ANALYSIS_SITES`, run
-`DELETE FROM totals WHERE site = '…'; DELETE FROM recent WHERE site = '…';` on the
-database, and restart the service.
+To delete a site and its data, stop the service and remove the site from
+`WEB_ANALYSIS_SITES`. Delete both sets of rows together in SQLite:
+
+```sql
+BEGIN IMMEDIATE;
+DELETE FROM totals WHERE site = 'example.org';
+DELETE FROM recent WHERE site = 'example.org';
+COMMIT;
+```
+
+Remove the site's snippet and scheduled fetch, its scope declaration, and its
+local exports including any `-counterdev.json` archive. For a shared export,
+remove only that site's entry. Restart the service with the remaining sites.
 
 The country file is Ubuntu's `geoip-database`: this product includes GeoLite data
 created by MaxMind, available from <http://maxmind.com/>.

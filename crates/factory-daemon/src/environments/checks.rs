@@ -88,6 +88,56 @@ async fn http(check: &CheckDecl, env_url: Option<&str>, timeout: Duration) -> Re
     Ok(Some(code.to_string()))
 }
 
+/// Poll the public Pages deployment history separately from site health.
+/// A failed or pending deployment must not displace a successful one.
+pub(super) async fn pages_deployment(
+    repository: &str,
+) -> Option<factory_core::environments::PagesDeployment> {
+    use factory_core::environments::{valid_github_repository, PagesDeployment};
+    if !valid_github_repository(repository) {
+        return None;
+    }
+    let base = format!("https://api.github.com/repos/{repository}/deployments");
+    let deployments = github(&format!("{base}?environment=github-pages&per_page=5")).await?;
+    for deployment in deployments {
+        let id = deployment["id"].as_u64()?;
+        let statuses = github(&format!("{base}/{id}/statuses?per_page=10")).await?;
+        if let Some(status) = statuses.iter().find(|s| s["state"] == "success") {
+            return Some(PagesDeployment {
+                sha: deployment["sha"].as_str()?.to_owned(),
+                at: status["created_at"].as_str()?.parse().ok()?,
+            });
+        }
+    }
+    None
+}
+
+async fn github(url: &str) -> Option<Vec<serde_json::Value>> {
+    let curl = crate::harness_health::resolve("curl")?;
+    let args = [
+        "-q",
+        "--fail",
+        "--silent",
+        "--user-agent",
+        "Factory",
+        "--max-filesize",
+        "65536",
+        url,
+    ];
+    let out = bounded(
+        curl,
+        args.into_iter().map(str::to_string).collect(),
+        None,
+        Duration::from_secs(8),
+    )
+    .await
+    .ok()?;
+    if !out.success {
+        return None;
+    }
+    serde_json::from_str(&out.stdout).ok()
+}
+
 async fn tcp(check: &CheckDecl, timeout: Duration) -> Result<Option<String>, String> {
     let host = check.host.clone().unwrap_or_default();
     let port = check.port.unwrap_or_default();

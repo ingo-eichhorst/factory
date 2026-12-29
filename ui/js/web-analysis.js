@@ -144,6 +144,22 @@ function latest(row) {
       <td>${v.country ? esc(countryName(v.country)) : "—"}</td><td>${esc(v.device || "—")}</td><td>${esc(v.platform || "—")}</td></tr>`).join("")}</tbody></table></div>${more}</div>`;
 }
 
+function historyRange(row, cut) {
+  if (range !== "all") return cut;
+  return { ...cut, from: [cut.from, ...Object.keys(row.history)].sort()[0] };
+}
+
+function history(row, range) {
+  if (row.historyError) return `<p class="err">${esc(row.historyError)}</p>`;
+  const days = Object.keys(row.history).filter(d => d >= range.from && d <= range.to).sort().reverse();
+  if (!days.length) return "";
+  const count = days.reduce((sum, day) => sum + row.history[day], 0);
+  const { rows, more } = paged("wa-history", days, 14);
+  return `<div class="wa-wide"><h4>counter.dev history · ${num(count)} visits</h4>
+    <p class="sub">Imported days in this period, separate from the current count. Dates use UTC+1.</p>
+    ${asTable(["Day", "Visits"], rows.map(day => [day, num(row.history[day])]))}${more}</div>`;
+}
+
 function comparison(row) {
   if (!row.comparison) return "";
   const rows = comparisonRows(row.comparison);
@@ -151,7 +167,7 @@ function comparison(row) {
   const service = row.comparison.with || "the other service";
   let said = "No full day has been counted by both yet.";
   if (rows.length) said = same ? `The last ${same} full ${same === 1 ? "day agrees" : "days agree"}.` : "The last full day does not agree.";
-  return `<div class="wa-wide"><h4>Compared with ${esc(service)} <span class="sub">until it is switched off</span></h4>
+  return `<div class="wa-wide"><h4>Compared with ${esc(service)}</h4>
     <p>${esc(said)} <span class="sub">A day agrees when visits differ by no more than 10 %, or by two on a quiet day.</span></p>
     ${rows.length ? `<div class="ops-tscroll"><table><thead><tr><th>Day</th><th>Visits here</th><th>Visits at ${esc(service)}</th><th>Page views here / there</th><th></th></tr></thead><tbody>${rows.slice(0, 14).map((r) => `<tr>
       <td>${esc(formatDay(`${r.day}T12:00:00Z`))}</td><td>${num(r.ours)}</td><td>${num(r.theirs)}</td><td>${r.views ? `${num(r.views[0])} / ${num(r.views[1])}` : "—"}</td>
@@ -198,7 +214,7 @@ export function webAnalysisHTML(now = new Date()) {
       ${list("weekday", "Visits by weekday", weekdays(row.days, cut.from, cut.to), { all: true })}
       ${hourChart(hours(sums))}
     </div>
-    ${latest(row)}${comparison(row)}${skipped ? `<p class="sub">${esc(skipped)}</p>` : ""}</section>`;
+    ${latest(row)}${history(row, historyRange(row, cut))}${comparison(row)}${skipped ? `<p class="sub">${esc(skipped)}</p>` : ""}</section>`;
 }
 
 export function renderWebAnalysis(options) {
@@ -207,8 +223,8 @@ export function renderWebAnalysis(options) {
 }
 
 function download(row) {
-  const cut = rangeOf(range, today(row.zone), row.days, custom);
-  const url = URL.createObjectURL(new Blob([csv(row.days, cut.from, cut.to)], { type: "text/csv;charset=utf-8" }));
+  const cut = historyRange(row, rangeOf(range, today(row.zone), row.days, custom));
+  const url = URL.createObjectURL(new Blob([csv(row.days, cut.from, cut.to, row.history)], { type: "text/csv;charset=utf-8" }));
   const a = document.createElement("a");
   a.href = url;
   a.download = `${row.site}_${cut.from}_${cut.to}.csv`;

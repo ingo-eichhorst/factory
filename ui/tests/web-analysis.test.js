@@ -159,3 +159,15 @@ test("nothing declared shows the config to write; a failed read says why", async
   await loadWebAnalysis();
   assert.match(webAnalysisHTML(NOW), /daemon is gone/);
 });
+
+test("historical visits stay distinct on overlapping days and in the CSV", () => {
+  const day = "2026-12-26";
+  const history = { "2026-01-01": 19, [day]: 7 };
+  const [site] = siteRows({ scopes: [{ counterdev: history, sites: { "example.org": { days: DAYS } } }] });
+  assert.equal(site.days[day].visits.all, 1);
+  assert.equal(site.history[day], 7);
+  const text = csv(site.days, day, day, site.history);
+  assert.match(text, /2026-12-26,counter.dev visits,all,7/);
+  assert.match(text, /2026-12-26,visits,all,1/);
+  assert.doesNotMatch(text, /2026-01-01/);
+});

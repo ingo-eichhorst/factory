@@ -907,6 +907,7 @@ function onEvent(ev) {
     if (state.tab === "environments") refreshEnvironments();
   }
   // A deployment began or ended, or an environment's status changed.
+  if (ev.type === "environment_status_changed" && state.tab === "inbox") refresh.operations.soon();
   if (isEnvironmentsEvent(ev) && state.tab === "environments") refreshEnvironments().catch(error => console.warn("Operations refresh failed", error));
   if (ev.type === "task_entry" || ev.type === "run_updated") refresh.doctor.soon();
   // A scenario's own policy delta and goal-scenario probabilities are read
