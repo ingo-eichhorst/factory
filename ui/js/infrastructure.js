@@ -13,7 +13,8 @@
 import { $, api, esc, state } from "./core.js";
 import { enter } from "./login-form.js";
 import { inScope } from "./scopes.js";
-import { agentLink, confirmDialog, pageTabs, scopeLink, taskLink, timeText, toast } from "./ui.js";
+import { agentLink, confirmDialog, findDeclared, pageTabs, scopeLink, taskLink, timeText, toast } from "./ui.js";
+import { instancesOf } from "./agents-model.js";
 import {
   MISSING,
   PROVIDERS_SNIPPET,
@@ -176,8 +177,12 @@ function agentItem(a) {
   const via = a.via === "agent"
     ? ` <span class="tag role" title="the agent's own provider: chose this account">own</span>`
     : "";
+  // The account is the declaration's; an instance put on another harness calls
+  // that one's.
+  const elsewhere = instancesOf(findDeclared(a.scope, a.agent)).filter((i) => i.harness && i.harness !== a.harness)
+    .map((i) => ` <span class="sub">#${esc(String(i.instance))} on ${esc(i.harness)}</span>`).join("");
   return `<li>${agentLink(a.scope, a.agent)}
-    <span class="sub">${esc(a.harness)}</span>${via}</li>`;
+    <span class="sub">${esc(a.harness)}</span>${via}${elsewhere}</li>`;
 }
 
 function agentGroups(agents) {

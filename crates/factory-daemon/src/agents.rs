@@ -9,9 +9,10 @@ use chrono::Utc;
 use factory_core::adapter::agent::{Agent, AgentContext, LiveConversation};
 use factory_core::adapter::runtime::{AgentRuntime, RuntimeStatus, Screen, StartRequest};
 use factory_core::agent::{
-    AgentSession, AgentState, AttachTarget, KeptInstance, KeptUp, Lifetime, MovedInstance, RenameCheck, RenameSessions,
-    Restarted, ScaleReport, StopCheck, StopReason,
+    AgentSession, AgentState, AttachTarget, HarnessChoice, HarnessChosen, KeptInstance, KeptUp, Lifetime, MovedInstance,
+    RenameCheck, RenameSessions, Restarted, ScaleReport, StopCheck, StopReason,
 };
+use factory_core::harness::{HarnessModels, ModelSource};
 use factory_core::role::Role;
 use factory_core::config::ScopeAgent;
 use factory_core::error::{FactoryError, Result};
@@ -158,6 +159,22 @@ enum Found {
 /// How long a restart waits for the session it stopped to be gone before it
 /// gives up on starting the new one.
 const RESTART_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a harness may take to list its models before the picker is told
+/// there is no list. The installed ones answer in under a second.
+const MODELS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How a restart goes about it.
+#[derive(Default)]
+struct RestartHow {
+    /// On a new conversation, whatever it was in.
+    fresh: bool,
+    /// Also while stopping it costs somebody something: they were asked.
+    force: bool,
+    /// Come back on this harness and model rather than the ones it is on;
+    /// `Some(None)` is its declaration's.
+    choice: Option<Option<HarnessChoice>>,
+}
 
 /// How long after it came up an instance has to have been seen up for its
 /// conversation to be worth going back to when it dies (`last_conversation`):
@@ -334,6 +351,10 @@ impl L3Service<'_> {
                 return Ok(existing.clone());
             }
         }
+        // What this instance was chosen to run on is its own, and is what the
+        // declaration means for it from here down.
+        let assigned_harness = existing.as_ref().and_then(|a| a.assigned_harness.clone());
+        let decl = decl.running(assigned_harness.as_ref());
         // A role is the declaration's: instance 1 holds it, the others wear it.
         let assigned_role = if instance == 1 {
             existing.and_then(|a| a.assigned_role)
@@ -368,6 +389,7 @@ impl L3Service<'_> {
         // A role somebody gave this agent outlives the session it was given in.
         agent.assigned_role = assigned_role;
         agent.role = agent.role_with(&decl.role);
+        agent.assigned_harness = assigned_harness;
         // A fresh token each time it comes up: an old session's token must not
         // still speak for the agent that replaced it.
         let identity = factory_core::new_token();
@@ -416,7 +438,7 @@ impl L3Service<'_> {
         // `#340`: a standing codex agent whose model the backend does not
         // serve to the installed client would sit at an HTTP 400 on the first
         // thing it is asked; it fails to start instead, saying why.
-        if let Err(e) = self.codex_model_gate(scope, name, &decl.harness).await {
+        if let Err(e) = self.codex_model_gate(scope, name, &decl.harness, agent.assigned_harness.as_ref()).await {
             return self.mark_agent_failed(agent, e).await;
         }
         let mut launch = match adapter.launch_spec(&ctx).await {
@@ -549,7 +571,7 @@ impl L3Service<'_> {
         let mut stopped = false;
         let restarted = {
             let _held = self.state.lifecycle.hold(&found.id).await;
-            self.restart_held(&found.id, fresh, asker, &mut stopped).await
+            self.restart_held(&found.id, RestartHow { fresh, ..Default::default() }, asker, &mut stopped).await
         };
         let (action, message) = match &restarted {
             Ok(r) => (
@@ -578,7 +600,7 @@ impl L3Service<'_> {
         restarted
     }
 
-    async fn restart_held(&self, id: &str, fresh: bool, asker: &Asker, stopped: &mut bool) -> Result<Restarted> {
+    async fn restart_held(&self, id: &str, how: RestartHow, asker: &Asker, stopped: &mut bool) -> Result<Restarted> {
         // Read again now that it is held: whatever was on file before the
         // wait is not what is on file now.
         let mut agent = self.require_agent(id).await?;
@@ -607,7 +629,8 @@ impl L3Service<'_> {
 
         // Worth something to somebody: left exactly as it is. The word
         // `busy` is what a caller retrying on its next tick looks for.
-        if let Some(why) = self.kept_up_by(&agent).await {
+        let kept = if how.force { None } else { self.kept_up_by(&agent).await };
+        if let Some(why) = kept {
             let detail = match why {
                 KeptUp::Attached => self
                     .state
@@ -617,10 +640,11 @@ impl L3Service<'_> {
                     .unwrap_or_else(|| why.words().to_string()),
                 _ => why.words().to_string(),
             };
-            return Err(FactoryError::BadRequest(format!(
-                "{} is busy: {detail}. Nothing was stopped; restart it once it is idle",
-                agent.id
-            )));
+            let next = match how.choice {
+                Some(_) => "switch it once it is idle, or with `--force`",
+                None => "restart it once it is idle",
+            };
+            return Err(FactoryError::BadRequest(format!("{} is busy: {detail}. Nothing was stopped; {next}", agent.id)));
         }
         if !self.agent_alive(&agent).await {
             return Err(FactoryError::BadRequest(format!(
@@ -628,6 +652,11 @@ impl L3Service<'_> {
                 agent.id
             )));
         }
+
+        // What it comes back on: what was just chosen for it, or what it was
+        // chosen to run on before, or the declaration as it is.
+        let chosen = how.choice.as_ref().unwrap_or(&agent.assigned_harness).clone();
+        let decl = decl.running(chosen.as_ref());
 
         // Everything the start will need, asked before anything is stopped:
         // a restart that cannot come back up must not take the old one down.
@@ -643,7 +672,7 @@ impl L3Service<'_> {
                 cwd.display()
             )));
         }
-        self.codex_model_gate(&agent.scope, &agent.name, &decl.harness).await?;
+        self.codex_model_gate(&agent.scope, &agent.name, &decl.harness, chosen.as_ref()).await?;
         if let Some(probe) = adapter.health_probe() {
             let config = factory.config.daemon.harness_health.clone();
             let harness = crate::harness_health::harness_name(&probe);
@@ -656,7 +685,12 @@ impl L3Service<'_> {
         }
 
         // Which conversation it is in, written down before anything stops.
-        let found = self.conversation_of(&agent, &decl.harness, &session, runtime.as_ref(), adapter.as_ref()).await;
+        // One leaving its harness leaves a conversation of that harness.
+        let leaving = how.choice.is_some().then(|| self.wiring.registry().agent(&agent.agent).ok()).flatten();
+        let found = match &leaving {
+            Some(old) => self.conversation_of(&agent, &agent.agent, &session, runtime.as_ref(), old.as_ref()).await,
+            None => self.conversation_of(&agent, &decl.harness, &session, runtime.as_ref(), adapter.as_ref()).await,
+        };
         let conversation = match &found {
             Found::In(conversation) => Some(conversation.clone()),
             Found::Empty(_) | Found::Unknown(_) => None,
@@ -666,7 +700,7 @@ impl L3Service<'_> {
             self.state.agents.put_agent(&agent).await?;
             self.wiring.bus().publish(Event::AgentUpdated { agent: agent.clone() });
         }
-        let resume = match (&found, fresh) {
+        let resume = match (&found, how.fresh) {
             (_, true) => None,
             (Found::In(conversation), false) => match adapter.resume_spec(conversation) {
                 Some(spec) => Some(Resume { args: spec.args, conversation: conversation.clone() }),
@@ -733,6 +767,12 @@ impl L3Service<'_> {
         // Gone, however the stop answered: from here a failure is a failure.
         *stopped = true;
         self.observe(&agent.id, &agent.scope, &agent.name, RuntimeStatus::Gone);
+        // Written only now, so a refusal above leaves the old choice standing;
+        // and before the start, which reads it from here.
+        if how.choice.is_some() {
+            agent.assigned_harness = chosen;
+            self.state.agents.put_agent(&agent).await?;
+        }
 
         let resumed = resume.as_ref().map(|r| r.conversation.clone());
         let started = self.start_instance_held(&agent.scope, &agent.name, agent.instance, resume).await.map_err(|e| {
@@ -750,6 +790,136 @@ impl L3Service<'_> {
             empty,
             previous_session: session.handle,
         })
+    }
+
+    /// `factory agent harness <id>`: put one instance on a harness and model
+    /// of its own, or back on its declaration's. One that is up is stopped
+    /// and started again on them, always on a new conversation -- none moves
+    /// from one harness to another -- and its other instances are not touched.
+    /// Journaled with who asked and the conversation left behind.
+    ///
+    /// Everything a restart asks before it stops anything is asked here too,
+    /// of the harness it is going to. While it is worth something to somebody
+    /// (`kept_up_by`) it is refused unless `force`: a page that has shown what
+    /// would be lost and been told to go ahead.
+    pub async fn choose_harness(
+        &self,
+        id: &str,
+        choice: Option<HarnessChoice>,
+        force: bool,
+        asker: &Asker,
+    ) -> Result<HarnessChosen> {
+        let found = self.require_agent(id).await?;
+        let mut stopped = false;
+        let chosen = {
+            let _held = self.state.lifecycle.hold(&found.id).await;
+            self.choose_harness_held(&found.id, choice, force, asker, &mut stopped).await
+        };
+        let (action, message) = match &chosen {
+            Ok(c) if !c.changed => return chosen,
+            Ok(c) => ("harness_chosen", format!("{}, asked by {}", c.summary(), asker.by)),
+            Err(e) => (
+                if stopped { "harness_failed" } else { "harness_refused" },
+                format!("{} asked onto another harness or model by {}, and it did not go: {e}", found.id, asker.by),
+            ),
+        };
+        self.asked(asker, action, &found.id, &found.scope, &found.name, message);
+        chosen
+    }
+
+    async fn choose_harness_held(
+        &self,
+        id: &str,
+        choice: Option<HarnessChoice>,
+        force: bool,
+        asker: &Asker,
+        stopped: &mut bool,
+    ) -> Result<HarnessChosen> {
+        let mut agent = self.require_agent(id).await?;
+        let decl = self.declared(&agent.scope, &agent.name)?;
+        if !decl.lifetime.is_standing() {
+            return Err(FactoryError::BadRequest(format!(
+                "{} is a task agent; what its runs start on is its declaration's `harness:` and `args:`",
+                agent.id
+            )));
+        }
+        let choice = self.checked_choice(&decl, choice)?;
+        let running = decl.running(choice.as_ref());
+        let mut chosen = HarnessChosen {
+            agent: agent.redacted(),
+            harness: running.harness.clone(),
+            model: running.model(),
+            chosen: choice.is_some(),
+            changed: agent.assigned_harness != choice,
+            restarted: false,
+            left: None,
+        };
+        if !chosen.changed {
+            return Ok(chosen);
+        }
+        if agent.state.is_live() && self.agent_alive(&agent).await {
+            let how = RestartHow { fresh: true, force, choice: Some(choice) };
+            let restarted = self.restart_held(&agent.id, how, asker, stopped).await?;
+            chosen.agent = restarted.agent;
+            chosen.restarted = true;
+            chosen.left = restarted.left;
+            return Ok(chosen);
+        }
+        // Not up: nothing to replace. It is on them whenever it next starts,
+        // and one a person stopped stays stopped.
+        self.codex_model_gate(&agent.scope, &agent.name, &running.harness, choice.as_ref()).await?;
+        agent.assigned_harness = choice;
+        self.state.agents.put_agent(&agent).await?;
+        self.wiring.bus().publish(Event::AgentUpdated { agent: agent.clone() });
+        chosen.agent = agent.redacted();
+        Ok(chosen)
+    }
+
+    /// A choice as it is kept: trimmed, on a harness this instance has that
+    /// talks to a model, and `None` when it is what the declaration says
+    /// anyway -- so that one follows the config when that changes.
+    fn checked_choice(&self, decl: &ScopeAgent, choice: Option<HarnessChoice>) -> Result<Option<HarnessChoice>> {
+        let Some(choice) = choice else {
+            return Ok(None);
+        };
+        let harness = choice.harness.trim().to_string();
+        let model = choice.model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty());
+        if !self.wiring.registry().agent(&harness)?.uses_model() {
+            return Err(FactoryError::BadRequest(format!(
+                "{harness:?} talks to no model, so a standing agent cannot be put on it"
+            )));
+        }
+        // It becomes an argument: a value that reads as a flag would be one.
+        if let Some(model) = &model {
+            if model.starts_with('-') || model.chars().any(char::is_control) {
+                return Err(FactoryError::BadRequest(format!("{model:?} is not the name of a model")));
+            }
+        }
+        if harness == decl.harness && model == decl.model() {
+            return Ok(None);
+        }
+        Ok(Some(HarnessChoice { harness, model }))
+    }
+
+    /// The models `harness` can be started with, asked of it now. A harness
+    /// that cannot say is an answer with none and why: a person can still
+    /// type one.
+    pub async fn harness_models(&self, harness: &str) -> Result<HarnessModels> {
+        let mut answer = HarnessModels { harness: harness.to_string(), models: Vec::new(), note: None };
+        match self.wiring.registry().agent(harness)?.model_source() {
+            ModelSource::Unknown => answer.note = Some(format!("{harness} does not say which models it has")),
+            ModelSource::Named(names) => answer.models = names.iter().map(|name| name.to_string()).collect(),
+            ModelSource::Command { command, read } => match crate::harness_health::output_of(command, MODELS_TIMEOUT).await {
+                Ok(printed) => {
+                    answer.models = read(&printed);
+                    if answer.models.is_empty() {
+                        answer.note = Some(format!("{harness} listed no models"));
+                    }
+                }
+                Err(why) => answer.note = Some(why),
+            },
+        }
+        Ok(answer)
     }
 
     /// The harness conversation a live instance is in, or why none is
@@ -1307,6 +1477,7 @@ impl L3Service<'_> {
     /// harness falls over on would otherwise be tried for ever, one
     /// short-lived session after another.
     fn last_conversation(&self, was: &AgentSession, decl: &ScopeAgent) -> Option<Resume> {
+        let decl = decl.running(was.assigned_harness.as_ref());
         let conversation = was.conversation.clone().filter(|_| was.agent == decl.harness)?;
         if was.session.is_some() && was.last_seen_at - was.started_at < RESUME_PROVEN {
             tracing::warn!(agent = %was.id, conversation, "it went right after it came up; starting it on a new conversation");
@@ -1484,6 +1655,7 @@ impl L3Service<'_> {
                 .as_instance(old.instance);
             new.assigned_role = old.assigned_role.clone();
             new.role = new.role_with(&decl.role);
+            new.assigned_harness = old.assigned_harness.clone();
             if old.state == AgentState::Stopped {
                 new.stopped_by = old.stopped_by.clone();
                 new.stopped_at = old.stopped_at;
@@ -2799,6 +2971,247 @@ pub(crate) mod tests {
                 && message.ends_with("fresh conversation, unsaid had nothing said in it")),
             "{journal:#?}"
         );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Two instances of a claude-code agent with arguments of its own.
+    const TWO_KEEPERS: &str = "  - name: keeper\n    harness: claude-code\n    lifetime: permanent\n    instances: 2\n    \
+                               args: [--permission-mode, auto, --model, opus]\n";
+
+    async fn choose(
+        engine: &Arc<Engine>,
+        id: &str,
+        choice: Option<(&str, Option<&str>)>,
+        force: bool,
+    ) -> std::result::Result<HarnessChosen, String> {
+        let choice = choice.map(|(harness, model)| HarnessChoice { harness: harness.into(), model: model.map(Into::into) });
+        match ask(engine, Request::AgentHarness { id: id.into(), choice, force }).await? {
+            Payload::HarnessChosen { chosen } => Ok(chosen),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The program an instance was last started as, and its arguments after
+    /// the adapter's own.
+    fn last_start(stub: &StubRuntime) -> (String, String, Vec<String>) {
+        let starts = stub.starts.lock().unwrap();
+        let last = starts.last().unwrap();
+        let factory_core::adapter::agent::LaunchKind::Named(program) = &last.launch.kind else {
+            panic!("{:?}", last.launch.kind)
+        };
+        (last.id.clone(), program.clone(), last.launch.args.clone())
+    }
+
+    #[tokio::test]
+    async fn one_instance_goes_onto_another_harness_and_model_and_stays_there() {
+        let (engine, stub, root) = scaled_engine(TWO_KEEPERS);
+        engine.l3_service().reconcile_agents().await;
+        engine.l3_service().set_agent_role("demo/keeper", Some(Role::foreman())).await.unwrap();
+        let config = std::fs::read_to_string(config_file(&root)).unwrap();
+        let first = row(&engine, "demo/keeper").await;
+        stub.set_status("demo/keeper#2", RuntimeStatus::Idle);
+        stub.set_usage("demo/keeper#2", "claude-code", CONVERSATION);
+
+        let chosen = choose(&engine, "demo/keeper#2", Some(("codex", Some("gpt-6-sol"))), false).await.unwrap();
+        assert!(chosen.changed && chosen.restarted && chosen.chosen);
+        assert_eq!(chosen.left.as_deref(), Some(CONVERSATION), "the conversation left behind is named");
+        assert_eq!(
+            chosen.summary(),
+            format!("demo/keeper#2 runs on codex with gpt-6-sol, on a new session, leaving conversation {CONVERSATION}")
+        );
+        assert!(chosen.agent.token.is_none(), "the answer is redacted");
+
+        // A new codex session with that model, and none of claude's arguments.
+        let (id, program, args) = last_start(&stub);
+        assert_eq!((id.as_str(), program.as_str()), ("demo/keeper#2", "codex"));
+        assert_eq!(&args[args.len() - 2..], ["--model", "gpt-6-sol"]);
+        assert!(!args.iter().any(|a| a == "--permission-mode" || a == "opus" || a == CONVERSATION), "{args:?}");
+        let second = instance(&engine, "demo/keeper#2").await;
+        assert_eq!((second.agent.as_str(), second.role.clone(), second.conversation.clone()), ("codex", Role::foreman(), None));
+
+        // The other instance and the config are as they were.
+        assert_eq!(row(&engine, "demo/keeper").await, first);
+        assert_eq!(stub.stopped_handles(), [StubRuntime::handle("demo/keeper#2")]);
+        assert_eq!(std::fs::read_to_string(config_file(&root)).unwrap(), config);
+
+        // The roster says who runs what, and what the config says.
+        let Payload::Scopes { scopes, .. } = ask(&engine, Request::Agents).await.unwrap() else { panic!() };
+        let agent = scopes[0].agents.iter().find(|a| a.name == "keeper").unwrap();
+        assert_eq!((agent.adapter.as_str(), agent.model.as_deref()), ("claude-code", Some("opus")));
+        let on: Vec<_> = agent.instances.iter().map(|i| (i.harness.as_str(), i.model.as_deref(), i.harness_chosen)).collect();
+        assert_eq!(on, [("claude-code", Some("opus"), false), ("codex", Some("gpt-6-sol"), true)]);
+
+        // It outlives a plain restart, which resumes codex's conversation, ...
+        stub.set_status("demo/keeper#2", RuntimeStatus::Idle);
+        stub.set_usage("demo/keeper#2", "codex", "codex-thread");
+        let restarted = restart(&engine, "demo/keeper#2", false).await.unwrap();
+        assert_eq!(restarted.conversation.as_deref(), Some("codex-thread"));
+        let (_, program, args) = last_start(&stub);
+        assert_eq!((program.as_str(), &args[..2]), ("codex", &["resume".to_string(), "codex-thread".to_string()][..]));
+        assert_eq!(&args[args.len() - 2..], ["--model", "gpt-6-sol"]);
+
+        // ... and its session dying under it.
+        let mut dead = instance(&engine, "demo/keeper#2").await;
+        dead.started_at = Utc::now() - chrono::Duration::hours(1);
+        engine.l3.agents.put_agent(&dead).await.unwrap();
+        stub.set_status("demo/keeper#2", RuntimeStatus::Gone);
+        engine.l3_service().supervise_agents().await;
+        let (id, program, args) = last_start(&stub);
+        assert_eq!((id.as_str(), program.as_str()), ("demo/keeper#2", "codex"));
+        assert_eq!(&args[..2], ["resume", "codex-thread"]);
+
+        // Back to the config's, on a new session again.
+        stub.set_status("demo/keeper#2", RuntimeStatus::Idle);
+        let back = choose(&engine, "demo/keeper#2", None, false).await.unwrap();
+        assert_eq!((back.chosen, back.restarted, back.left.as_deref()), (false, true, Some("codex-thread")));
+        let (_, program, args) = last_start(&stub);
+        assert_eq!(program, "claude");
+        assert_eq!(&args[args.len() - 4..], ["--permission-mode", "auto", "--model", "opus"]);
+
+        let journal = journal(&engine).await;
+        assert!(
+            journal.iter().any(|(source, kind, message)| source == "owner"
+                && kind == "agent_harness_chosen"
+                && message.contains("demo/keeper#2 runs on codex with gpt-6-sol")
+                && message.contains(CONVERSATION)
+                && message.ends_with("asked by the owner")),
+            "{journal:#?}"
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn another_model_on_the_declared_harness_keeps_the_other_declared_arguments() {
+        let (engine, stub, root) = scaled_engine(TWO_KEEPERS);
+        engine.l3_service().reconcile_agents().await;
+        stub.set_status("demo/keeper", RuntimeStatus::Idle);
+
+        choose(&engine, "demo/keeper", Some(("claude-code", Some(" sonnet "))), false).await.unwrap();
+        let (_, _, args) = last_start(&stub);
+        assert_eq!(&args[args.len() - 4..], ["--permission-mode", "auto", "--model", "sonnet"]);
+        assert!(!args.iter().any(|a| a == "opus"), "{args:?}");
+        // No model at all is the harness's own default, not the declared one.
+        stub.set_status("demo/keeper", RuntimeStatus::Idle);
+        choose(&engine, "demo/keeper", Some(("claude-code", None)), false).await.unwrap();
+        let (_, _, args) = last_start(&stub);
+        assert_eq!(&args[args.len() - 2..], ["--permission-mode", "auto"]);
+        // What the config says anyway is not a choice: it follows the config.
+        stub.set_status("demo/keeper", RuntimeStatus::Idle);
+        let same = choose(&engine, "demo/keeper", Some(("claude-code", Some("opus"))), false).await.unwrap();
+        assert!(!same.chosen && same.restarted);
+        assert_eq!(instance(&engine, "demo/keeper").await.assigned_harness, None);
+        // And asking for what it is on already restarts nothing.
+        let starts = stub.starts.lock().unwrap().len();
+        let again = choose(&engine, "demo/keeper", None, false).await.unwrap();
+        assert!(!again.changed && !again.restarted);
+        assert_eq!(stub.starts.lock().unwrap().len(), starts);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_busy_instance_is_switched_only_when_told_to_go_ahead() {
+        let (engine, stub, root) = scaled_engine(TWO_KEEPERS);
+        engine.l3_service().reconcile_agents().await;
+        stub.set_status("demo/keeper", RuntimeStatus::Working);
+        let before = row(&engine, "demo/keeper").await;
+
+        let e = choose(&engine, "demo/keeper", Some(("codex", None)), false).await.unwrap_err();
+        assert!(e.contains("demo/keeper is busy: it is working. Nothing was stopped"), "{e}");
+        assert_eq!(row(&engine, "demo/keeper").await, before, "and the choice is not kept either");
+        assert!(stub.stopped_handles().is_empty());
+
+        // The runtime would not let go of it: still on what it was on.
+        stub.stop_failing.store(true, std::sync::atomic::Ordering::SeqCst);
+        let e = choose(&engine, "demo/keeper", Some(("codex", None)), true).await.unwrap_err();
+        assert!(e.contains("would not stop"), "{e}");
+        assert_eq!(instance(&engine, "demo/keeper").await.assigned_harness, None);
+        stub.stop_failing.store(false, std::sync::atomic::Ordering::SeqCst);
+
+        let chosen = choose(&engine, "demo/keeper", Some(("codex", None)), true).await.unwrap();
+        assert!(chosen.restarted);
+        assert_eq!(last_start(&stub).1, "codex");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_stopped_instance_stays_stopped_and_starts_on_what_was_chosen_for_it() {
+        let (engine, stub, root) = scaled_engine(TWO_KEEPERS);
+        engine.l3_service().reconcile_agents().await;
+        ask(&engine, Request::AgentStop { id: "demo/keeper#2".into() }).await.unwrap();
+        let starts = stub.starts.lock().unwrap().len();
+
+        let chosen = choose(&engine, "demo/keeper#2", Some(("pi", Some("local/qwen"))), false).await.unwrap();
+        assert!(chosen.changed && !chosen.restarted);
+        assert_eq!(chosen.summary(), "demo/keeper#2 runs on pi with local/qwen once it starts");
+        engine.l3_service().supervise_agents().await;
+        assert_eq!(stub.starts.lock().unwrap().len(), starts, "choosing is not starting");
+        assert_eq!(instance(&engine, "demo/keeper#2").await.state, AgentState::Stopped);
+
+        ask(&engine, Request::AgentStart { scope: "demo".into(), name: "keeper".into(), instance: Some(2) }).await.unwrap();
+        let (_, program, args) = last_start(&stub);
+        assert_eq!((program.as_str(), &args[args.len() - 2..]), ("pi", &["--model".to_string(), "local/qwen".to_string()][..]));
+
+        // A rename moves the choice along with the instance.
+        ask(&engine, Request::AgentRename { scope: "demo".into(), from: "keeper".into(), to: "guard".into() }).await.unwrap();
+        let moved = instance(&engine, "demo/guard#2").await.assigned_harness;
+        assert_eq!(moved.map(|c| c.harness).as_deref(), Some("pi"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_choice_nothing_could_start_is_refused_before_anything_stops() {
+        let (engine, stub, root) = scaled_engine(&format!("{TWO_KEEPERS}  - name: runner\n    harness: claude-code\n"));
+        engine.l3_service().reconcile_agents().await;
+        stub.set_status("demo/keeper", RuntimeStatus::Idle);
+        let before = row(&engine, "demo/keeper").await;
+        for (harness, model, words) in [
+            ("no-such-harness", None, "no-such-harness"),
+            ("shell", None, "talks to no model"),
+            ("codex", Some("--yolo"), "is not the name of a model"),
+        ] {
+            let e = choose(&engine, "demo/keeper", Some((harness, model)), true).await.unwrap_err();
+            assert!(e.contains(words), "{e}");
+        }
+        let e = choose(&engine, "demo/runner", Some(("codex", None)), true).await.unwrap_err();
+        assert!(e.contains("demo/runner"), "a task agent has no instance: {e}");
+        assert_eq!(row(&engine, "demo/keeper").await, before);
+        assert!(stub.stopped_handles().is_empty());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_codex_model_known_not_to_be_served_is_refused_and_an_unread_list_refuses_nothing() {
+        let (engine, stub, root) = scaled_engine(TWO_KEEPERS);
+        engine.l3_service().reconcile_agents().await;
+        stub.set_status("demo/keeper", RuntimeStatus::Idle);
+        stub.set_status("demo/keeper#2", RuntimeStatus::Idle);
+        choose(&engine, "demo/keeper#2", Some(("codex", Some("gpt-gone"))), false).await.unwrap();
+
+        engine.l1.codex_models.record(factory_infrastructure::codex_models::Observation {
+            client_version: Some("0.180.0".into()),
+            served: vec![factory_kernel::CodexServedModel { slug: "gpt-6-sol".into(), hidden: false }],
+            observed_at: Some(Utc::now()),
+            ..Default::default()
+        });
+        let before = row(&engine, "demo/keeper").await;
+        let stopped = stub.stopped_handles();
+        let e = choose(&engine, "demo/keeper", Some(("codex", Some("gpt-gone"))), true).await.unwrap_err();
+        assert!(e.contains("model gpt-gone is not served") && e.contains("served: gpt-6-sol"), "{e}");
+        assert_eq!(row(&engine, "demo/keeper").await, before);
+        assert_eq!(stub.stopped_handles(), stopped, "nothing stopped");
+        choose(&engine, "demo/keeper", Some(("codex", Some("gpt-6-sol"))), false).await.unwrap();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_harness_answers_with_its_models_or_says_why_it_has_none() {
+        let (engine, _, root) = scaled_engine(TWO_KEEPERS);
+        let models = |harness: &str| ask(&engine, Request::HarnessModels { harness: harness.into() });
+        let Payload::HarnessModels { models: claude } = models("claude-code").await.unwrap() else { panic!() };
+        assert!(claude.models.iter().any(|m| m == "opus") && claude.note.is_none(), "{claude:?}");
+        let Payload::HarnessModels { models: unknown } = models("bypid").await.unwrap() else { panic!() };
+        assert!(unknown.models.is_empty() && unknown.note.unwrap().contains("does not say"));
+        assert!(models("no-such-harness").await.is_err());
         std::fs::remove_dir_all(root).ok();
     }
 

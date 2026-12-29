@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response as AxumResponse};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use factory_core::adapter::interface::{Interface, InterfaceContext};
+use factory_core::agent::HarnessChoice;
 use factory_core::config::ScopeAgent;
 use factory_core::error::{FactoryError, Result};
 use factory_core::protocol::{
@@ -263,6 +264,8 @@ pub(super) fn router(engine: Arc<Engine>) -> Router {
         .route("/api/agents/scale", post(agent_scale))
         .route("/api/agents/rename", post(agent_rename))
         .route("/api/agents/role", post(agent_role))
+        .route("/api/agents/harness", post(agent_harness))
+        .route("/api/harness-models", get(harness_models))
         .route("/api/agents/input", post(agent_input))
         .route("/api/agents/output", post(agent_output))
         // The raw envelope is how a sandboxed run reaches the daemon at all,
@@ -2629,6 +2632,23 @@ struct AgentRole {
     role: Option<String>,
 }
 
+/// `{id, harness, model}` to choose, `{id}` alone for the config's.
+#[derive(serde::Deserialize)]
+struct AgentHarness {
+    id: String,
+    #[serde(default)]
+    harness: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    force: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct HarnessQuery {
+    harness: String,
+}
+
 #[derive(serde::Deserialize)]
 struct AgentId {
     id: String,
@@ -2753,6 +2773,27 @@ async fn agent_role(
         },
     )
     .await
+}
+
+async fn agent_harness(State(engine): State<Arc<Engine>>, Json(body): Json<AgentHarness>) -> AxumResponse {
+    let model = body.model.filter(|m| !m.trim().is_empty());
+    let choice = match (body.harness.filter(|h| !h.trim().is_empty()), model) {
+        (Some(harness), model) => Some(HarnessChoice { harness, model }),
+        (None, None) => None,
+        // Read as "back to the config's" this would drop the model it names.
+        (None, Some(_)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(Response::error("bad_request", "a `model` needs the `harness` it is for")),
+            )
+                .into_response()
+        }
+    };
+    run(&engine, Request::AgentHarness { id: body.id, choice, force: body.force }).await
+}
+
+async fn harness_models(State(engine): State<Arc<Engine>>, Query(query): Query<HarnessQuery>) -> AxumResponse {
+    run(&engine, Request::HarnessModels { harness: query.harness }).await
 }
 
 async fn agent_output(

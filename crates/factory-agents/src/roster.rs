@@ -256,6 +256,108 @@ impl ScopeAgent {
         self.autostart
             .unwrap_or(self.lifetime == Lifetime::Permanent)
     }
+
+    /// The model its `args` ask for, as a person would type it to `--model`;
+    /// `None` when they leave it to the harness.
+    pub fn model(&self) -> Option<String> {
+        model_of(&self.args)
+    }
+
+    /// This declaration as one instance runs it, given what was chosen for
+    /// that instance. Only the harness and what belongs to it change. On the
+    /// declared harness every other argument stays and the model is swapped;
+    /// on another one the declared arguments are left out, because they are
+    /// flags of a program that is not started, and so is the declared AI
+    /// account.
+    pub fn running(&self, choice: Option<&HarnessChoice>) -> ScopeAgent {
+        let mut running = self.clone();
+        let Some(choice) = choice else {
+            return running;
+        };
+        // A nameless declaration is named after its harness, and stays that.
+        running.name = Some(self.name());
+        if choice.harness == self.harness {
+            running.args = without_model(&self.args);
+        } else {
+            running.harness = choice.harness.clone();
+            running.args = Vec::new();
+            running.provider = None;
+        }
+        if let Some(model) = &choice.model {
+            running.args.extend(["--model".to_string(), model.clone()]);
+        }
+        running
+    }
+}
+
+/// The harness and model a person chose for one standing instance, in place
+/// of its declaration's. Kept on the instance's own row, so two instances of
+/// one declaration can run on different ones and the config stays as written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessChoice {
+    /// The agent adapter: `claude-code`, `codex`, ...
+    pub harness: String,
+    /// What is passed as `--model`. `None` is the harness's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// `"codex with gpt-6-sol"`, or `"codex with its default model"`.
+pub fn harness_words(harness: &str, model: Option<&str>) -> String {
+    format!("{harness} with {}", model.unwrap_or("its default model"))
+}
+
+/// How an argument names a model: `--model x`, `--model=x` or `-m x`, and
+/// pi's `--provider`, which says whose model that is.
+fn model_flag(arg: &str) -> Option<(&'static str, Option<&str>)> {
+    for flag in ["--model", "--provider"] {
+        if arg == flag {
+            return Some((flag, None));
+        }
+        if let Some(value) = arg.strip_prefix(flag).and_then(|rest| rest.strip_prefix('=')) {
+            return Some((flag, Some(value)));
+        }
+    }
+    (arg == "-m").then_some(("--model", None))
+}
+
+/// Split `args` into the model and provider they name -- the last of each
+/// wins, as the harnesses read them -- and everything else, in order.
+fn split_model(args: &[String]) -> (Option<String>, Option<String>, Vec<String>) {
+    let (mut model, mut provider, mut rest) = (None, None, Vec::new());
+    let mut args = args.iter().peekable();
+    while let Some(arg) = args.next() {
+        let Some((flag, inline)) = model_flag(arg) else {
+            rest.push(arg.clone());
+            continue;
+        };
+        let value = match inline {
+            Some(value) => Some(value.to_string()),
+            None => args.next_if(|next| !next.starts_with('-')).cloned(),
+        };
+        let value = value.filter(|value| !value.is_empty());
+        if flag == "--model" {
+            model = value;
+        } else {
+            provider = value;
+        }
+    }
+    (model, provider, rest)
+}
+
+/// The model `args` ask for. With pi's `--provider` it is written
+/// `provider/model`, the one spelling that says both.
+pub fn model_of(args: &[String]) -> Option<String> {
+    let (model, provider, _) = split_model(args);
+    let model = model?;
+    Some(match provider {
+        Some(provider) if !model.starts_with(&format!("{provider}/")) => format!("{provider}/{model}"),
+        _ => model,
+    })
+}
+
+fn without_model(args: &[String]) -> Vec<String> {
+    split_model(args).2
 }
 
 /// The last `/`-separated segment of `s`, or all of `s` when it has none.

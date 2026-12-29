@@ -260,7 +260,10 @@ impl Engine {
             Request::AgentConfigure { .. }
             | Request::AgentDelete { .. }
             | Request::AgentScale { .. }
-            | Request::AgentRename { .. } => Grant::AgentConfigure,
+            | Request::AgentRename { .. }
+            // One instance's own harness and model: what a declaration's
+            // `harness:` and `args:` say, for that instance.
+            | Request::AgentHarness { .. } => Grant::AgentConfigure,
             // Saving or resetting a scope's own dashboard layout (`#160`).
             // An ordinary grant, unlike the role-layer writes it otherwise
             // resembles: a layout cannot widen what an agent may do.
@@ -336,6 +339,7 @@ impl Engine {
 
             Request::Status
             | Request::Adapters
+            | Request::HarnessModels { .. }
             | Request::RuntimeConnections
             | Request::Agents
             | Request::Occupancy { .. }
@@ -821,6 +825,7 @@ impl Engine {
             Request::AgentStop { id }
             | Request::AgentInput { id, .. }
             | Request::AgentStopCheck { id }
+            | Request::AgentHarness { id, .. }
             | Request::AgentRestart { id, .. } => match def.reach {
                 Reach::Scope | Reach::Subtree => match self.l4.store.get_agent(&AgentSession::canonical_id(id)).await? {
                     Some(agent) => match request {
@@ -831,6 +836,9 @@ impl Engine {
                     },
                     None => Ok(()),
                 },
+                // What an agent runs on is no more its own to choose than its
+                // declaration is.
+                Reach::Own if matches!(request, Request::AgentHarness { .. }) => Err(deny("choose what an agent runs on")),
                 Reach::Own if AgentSession::declaration_id(&AgentSession::canonical_id(id)) == AgentSession::id_for(scope, name) => {
                     Ok(())
                 }
@@ -2663,6 +2671,19 @@ mod tests {
         assert!(allowed(&e, &wearing("scope-editor"), rename("demo")).await);
         assert!(!allowed(&e, &wearing("scope-editor"), rename("other")).await);
         assert!(!allowed(&e, &wearing("self-editor"), rename("demo")).await);
+        // What one instance runs on stands in for its declaration's harness and
+        // args: the same grant, by the scope its row is in.
+        for scope in ["demo", "other"] {
+            let row =
+                AgentSession::new(scope, "w", "claude-code", "herdr", factory_core::agent::Lifetime::Permanent, Role::worker());
+            e.l4.store.put_agent(&row.as_instance(2)).await.unwrap();
+        }
+        let harness = |id: &str| Request::AgentHarness { id: id.into(), choice: None, force: false };
+        assert!(allowed(&e, &wearing("scope-editor"), harness("demo/w#2")).await);
+        assert!(!allowed(&e, &wearing("scope-editor"), harness("other/w#2")).await);
+        assert!(!allowed(&e, &wearing("self-editor"), harness("demo/w#2")).await);
+        assert!(!allowed(&e, &worker("w"), harness("demo/w#2")).await);
+        assert!(allowed(&e, &worker("w"), Request::HarnessModels { harness: "pi".into() }).await, "reading is open");
     }
 
     #[tokio::test]

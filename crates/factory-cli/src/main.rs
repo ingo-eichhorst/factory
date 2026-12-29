@@ -1367,6 +1367,34 @@ enum AgentCmd {
         /// The role to give it. Leave it out to go back to the config's.
         role: Option<String>,
     },
+    /// Put one standing instance on another harness or model than its
+    /// declaration's, or back on it with `--config`. The choice is kept with
+    /// that instance, over restarts, and the config file is not touched.
+    ///
+    /// An instance that is up starts a new session on them: the conversation it
+    /// was in is left behind, and its id printed. Refused, with nothing
+    /// stopped, while it is busy -- somebody is attached to it, it is in the
+    /// middle of a turn, or it is waiting on an answer -- unless `--force`.
+    /// Tasks started for the agent keep running on its declaration.
+    Harness {
+        /// One instance's id: `demo/watcher`, or `'demo/watcher#2'`.
+        id: String,
+        /// `claude-code`, `codex`, `pi`, `opencode`, or a plugin's.
+        #[arg(required_unless_present = "config")]
+        harness: Option<String>,
+        /// The model, as that harness's own `--model` takes it. Left out, it is
+        /// the harness's default. `factory agent models <harness>` lists them.
+        #[arg(long)]
+        model: Option<String>,
+        /// Back to what the config says.
+        #[arg(long, conflicts_with_all = ["harness", "model"])]
+        config: bool,
+        /// Also while it is busy, losing what it is in the middle of.
+        #[arg(long)]
+        force: bool,
+    },
+    /// List the models a harness can be started with, as the harness says.
+    Models { harness: String },
     /// Type at it: text, then any keys. `--key enter` submits.
     Input {
         id: String,
@@ -6394,6 +6422,25 @@ async fn agent_cmd(json: bool, client: &Client, cmd: AgentCmd) -> Result<()> {
                 _ => None,
             })
         }
+        AgentCmd::Harness { id, harness, model, config: _, force } => {
+            let choice = harness.map(|harness| factory_core::agent::HarnessChoice { harness, model });
+            let payload = client.send(Request::AgentHarness { id, choice, force }).await?;
+            print(&payload, json, |p| match p {
+                Payload::HarnessChosen { chosen } => Some(chosen.summary()),
+                _ => None,
+            })
+        }
+        AgentCmd::Models { harness } => {
+            let payload = client.send(Request::HarnessModels { harness }).await?;
+            print(&payload, json, |p| match p {
+                Payload::HarnessModels { models } => {
+                    let mut lines = models.models.clone();
+                    lines.extend(models.note.iter().map(|note| format!("({note})")));
+                    Some(lines.join("\n"))
+                }
+                _ => None,
+            })
+        }
         AgentCmd::Output { id, lines } => {
             let payload = client
                 .send(Request::AgentOutput {
@@ -6476,6 +6523,10 @@ fn instance_lines(a: &factory_core::protocol::AgentView, now: chrono::DateTime<c
         }
         if let Some(activity) = &i.activity {
             state.push_str(&format!(" · {activity}"));
+        }
+        if i.harness_chosen {
+            let on = factory_core::agent::harness_words(&i.harness, i.model.as_deref());
+            state.push_str(&format!(" · {on}, chosen for it"));
         }
         if i.surplus {
             state.push_str(" (draining: stops once idle)");
@@ -8919,6 +8970,25 @@ mod tests {
         assert!(lines.contains("           connect: factory agent attach demo/watcher\n"), "{lines}");
         assert!(lines.contains("           herdr:   herdr --session factory agent attach factory-demo-watcher\n"), "{lines}");
         assert_eq!(uptime(now - chrono::Duration::hours(50), now), "2d 2h");
+    }
+
+    #[test]
+    fn agent_harness_needs_a_harness_or_the_word_for_going_back() {
+        let parse = |args: &[&str]| Cli::try_parse_from([&["factory", "agent", "harness"], args].concat());
+        let cli = parse(&["demo/w#2", "codex", "--model", "gpt-6-sol"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Agent(AgentCmd::Harness { ref id, harness: Some(ref h), model: Some(ref m), config: false, force: false })
+                if id == "demo/w#2" && h == "codex" && m == "gpt-6-sol"
+        ));
+        assert!(matches!(
+            parse(&["demo/w", "--config", "--force"]).unwrap().command,
+            Command::Agent(AgentCmd::Harness { harness: None, model: None, config: true, force: true, .. })
+        ));
+        // The id alone would throw a conversation away without being asked to.
+        assert!(parse(&["demo/w"]).is_err());
+        assert!(parse(&["demo/w", "--model", "opus"]).is_err());
+        assert!(parse(&["demo/w", "codex", "--config"]).is_err());
     }
 
     #[test]

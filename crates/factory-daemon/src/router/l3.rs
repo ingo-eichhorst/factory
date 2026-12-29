@@ -137,6 +137,12 @@ impl Engine {
             Request::AgentRestart { id, fresh } => Ok(Payload::Restarted {
                 restart: self.l3_service().restart_asked(&id, fresh, &asker(caller)).await?,
             }),
+            Request::AgentHarness { id, choice, force } => Ok(Payload::HarnessChosen {
+                chosen: self.l3_service().choose_harness(&id, choice, force, &asker(caller)).await?,
+            }),
+            Request::HarnessModels { harness } => Ok(Payload::HarnessModels {
+                models: self.l3_service().harness_models(&harness).await?,
+            }),
             Request::AgentRole { id, role } => Ok(Payload::Agent {
                 agent: self
                     .l3_service().set_agent_role(&id, role.map(Role::new))
