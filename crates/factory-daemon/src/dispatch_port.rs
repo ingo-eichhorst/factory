@@ -99,7 +99,7 @@ impl Assignments for L3Port<'_> {
     /// its model to the installed client. Read from L1's fact, never fetched here;
     /// a fact that cannot be read refuses nothing.
     async fn preflight(&self, scope: &str, agent: &str, adapter: &str) -> Result<()> {
-        self.0.codex_model_gate(scope, agent, adapter).await
+        self.0.codex_model_gate(scope, agent, adapter, None).await
     }
 }
 

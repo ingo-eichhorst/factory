@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
-  ago, canRename, canStart, connectLines, findInstance, instanceActions, instanceDetail, instanceSummary, instancesOf,
-  isLive, liveIds, renameNotice, renamePayload, scalePayload, startInstancePayload, stopPrompt,
+  ago, canRename, canStart, connectLines, findInstance, harnessChoices, harnessesOf, harnessPayload, harnessWarning,
+  instanceActions, instanceDetail, instanceSummary, instancesOf, isLive, liveIds, modelChoices, OTHER_MODEL, renameNotice,
+  renamePayload, rosterRows, runsOn, scalePayload, startInstancePayload, stopPrompt,
 } from "../js/agents-model.js";
 
 const view = readFileSync(new URL("../js/agents.js", import.meta.url), "utf8");
@@ -210,4 +211,51 @@ test("the roster offers Rename beside Delete, opens its dialog and keeps the ans
   // Start task… names the agent, not its harness: a renamed `pi` row must not
   // hand its task to the bare `pi` adapter.
   assert.match(view, /data-act="task" data-scope="\$\{esc\(scope\)\}" data-agent="\$\{esc\(a\.name\)\}"/);
+});
+
+test("each instance says what it runs on, and whether a person chose it", () => {
+  const agent = { name: "claude", lifetime: "permanent", id: "root/claude", adapter: "claude-code", model: "opus", state: "ready",
+    instances: [
+      { id: "root/claude", instance: 1, state: "ready", harness: "claude-code", model: "opus" },
+      { id: "root/claude#2", instance: 2, state: "ready", harness: "codex", harness_chosen: true },
+    ] };
+  assert.deepEqual(runsOn(agent.instances[0], agent), { harness: "claude-code", model: "opus", chosen: false, text: "claude-code · opus" });
+  assert.equal(runsOn(agent.instances[1], agent).text, "codex · its default model", "not the declaration's model");
+  assert.equal(runsOn(agent.instances[1], agent).chosen, true);
+  assert.equal(runsOn(null, agent).text, "claude-code · opus", "the declaration's own");
+  assert.deepEqual(harnessesOf(agent), ["claude-code", "codex"]);
+  assert.deepEqual(harnessesOf({ adapter: "pi", lifetime: "task" }), ["pi"]);
+  assert.equal(rosterRows([{ name: "root", agents: [agent] }], "all", "codex").length, 1, "found by an instance's harness");
+});
+
+test("the pickers offer what the daemon takes", () => {
+  assert.deepEqual(harnessChoices(["claude-code", "codex", "shell"], "codex"), ["claude-code", "codex"]);
+  assert.deepEqual(harnessChoices(["codex"], "gone-plugin"), ["gone-plugin", "codex"]);
+  const values = (list) => list.map((m) => m.value);
+  assert.deepEqual(values(modelChoices(["a", "b"], "b")), ["", "a", "b", OTHER_MODEL]);
+  assert.deepEqual(values(modelChoices(["a"], "mine")), ["", "mine", "a", OTHER_MODEL], "the one in use is kept");
+  assert.deepEqual(values(modelChoices([], "")), ["", OTHER_MODEL], "a harness that lists none still takes a name");
+});
+
+test("a switch sends the harness, a model only when one was picked, and force only when it was warned", () => {
+  assert.deepEqual(harnessPayload("root/claude#2", { harness: "codex", model: "" }), { id: "root/claude#2", harness: "codex" });
+  assert.deepEqual(harnessPayload("a/b", { harness: "pi", model: "x/y" }, true), { id: "a/b", harness: "pi", model: "x/y", force: true });
+  assert.deepEqual(harnessPayload("a/b", { harness: "pi", model: OTHER_MODEL, typed: " x/z " }), { id: "a/b", harness: "pi", model: "x/z" });
+  assert.throws(() => harnessPayload("a/b", { harness: "pi", model: OTHER_MODEL, typed: " " }), /Type the model/);
+  assert.throws(() => harnessPayload("a/b", { harness: "pi", model: OTHER_MODEL, typed: "--yolo" }), /dash/);
+  assert.throws(() => harnessPayload("a/b", { harness: "" }), /Choose a harness/);
+});
+
+test("the page warns that the session is lost, and names what it would interrupt", () => {
+  const up = { id: "a/b", instance: 1, state: "ready" };
+  const idle = harnessWarning(up, { live: true, reasons: [] });
+  assert.match(idle.title, /session data is lost/);
+  assert.equal(idle.busy, false);
+  const busy = harnessWarning(up, { live: true, reasons: [{ why: "working", detail: "it is working" }] });
+  assert.equal(busy.busy, true);
+  assert.match(busy.lines.join(" "), /it is working/);
+  const down = harnessWarning({ ...up, state: "stopped" }, null);
+  assert.equal(down.title, undefined, "nothing is lost");
+  assert.match(view, /data-act="harness"/);
+  assert.match(view, /\/api\/agents\/harness/);
 });

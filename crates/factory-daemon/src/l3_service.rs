@@ -25,7 +25,7 @@
 //! - `harness_health.rs`: still `impl Engine` in this PR; D6 follows.
 use crate::facts::Wiring;
 use crate::state::L3State;
-use factory_agents::agent::AgentSession;
+use factory_agents::agent::{AgentSession, HarnessChoice};
 use factory_core::role::Role;
 use factory_kernel::L3;
 
@@ -323,8 +323,16 @@ impl L3Service<'_> {
     /// `#340`: refuse a codex agent whose model L1 knows the Codex backend does not
     /// serve to the installed client -- before a run or a session exists, rather
     /// than leaving a TUI at an HTTP 400 nothing reports. A non-codex adapter, an
-    /// unknown verdict and a fact that cannot be read all pass.
-    pub(crate) async fn codex_model_gate(&self, scope: &str, agent: &str, adapter: &str) -> factory_core::error::Result<()> {
+    /// unknown verdict and a fact that cannot be read all pass. `chosen` is what
+    /// a standing instance was put on instead of its declaration: its model is
+    /// the one to ask about then, and with none it is the host's default.
+    pub(crate) async fn codex_model_gate(
+        &self,
+        scope: &str,
+        agent: &str,
+        adapter: &str,
+        chosen: Option<&HarnessChoice>,
+    ) -> factory_core::error::Result<()> {
         if adapter != "codex" {
             return Ok(());
         }
@@ -335,9 +343,16 @@ impl L3Service<'_> {
                 return Ok(());
             }
         };
-        let scope = self.wiring.snapshot().canonical_scope_name(scope);
-        let row = fact.agents.iter().find(|row| row.scope == scope && row.agent == agent);
-        match factory_agents::harness::unserved_model_reason(&fact, row) {
+        let reason = match chosen {
+            Some(HarnessChoice { model: Some(model), .. }) => factory_agents::harness::unserved_choice_reason(&fact, model),
+            Some(HarnessChoice { model: None, .. }) => factory_agents::harness::unserved_model_reason(&fact, None),
+            None => {
+                let scope = self.wiring.snapshot().canonical_scope_name(scope);
+                let row = fact.agents.iter().find(|row| row.scope == scope && row.agent == agent);
+                factory_agents::harness::unserved_model_reason(&fact, row)
+            }
+        };
+        match reason {
             Some(reason) => Err(factory_core::error::FactoryError::adapter("codex", reason)),
             None => Ok(()),
         }

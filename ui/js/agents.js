@@ -15,9 +15,10 @@ import { openDetail, registerDetail, showLayer } from "./detail.js";
 import { openCreate } from "./task-form.js";
 import { agentConfigurePayload, agentDeletePayload } from "./agent-config.js";
 import {
-  canRename, canStart, isSpare, connectLines, findInstance, instanceActions, instanceDetail, instanceSummary, instancesOf,
-  isLive, liveIds, primaryAction, renameNotice, renamePayload, rosterRows, rosterTab, ROSTER_TABS, rowState, scalePayload,
-  startInstancePayload, stopPrompt,
+  canRename, canStart, isSpare, connectLines, findInstance, harnessChoices, harnessesOf, harnessPayload, harnessWarning,
+  instanceActions, instanceDetail, instanceSummary, instancesOf, isLive, liveIds, modelChoices, OTHER_MODEL, primaryAction,
+  renameNotice, renamePayload, rosterRows, rosterTab, ROSTER_TABS, rowState, runsOn, scalePayload, startInstancePayload,
+  stopPrompt,
 } from "./agents-model.js";
 import { agentLayer, readAgentLayer, tabsHtml } from "./ui-model.js";
 // The roster and the wiring open each other: the wiring builds the rail at
@@ -209,9 +210,6 @@ let spareOpen = false;
 
 /// The overlay while an agent is in it: whose, and what is looked at.
 let open = null;
-/// The harness model by `scope/agent`, from the benchmark configurations --
-/// the one answer that names it. `null` until read.
-let models = null;
 
 const PANE = { now: "Now", tasks: "Tasks", setup: "Setup", terminal: "Terminal" };
 
@@ -243,15 +241,6 @@ function openAgentLayer(args) {
     if (open !== here || !here.view.el.isConnected) return clearInterval(here.timer);
     loadAgents();
   }, 10000);
-  if (!models) loadModels();
-}
-
-async function loadModels() {
-  try {
-    const answer = await api("/api/benchmarks");
-    models = new Map((answer.configurations || []).flatMap((c) => c.agents.map((a) => [`${a.scope}/${a.agent}`, c.model || null])));
-    renderAgent();
-  } catch { /* the row says unknown */ }
 }
 
 registerDetail("agent", {
@@ -287,7 +276,7 @@ export function renderAgent() {
   // Several instances are said as the roster says them: how many are up.
   const many = instanceSummary(a);
   view.head(`${esc(a.name)} ${many?.several ? stat(many.up ? "ok" : "none", `${many.up} up`) : stat(status.tone, status.word)}`,
-    `${scopeLink(scope)} · ${esc(a.adapter)} · ${standing ? esc(a.lifetime) : "starts with its tasks"}`);
+    `${scopeLink(scope)} · ${esc(harnessesOf(a).join(", "))} · ${standing ? esc(a.lifetime) : "starts with its tasks"}`);
 
   const primary = primaryAction(a);
   const items = [];
@@ -374,8 +363,19 @@ function scalerHtml(scope, a, labelled = true) {
   </span>`;
 }
 
+/// What each standing instance runs on, and the way to change it.
+function runsOnHtml(a, instances) {
+  const several = instances.length > 1;
+  return instances.map((i) => {
+    const on = runsOn(i, a);
+    return `<div class="runs-on">${several ? `<span class="sub">#${esc(String(i.instance))}</span>` : ""}
+      <span>${esc(on.text)}</span>
+      ${on.chosen ? `<span class="tag" title="Chosen for this instance. The config says ${esc(runsOn(null, a).text)}">chosen here</span>` : ""}
+      ${i.surplus ? "" : `<button class="btn" data-act="harness" data-id="${esc(i.id)}" aria-label="Change harness and model of ${esc(i.id)}">Change…</button>`}</div>`;
+  }).join("");
+}
+
 function setupHtml(scope, a, standing, instances) {
-  const model = models?.get(`${scope}/${a.name}`);
   const role = standing && a.id
     ? `<select class="rolepick" data-act="role" data-id="${esc(a.id)}" title="What this agent is allowed to do" aria-label="Role of ${esc(a.name)}">
         ${rolesFor(scope).map((r) => `<option value="${esc(r.name)}" ${r.name === a.role ? "selected" : ""} title="${esc(r.describe)}">${esc(r.name)}</option>`).join("")}
@@ -388,8 +388,7 @@ function setupHtml(scope, a, standing, instances) {
   const badges = dateBadges({ scope, agent: a.name });
   return `${facts([
     ["Scope", scopeLink(scope)],
-    ["Harness", esc(a.adapter)],
-    ["Model", !models ? `<span class="sub">unknown</span>` : model ? esc(model) : `<span class="sub">not set in the declaration</span>`],
+    instances.length ? ["Runs on", runsOnHtml(a, instances)] : ["Runs on", esc(runsOn(null, a).text)],
     ["Role", role],
     ["Lifetime", standing ? `${esc(a.lifetime)}${a.autostart ? " · starts with the daemon" : ""}` : "task"],
     ["Instances", standing ? scalerHtml(scope, a, false) : ""],
@@ -548,6 +547,8 @@ export async function agentAction(el) {
       return openCreate({ scope: el.dataset.scope, agent: el.dataset.agent });
     } else if (act === "configure") {
       return openAgentCreate(el.dataset.scope);
+    } else if (act === "harness") {
+      return openHarness(el.dataset.id);
     } else if (act === "rename") {
       return openRename(el.dataset.scope, el.dataset.name);
     } else if (act === "rename-dismiss") {
@@ -721,6 +722,110 @@ async function renameAgent(scope, name, reopen) {
     button.disabled = false;
     $("rn-err").textContent = e.message;
   }
+}
+
+/// Put one instance on another harness or model: the two pickers, what it
+/// costs, and the daemon's answer in place if it refuses. The models are asked
+/// of the harness when it is picked.
+export function openHarness(id) {
+  const found = findInstance(state.scopes, id);
+  if (!found) return;
+  const { scope, agent, instance } = found;
+  const now = runsOn(instance, agent), config = runsOn(null, agent);
+  // The refused button's second meaning: said what it interrupts, go ahead.
+  let warning = harnessWarning(instance, null);
+  dropModal();
+  scrim(`
+    <header><div><h2>Harness and model</h2><code class="id">${esc(id)}</code></div>
+      <button class="x" id="hm-close">&times;</button></header>
+    <div class="body">
+      <label for="hm-harness">Harness</label>
+      <select id="hm-harness">${harnessChoices(state.adapters, now.harness).map((name) =>
+        `<option value="${esc(name)}" ${name === now.harness ? "selected" : ""}>${esc(name)}</option>`).join("")}</select>
+      <label for="hm-model">Model</label>
+      <select id="hm-model"></select>
+      <input id="hm-typed" style="margin-top:8px" aria-label="Model name" placeholder="as its --model takes it" hidden>
+      <div class="sub" id="hm-note"></div>
+      <div class="confirm-stop" id="hm-warn"></div>
+      <p class="m-note">Only this instance changes. Tasks started for ${esc(agent.name)} keep running on the config's
+        ${esc(config.text)}. On another harness than the config's, the config's other arguments are left out.</p>
+      <div class="err" id="hm-err"></div>
+      <div class="row-btns" style="margin-top:16px">
+        <button class="btn primary" id="hm-save"></button>
+        ${now.chosen ? `<button class="btn" id="hm-config" title="${esc(config.text)}">Back to the config's</button>` : ""}
+        <button class="btn" id="hm-cancel">Cancel</button>
+      </div>
+    </div>`);
+  const back = () => showLayer(agentLayer(scope, agent.name, "setup"));
+  const here = $("hm-save");
+  const gone = () => $("hm-save") !== here;
+
+  const warn = () => {
+    $("hm-warn").innerHTML = `${warning.title ? `<b>${esc(warning.title)}</b>` : ""}${warning.lines.map((l) => `<div>${esc(l)}</div>`).join("")}`;
+    here.textContent = !isLive(instance) ? "Save" : warning.busy ? "Switch anyway" : "Switch and restart";
+    here.classList.toggle("danger", warning.busy);
+  };
+  const check = async () => {
+    if (!isLive(instance)) return;
+    const answer = await api("/api/agents/stop-check", { method: "POST", body: JSON.stringify({ id }) });
+    if (gone()) return;
+    warning = harnessWarning(instance, answer?.check);
+    warn();
+  };
+  const typed = () => { $("hm-typed").hidden = $("hm-model").value !== OTHER_MODEL; };
+  const fill = (models, current) => {
+    $("hm-model").innerHTML = modelChoices(models, current).map((m) =>
+      `<option value="${esc(m.value)}" ${m.value === current ? "selected" : ""}>${esc(m.label)}</option>`).join("");
+    typed();
+  };
+  const list = async () => {
+    const harness = $("hm-harness").value;
+    const current = harness === now.harness ? now.model : harness === config.harness ? config.model : "";
+    fill([], current);
+    $("hm-note").textContent = "Asking it for its models…";
+    let models = [], note = "";
+    try {
+      const answer = await api(`/api/harness-models?harness=${encodeURIComponent(harness)}`);
+      models = answer.models.models;
+      note = answer.models.note || "";
+    } catch (e) { note = e.message; }
+    // Another one was picked meanwhile: its own answer fills the list.
+    if (gone() || $("hm-harness").value !== harness) return;
+    const picked = $("hm-model").value;
+    fill(models, current);
+    if (picked !== current) { $("hm-model").value = picked; typed(); }
+    $("hm-note").textContent = note;
+  };
+  const send = async (payload) => {
+    $("hm-err").textContent = "";
+    const buttons = [here, $("hm-config")].filter(Boolean);
+    buttons.forEach((b) => { b.disabled = true; });
+    try {
+      const { chosen } = await api("/api/agents/harness", { method: "POST", body: JSON.stringify(payload) });
+      if (!chosen.changed) toast("It already runs on that. Nothing was changed.");
+      await loadAgents();
+      if (!gone()) { closeModal(); back(); }
+    } catch (e) {
+      if (gone()) return toast(e.message, "bad");
+      buttons.forEach((b) => { b.disabled = false; });
+      $("hm-err").textContent = e.message;
+      // It may have become busy since: say so, and offer to go ahead.
+      check().catch(() => {});
+    }
+  };
+
+  $("hm-close").onclick = $("hm-cancel").onclick = () => { closeModal(); back(); };
+  $("hm-harness").onchange = list;
+  $("hm-model").onchange = () => { typed(); if (!$("hm-typed").hidden) $("hm-typed").focus(); };
+  here.onclick = () => {
+    try {
+      send(harnessPayload(id, { harness: $("hm-harness").value, model: $("hm-model").value, typed: $("hm-typed").value }, warning.busy));
+    } catch (e) { $("hm-err").textContent = e.message; }
+  };
+  if ($("hm-config")) $("hm-config").onclick = () => send({ id, ...(warning.busy ? { force: true } : {}) });
+  warn();
+  check().catch(() => {});
+  list();
 }
 
 function keptWords(why) {

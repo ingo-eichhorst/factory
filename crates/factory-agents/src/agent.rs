@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 /// What an agent is allowed to do lives next door, in `role`. It is re-exported
 /// here because an agent is where a role is worn.
 pub use crate::role::Role;
+/// And what one instance was chosen to run on lives with the declaration it
+/// stands in for.
+pub use crate::roster::{harness_words, HarnessChoice};
 
 /// How long an agent is meant to stick around.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +112,12 @@ pub struct AgentSession {
     /// in front of them says something else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assigned_role: Option<Role>,
+    /// The harness and model a person chose for this one instance, which
+    /// outlive a restart and win over the declaration's until they are
+    /// cleared. Absent means the config decides. Unlike a role, this is the
+    /// instance's own: `#1` and `#2` may differ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_harness: Option<HarnessChoice>,
     pub state: AgentState,
     /// What this agent presents to say which agent it is. Never leaves the
     /// daemon: `redacted` strips it, like a run's.
@@ -274,6 +283,7 @@ impl AgentSession {
             lifetime,
             role,
             assigned_role: None,
+            assigned_harness: None,
             state: AgentState::Stopped,
             token: None,
             session: None,
@@ -490,6 +500,45 @@ impl Restarted {
             }
             (None, None, None) => format!("{} restarted fresh", self.agent.id),
         }
+    }
+}
+
+/// What choosing a harness and model for one instance did.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HarnessChosen {
+    /// The instance as it is now, redacted.
+    pub agent: AgentSession,
+    /// What it runs on from here.
+    pub harness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Whether that is a person's choice rather than the config's.
+    pub chosen: bool,
+    /// False when it was on exactly that already: nothing was written or
+    /// restarted.
+    pub changed: bool,
+    /// Whether its session was replaced by a new one now. False for one that
+    /// was not up: it takes the choice when it starts.
+    pub restarted: bool,
+    /// The conversation the old session was in, left behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
+}
+
+impl HarnessChosen {
+    /// `"demo/watcher#2 runs on codex with gpt-6-sol, on a new session,
+    /// leaving conversation 59edd824-…"`.
+    pub fn summary(&self) -> String {
+        let on = harness_words(&self.harness, self.model.as_deref());
+        let from = if self.chosen { "" } else { " (from the config)" };
+        if !self.changed {
+            return format!("{} already runs on {on}{from}; nothing was changed", self.agent.id);
+        }
+        if !self.restarted {
+            return format!("{} runs on {on}{from} once it starts", self.agent.id);
+        }
+        let left = self.left.as_ref().map(|c| format!(", leaving conversation {c}")).unwrap_or_default();
+        format!("{} runs on {on}{from}, on a new session{left}", self.agent.id)
     }
 }
 

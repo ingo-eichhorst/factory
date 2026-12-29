@@ -306,13 +306,55 @@ instance's root scope, every scope's standing agents: a harness is installed
 once for the whole host, so bringing every standing agent onto it is the
 instance's own upkeep, the way backups are.
 
+**One instance on another harness or model.** Each standing instance can run
+on a harness and model of its own, so `demo/claude#2` can be a codex session
+beside a Claude Code one:
+
+```sh
+factory agent models codex                                     # what it can be started with
+factory agent harness 'demo/claude#2' codex --model gpt-6-sol  # #2 only
+factory agent harness 'demo/claude#2' codex                    # codex's own default model
+factory agent harness 'demo/claude#2' --config                 # back to the declaration
+```
+
+On the roster it is **Change…** beside each instance under an agent's Setup.
+All of them reach one handler (`POST /api/agents/harness`). An instance that is
+up is stopped and started again **on a new session**: a conversation does not
+move from one harness to another, so what was said in it is left behind, and
+the page says so before it goes ahead. The harness's own record of it stays
+where it was, and the answer and the journal name its id. Everything a restart
+checks before it stops anything is checked of the new harness first. A busy
+instance is refused as a restart refuses it, unless `--force` -- on the page,
+**Switch anyway** once it has named what would be interrupted. An instance
+that is not up only keeps the choice and starts on it.
+
+The choice is kept with the instance, like a role somebody gave it, and never
+written into `config.yaml`: it holds over restarts, a session that dies and a
+rename, wins over the declaration until it is cleared, and choosing exactly
+what the declaration says clears it. On the declared harness every other
+declared argument stays and only the model (`--model`, `-m`, and pi's
+`--provider`) is replaced; on another one the declared `args:` are left out,
+because they are that program's flags -- its permission mode among them. Tasks
+started for the agent are not affected: a run starts from the declaration.
+`shell` is refused, since it talks to no model.
+
+The models offered are the harness's own list, asked when the picker opens
+(`codex debug models`, `pi --list-models`, `opencode models`; for Claude Code
+its aliases, which follow its newest models). Any other name can be typed. A
+codex model is refused when the backend's list does not have it, which the
+daemon knows once some scope declares a codex agent. It takes the
+`agent.configure` grant with scope reach, like the declaration edits it stands
+in for.
+
 Starting, stopping, attaching, scaling, restarting and renaming are journaled with who
 asked, under the fixed journal id `factory:agents` (`agent_started`,
 `agent_stopped`, `agent_attached`, `agent_scaled`, `agent_renamed`, `agent_restarted` with the
 session it left, the one it came back on and the conversation, and
 `agent_start_refused` / `agent_restart_refused` for one that did not happen,
 with the reason, and `agent_restart_failed` for one that stopped its session
-and did not come back up, naming the conversation to pick up by hand; `source`
+and did not come back up, naming the conversation to pick up by hand; and the
+same three for a harness choice, `agent_harness_chosen`,
+`agent_harness_refused` and `agent_harness_failed`; `source`
 is `owner` or `agent`, `data.by` names which). L3 keeps what it was asked in a bounded log and L4 reads it from
 a cursor on its tick (`StandingAgentActionsFact`), the way it reads L3's
 liveness observations, so an entry can trail the action by a tick.
@@ -605,6 +647,8 @@ factory agent restart demo/watcher   # stop and start it again, on its own conve
 factory agent attach 'demo/claude#2' # into its terminal; --print to only show the command
 factory agent scale demo claude 3    # keep three standing sessions up
 factory agent rename demo watcher lookout   # its config, waiting tasks and sessions
+factory agent models codex           # what that harness can be started with
+factory agent harness 'demo/claude#2' codex --model gpt-6-sol   # one instance on another harness, new session
 factory agent output demo/watcher
 factory agent input demo/watcher --text "how is it going?" --key enter
 factory agent role demo/watcher reviewer
@@ -6802,7 +6846,8 @@ for only the task's own lines, none of its runs'), `GET /api/runs/{id}/output`,
 `POST /api/agents/start` (`{scope, name}` for
 every instance, plus `instance` for one), `POST /api/agents/stop-check` and
 `POST /api/agents/attach` (`{id}`; see "Task agents and standing agents"
-above),
+above), `POST /api/agents/harness` (`{id, harness, model, force}`, or `{id}`
+alone for the config's), `GET /api/harness-models?harness=`,
 `GET /api/agent-runtime`, `GET /api/environment`, `GET /api/infrastructure`,
 `GET /api/backup`, `POST /api/backup/run`, `POST /api/backup/verify?snapshot=`,
 `GET /api/knowledge?scope=&own=`,

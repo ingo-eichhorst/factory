@@ -48,6 +48,35 @@ impl HealthProbe {
     }
 }
 
+/// Where the models a harness can be started with are known from, for a
+/// person to choose one. Declared by the adapter, never read by it: a command
+/// here is run by the daemon, with a timeout, as a probe is.
+#[derive(Debug, Clone, Default)]
+pub enum ModelSource {
+    /// Nowhere: the default, and what a plugin gets. A person types one.
+    #[default]
+    Unknown,
+    /// Names the harness itself keeps pointing at its newest models.
+    Named(&'static [&'static str]),
+    /// The harness's own listing, and how to read what it prints.
+    Command {
+        command: Vec<String>,
+        read: fn(&str) -> Vec<String>,
+    },
+}
+
+/// The models one harness can be started with, as the pickers show them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessModels {
+    pub harness: String,
+    /// What to pass as `--model`, in the harness's own order.
+    pub models: Vec<String>,
+    /// Why there are none to show, when there are not. Any name can still be
+    /// typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
 /// Where a harness's last probe left it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -168,6 +197,22 @@ pub fn unserved_model_reason(
     ))
 }
 
+/// Why a codex model a person picked for one instance is refused before
+/// anything is stopped: the same knowledge as `unserved_model_reason`, about a
+/// model no declaration names. An unread list refuses nothing.
+pub fn unserved_choice_reason(fact: &CodexModelsFact, model: &str) -> Option<String> {
+    fact.observed_at?;
+    if fact.served.iter().any(|served| served.slug == model) {
+        return None;
+    }
+    let served: Vec<&str> = fact.served.iter().filter(|m| !m.hidden).map(|m| m.slug.as_str()).collect();
+    Some(format!(
+        "model {model} is not served to codex {} with this host's ChatGPT login; served: {}",
+        fact.client_version.as_deref().unwrap_or("the installed client"),
+        served.join(", ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +245,14 @@ mod tests {
         assert_eq!(unserved_model_reason(&fact, Some(&row(Some(true)))), None);
         assert_eq!(unserved_model_reason(&fact, Some(&row(None))), None, "unknown refuses nothing");
         assert!(unserved_model_reason(&fact, None).unwrap().contains("gpt-6.1-sol"), "the bare adapter asks for the default");
+        // One picked for an instance is looked up in the list itself, once
+        // there is one.
+        assert_eq!(unserved_choice_reason(&fact, "gpt-6.1-sol"), None, "never read: refuses nothing");
+        let read = CodexModelsFact { observed_at: Some(Utc::now()), ..fact.clone() };
+        assert_eq!(unserved_choice_reason(&read, "gpt-6-sol"), None);
+        assert_eq!(unserved_choice_reason(&read, "gpt-reserve"), None, "hidden is still served");
+        let why = unserved_choice_reason(&read, "gpt-6.1-sol").unwrap();
+        assert!(why.contains("gpt-6.1-sol") && why.ends_with("served: gpt-6-astra, gpt-6-sol"), "{why}");
         let unknown = CodexModelsFact { default_served: None, ..fact };
         assert_eq!(unserved_model_reason(&unknown, None), None);
     }

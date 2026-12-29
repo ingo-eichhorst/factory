@@ -233,3 +233,46 @@ async fn actual_l3_port_reads_live_aliases_grants_sandboxes_and_foremen() {
     ));
     assert_eq!(Provide::<AgentFact>::get(&owner, &"projects/demo".into()).await.unwrap().len(), 2);
 }
+
+fn args(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
+}
+
+fn declared(harness: &str, words: &[&str]) -> ScopeAgent {
+    serde_json::from_value(serde_json::json!({ "harness": harness, "args": words, "provider": "account" })).unwrap()
+}
+
+fn choice(harness: &str, model: Option<&str>) -> HarnessChoice {
+    HarnessChoice { harness: harness.into(), model: model.map(Into::into) }
+}
+
+#[test]
+fn a_model_is_read_from_every_spelling_the_last_wins_and_a_provider_names_whose_it_is() {
+    for (words, model) in [
+        (&["--yolo"][..], None),
+        (&["--model", "opus"], Some("opus")),
+        (&["--model=opus", "-m", "haiku"], Some("haiku")),
+        (&["--model"], None),
+        (&["--model", "--yolo"], None),
+        (&["--provider", "splash", "--model", "muse"], Some("splash/muse")),
+        (&["--provider", "splash", "--model", "splash/muse"], Some("splash/muse")),
+        (&["--provider", "ionos", "--model", "Qwen/Qwen3.8"], Some("ionos/Qwen/Qwen3.8")),
+    ] {
+        assert_eq!(model_of(&args(words)).as_deref(), model, "{words:?}");
+    }
+}
+
+#[test]
+fn a_choice_changes_the_harness_and_what_belongs_to_it_and_nothing_else() {
+    let decl = declared("pi", &["--provider", "splash", "--yolo", "--model", "muse", "--thinking", "high"]);
+    assert_eq!(decl.running(None).args, decl.args);
+    let other_model = decl.running(Some(&choice("pi", Some("ionos/qwen"))));
+    assert_eq!(other_model.args, args(&["--yolo", "--thinking", "high", "--model", "ionos/qwen"]));
+    assert_eq!(other_model.provider.as_deref(), Some("account"));
+    assert_eq!(decl.running(Some(&choice("pi", None))).args, args(&["--yolo", "--thinking", "high"]));
+
+    let elsewhere = decl.running(Some(&choice("codex", Some("gpt-6-sol"))));
+    assert_eq!((elsewhere.harness.as_str(), elsewhere.args), ("codex", args(&["--model", "gpt-6-sol"])));
+    assert_eq!(elsewhere.provider, None, "the declared account is another harness's");
+    assert_eq!(elsewhere.name.as_deref(), Some("pi"), "a nameless declaration is still called what it was");
+}

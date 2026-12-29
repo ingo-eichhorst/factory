@@ -382,19 +382,41 @@ async fn run_probes(command: Vec<String>, companions: Vec<PathBuf>, timeout: Dur
 
 /// `run_probe`, with a failure put in words that name the command.
 async fn probe_or_why(command: Vec<String>, timeout: Duration) -> Result<String, String> {
-    let (program, shown) = (command[0].clone(), command.join(" "));
-    run_probe(command, timeout).await.map_err(|error| match error {
-        ProbeError::NotFound if program.contains('/') => format!("`{program}` was not found"),
-        ProbeError::NotFound => format!("`{program}` was not found on the daemon's PATH"),
-        ProbeError::Spawn(e) => format!("`{shown}` could not be started: {e}"),
-        ProbeError::TimedOut => format!("`{shown}` did not answer in {}s", timeout.as_secs()),
-        ProbeError::Exited(status, Some(said)) => format!("`{shown}` exited with {status}: {said}"),
-        ProbeError::Exited(status, None) => format!("`{shown}` exited with {status}"),
-    })
+    let shown = command.clone();
+    run_probe(command, timeout).await.map_err(|error| error.words(&shown, timeout))
+}
+
+impl ProbeError {
+    fn words(self, command: &[String], timeout: Duration) -> String {
+        let (program, shown) = (&command[0], command.join(" "));
+        match self {
+            Self::NotFound if program.contains('/') => format!("`{program}` was not found"),
+            Self::NotFound => format!("`{program}` was not found on the daemon's PATH"),
+            Self::Spawn(e) => format!("`{shown}` could not be started: {e}"),
+            Self::TimedOut => format!("`{shown}` did not answer in {}s", timeout.as_secs()),
+            Self::Exited(status, Some(said)) => format!("`{shown}` exited with {status}: {said}"),
+            Self::Exited(status, None) => format!("`{shown}` exited with {status}"),
+        }
+    }
+}
+
+/// Everything `command` prints when it exits zero in time, its program looked
+/// up on the daemon's `PATH`; otherwise why there is nothing, in words.
+pub(crate) async fn output_of(mut command: Vec<String>, timeout: Duration) -> Result<String, String> {
+    if let Some(found) = command.first().and_then(|program| resolve(program)) {
+        command[0] = found.display().to_string();
+    }
+    let shown = command.clone();
+    run_command(command, timeout).await.map_err(|error| error.words(&shown, timeout))
 }
 
 /// Run one command once: its first line of output when it exits zero in time.
 async fn run_probe(command: Vec<String>, timeout: Duration) -> Result<String, ProbeError> {
+    run_command(command, timeout).await.map(|text| first_line(&text).unwrap_or_default())
+}
+
+/// Run one command once: what it printed when it exits zero in time.
+async fn run_command(command: Vec<String>, timeout: Duration) -> Result<String, ProbeError> {
     let program = &command[0];
     if !program.contains('/') {
         // `resolve` found nothing, or it would have been replaced by a path.
@@ -420,7 +442,7 @@ async fn run_probe(command: Vec<String>, timeout: Duration) -> Result<String, Pr
         Ok(Ok(output)) if output.status.success() => {
             let text = String::from_utf8_lossy(&output.stdout);
             let text = if text.trim().is_empty() { String::from_utf8_lossy(&output.stderr) } else { text };
-            Ok(first_line(&text).unwrap_or_default())
+            Ok(text.into_owned())
         }
         Ok(Ok(output)) => {
             let status = match output.status.code() {

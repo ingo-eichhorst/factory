@@ -892,6 +892,8 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
 .d-facts dd { margin: 0; overflow-wrap: anywhere; }
 .d-facts select.rolepick { width: auto; }
 .d-facts .scaler { margin-left: 0; }
+.runs-on { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
+.runs-on + .runs-on { margin-top: var(--sp-2); }
 .d-list { list-style: none; margin: 0; padding: 0; font-size: var(--fs-3); }
 .d-list li { display: flex; align-items: baseline; gap: var(--sp-2); padding: 6px 0; border-bottom: 1px solid var(--line-soft); }
 .d-list li:last-child { border-bottom: 0; }
