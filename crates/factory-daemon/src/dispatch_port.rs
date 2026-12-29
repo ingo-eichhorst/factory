@@ -10,7 +10,7 @@ use factory_agents::adapter::AgentContext;
 use factory_agents::dispatch::{Assignments, Channels, Environments, HarnessCommands, Roster, SessionStart, Supervision};
 use factory_environment::channels::{ChannelSends, Outgoing, Receipt};
 use factory_infrastructure::host_commands::HostCommands;
-use factory_environment::provision::{Note, Notes, PrepareRequest, Prepared, Provision, Reconcile, Resolved, RunLedger};
+use factory_environment::provision::{Note, Notes, PrepareRequest, Prepared, Provision, Reconcile, Refresh, Resolved, RunLedger};
 use factory_agents::harness::HeldTask;
 use factory_agents::roster::ScopeAgent;
 use factory_core::adapter::runtime::{RuntimeStatus, StartRequest};
@@ -171,6 +171,9 @@ impl Provision for L2Port<'_> {
     ) -> std::result::Result<Resolved, String> {
         self.0.sandbox_gate(key, config).await
     }
+    async fn refresh_checkout(&self, request: Refresh<'_>, notes: &dyn Notes) {
+        factory_environment::provision::refresh_checkout(request, notes).await;
+    }
     async fn prepare(&self, request: PrepareRequest<'_>, notes: &dyn Notes) -> Result<Prepared> {
         factory_environment::provision::prepare_sandbox(request, notes).await
     }
@@ -242,6 +245,9 @@ impl Environments for L3Port<'_> {
         config: &factory_environment::openshell::OpenshellConfig,
     ) -> std::result::Result<Resolved, String> {
         self.0.wiring.provision().port().gate(key, config).await
+    }
+    async fn refresh_environment_checkout(&self, request: Refresh<'_>, notes: &dyn Notes) {
+        self.0.wiring.provision().port().refresh_checkout(request, notes).await;
     }
     async fn prepare_environment(&self, request: PrepareRequest<'_>, notes: &dyn Notes) -> Result<Prepared> {
         self.0.wiring.provision().port().prepare(request, notes).await

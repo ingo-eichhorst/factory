@@ -11,16 +11,18 @@ set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 report() {
-  local env="$1" line state base tail_url
+  local env="$1" line state base where tail_url
   base="$(http_base "$env")"
+  where=lan
+  if [ "$base" = "$(loopback_base "$env")" ]; then where=local; fi
   tail_url="$(tailscale_url "$env" 2>/dev/null || echo unavailable)"
 
   if is_running "$env"; then
     if ! curl --noproxy '*' -fsS -o /dev/null --max-time 2 "$base/api/status" 2>/dev/null; then
-      state="wedged"   # the process is alive and its LAN endpoint is not answering
+      state="wedged"   # the process is alive and its local endpoint is not answering
     elif [ "$tail_url" = unavailable ] \
       || ! curl --noproxy '*' -fsS -o /dev/null --max-time 2 "$tail_url/api/status" 2>/dev/null; then
-      state="partial"  # LAN is up but the promised Tailscale route is not
+      state="partial"  # it is up locally but the promised Tailscale route is not
     else
       state="up"
     fi
@@ -28,7 +30,7 @@ report() {
     state="down"
   fi
 
-  line="$(printf '%-12s %-7s %s  lan %s' "$env" "$state" "$tail_url" "$base")"
+  line="$(printf '%-12s %-7s %s  %s %s' "$env" "$state" "$tail_url" "$where" "$base")"
   if commit="$(released_field "$env" commit 2>/dev/null)"; then
     line="$line  $(printf '%.9s' "$commit")"
     line="$line $(released_field "$env" ref 2>/dev/null || echo '?')"

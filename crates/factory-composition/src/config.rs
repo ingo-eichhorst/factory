@@ -443,17 +443,7 @@ impl Config {
                 Some(_) => {}
             }
         }
-        if let Some(orchestrator) = self.daemon.orchestrator.as_ref().filter(|o| o.enabled) {
-            let root = self.scope.as_ref().ok_or_else(|| {
-                FactoryError::BadRequest("daemon.orchestrator needs the instance root's own scope:, where its agent is declared".into())
-            })?;
-            if !root.agents_with(&self.daemon.foreman).iter().any(|a| a.name() == orchestrator.agent) {
-                return Err(FactoryError::BadRequest(format!(
-                    "daemon.orchestrator.agent names {:?}, which the root scope {:?} does not declare",
-                    orchestrator.agent, root.name
-                )));
-            }
-        }
+        self.refuse_undeclared_orchestrator(self.scope.as_ref())?;
         self.validate_environments()?;
         self.validate_memory(self.scope.iter().chain(&self.scopes))?;
         for scope in self.scope.iter().chain(&self.scopes) {
@@ -482,6 +472,26 @@ impl Config {
                     )));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Refuse an enabled `daemon.orchestrator` whose agent `root`, the
+    /// instance root's own scope, does not declare. The daemon asks the same
+    /// question of the scope as it would be before the roster takes an agent
+    /// out of it.
+    pub fn refuse_undeclared_orchestrator(&self, root: Option<&Scope>) -> Result<()> {
+        let Some(orchestrator) = self.daemon.orchestrator.as_ref().filter(|o| o.enabled) else {
+            return Ok(());
+        };
+        let root = root.ok_or_else(|| {
+            FactoryError::BadRequest("daemon.orchestrator needs the instance root's own scope:, where its agent is declared".into())
+        })?;
+        if !root.agents_with(&self.daemon.foreman).iter().any(|a| a.name() == orchestrator.agent) {
+            return Err(FactoryError::BadRequest(format!(
+                "daemon.orchestrator.agent names {:?}, which the root scope {:?} does not declare",
+                orchestrator.agent, root.name
+            )));
         }
         Ok(())
     }
@@ -1236,8 +1246,10 @@ pub struct EscalationConfig {
 /// daemon:
 ///   harness_health:
 ///     enabled: true            # probe before dispatch (the default)
-///     timeout_seconds: 10      # how long `<harness> --version` may take
-///     cache_seconds: 180       # how long a healthy answer is trusted
+///     timeout_seconds: 10      # how long `<harness> --version` may take,
+///                              # and `--help` of each companion program
+///     cache_seconds: 180       # how long a healthy answer is trusted; one
+///                              # that covered companions never is
 ///     retry_seconds: 60        # how often an unhealthy one is probed again
 ///     repair_script: /path/to/factory/scripts/repair-harness
 ///     auto_repair: false       # opt-in: run repair_script on its own
@@ -1770,6 +1782,12 @@ pub struct Scope {
     /// like `environments`: nothing inherits down. Checked at load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<factory_process::pages::PageDecl>,
+    /// `#431`: the file this scope's own tooling writes its public sites'
+    /// visitor totals to, shown under Operations. Own-scope data; what is
+    /// wrong with it is said on read (`factory_infrastructure::web_analysis`),
+    /// never at parse time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_analysis: Option<factory_infrastructure::web_analysis::WebAnalysisDecl>,
 }
 
 /// `scope.metrics`, exactly as written -- plain strings, no validation.

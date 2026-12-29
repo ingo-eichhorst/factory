@@ -1,0 +1,16 @@
+<script>
+  // Own visitor statistics: sends this page's path and the host you came from.
+  // Stores nothing in the browser and reads nothing from it but these two.
+  (function () {
+    var from = '';
+    try { from = new URL(document.referrer).host; } catch (e) {}
+    function send(kind) {
+      fetch('https://COLLECTOR/stats/hit', {
+        method: 'POST', credentials: 'omit', keepalive: true, referrerPolicy: 'origin',
+        body: new URLSearchParams({ kind: kind, page: location.pathname, from: from })
+      }).catch(function () {});
+    }
+    send('view');
+    if (from !== location.host) setTimeout(function () { send('visit'); }, 4500);
+  })();
+</script>

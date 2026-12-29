@@ -11,6 +11,7 @@ import { LAYERS } from "./ui-model.js";
 import { renderTasks, renderModal, loadJournal, retimeTerminal, applyTasksView, currentTasksView, setTasksView, loadTaskUsage } from "./tasks.js";
 import { loadAgents, renderAgents, renderAgent, wireRoster, rosterTail, readRosterTail } from "./agents.js";
 import { loadOccupancy, renderOccupancy, wireOccupancy } from "./occupancy.js";
+import { refresher } from "./refresh.js";
 import { legacyAgentRoute, loadRuntimeConnections, renderRuntimeConnections, runtimeTabs } from "./agent-runtime.js";
 import { loadRoles, rolesTabs, wireRoles } from "./roles.js";
 import { openCreate } from "./task-form.js";
@@ -40,7 +41,7 @@ import { environmentTabs, refreshEnvironments, wireEnvironments } from "./enviro
 import { isEnvironmentsEvent } from "./environments-model.js";
 import { loadPolicy, policyRoute, reloadPolicy, wirePolicy } from "./policy.js";
 import { goalsTabs, loadGoals, reloadGoals, wireGoals } from "./goals.js";
-import { loadQuality, qualityTabs, reloadQuality, wireQuality } from "./quality.js";
+import { loadQuality, qualityTabs, wireQuality } from "./quality.js";
 import { loadSuggestions, reloadSuggestions, wireSuggestions, suggestionsTail, readSuggestionsTail } from "./suggestions.js";
 import { loadMetrics, wireMetrics } from "./metrics.js";
 import { loadScenarios, reloadScenarios, scenarioTabs, wireScenarios } from "./scenarios.js";
@@ -63,7 +64,7 @@ import { showPages, hidePages, loadPages, pagesTailNow, readPagesTailNow } from 
 let activityStarted = false;
 
 const VIEWS = {
-  dashboard: { onShow: loadDashboard, tail: dashboardTabs.tail() },
+  dashboard: { onShow: () => refresh.dashboard.now(), tail: dashboardTabs.tail() },
   // Scope pages (`#343`): polled lightly while shown, since a new version
   // arrives with a run's report rather than an event of its own.
   pages: { onShow: showPages, onHide: hidePages, tail: { write: pagesTailNow, read: readPagesTailNow } },
@@ -116,7 +117,7 @@ const VIEWS = {
     tail: { write: workflowTail, read: readWorkflowTail },
   },
   // No poll: every fact the report reads changes with a task, run, journal
-  // or agent event, and `onEvent` refetches on those (`scheduleOpsRefresh`).
+  // or agent event, and `onEvent` refetches on those (`refresh.operations`).
   // `onHide` is where "since you last looked" is written down.
   // The L4 Line tab (`#106`): process operations, how Factory's own work is
   // running. Its view key was `operations` until `#185` gave that word to
@@ -165,7 +166,7 @@ const VIEWS = {
     tail: knowledgeTabs.tail({ write: knowledgeTail, read: readKnowledgeTail }),
   },
   infrastructure: { onShow: startInfrastructure, onHide: stopAgentPoll, tail: infrastructureTabs.tail() },
-  // L1 Operations (`#185`): the environments the systems Factory builds run
+  // Operations (`#185`): the environments the systems Factory builds run
   // in. Polled -- a health check's answer arrives as a sample, not an event
   // -- and refetched on `deployment_updated` and
   // `environment_status_changed` (`onEvent` below).
@@ -243,8 +244,9 @@ const LEVEL_VIEWS = {
   // Direction: intent, its resource limits, rules, then what-if outcomes.
   dir: ["goals", "budget", "policy", "scenarios"],
   // The work first, then how it is running. Intake sits beside Tasks: it
-  // is the queue in front of them (`#119`).
-  proc: ["tasks", "intake", "workflows", "line"],
+  // is the queue in front of them (`#119`). Operations closes the row: what
+  // became of the work, running in public (`#431`; its facts are L1's).
+  proc: ["tasks", "intake", "workflows", "line", "environments"],
   harn: ["occupancy", "roster", "agent-runtime", "roles"],
   env: ["sandboxes", "secrets", "dependencies"],
   // Quality closes the row: benchmarks and knowledge are how the work gets
@@ -253,7 +255,7 @@ const LEVEL_VIEWS = {
   // (`#333`) closes it: the numbers every control, scenario and key result
   // above is judged against.
   imp: ["benchmarks", "knowledge", "quality", "suggestions", "metrics"],
-  infra: ["infrastructure", "doctor", "environments", "backup", "mac", "dates"],
+  infra: ["infrastructure", "doctor", "backup", "mac", "dates"],
 };
 
 /// The live level that claims `tab`, for backfilling `state.level` before any
@@ -450,9 +452,9 @@ function stopAgentPoll() {
 const SITE_TICK_MS = 60000;
 
 function startSite() {
-  refreshScopesThenSite(true);
+  refresh.site.now(true);
   stopSite();
-  state.sitePoll = setInterval(() => refreshScopesThenSite(), SITE_TICK_MS);
+  state.sitePoll = setInterval(refresh.site.soon, SITE_TICK_MS);
 }
 
 function stopSite() {
@@ -462,16 +464,16 @@ function stopSite() {
 
 function startOccupancy() {
   stopAgentPoll();
-  loadOccupancy();
-  state.agentPoll = setInterval(loadOccupancy, 10000);
+  refresh.occupancy.now();
+  state.agentPoll = setInterval(refresh.occupancy.soon, 10000);
 }
 
 function startRoster() {
   stopAgentPoll();
-  loadAgents();
-  const refresh = async () => { await loadDateBadges(); renderAgents(); };
-  refresh();
-  state.agentPoll = setInterval(refresh, 10000);
+  refresh.agents.now();
+  const badges = async () => { await loadDateBadges(); renderAgents(); };
+  badges();
+  state.agentPoll = setInterval(badges, 10000);
 }
 
 /// No poll: roles change only when somebody writes one or gives one, and
@@ -505,8 +507,8 @@ function startEnvironment() {
 
 function startDependencies() {
   stopAgentPoll();
-  loadDependencies();
-  state.agentPoll = setInterval(loadDependencies, 30000);
+  refresh.dependencies.now();
+  state.agentPoll = setInterval(refresh.dependencies.soon, 30000);
 }
 
 // L5's two tabs each read their own answer and neither needs a poll: a
@@ -567,8 +569,8 @@ function startEnvironments() {
 
 function startDoctor() {
   stopAgentPoll();
-  refreshDoctor();
-  state.agentPoll = setInterval(refreshDoctor, 30000);
+  refresh.doctor.now();
+  state.agentPoll = setInterval(refresh.doctor.soon, 30000);
 }
 
 function startBackup() {
@@ -672,7 +674,7 @@ async function boot() {
   wireIntake();
   // A page in a background browser tab skips its refetches; coming back is
   // when it catches up, once.
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) scheduleOpsRefresh(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshOnScreen(); });
 
   // The hash is the boot route. Read here rather than in `initRail`, which runs
   // before any of the wiring above: a view cannot be shown until it can work.
@@ -720,7 +722,7 @@ function tasksArrived(tasks) {
   // A task opened from a link before the list was here is filled in now.
   if (state.open) { renderModal(); retimeTerminal(); }
   renderAgent();
-  scheduleOpsRefresh();
+  refresh.operations.soon();
 }
 
 async function loadInstance() {
@@ -826,9 +828,10 @@ function onEvent(ev) {
   // Occupancy and roster are reads over runs and standing agents; either can
   // change out from under them without a task event at all.
   if (ev.type.startsWith("run_") || ev.type.startsWith("agent_")) {
-    if (state.tab === "occupancy") loadOccupancy();
-    else if (state.tab === "roster") loadAgents();
-    if (state.layer?.kind === "agent" && state.tab !== "roster") loadAgents();
+    // An agent being busy is not a run or a session: the chart's own poll
+    // picks it up, and `agent_activity` fires several times a minute.
+    if (ev.type !== "agent_activity") refresh.occupancy.soon();
+    refresh.agents.soon();
   }
   // A role written or removed changes what every scope below it has, and a
   // role given or a declaration changed changes who holds what. Not
@@ -837,21 +840,21 @@ function onEvent(ev) {
   if (ev.type === "roles_changed" || ev.type === "agent_updated" || ev.type === "agent_removed"
       || ev.type === "agent_configured" || ev.type === "agent_deleted" || ev.type === "agent_renamed") {
     if (state.tab === "roles") loadRoles();
-    else if (state.tab === "roster" && ev.type === "roles_changed") loadAgents();
+    else if (ev.type === "roles_changed") refresh.agents.soon();
   }
   // The site draws queued work too -- the crates at a hall's door, and the
   // floors its scope's load lights -- so a task arriving, being taken or being
   // deleted changes what it shows even when no run has started yet. Not
   // `task_entry`, which is one event per line an agent writes: the journal
   // says nothing about how full a hall is.
-  if (state.tab === "site" && (ev.type.startsWith("run_") || ev.type.startsWith("agent_")
-      || ev.type === "task_created" || ev.type === "task_updated" || ev.type === "task_deleted")) {
-    refreshScopesThenSite();
+  if (ev.type.startsWith("run_") || ev.type.startsWith("agent_")
+      || ev.type === "task_created" || ev.type === "task_updated" || ev.type === "task_deleted") {
+    refresh.site.soon();
   }
   // A run reaching a terminal state is the one event that can change what
   // `/api/production` answers -- the dashboard's history cards refetch on it
   // rather than waiting for the window or scope to change.
-  if (ev.type === "run_updated" && state.tab === "dashboard") loadDashboard();
+  if (ev.type === "run_updated") refresh.dashboard.soon();
   // A dashboard layout was saved or reset, here or from another session
   // (`#160`). Skipped while Customise is open on this page: a saver's own
   // submit already refreshes locally and closes the editor before this
@@ -905,7 +908,7 @@ function onEvent(ev) {
   }
   // A deployment began or ended, or an environment's status changed.
   if (isEnvironmentsEvent(ev) && state.tab === "environments") refreshEnvironments().catch(error => console.warn("Operations refresh failed", error));
-  if (state.tab === "doctor" && (ev.type === "task_entry" || ev.type === "run_updated")) refreshDoctor();
+  if (ev.type === "task_entry" || ev.type === "run_updated") refresh.doctor.soon();
   // A scenario's own policy delta and goal-scenario probabilities are read
   // off the same live evidence and check-ins those two events already name;
   // `reloadScenarios` is a full reload (the forecast itself is a Monte Carlo
@@ -930,19 +933,17 @@ function onEvent(ev) {
       || (ev.type === "task_created" && qualityTask)
       || (ev.type === "task_updated" && qualityTask && (!priorTask || priorTask.status !== ev.task.status))
       || ev.type === "task_deleted")) {
-    reloadQuality();
+    refresh.quality.soon();
   }
   // Every fact `/api/operations` reads arrives as one of these (PR #113 adds
   // no event of its own). Not `agent_activity`, a runtime saying an agent is
   // busy several times a minute, which changes nothing the report says.
   if ((ev.type.startsWith("task_") || ev.type.startsWith("run_") || ev.type.startsWith("agent_")) && ev.type !== "agent_activity") {
-    scheduleOpsRefresh();
+    refresh.operations.soon();
   }
   // An item handed in, triaged, decided or deleted; a triage run moving.
   if (touchesIntake(ev)) refreshIntake();
-  if (state.tab === "dependencies" && (ev.type === "task_entry" || ev.type === "run_updated")) {
-    loadDependencies();
-  }
+  if (ev.type === "task_entry" || ev.type === "run_updated") refresh.dependencies.soon();
   // `#275`: a fresh filing from any run, anywhere -- `file_suggestion`
   // journals it as a `task_entry` of kind `suggestion`. Dismiss/done/ask/
   // task-creation redraw themselves from their own response, the same
@@ -953,26 +954,28 @@ function onEvent(ev) {
   }
 }
 
-/// One refetch of `/api/operations` for a burst of events, at most one per
-/// `OPS_REFRESH_MS`, and none at all unless the Line tab or the Inbox
-/// is what is on screen in a browser tab someone can see. The unscoped read
-/// walks sixty days of runs and the journal of every open one -- not free --
-/// and `task_entry` fires once per line an agent writes. The first event of
-/// a burst starts the clock and the rest ride along, so a steady stream
-/// still refreshes every interval rather than never, as a trailing debounce
-/// would.
-const OPS_REFRESH_MS = 1500;
-let opsTimer = null;
+/// Every view that refetches on events, each through the one guard in
+/// `refresh.js`: at most one read per interval, never two of the same at
+/// once, none while nobody can see it. The unscoped `/api/operations` walks
+/// sixty days of runs and the journal of every open one, and
+/// `/api/occupancy` holds the daemon up while it reads, which is why it waits
+/// longer than the others.
+const OCCUPANCY_REFRESH_MS = 5000;
+const onTab = (...tabs) => () => tabs.includes(state.tab);
+const refresh = {
+  operations: refresher(() => state.tab === "line" ? loadOperations() : loadInbox(), { wanted: onTab("line", "inbox") }),
+  occupancy: refresher(loadOccupancy, { wanted: onTab("occupancy"), every: OCCUPANCY_REFRESH_MS }),
+  agents: refresher(loadAgents, { wanted: () => state.tab === "roster" || state.layer?.kind === "agent" }),
+  dashboard: refresher(loadDashboard, { wanted: onTab("dashboard") }),
+  site: refresher(refreshScopesThenSite, { wanted: onTab("site") }),
+  doctor: refresher(refreshDoctor, { wanted: onTab("doctor") }),
+  dependencies: refresher(loadDependencies, { wanted: onTab("dependencies") }),
+  quality: refresher(loadQuality, { wanted: onTab("quality") }),
+};
 
-function scheduleOpsRefresh() {
-  if (opsTimer) return;
-  if (state.tab !== "line" && state.tab !== "inbox") return;
-  opsTimer = setTimeout(() => {
-    opsTimer = null;
-    if (document.hidden) return;
-    if (state.tab === "line") loadOperations().catch(error => console.warn("Line refresh failed", error));
-    else if (state.tab === "inbox") loadInbox();
-  }, OPS_REFRESH_MS);
+/// Catch up, once, on what a page in a background browser tab skipped.
+function refreshOnScreen() {
+  for (const view of Object.values(refresh)) view.soon();
 }
 
 /// The site's halls are built from `state.scopes`, which only the Roster view

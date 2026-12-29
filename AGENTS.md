@@ -29,6 +29,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/js/detail.js            overlays (#415): what opens over a page, its address and Back; every page with
                                more than one box uses `pageTabs`, and every tab names what it hides
     ui/js/app.js               the wiring: which page shows, what an event means
+    ui/js/refresh.js           the guard between events and refetches: one read per interval, never two at once, none unseen
     ui/js/{tasks,task-form,agents,occupancy,terminal,modal}.js   one per view (modal: the overlay box itself)
     ui/js/agents-model.js      the roster's standing-instance count, − / + and Start/Stop rules (#329) and Rename (#351), pure
     ui/js/schedule.js          a task's schedule between the wire and the form, pure
@@ -62,7 +63,9 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/js/{backup,backup-model}.js                               the L1 Backup tab and its pure shaping logic
     ui/js/{mac,mac-model}.js                                     the L1 Mac tab: the host's power mode control and its pure state machine (#260)
     ui/js/{dates,dates-model}.js                                 Important Dates, shared dependency badges and renewal Inbox shaping (#236)
-    ui/js/{environments,environments-model}.js                   the L1 Operations tab (#185) and its pure shaping logic
+    ui/js/{environments,environments-model}.js                   the Operations tab (#185, in Process since #431) and its pure shaping logic
+    ui/js/{web-analysis,web-analysis-model}.js                   its Web analysis tab (#431): visits to the public sites, and the pure half
+    ui/js/{funnel,funnel-model}.js                               its Funnel tab: where visitors stop on the way to a goal, and the pure half
     ui/js/{doctor,doctor-model}.js                               the L1 Doctor dependency view and its pure shaping logic
     ui/js/dashboard-model.js                                     the dashboard's tile vocabulary, default layout and row packing (#163), pure
     ui/js/dashboard-tiles-model.js                                metric-tile and view-tile shaping, and which endpoints a layout needs (#162), pure
@@ -71,6 +74,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/vendor/three.min.js     vendored so the site plan draws offline
     examples/plugins         a worked example of an out-of-process adapter
     examples/pages           the reference scope page (#343): calendar/roadmap, map and table over invented data
+    examples/web-analysis    the visit counter for a public site (#431): collector, page snippet, systemd unit
     examples/openshell       `sandbox: openshell` (#218): the image recipe, provider profiles, the awesome-herdr block
 
 `README.md` explains the architecture and the plugin protocol. Read it before

@@ -54,13 +54,14 @@ const [REVIEW, STAGING, PRODUCTION] = REPORT.environments;
 
 // ------------------------------------------------------------- the frame
 
-test("#185: L1 gains an Operations tab between Infrastructure and Backup, and it is served", () => {
-  assert.match(page, /id="tab-infrastructure"[^>]*>Infrastructure<\/button>\s*<button id="tab-doctor" hidden>Doctor<\/button>\s*<button id="tab-environments" hidden>Operations<\/button>\s*<button id="tab-backup"/);
+test("Operations is Process's last tab, after Line, and it is served (#185, #431)", () => {
+  assert.match(page, /<button id="tab-line" hidden>Line<\/button>\s*<button id="tab-environments" hidden>Operations<\/button>/);
+  assert.equal(page.split('id="tab-environments"').length, 2, "one button, not two");
   assert.match(page, /<div id="view-environments" hidden>\s*<div class="bar">\s*<h2>Operations<\/h2>/);
   assert.match(page, /id="environments-unavailable"/);
   assert.match(page, /id="environments-error"/);
-  assert.match(page, /title="L1 · Host, daemon, Doctor, operations, backup and Mac">Infrastructure<\/button>/);
-  assert.match(app, /infra: \["infrastructure", "doctor", "environments", "backup", "mac", "dates"\]/);
+  assert.match(page, /title="L4 · Tasks, intake, workflows, line, operations">Process<\/button>/);
+  assert.match(app, /proc: \["tasks", "intake", "workflows", "line", "environments"\]/);
   assert.match(app, /environments: \{ onShow: startEnvironments, onHide: stopAgentPoll, tail: environmentTabs\.tail\(\) \}/);
   assert.match(app, /state\.agentPoll = setInterval\(refreshEnvironments, 30000\)/);
   assert.match(app, /if \(isEnvironmentsEvent\(ev\) && state\.tab === "environments"\) refreshEnvironments\(\)\.catch\(/);
@@ -69,6 +70,16 @@ test("#185: L1 gains an Operations tab between Infrastructure and Backup, and it
   assert.match(served, /"js\/environments-model\.js"/);
   assert.match(view, /\/api\/environments/);
   assert.doesNotMatch(view, /(?<![.\w])(alert|confirm|prompt)\(/);
+});
+
+test("a link to Operations under Infrastructure opens it under Process", () => {
+  setRouter({ pages: ["line", "environments", "backup"] });
+  globalThis.location = { hash: "#factory/infra/environments/releases" };
+  const route = readHash();
+  assert.deepEqual([route.scope, route.page, route.tail], ["factory", "environments", ["releases"]]);
+  // The level is taken from the map when the address names one without the page.
+  assert.match(readFileSync(new URL("../js/scopes.js", import.meta.url), "utf8"), /levelViews\[levelSeg\]\.includes\(page\)\s*\? levelSeg\s*: levelForPage\(page\)/);
+  delete globalThis.location;
 });
 
 test("an old link to the L4 Operations tab lands on Line, levelled or bare", () => {

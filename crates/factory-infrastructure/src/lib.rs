@@ -19,3 +19,4 @@ mod provider_tests;
 pub mod renewal_declarations;
 pub mod renewals;
 pub mod settings_facts;
+pub mod web_analysis;

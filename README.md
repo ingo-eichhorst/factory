@@ -119,6 +119,21 @@ the daemon is **adopted** rather than duplicated, a declared agent that is not
 up is **started** if it wants starting, and a session whose agent the config no
 longer declares is **closed** rather than left for somebody to find next week.
 
+A session outlives the daemon only if its harness does. After the host or
+herdr's server restarts, herdr opens every pane again under the id it had, but
+with an empty shell in it, so a pane that is there proves nothing: a standing
+agent's or a run's session is `gone` once herdr sees no agent in its pane,
+nothing but the pane's own shell is in the foreground, and no job of that shell
+is suspended (ctrl-z). A permanent agent found like that is brought back **on
+the conversation it was last in**, and the empty pane is closed, unless you
+have it open in Factory. While an instance is up its conversation is noted on
+its row about once a minute, from the harness's own record of the process (see
+"Restarting one on its own conversation"); that covers Claude Code and codex.
+pi and OpenCode keep no such record and start a new conversation, as does an
+agent nothing was said to. If the conversation does not open, or the session
+goes again within seconds of opening it, a new one is started and the daemon's
+log names the one it left.
+
 `lifetime` may also sit inside the singular `agent:` block, which is how
 instances written before standing agents existed already spell it.
 
@@ -250,15 +265,18 @@ is not up, or a surplus one a scale-down is draining, is refused as well.
 
 The conversation is the one the runtime's usage saw this instance's harness
 running as -- the same reading `factory task run --continue` resumes a run
-from -- and, when that names none, the one the harness itself keeps for the
-process in the session: Claude Code's `~/.claude/sessions/<pid>.json`
-(`CLAUDE_CONFIG_DIR` if set), or the `thread-writer-locks/<thread>.lock` a
-codex process holds open in `~/.codex` (`CODEX_HOME` if set; asked of `lsof`,
-of `/proc` on Linux), with herdr naming the pane's processes. It is written on
+from -- and, when that names none (Irrlicht lists a process whose
+conversation it does not know as `proc-<pid>`, which is never taken for one),
+the one the harness itself keeps for the process in the session: Claude Code's
+`~/.claude/sessions/<pid>.json` (`CLAUDE_CONFIG_DIR` if set), or the
+`thread-writer-locks/<thread>.lock` a codex process holds open in `~/.codex`
+(`CODEX_HOME` if set; asked of `lsof`, of `/proc` on Linux), with herdr naming
+the pane's processes. It is written on
 the instance's row before anything is stopped. codex writes a thread's
 rollout at its first turn, so a thread with none under `sessions/` or
-`archived_sessions/` has had nothing said in it: there is nothing to resume
-and nothing to lose, and the restart starts it fresh without `--fresh` and
+`archived_sessions/` has had nothing said in it, and neither has a Claude Code
+conversation with no transcript under `~/.claude/projects/`: there is nothing to
+resume and nothing to lose, and the restart starts it fresh without `--fresh` and
 says so (`demo/codex restarted fresh: nothing had been said in conversation
 01a18d99-…`). With none found, or
 an adapter with no resume (`--resume <id>` for claude, `resume <id>` for
@@ -603,6 +621,12 @@ Locally declared agents can be deleted from the same selected-scope roster;
 deleting a standing declaration also closes its session. Synthesized foremen
 and undeclared adapter defaults are shown but cannot be deleted there.
 
+The root scope is edited the same way. Its file is the instance's config too,
+so `roles:`, `dashboard:`, `infrastructure:` and the other instance-wide
+blocks stay as they are; a nested scope's file with a top-level `roles:` is
+refused. The agent an enabled `daemon.orchestrator` names cannot be deleted or
+renamed from here, because the daemon would not start again without it.
+
 **Renaming one (`#351`).** A locally declared agent can be renamed from its
 roster row -- **Rename…** is offered wherever **Delete** is -- or from the CLI:
 
@@ -717,7 +741,7 @@ scope:
         # - factory-legacy   # a bare name: created by hand on the gateway
       upload: workdir        # the run's directory -> /sandbox/work/<its name> (default)
       download: none         # or `workdir`: copy the tree back, never .git
-      fast_forward: true     # afterwards, git merge --ff-only @{u} on the host checkout
+      fast_forward: true     # git merge --ff-only on the host checkout, before the upload and after the run
       # factory_bin: /usr/local/bin/factory   (default: the image's Linux CLI)
       # callback: http://host.openshell.internal:8787   (default: derived from the http bind)
       # gateway: openshell   (default: the CLI's active gateway)
@@ -871,8 +895,7 @@ When the run ends -- done, failed, blocked timeout, cancelled -- `close_session`
 closes the pane, and then, in the background so the run's own status is
 written first, optionally downloads the working tree back into the run's
 directory (never `.git`), optionally fast-forwards the host checkout to its
-upstream (`git fetch`, then `git merge --ff-only @{u}`, never forced; a
-refusal is journaled with git's reason), and deletes the sandbox. Each step
+upstream again (`fast_forward`, below), and deletes the sandbox. Each step
 is a `sandbox` entry on the run's journal. Before creation the daemon saves
 an owner-only cleanup record outside the uploaded files. On start it lists
 this instance's sandboxes at both current and previously used gateways;
@@ -961,11 +984,26 @@ lifecycle follow-up, pending whether herdr can reattach `sandbox exec --tty`.
   `image:` is rebuilt by hand.
 - **The working directory.** OpenShell has no bind mounts. The tree goes in
   by upload; work comes back through git's remote, with `fast_forward`
-  leaving the host checkout level with what was published, or, for output
+  keeping the host checkout level with what was published, or, for output
   that is not a repository, through `download: workdir`, which never copies
   `.git` back over a live repository. A run in a git worktree is refused --
   its `.git` is a pointer into a repository the sandbox never receives --
   with the way out in the reason: run the task with `--no-worktree`.
+
+**Keeping the checkout level (`fast_forward`).** The host checkout is
+fast-forwarded to its branch's upstream twice: before the upload, so a run
+works on what was merged since the last one -- the sandbox itself needs no
+access to the repository for that -- and after the run, for what the run
+published. `git fetch`, then `git merge --ff-only`, never forced. It never
+fails or holds up a dispatch: a branch without an upstream, a diverged
+checkout, a local change in the way, a held git lock, or a fetch that fails
+or takes longer than 60 seconds is a `not fast-forwarded: ...` entry on the
+run's journal, and the run gets the checkout as it is. The `sandbox ... is
+ready` entry names the commit that was uploaded, with or without
+`fast_forward`. In a partial clone the new commit's files are fetched before
+the merge starts, those inside the sparse checkout only: files outside it,
+and those of older commits, are still not there. A checkout is not moved
+while another run is being uploaded from it.
 
 The image recipe pins its NVIDIA base by digest and verifies the official
 herdr/jq release asset SHA-256 values. Downloads and redirects must use HTTPS;
@@ -4193,8 +4231,12 @@ read too -- so a parent shows its children's work:
   either cap counts in `queue_depth` as an ordinary queued item, aged from
   when the hold began.
 - `aging` -- every run in progress with its age against the p50/p70/p85/p95
-  of the same task's finished runs (five or more), else its scope's, else
-  "not enough history" and no colour at all.
+  of the scope's finished runs, and its pace. The pace is judged against the
+  task's estimate when it has one (late past the high bound, badly late past
+  1.5 times that), else the same task's finished runs (five or more), else
+  those of the same agent in the same scope (five or more), else "not enough
+  history" and no colour at all. Never against the whole scope: one gate that
+  ends in seconds and fires all day would make every coding run look late.
 - `health` -- over the window and the one before it: throughput per day,
   cycle time p50/p85, first-pass yield, rework, scrap and fail rates,
   scrap by `fail_kind`, time to recover, queue wait, and interventions per
@@ -4227,9 +4269,9 @@ to process attention.
 | kind | when | severity |
 |---|---|---|
 | `blocked` | the run is `Blocked`, said by its agent or a lifecycle hook; the reason is its own words | high |
-| `suspected_stuck` | the runtime suspects the run is waiting, or it has said nothing past the p95 of its history -- always marked a **suspicion**, never a status | medium |
+| `suspected_stuck` | the runtime suspects the run is waiting, or it has said nothing past the p95 line of its pace -- always marked a **suspicion**, never a status | medium |
 | `failed_exhausted` | the newest run failed and no retry is left; a failing run that will be retried is a `retrying` count in Flow instead. If its agent's last word was a `blocked` question nobody answered, the reason leads with that question and **Answer** is offered first | high |
-| `aging` | running past the p85 (medium) or p95 (high) of its history | medium/high |
+| `aging` | running past the p85 (medium) or p95 (high) of its history, or with an estimate past its high bound (medium) or 1.5 times that (high) | medium/high |
 | `schedule_late` | a slot passed two ticks ago and nothing was dispatched | medium |
 | `schedule_missed` | slots the scheduler passed over (`schedule_skipped`) in the last day | medium |
 | `liveness_lost` | a **permanent** agent's session is gone -- never judged on being quiet | high |
@@ -4574,13 +4616,16 @@ never launch recovery automatically.
 
 **Standalone script recovery.** `ensure.sh` records a durable start before
 restarting an installed daemon or repairing a running daemon's network routes,
-then a finish with its reported per-environment action exit and actual LAN and
-required-route probe results. Recording uses the current `factory` CLI's
+then a finish with its reported per-environment action exit and actual local
+HTTP and required-route probe results. Recording uses the current `factory` CLI's
 offline `recovery-journal` command: it needs an explicit existing instance
 root/database, not a live daemon, socket or HTTP endpoint. If the start cannot
 be persisted (including an old or missing CLI), the script refuses to act.
 If it dies before finishing, the start remains **awaiting finish receipt**,
 not an inferred failed or successful task. A finish cannot be rewritten.
+An isolated environment whose released LAN address the host has lost is moved
+to the current one on the way, and its receipt names both addresses. One that
+is loopback only is probed there and through Tailscale, and is never moved.
 
 For another explicitly invoked owner script, the same reporting primitive is:
 
@@ -4590,7 +4635,7 @@ action=$(factory --root /tmp/dev recovery-journal start --scope demo --env produ
   --command 'restart the installed daemon')
 # Execute the independently authorised repair; capture its actual result.
 factory --root /tmp/dev recovery-journal finish "$action" --exit-code 1 \
-  --local-http true --network-routes false --detail 'LAN answered; required route failed'
+  --local-http true --network-routes false --detail 'local HTTP answered; required route failed'
 ```
 
 The reporter executes nothing and does not replace the owner approval on
@@ -4710,7 +4755,9 @@ retry the current approved plan. Only one publication runs at a time.
 `GET /api/deployments/<id>/mirror-plan` is read-only; publication is the explicit
 `POST /api/deployments/<id>/publish` with `{ "approval": "<digest>" }`.
 
-**The tab** is L1 › Operations (`#<scope>/infra/environments`), narrowed by
+**The tab** is Process › Operations (`#<scope>/proc/environments`; a link to its
+old place under Infrastructure still opens it), its first section Server
+status, narrowed by
 the rail's scope: environment cards in promotion order (status and since,
 current and deploying release, uptime 24h / 7d / SLO window against target,
 error budget, last check, a 24-hour strip per check, incidents, the DORA keys
@@ -4719,15 +4766,60 @@ standing out, with who, via, duration and verification; and the release
 catalogue. Polled every 30s and refetched on `deployment_updated` and
 `environment_status_changed`. `GET /api/environments?scope=` answers it.
 
+**Web analysis** (`#431`) is the tab's second section: who visits the public
+sites, counted without a third party and without storing anything in the
+browser. Three parts, and the daemon is only the last. A collector on a public
+server counts and keeps daily totals (`examples/web-analysis`). The scope's own
+tooling, a scheduled `shell` task, fetches the totals with a token and writes
+them to a file. The scope names that file and Factory reads it fresh on every
+call:
+
+```yaml
+scope:
+  web_analysis:
+    file: .factory/metrics/web-analysis.json   # relative to the scope
+```
+
+Nothing calls the daemon from outside: its HTTP interface has no
+authentication. The document is the collector's export (`version: 1`,
+`generated_at`, `zone`, `sites`), plus two optional keys the fetch may add:
+`collector`, its public address, which fills in the tracking code, and per site
+`comparison: { with, days: { "2026-12-26": { visits: [ours, theirs], views:
+[ours, theirs] } } }`, shown while an older service is being replaced. A file
+that is missing, over 16 MiB, outside the instance, in a `secrets` directory or
+not that document is a reason on the page, never a failed start or request.
+`GET /api/web-analysis?scope=` answers with the scope's and its descendants'
+files. The page cuts everything else out of the daily totals: periods, trend,
+origins, sources, countries, pages, languages, devices, browsers, hours,
+weekdays, the latest visits and a CSV download.
+
+**Funnel** is the section after it, from the same file: how many visitors reach
+each step on the way to a site's goal, and where most are lost. The main path is
+drawn as a funnel, and so is each path that branches off it; below are a
+histogram per step over the same period, and where the visitors came from and
+which devices they use, out of the visit totals. Only the scope
+knows its steps, so its fetch writes them, per site:
+`funnel: { note?, steps: [{ id, label, hint?, since?, of?, days: { "2026-12-26":
+3 }, parts?: [{ label, days }] }] }`. A step is held against the one before it; a
+step with `of` branches off and is held against the step it names. `since` is the
+first day a step was counted: a share covers only the days both of its steps
+were, and what is not counted yet is never shown as zero. A step counted for only
+part of the period is dashed instead of drawn to scale; the first period on the
+page, "Since …", begins on the day every step was counted. The collector counts
+steps before there is an account (`kind=step`, once per visitor and day); the
+rest is whatever totals the site's own database gives.
+
 **Factory's own environments.** `.claude/skills/release/scripts/release.sh`
 records every release with the company daemon, whichever environment it went
 to: `deploy start` before the swap, `deploy finish` once the environment is
 up and reachable (a start the old CLI could not record is recorded whole at
 the end), a failed release as failed. It never fails a release because the
-daemon could not be reached. `envs.conf` still gives the scripts their ports
-and policies; the `environments:` declaration above, with the real Tailscale
-URLs, belongs in the `factory` scope's config once a daemon that reads it is
-installed.
+daemon could not be reached. An environment listens on loopback only, where
+Tailscale Serve reaches it, unless a person released it with `--bind <LAN
+address>`; later releases keep whichever it is. `envs.conf` still gives the
+scripts their ports and policies; the `environments:` declaration above, with
+the real Tailscale URLs, belongs in the `factory` scope's config once a daemon
+that reads it is installed.
 
 **Not yet:** live authored-environment migration, alerting beyond Factory's own events, external
 monitoring as a check source, and more than one host.
@@ -5665,10 +5757,24 @@ serialization, post-upgrade checks, and alerting, are separate work tracked in
   `SIGKILL`ed with its group at the timeout, in a task of its own so a panic is
   a logged `JoinError` -- so a probe that hangs or panics cannot stall or take
   down the daemon.
+- **A harness is as healthy as the programs it starts from its own folder.**
+  codex answers `--version` while macOS holds the `codex-code-mode-host` every
+  one of its tool calls goes through, and each run then dies as an
+  `ack_timeout`. So the probe also names companions -- for codex,
+  `codex-code-mode-host` and `codex-exec-server`, the list `repair-harness`
+  has -- and each one that sits beside the real binary is asked `--help`, with
+  the same timeout. One that does not answer makes the harness unhealthy, and
+  everything below follows: the task is held, the reason names the companion,
+  the repair is `repair-harness codex`, and `auto_repair` acts on it when it is
+  on. A companion the installed version does not have is skipped.
 - **Cached per binary, one probe at a time.** The program is resolved on the
   daemon's `PATH` (a name with a `/` is used as it is), and the answer is kept
   per resolved path: a healthy one for `cache_seconds`, an unhealthy one for
-  `retry_seconds`. Five dispatches in one tick probe once.
+  `retry_seconds`. Five dispatches in one tick probe once. A healthy answer
+  that covered companions is the exception: only the dispatches already
+  waiting for it share it, and the next one probes again. macOS has held a
+  companion again within five minutes of a repair, and a probe that answers
+  costs milliseconds.
 - **A harness that does not answer, or exits non-zero, blocks the task before
   a run exists.** No run row, no session, nothing failed: the task goes to
   `blocked` with a reason naming the binary and the repair, e.g. ``codex does
@@ -5692,8 +5798,11 @@ serialization, post-upgrade checks, and alerting, are separate work tracked in
   and the expected developer team (OpenAI `2DC432GLL2` for codex, Anthropic
   `Q6L2SF6YDW` for Claude Code) and refuses on any mismatch, copies the folder
   beside itself without extended attributes, checks the copy answers
-  `--version`, and swaps it in by rename, keeping the old folder as
-  `<version>.stuck`. It never deletes anything. It overrides a decision macOS
+  `--version` and its companions `--help`, and swaps it in by rename, keeping
+  the old folder as `<version>.stuck`. It never deletes anything, so every
+  repair leaves one more copy of the install on disk. A codex that is already
+  running is not stopped: its process stays on the old files, now under the
+  `.stuck` name, until it is restarted. The repair overrides a decision macOS
   is holding, so the daemon runs it only when the owner sets `auto_repair:
   true` with a `repair_script` -- once per unhealthy stretch, bounded, the
   signature check applying all the same. v1 supports cask installs only:
@@ -5704,8 +5813,8 @@ serialization, post-upgrade checks, and alerting, are separate work tracked in
 daemon:
   harness_health:
     enabled: true            # the default
-    timeout_seconds: 10      # how long `--version` may take
-    cache_seconds: 180       # how long a healthy answer is trusted
+    timeout_seconds: 10      # how long `--version`, and each companion's `--help`, may take
+    cache_seconds: 180       # how long a healthy answer is trusted; one that covered companions never is
     retry_seconds: 60        # how often an unhealthy one is probed again
     repair_script: /Users/me/factory/scripts/repair-harness   # named in the reason
     auto_repair: false       # opt-in: run it without a person
@@ -5812,7 +5921,8 @@ journal entry naming the one reason it fell back.
   the launch, ahead of anything `launch_spec` or a scope's own declared args
   add, so a subcommand like codex's stays first.
 - **Which session.** The previous run's newest usage snapshot entry whose
-  `adapter` matches this run's, or -- failing that -- the session id a
+  `adapter` matches this run's and which names a conversation, not a process
+  (`proc-<pid>`), or -- failing that -- the session id a
   `turn-ended` hook payload named (Claude Code's `Stop`/`StopFailure` always
   carries one), kept on the run. Never "the latest session in this
   directory."
@@ -6724,7 +6834,8 @@ attributes" above),
 L4 Line tab under `GET /api/operations?scope=&window=`, skipping a
 schedule's next slot under `POST /api/tasks/{id}/skip-next` and answering
 a blocked run under `POST /api/runs/{id}/answer` (see "Line" above),
-the L1 Operations tab under `GET /api/environments?scope=`, a deployment's
+the Operations tab under `GET /api/environments?scope=` and its Web analysis
+under `GET /api/web-analysis?scope=`, a deployment's
 start and end under `POST /api/deployments` and
 `POST /api/deployments/{id}/finish`, and `POST /api/releases` (see
 "Operations" above),
@@ -7663,7 +7774,9 @@ the command ladder between them are in place (#193); see Architecture.
     ui/js/knowledge-graph.js                                     the knowledge graph's pure layout, filter and tail logic
     ui/js/{backup,backup-model}.js                               the L1 Backup tab and its pure shaping logic
     ui/js/{budget,budget-model}.js                               the L6 Budget tab and its pure shaping logic (#164)
-    ui/js/{environments,environments-model}.js                   the L1 Operations tab (#185) and its pure shaping logic
+    ui/js/{environments,environments-model}.js                   the Operations tab (#185, in Process since #431) and its pure shaping logic
+    ui/js/{web-analysis,web-analysis-model}.js                   its Web analysis tab (#431): visits to the public sites, and the pure half
+    ui/js/{funnel,funnel-model}.js                               its Funnel tab: where visitors stop on the way to a goal, and the pure half
     ui/js/{doctor,doctor-model}.js                               the L1 Doctor dependency view and its pure shaping logic
     ui/vendor/three.min.js     vendored so the site plan draws offline
     examples/plugins         a worked example of an out-of-process adapter

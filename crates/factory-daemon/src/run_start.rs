@@ -630,6 +630,17 @@ impl L4Service<'_> {
             continue_from.as_ref().and_then(|previous| previous.resume_context.as_ref())
                 .map_or(1, |previous| previous.resumes.saturating_add(1))
         } else { 0 };
+        // A sandboxed run is uploaded from this checkout, so what was merged
+        // since the last run comes in now: before the checkpoint, which is
+        // what a resumed run is told its checkout has gained.
+        let levels = declaration.as_ref().filter(|declared| declared.sandbox == Sandbox::Openshell)
+            .and_then(|declared| declared.openshell.as_ref())
+            .filter(|config| config.levels_before_upload());
+        if let Some(config) = levels {
+            let notes = crate::commands::EntryNotes::new(self.state.store.clone(), self.wiring.bus().clone());
+            let request = factory_environment::provision::Refresh { task_id, run_id: &run.id, cwd: &sandbox_cwd, config };
+            Box::pin(l3.port().refresh_environment_checkout(request, &notes)).await;
+        }
         let checkpoint = crate::resume::checkpoint(&cwd, fingerprint, resumes).await;
         let run = self.state.store.update_run(&run.id, &RunPatch {
             resume_context: Some(checkpoint.clone()), ..Default::default()
@@ -651,7 +662,7 @@ impl L4Service<'_> {
                 upstream.push(UpstreamOutput {
                     node_id: "resume-context".into(), task_id: task.id.clone(),
                     title: "What changed since your previous run".into(),
-                    result: Some(crate::resume::summary(&cwd, previous, &checkpoint).await),
+                    result: Some(crate::resume::summary(&cwd, previous, &checkpoint, levels.is_some()).await),
                 });
             }
         }

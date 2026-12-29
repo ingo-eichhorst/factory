@@ -159,6 +159,11 @@ enum Found {
 /// gives up on starting the new one.
 const RESTART_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long after it came up an instance has to have been seen up for its
+/// conversation to be worth going back to when it dies (`last_conversation`):
+/// a few ticks, which a harness that falls over on opening it does not last.
+const RESUME_PROVEN: chrono::Duration = chrono::Duration::seconds(20);
+
 /// Why a scale-down that wanted `instance` gone could not take it.
 fn kept(agent: &AgentSession, why: KeptUp) -> KeptInstance {
     KeptInstance { id: agent.id.clone(), instance: agent.instance, why }
@@ -769,7 +774,7 @@ impl L3Service<'_> {
         match runtime.usage(session).await {
             Ok(Some(usage)) => match usage.session_for_adapter(harness) {
                 Some(id) => return Found::In(id.to_string()),
-                None => unknown.push(format!("the runtime's usage names no {harness} session")),
+                None => unknown.push(format!("the runtime's usage names no {harness} conversation")),
             },
             Ok(None) => unknown.push("the runtime reports no usage".to_string()),
             Err(e) => unknown.push(format!("its usage could not be read: {e}")),
@@ -783,6 +788,25 @@ impl L3Service<'_> {
             Err(e) => unknown.push(format!("its processes could not be read: {e}")),
         }
         Found::Unknown(unknown.join("; "))
+    }
+
+    /// Put the conversation a live instance is in now on its row, by the
+    /// harness's own record of the process alone: a person moves to another
+    /// one without Factory hearing of it, and asking the runtime for its usage
+    /// this often would cost far more. One nothing has been said in is none to
+    /// come back to; a harness that does not say leaves the row as it was.
+    async fn note_conversation(&self, agent: &mut AgentSession) {
+        let Some(session) = &agent.session else { return };
+        let registry = self.wiring.registry();
+        let (Ok(runtime), Ok(adapter)) = (registry.runtime(&session.runtime), registry.agent(&agent.agent)) else {
+            return;
+        };
+        let Ok(processes) = runtime.processes(session).await else { return };
+        match processes.iter().find_map(|p| adapter.live_conversation(p.pid)) {
+            Some(LiveConversation::In(id)) => agent.conversation = Some(id),
+            Some(LiveConversation::Empty(_)) => agent.conversation = None,
+            None => {}
+        }
     }
 
     /// Whether a session the runtime was asked to stop is gone, asked until
@@ -1212,7 +1236,7 @@ impl L3Service<'_> {
             // Known but not running. Start it if it is meant to start itself;
             // a stopped one stays stopped.
             Some(existing) => {
-                let mut a = existing;
+                let mut a = existing.clone();
                 a.declared = true;
                 a.lifetime = decl.lifetime;
                 a.role = a.role_with(&decl.role);
@@ -1222,7 +1246,7 @@ impl L3Service<'_> {
                 }
                 let _ = self.state.agents.put_agent(&a).await;
                 if decl.autostart() && a.state != AgentState::Stopped {
-                    self.autostart_held(scope, &name, instance).await;
+                    self.bring_back_held(&existing, decl).await;
                 }
             }
             // Never seen. Record it so the page can show it, and start it if
@@ -1254,6 +1278,60 @@ impl L3Service<'_> {
     async fn autostart_held(&self, scope: &str, name: &str, instance: u32) {
         if let Err(e) = self.start_instance_held(scope, name, instance, None).await {
             tracing::warn!(scope, name, instance, "could not start standing agent: {e}");
+        }
+    }
+
+    /// Bring an instance back whose session went without anybody stopping it
+    /// -- the host restarted, the harness died -- on the conversation it was
+    /// last seen in. `was` is its row from before that was noticed, with the
+    /// session it had. What that session left in the runtime is cleared away,
+    /// unless a person has it in front of them.
+    async fn bring_back_held(&self, was: &AgentSession, decl: &ScopeAgent) {
+        match self.last_conversation(was, decl) {
+            Some(resume) => self.resume_or_start_held(was, resume).await,
+            None => self.autostart_held(&was.scope, &was.name, was.instance).await,
+        }
+        let Some(left) = was.session.as_ref().filter(|_| !self.state.attention.attended(&was.id)) else {
+            return;
+        };
+        if let Ok(runtime) = self.wiring.registry().runtime(&left.runtime) {
+            if let Err(e) = runtime.clear_remains(left).await {
+                tracing::warn!(agent = %was.id, session = %left.handle, "could not clear away what its old session left: {e}");
+            }
+        }
+    }
+
+    /// How to open the conversation `was` was last seen in again. `None` when
+    /// none is known, when it is not one its declared harness could open --
+    /// and when it was not seen up for longer than `RESUME_PROVEN`: one its
+    /// harness falls over on would otherwise be tried for ever, one
+    /// short-lived session after another.
+    fn last_conversation(&self, was: &AgentSession, decl: &ScopeAgent) -> Option<Resume> {
+        let conversation = was.conversation.clone().filter(|_| was.agent == decl.harness)?;
+        if was.session.is_some() && was.last_seen_at - was.started_at < RESUME_PROVEN {
+            tracing::warn!(agent = %was.id, conversation, "it went right after it came up; starting it on a new conversation");
+            return None;
+        }
+        let args = self.wiring.registry().agent(&decl.harness).ok()?.resume_spec(&conversation)?.args;
+        Some(Resume { args, conversation })
+    }
+
+    /// Start an instance on `resume`, or on a new conversation should that not
+    /// come up. When neither does it is not the conversation that is wrong, so
+    /// it stays on the row for the next try.
+    async fn resume_or_start_held(&self, was: &AgentSession, resume: Resume) {
+        let conversation = resume.conversation.clone();
+        let Err(e) = self.start_instance_held(&was.scope, &was.name, was.instance, Some(resume)).await else {
+            tracing::info!(agent = %was.id, conversation, "standing agent is back on its conversation");
+            return;
+        };
+        tracing::warn!(agent = %was.id, conversation, "could not bring it back on its conversation, starting a new one: {e}");
+        if let Err(e) = self.start_instance_held(&was.scope, &was.name, was.instance, None).await {
+            tracing::warn!(agent = %was.id, "could not start standing agent: {e}");
+            if let Ok(Some(mut agent)) = self.state.agents.get_agent(&was.id).await {
+                agent.conversation = Some(conversation);
+                let _ = self.state.agents.put_agent(&agent).await;
+            }
         }
     }
 
@@ -1454,7 +1532,13 @@ impl L3Service<'_> {
             if agent.state.is_live() {
                 if self.agent_alive(&agent).await {
                     let mut a = agent;
-                    a.last_seen_at = Utc::now();
+                    let now = Utc::now();
+                    // About once a minute, not on every tick: it asks the
+                    // runtime and the harness, and is only for `bring_back_held`.
+                    if now.timestamp() / 60 != a.last_seen_at.timestamp() / 60 {
+                        self.note_conversation(&mut a).await;
+                    }
+                    a.last_seen_at = now;
                     a.state = AgentState::Ready;
                     let _ = self.state.agents.put_agent(&a).await;
                     continue;
@@ -1470,9 +1554,9 @@ impl L3Service<'_> {
 
             // Gone and permanent means bring it back -- this instance, not
             // the first.
-            if agent.lifetime == Lifetime::Permanent && declaration.is_some_and(|d| d.autostart()) {
+            if let Some(decl) = declaration.filter(|d| agent.lifetime == Lifetime::Permanent && d.autostart()) {
                 tracing::info!(agent = %agent.id, "restarting permanent agent");
-                self.autostart_held(&agent.scope, &agent.name, agent.instance).await;
+                self.bring_back_held(&agent, &decl).await;
             }
         }
     }
@@ -1861,6 +1945,11 @@ pub(crate) mod tests {
         /// While set, `stop` records its request and fails, leaving the
         /// session as it was.
         stop_failing: std::sync::atomic::AtomicBool,
+        /// While set, `start` records its request and fails if it was asked
+        /// to resume a conversation: one the harness can no longer open.
+        resume_failing: std::sync::atomic::AtomicBool,
+        /// The sessions whose remains were cleared away.
+        cleared: std::sync::Mutex<Vec<String>>,
     }
 
     impl StubRuntime {
@@ -1875,16 +1964,24 @@ pub(crate) mod tests {
                 gate: std::sync::Mutex::new(None),
                 failing: std::sync::atomic::AtomicBool::new(false),
                 stop_failing: std::sync::atomic::AtomicBool::new(false),
+                resume_failing: std::sync::atomic::AtomicBool::new(false),
+                cleared: std::sync::Mutex::new(Vec::new()),
             }
         }
 
         /// The usage `id`'s session reports: one harness session of
         /// `adapter`, in conversation `conversation`.
         fn set_usage(&self, id: &str, adapter: &str, conversation: &str) {
-            let usage = factory_core::usage::SessionUsage::parse(
-                &serde_json::json!({"schema": 1, "sessions": [{"session_id": conversation, "adapter": adapter}]}).to_string(),
-            )
-            .unwrap();
+            self.set_usage_listing(id, adapter, &[conversation]);
+        }
+
+        /// The same with several sessions of `adapter`, in this order.
+        fn set_usage_listing(&self, id: &str, adapter: &str, session_ids: &[&str]) {
+            let sessions: Vec<_> =
+                session_ids.iter().map(|session| serde_json::json!({"session_id": session, "adapter": adapter})).collect();
+            let usage =
+                factory_core::usage::SessionUsage::parse(&serde_json::json!({"schema": 1, "sessions": sessions}).to_string())
+                    .unwrap();
             self.usages.lock().unwrap().insert(Self::handle(id), usage);
         }
 
@@ -1936,6 +2033,10 @@ pub(crate) mod tests {
             if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(FactoryError::adapter("stub", "the pane would not open"));
             }
+            let resumes = req.launch.args.first().is_some_and(|a| a == "--resume");
+            if resumes && self.resume_failing.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(FactoryError::adapter("stub", "no conversation found with that id"));
+            }
             // As herdr does: a named harness becomes a named agent a person can
             // attach to; a shell pane (`shell`'s empty command) does not.
             let mut meta = std::collections::BTreeMap::new();
@@ -1972,6 +2073,10 @@ pub(crate) mod tests {
                 return Err(FactoryError::adapter("stub", "the pane would not close"));
             }
             self.statuses.lock().unwrap().insert(session.handle.clone(), RuntimeStatus::Gone);
+            Ok(())
+        }
+        async fn clear_remains(&self, session: &SessionRef) -> Result<()> {
+            self.cleared.lock().unwrap().push(session.handle.clone());
             Ok(())
         }
         async fn usage(&self, session: &SessionRef) -> Result<Option<factory_core::usage::SessionUsage>> {
@@ -2323,6 +2428,123 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    /// `demo/keeper` as it is after some time up: started an hour ago, last
+    /// seen two minutes ago, in `conversation`.
+    async fn long_up(engine: &Engine, conversation: Option<&str>) {
+        let mut agent = instance(engine, "demo/keeper").await;
+        agent.started_at = Utc::now() - chrono::Duration::hours(1);
+        agent.last_seen_at = Utc::now() - chrono::Duration::minutes(2);
+        agent.conversation = conversation.map(str::to_string);
+        engine.l3.agents.put_agent(&agent).await.unwrap();
+    }
+
+    /// The conversation each start so far was asked to resume.
+    fn resumed(stub: &StubRuntime) -> Vec<Option<String>> {
+        let starts = stub.starts.lock().unwrap();
+        starts
+            .iter()
+            .map(|s| s.launch.args.iter().position(|a| a == "--resume").map(|at| s.launch.args[at + 1].clone()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_agent_whose_session_went_comes_back_on_its_conversation_whoever_notices() {
+        // The supervisor, and the reconcile of a daemon that comes up after
+        // the host did: both find the row live and its session gone.
+        for daemon_restarted in [false, true] {
+            let (engine, stub, root) = recording_engine(&keeper("[--model, opus]"));
+            engine.l3_service().reconcile_agents().await;
+            long_up(&engine, Some(CONVERSATION)).await;
+            stub.set_status("demo/keeper", RuntimeStatus::Gone);
+            match daemon_restarted {
+                true => engine.l3_service().reconcile_agents().await,
+                false => engine.l3_service().supervise_agents().await,
+            }
+
+            assert_eq!(resumed(&stub), [None, Some(CONVERSATION.to_string())]);
+            let back = instance(&engine, "demo/keeper").await;
+            assert_eq!((back.state, back.conversation.as_deref()), (AgentState::Ready, Some(CONVERSATION)));
+            assert_eq!(*stub.cleared.lock().unwrap(), [StubRuntime::handle("demo/keeper")], "the old pane is cleared away");
+            assert!(stub.stopped_handles().is_empty(), "and never its whole tab");
+            engine.l3_service().supervise_agents().await;
+            assert_eq!(stub.starts.lock().unwrap().len(), 2, "once");
+            std::fs::remove_dir_all(root).ok();
+        }
+    }
+
+    #[tokio::test]
+    async fn what_a_person_has_in_front_of_them_is_not_cleared_away() {
+        let (engine, stub, root) = recording_engine(&keeper("[]"));
+        engine.l3_service().reconcile_agents().await;
+        long_up(&engine, Some(CONVERSATION)).await;
+        engine.l3_service().agent_screen("demo/keeper").await.unwrap();
+        stub.set_status("demo/keeper", RuntimeStatus::Gone);
+        engine.l3_service().supervise_agents().await;
+        assert_eq!(stub.starts.lock().unwrap().len(), 2, "it still comes back");
+        assert!(stub.cleared.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_conversation_that_does_not_open_gives_way_to_a_new_one_and_a_runtime_that_is_down_does_not() {
+        let (engine, stub, root) = recording_engine(&keeper("[]"));
+        engine.l3_service().reconcile_agents().await;
+        let known = Some(CONVERSATION.to_string());
+
+        // Nothing starts at all: the conversation is not what is wrong, and
+        // the next tick goes back to it.
+        long_up(&engine, Some(CONVERSATION)).await;
+        stub.set_status("demo/keeper", RuntimeStatus::Gone);
+        stub.failing.store(true, std::sync::atomic::Ordering::SeqCst);
+        engine.l3_service().supervise_agents().await;
+        assert_eq!(resumed(&stub), [None, known.clone(), None]);
+        let down = instance(&engine, "demo/keeper").await;
+        assert_eq!((down.state, down.conversation.as_deref()), (AgentState::Gone, Some(CONVERSATION)));
+
+        // Only the resume fails: a new conversation, in the same tick.
+        stub.failing.store(false, std::sync::atomic::Ordering::SeqCst);
+        stub.resume_failing.store(true, std::sync::atomic::Ordering::SeqCst);
+        engine.l3_service().supervise_agents().await;
+        assert_eq!(resumed(&stub)[3..], [known, None]);
+        let up = instance(&engine, "demo/keeper").await;
+        assert_eq!((up.state, up.conversation), (AgentState::Ready, None));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_goes_right_after_it_came_back_is_not_resumed_again() {
+        let (engine, stub, root) = recording_engine(&keeper("[]"));
+        engine.l3_service().reconcile_agents().await;
+        long_up(&engine, Some(CONVERSATION)).await;
+        for _ in 0..2 {
+            stub.set_status("demo/keeper", RuntimeStatus::Gone);
+            engine.l3_service().supervise_agents().await;
+        }
+        assert_eq!(resumed(&stub), [None, Some(CONVERSATION.to_string()), None]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn the_supervisor_notes_the_conversation_a_live_agent_is_in_about_once_a_minute() {
+        let (engine, stub, root) =
+            recording_engine("name: demo\npath: .\nruntime: stub\nagents:\n  - name: keeper\n    harness: bypid\n    lifetime: permanent\n");
+        engine.l3_service().reconcile_agents().await;
+        let noted = |last: Option<&'static str>, pids: &'static [u32]| {
+            let (engine, stub) = (engine.clone(), stub.clone());
+            async move {
+                long_up(&engine, last).await;
+                stub.set_processes("demo/keeper", pids);
+                engine.l3_service().supervise_agents().await;
+                instance(&engine, "demo/keeper").await.conversation
+            }
+        };
+        assert_eq!(noted(None, &[17, 4242]).await.as_deref(), Some("by-pid"));
+        assert_eq!(noted(Some("before"), &[4242]).await.as_deref(), Some("by-pid"), "it moved to another");
+        assert_eq!(noted(Some("before"), &[17]).await.as_deref(), Some("before"), "nobody says: left as it was");
+        assert_eq!(noted(Some("before"), &[5150]).await, None, "nothing said in this one yet");
+        std::fs::remove_dir_all(root).ok();
+    }
+
     /// A harness that keeps its conversation by process id, as Claude Code
     /// does in `~/.claude/sessions/<pid>.json`: pid 4242 is in `by-pid`, and
     /// pid 5150 in `unsaid`, which nothing has been said in yet.
@@ -2512,6 +2734,44 @@ pub(crate) mod tests {
         let starts = stub.starts.lock().unwrap().clone();
         let last = starts.last().unwrap();
         assert_eq!((last.id.as_str(), &last.launch.args[..2]), ("demo/one", &["--session".to_string(), "by-pid".to_string()][..]));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_process_the_usage_lists_by_its_pid_is_never_the_conversation_a_restart_resumes() {
+        let (engine, stub, root) =
+            recording_engine("name: demo\npath: .\nruntime: stub\nagents:\n  - name: one\n    harness: bypid\n    lifetime: permanent\n");
+        engine.l3_service().reconcile_agents().await;
+        // What Irrlicht answers for a process whose conversation it does not
+        // know, and a harness that keeps no record of that process either.
+        stub.set_status("demo/one", RuntimeStatus::Idle);
+        stub.set_usage("demo/one", "bypid", "proc-17");
+        stub.set_processes("demo/one", &[17]);
+        let before = row(&engine, "demo/one").await;
+
+        let e = restart(&engine, "demo/one", false).await.unwrap_err();
+        assert!(e.contains("no conversation is known for demo/one"), "{e}");
+        assert!(e.contains("the runtime's usage names no bypid conversation"), "says why: {e}");
+        assert!(e.contains("nothing was stopped"), "{e}");
+        assert_eq!(row(&engine, "demo/one").await, before, "and nothing written down as its conversation");
+        assert!(stub.stopped_handles().is_empty(), "nothing stopped");
+        assert_eq!(stub.starts.lock().unwrap().len(), 1, "nothing started");
+
+        // The harness knows which conversation the process is in.
+        let resumed = |stub: &StubRuntime| stub.starts.lock().unwrap().last().unwrap().launch.args[..2].to_vec();
+        stub.set_usage("demo/one", "bypid", "proc-4242");
+        stub.set_processes("demo/one", &[17, 4242]);
+        let restarted = restart(&engine, "demo/one", false).await.unwrap();
+        assert_eq!(restarted.conversation.as_deref(), Some("by-pid"));
+        assert_eq!(resumed(&stub), ["--session", "by-pid"]);
+
+        // A conversation the usage does name wins, listed after a process or not.
+        stub.set_status("demo/one", RuntimeStatus::Idle);
+        stub.set_usage_listing("demo/one", "bypid", &["proc-4242", CONVERSATION]);
+        let restarted = restart(&engine, "demo/one", false).await.unwrap();
+        assert_eq!(restarted.conversation.as_deref(), Some(CONVERSATION));
+        assert_eq!(resumed(&stub), ["--session", CONVERSATION]);
+        assert_eq!(instance(&engine, "demo/one").await.conversation.as_deref(), Some(CONVERSATION));
         std::fs::remove_dir_all(root).ok();
     }
 

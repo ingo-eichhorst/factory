@@ -81,13 +81,13 @@ const NULL_HOST = {
 test("L1 Infrastructure is live, with its sub-label, tab and view", () => {
   assert.doesNotMatch(page, /id="lv-infra"[^>]*disabled/);
   assert.doesNotMatch(page, /id="lv-infra"[^>]*Not built yet/);
-  assert.match(page, /id="lv-infra"[\s\S]*?title="L1 · Host, daemon, Doctor, operations, backup and Mac">Infrastructure<\/button>/);
+  assert.match(page, /id="lv-infra"[\s\S]*?title="L1 · Host, daemon, Doctor, backup and Mac">Infrastructure<\/button>/);
   assert.match(page, /id="tab-infrastructure"[^>]*>Infrastructure<\/button>/);
   assert.match(page, /id="view-infrastructure"/);
 });
 
 test("LEVEL_VIEWS.infra names Infrastructure first, and the view is registered", () => {
-  assert.match(app, /infra: \["infrastructure", "doctor", "environments", "backup", "mac", "dates"\]/);
+  assert.match(app, /infra: \["infrastructure", "doctor", "backup", "mac", "dates"\]/);
   assert.match(app, /infrastructure: \{ onShow: startInfrastructure, onHide: stopAgentPoll, tail: infrastructureTabs\.tail\(\) \}/);
   assert.match(app, /state\.tab === "infrastructure"/, "the rail's re-render names every tab");
 });

@@ -21,7 +21,7 @@ use factory_core::harness::{
 };
 use factory_core::run::Trigger;
 use factory_core::task::{Task, TaskEntry, TaskPatch, TaskStatus};
-use std::collections::BTreeMap;
+use std::collections::btree_map::{BTreeMap, Entry};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -168,13 +168,18 @@ impl L4Service<'_> {
         for binary in &binaries {
             self.wiring.l3().port().doubt(binary);
         }
+        let mut answers: BTreeMap<String, Verdict> = BTreeMap::new();
         let mut still_held: BTreeMap<String, Vec<HeldTask>> = BTreeMap::new();
         for (task, trigger, probe) in held {
             let verdict = match &probe {
-                Some(probe) => {
-                    let harness = harness_name(probe);
-                    self.harness_verdict(HarnessCheck { harness, probe: probe.clone(), config: config.clone(), trust_failure: true }).await.unwrap_or(Verdict::Healthy)
-                }
+                Some(probe) => match answers.entry(binary_of(probe)) {
+                    Entry::Occupied(answer) => answer.get().clone(),
+                    Entry::Vacant(unasked) => {
+                        let harness = harness_name(probe);
+                        let check = HarnessCheck { harness, probe: probe.clone(), config: config.clone(), trust_failure: true };
+                        unasked.insert(self.harness_verdict(check).await.unwrap_or(Verdict::Healthy)).clone()
+                    }
+                },
                 None => Verdict::Healthy,
             };
             match verdict {

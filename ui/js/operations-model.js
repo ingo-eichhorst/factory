@@ -463,8 +463,9 @@ export function spreadLabels(ys, gap) {
 
 /// Vacanti's Aging WIP chart for one scope: stage on x, age on a log y,
 /// the scope's p50/p70/p85/p95 as dashed lines, one dot per item coloured
-/// by the pace the daemon judged -- which may be against the task's own
-/// history rather than these scope lines, and the dot's title says whose.
+/// by the pace the daemon judged -- against the task's estimate, its own
+/// history or its agent's, never these scope lines, and the dot's title
+/// says which.
 ///
 /// An item carries its age as of the report, not a start time, so
 /// `elapsedS` -- how long ago the report was generated -- is added to keep
@@ -504,9 +505,10 @@ export function agingByScope(aging, inScope) {
 
 export function basisText(basis) {
   return {
+    estimate: "against this task's estimate: p85 is its high bound, p95 is 1.5 times that",
     task: "against this task's own finished runs",
-    scope: "against its scope's finished runs (the task has fewer than 5)",
-    not_enough_history: "not enough history — fewer than 5 finished runs",
+    agent: "against its agent's finished runs in this scope (the task has fewer than 5)",
+    not_enough_history: "not enough history — no estimate, and fewer than 5 finished runs by this agent here",
     not_paced: "not paced — no run yet to compare",
   }[basis] || words(basis);
 }

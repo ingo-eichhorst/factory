@@ -34,7 +34,7 @@ test("the tab reloads on quality_changed, on a run settling and on a quality= ta
   assert.match(wiring, /ev\.task\.labels && ev\.task\.labels\.quality/);
   assert.match(wiring, /ev\.type === "task_updated" && qualityTask && \(!priorTask \|\| priorTask\.status !== ev\.task\.status\)/,
     "a quality= task's progress updates do not reload the tab; its status changing does");
-  assert.match(wiring, /reloadQuality\(\)/);
+  assert.match(wiring, /refresh\.quality\.soon\(\)/);
   const view = readFileSync(new URL("../js/quality.js", import.meta.url), "utf8");
   assert.doesNotMatch(view, /setInterval/);
 });

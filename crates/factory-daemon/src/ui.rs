@@ -115,6 +115,7 @@ const ASSETS: &[(&str, &str, &str)] = &[
         "text/javascript; charset=utf-8",
         include_str!("../../../ui/js/schedule.js"),
     ),
+    ("js/refresh.js", "text/javascript; charset=utf-8", include_str!("../../../ui/js/refresh.js")),
     (
         "js/agents.js",
         "text/javascript; charset=utf-8",
@@ -417,6 +418,26 @@ const ASSETS: &[(&str, &str, &str)] = &[
         "js/environments.js",
         "text/javascript; charset=utf-8",
         include_str!("../../../ui/js/environments.js"),
+    ),
+    (
+        "js/web-analysis.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/web-analysis.js"),
+    ),
+    (
+        "js/web-analysis-model.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/web-analysis-model.js"),
+    ),
+    (
+        "js/funnel.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/funnel.js"),
+    ),
+    (
+        "js/funnel-model.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/funnel-model.js"),
     ),
     (
         "js/environments-model.js",

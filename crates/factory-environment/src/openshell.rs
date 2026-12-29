@@ -10,6 +10,8 @@
 //! 1. Preflight: the CLI answers, the gateway is connected, every named
 //!    provider exists. Any of these failing fails the run with that reason;
 //!    nothing ever falls back to starting the harness on the host.
+//!    Before that, with `fast_forward`, the host checkout is brought level
+//!    with its upstream; what stops that is journaled and stops nothing else.
 //! 2. `sandbox create --detach` from the image, with the policy file, the
 //!    providers, and labels naming the instance and the run.
 //! 3. Uploads: the run's working directory to `/sandbox/work/<name>` (git's
@@ -23,7 +25,7 @@
 //!    The pane is still where the run is visible, and what `factory task
 //!    output` reads.
 //! 5. When the run ends: optionally download the working tree back (never
-//!    `.git`), optionally fast-forward the host checkout to its upstream,
+//!    `.git`), optionally fast-forward the host checkout again,
 //!    then delete the sandbox.
 
 use factory_kernel::{FactoryError, Result};
@@ -126,10 +128,12 @@ pub struct OpenshellConfig {
     /// `.git`: git state comes back through the remote (`fast_forward`).
     #[serde(default = "Transfer::none")]
     pub download: Transfer,
-    /// After the run, fast-forward the host checkout to its upstream
-    /// (`git fetch` and `git merge --ff-only @{u}`). For a run whose work
-    /// lands by being pushed and merged, so the host checkout ends level
-    /// with what was published. Never forced; a refusal is journaled.
+    /// Fast-forward the host checkout to its upstream (`git fetch` and
+    /// `git merge --ff-only`): before the upload, so the run works on what
+    /// has been merged since the last one, and after the run, for work that
+    /// lands by being pushed and merged. Never forced, and never a reason
+    /// not to start: a refusal is journaled and the run gets the checkout as
+    /// it is. With `upload: none` only the one after the run happens.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub fast_forward: bool,
     /// The `factory` CLI inside the image -- a Linux build; the host's is not.
@@ -181,6 +185,12 @@ impl Transfer {
 impl OpenshellConfig {
     /// Everything wrong with this block, as phrases that finish "an
     /// openshell: block that ...". Empty means a sandbox can be made from it.
+    /// Whether the host checkout is fast-forwarded before a run is uploaded
+    /// from it: asked for, and there is an upload.
+    pub fn levels_before_upload(&self) -> bool {
+        self.fast_forward && self.upload == Transfer::Workdir
+    }
+
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self
@@ -1131,6 +1141,8 @@ pub struct Plan {
     pub create: Vec<String>,
     /// In order: the working directory, its `.git`, the run's own files.
     pub uploads: Vec<Vec<String>>,
+    /// The host directory the first of them reads; `None` with `upload: none`.
+    pub upload_from: Option<PathBuf>,
     /// The policy file `create` reads, and what to write in it.
     pub policy_path: PathBuf,
     pub policy: String,
@@ -1510,6 +1522,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan> {
         base,
         create,
         uploads,
+        upload_from: (cfg.upload == Transfer::Workdir).then(|| input.cwd.to_path_buf()),
         policy_path,
         policy: cfg.policy_yaml(input.callback)?,
         stage_dir,

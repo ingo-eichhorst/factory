@@ -17,10 +17,11 @@
 //! uses, rather than a shared module both would have to agree on.
 
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -298,7 +299,8 @@ fn wait_for<F: FnMut() -> Option<Value>>(what: &str, timeout: Duration, mut poll
 }
 
 /// A fresh instance whose root scope, `demo`, runs the `shell` harness and
-/// declares two pages, with the reference page on its dashboard.
+/// declares two pages, with the reference page on its dashboard and one page
+/// in its knowledge vault, so the knowledge view has a graph to draw.
 fn provision() -> Daemon {
     let herdr_bin = find_on_path("herdr").unwrap();
     let factory_bin = find_factory_bin().unwrap();
@@ -333,6 +335,9 @@ fn provision() -> Daemon {
     ]}))
     .unwrap();
     std::fs::write(&config_path, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
+    let vault = root.join(".factory/knowledge");
+    std::fs::create_dir_all(&vault).unwrap();
+    std::fs::write(vault.join("radar.md"), "---\ntitle: Radar\n---\n\n# Radar\n\nWhere the radar's dates come from.\n").unwrap();
 
     let mut daemon = Daemon { child: None, root, port, factory_bin, herdr };
     daemon.spawn();
@@ -426,21 +431,47 @@ fn a_shell_run_publishes_the_reference_page_and_a_rollback_survives_a_restart() 
     let dashboard = call("GET", &format!("{base}/api/dashboard"), None);
     assert_eq!(dashboard["page_scopes"]["conference-radar"], "demo", "{dashboard}");
 
-    // In a browser: the dashboard tile renders the reference page and hands
-    // it the version's data with postMessage -- and the UI's own baseline CSP
-    // refuses nothing the UI itself does, on the dashboard or on the views
+    // In a browser: the dashboard tile and the Pages view render the reference
+    // page and hand it the version's data with postMessage -- and the UI's own
+    // baseline CSP refuses nothing the UI itself does, there or on the views
     // that load scripts, draw on a canvas or open sockets of their own.
     if let Some(chrome) = chrome() {
-        let log = chrome_console(&chrome, &format!("{base}/#all/dash/dashboard"), &daemon.root);
-        assert!(
-            log.contains("factory-page conference-radar rendered 12 conferences from factory data"),
-            "the reference page never rendered the published data:\n{log}"
-        );
-        assert_ui_csp_quiet(&log, &base);
-        for route in ["demo/dash/pages/demo/conference-radar", "all/dash/site", "all/imp/knowledge", "all/dir/policy", "all/harn/occupancy"] {
-            assert_ui_csp_quiet(&chrome_console(&chrome, &format!("{base}/#{route}"), &daemon.root), &base);
+        for (route, drawn) in [
+            ("all/dash/dashboard", "document.querySelector('#dash iframe[data-page-key]')"),
+            ("demo/dash/pages/demo/conference-radar", "document.querySelector('#pages-frame iframe[data-page-key]')"),
+        ] {
+            let mut ui = open_view(&chrome, &daemon, route, drawn);
+            ui.wait_for_line("the reference page to render the published data", |line| {
+                line.contains("factory-page conference-radar rendered 12 conferences from factory data")
+            });
+            assert_ui_csp_quiet(&ui.console(), &base);
+        }
+        for (route, drawn) in [
+            ("all/dash/site", "document.getElementById('site-labels').childElementCount"),
+            ("all/imp/knowledge", "document.getElementById('knowledge-graph').childElementCount"),
+            ("all/dir/policy", "!document.getElementById('policy-empty').hidden"),
+            ("all/harn/occupancy", "document.querySelector('#occ .occ-axis')"),
+        ] {
+            assert_ui_csp_quiet(&open_view(&chrome, &daemon, route, drawn).console(), &base);
         }
     }
+}
+
+/// Opens the UI at `#<route>` and returns once that route's view is on screen
+/// and has drawn -- `drawn`, a JavaScript expression, says when -- and the
+/// UI's socket is live. A quiet console proves nothing about a view that
+/// never got that far.
+fn open_view(chrome: &Path, daemon: &Daemon, route: &str, drawn: &str) -> Browser {
+    let view = route.split('/').nth(2).expect("<scope>/<level>/<view>");
+    let mut ui = Browser::open(chrome, &format!("{}/#{route}", daemon.base_url()), &daemon.root);
+    ui.wait_until(
+        &format!("the {view} view to draw"),
+        &format!(
+            "!document.getElementById('view-{view}').hidden && \
+             document.getElementById('dot').classList.contains('live') && ({drawn})"
+        ),
+    );
+    ui
 }
 
 /// No console line reports the UI's own CSP refusing something -- only a
@@ -479,8 +510,8 @@ fn a_page_in_the_ui_cannot_reach_the_api_the_uis_storage_or_the_network() {
     );
     assert!(published["version"]["sha256"].is_string(), "{published}");
 
-    let log = chrome_console(&chrome, &format!("{base}/#demo/dash/pages/demo/probe"), &daemon.root);
-    let results = probe_results(&log);
+    let mut ui = Browser::open(&chrome, &format!("{base}/#demo/dash/pages/demo/probe"), &daemon.root);
+    let results = probe_results(&mut ui);
     assert_eq!(results["origin"], "null", "an opaque origin: {results}");
     for key in ["storage", "parent_storage", "parent_document", "cookie"] {
         let got = results[key].as_str().unwrap_or_default();
@@ -492,12 +523,16 @@ fn a_page_in_the_ui_cannot_reach_the_api_the_uis_storage_or_the_network() {
     }
     assert_eq!(results["popup_canary"], "opened:false", "{results}");
     assert!(results["top_navigation"].as_str().unwrap_or_default().starts_with("blocked:"), "{results}");
-    // Let anything late arrive before counting. No HTTP request reached the
-    // canary -- not even the frame navigating itself away, which the UI's own
+    // Let anything late arrive before counting, with the page still open. No
+    // HTTP request reached the canary -- not even the frame navigating itself
+    // away, the last thing the probe does, which the UI's own
     // `frame-src 'self'` refuses. Chrome may still open and drop a bare TCP
     // connection for that refused navigation before it checks the policy
     // (no request line, nothing sent); that is counted apart and documented
     // in the README rather than mistaken for a request.
+    ui.wait_for_line("the UI to refuse the frame navigating itself away", |line| {
+        line.contains("frame-src 'self'") && line.contains(&canary.url())
+    });
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(canary.hits(), Vec::<String>::new(), "the page reached the network: {results}");
     eprintln!("bare connections the browser opened and dropped: {}", canary.bare());
@@ -509,8 +544,8 @@ fn a_page_in_the_ui_cannot_reach_the_api_the_uis_storage_or_the_network() {
     // above proved nothing.
     let control_canary = Canary::start();
     let plain = Canary::serving(PROBE.replace("__CANARY__", &control_canary.url()).replace("__DAEMON__", &base));
-    let log = chrome_console(&chrome, &format!("{}/probe", plain.url()), &daemon.root);
-    let results = probe_results(&log);
+    let mut control = Browser::open(&chrome, &format!("{}/probe", plain.url()), &daemon.root);
+    let results = probe_results(&mut control);
     assert!(results["storage"].as_str().unwrap_or_default().starts_with("read:"), "control: {results}");
     std::thread::sleep(Duration::from_millis(500));
     let hits = control_canary.hits();
@@ -525,42 +560,192 @@ fn chrome() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// Load `url` in headless Chrome with a throwaway profile and return what
-/// every frame logged to the console. Chrome prints each as
-/// `INFO:CONSOLE... "message", source: ...` on stderr.
-fn chrome_console(chrome: &Path, url: &str, scratch: &Path) -> String {
-    let profile = scratch.join(format!("chrome-{}", uuid::Uuid::new_v4().simple()));
-    let output = Command::new(chrome)
-        .args([
-            "--headless=new",
-            "--disable-gpu",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-background-networking",
-            "--disable-component-update",
-            "--disable-sync",
-            "--enable-logging=stderr",
-            "--v=0",
-            "--virtual-time-budget=60000",
-            "--dump-dom",
-        ])
-        .arg(format!("--user-data-dir={}", profile.display()))
-        .arg(url)
-        .output()
-        .expect("run Chrome");
-    let _ = std::fs::remove_dir_all(&profile);
-    String::from_utf8_lossy(&output.stderr)
-        .lines()
-        .filter(|l| l.contains(":CONSOLE"))
-        .collect::<Vec<_>>()
-        .join("\n")
+/// How long a page may take to get where a test waits for it. Reaching it is
+/// a failure, never a reason to go on.
+const PAGE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// One page open in headless Chrome, on a throwaway profile, until dropped.
+///
+/// It runs on the real clock and a test waits for what the page does, driving
+/// Chrome over its debugging pipe. `--virtual-time-budget` cannot do that: a
+/// scope page's sandboxed frame runs in a process of its own, which the UI's
+/// virtual clock does not wait for, so Chrome could spend the whole budget
+/// and quit while the frame still had no data.
+struct Browser {
+    chrome: Child,
+    /// Chrome reads commands here, each ended by a NUL ...
+    commands: ChildStdin,
+    /// ... and answers here.
+    answers: Receiver<Value>,
+    /// Every line Chrome wrote to stderr so far.
+    stderr: Arc<Mutex<Vec<String>>>,
+    /// The page's debugging session, once attached.
+    session: Option<String>,
+    sent: u64,
+    url: String,
+    profile: PathBuf,
 }
 
-fn probe_results(log: &str) -> Value {
-    let line = log
-        .lines()
-        .find(|l| l.contains("\"FACTORY-PROBE "))
-        .unwrap_or_else(|| panic!("the probe never reported; console:\n{log}"));
+impl Browser {
+    fn open(chrome: &Path, url: &str, scratch: &Path) -> Self {
+        let profile = scratch.join(format!("chrome-{}", uuid::Uuid::new_v4().simple()));
+        // `--remote-debugging-pipe` is file descriptors 3 and 4, which only a
+        // shell can hand over without `unsafe`; `exec` leaves Chrome itself as
+        // the child.
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exec \"$0\" \"$@\" 3<&0 4>&1 </dev/null >&2"])
+            .arg(chrome)
+            .args([
+                "--headless=new",
+                "--disable-gpu",
+                // WebGL in software: without it the site plan falls back to words.
+                "--enable-unsafe-swiftshader",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--disable-sync",
+                "--enable-logging=stderr",
+                "--v=0",
+                "--remote-debugging-pipe",
+            ])
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg("about:blank")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run Chrome");
+
+        let (answer, answers) = mpsc::channel();
+        let pipe = BufReader::new(child.stdout.take().unwrap());
+        std::thread::spawn(move || {
+            for message in pipe.split(0).map_while(Result::ok) {
+                let Ok(message) = serde_json::from_slice(&message) else { continue };
+                if answer.send(message).is_err() {
+                    return;
+                }
+            }
+        });
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let (lines, log) = (stderr.clone(), BufReader::new(child.stderr.take().unwrap()));
+        std::thread::spawn(move || {
+            for line in log.split(b'\n').map_while(Result::ok) {
+                lines.lock().unwrap().push(String::from_utf8_lossy(&line).into_owned());
+            }
+        });
+
+        let commands = child.stdin.take().unwrap();
+        let mut browser =
+            Self { chrome: child, commands, answers, stderr, session: None, sent: 0, url: url.to_string(), profile };
+        let page = browser.wait("Chrome to open its first page", |chrome| {
+            let targets = chrome.command("Target.getTargets", json!({}));
+            let page = targets["targetInfos"].as_array()?.iter().find(|target| target["type"] == "page")?;
+            Some(page["targetId"].clone())
+        });
+        let attached = browser.command("Target.attachToTarget", json!({"targetId": page, "flatten": true}));
+        browser.session = Some(attached["sessionId"].as_str().expect("a session").to_string());
+        let navigated = browser.command("Page.navigate", json!({"url": url}));
+        assert!(navigated["errorText"].is_null(), "Chrome could not open {url}: {navigated}");
+        browser
+    }
+
+    /// The result of a DevTools command that has to succeed.
+    fn command(&mut self, method: &str, params: Value) -> Value {
+        let answer = self.ask(method, params);
+        assert!(answer["error"].is_null(), "{method}: {answer}");
+        answer["result"].clone()
+    }
+
+    /// Send one DevTools command and return Chrome's answer, error or not.
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.sent += 1;
+        let mut message = json!({"id": self.sent, "method": method, "params": params});
+        if let Some(session) = &self.session {
+            message["sessionId"] = session.as_str().into();
+        }
+        let mut bytes = message.to_string().into_bytes();
+        bytes.push(0);
+        let sent = self.commands.write_all(&bytes);
+        let deadline = Instant::now() + PAGE_DEADLINE;
+        while sent.is_ok() {
+            match self.answers.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(answer) if answer["id"] == self.sent => return answer,
+                Ok(_) => {} // an event, not an answer
+                Err(_) => break,
+            }
+        }
+        let exited = self.chrome.try_wait().ok().flatten();
+        panic!("Chrome never answered {method} (exited: {exited:?}); stderr:\n{}", self.stderr.lock().unwrap().join("\n"));
+    }
+
+    /// `expression` in the page's own document; null while it throws or there
+    /// is no document to ask, as while the page is still loading.
+    fn evaluate(&mut self, expression: &str) -> Value {
+        self.ask("Runtime.evaluate", json!({"expression": expression, "returnByValue": true}))["result"]["result"]["value"].clone()
+    }
+
+    /// Wait until `condition`, a JavaScript expression, holds in the page.
+    fn wait_until(&mut self, what: &str, condition: &str) {
+        self.wait(what, |page| (page.evaluate(&format!("!!({condition})")) == true).then_some(()))
+    }
+
+    /// Wait for a console line, from any frame, and return it.
+    fn wait_for_line(&mut self, what: &str, wanted: impl Fn(&str) -> bool) -> String {
+        self.wait(what, |page| page.console_so_far().into_iter().find(|line| wanted(line)))
+    }
+
+    fn wait<T>(&mut self, what: &str, mut poll: impl FnMut(&mut Self) -> Option<T>) -> T {
+        let deadline = Instant::now() + PAGE_DEADLINE;
+        loop {
+            if let Some(value) = poll(self) {
+                return value;
+            }
+            if Instant::now() > deadline {
+                let shown = self.evaluate("document.body.innerText.slice(0, 2000)");
+                panic!(
+                    "{}: waited {PAGE_DEADLINE:?} for {what}; console:\n{}\nthe page shows:\n{}",
+                    self.url,
+                    self.console_so_far().join("\n"),
+                    shown.as_str().unwrap_or_default()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// What every frame has logged to the console so far. Chrome prints each
+    /// message as `INFO:CONSOLE... "message", source: ...` on stderr.
+    fn console_so_far(&self) -> Vec<String> {
+        self.stderr.lock().unwrap().iter().filter(|line| line.contains(":CONSOLE")).cloned().collect()
+    }
+
+    /// The console with everything the page itself has logged up to now: a
+    /// line of our own goes in last, and once it is out so is the rest.
+    fn console(&mut self) -> String {
+        let mark = format!("factory-e2e mark {}", uuid::Uuid::new_v4().simple());
+        self.evaluate(&format!("console.log('{mark}')"));
+        self.wait_for_line("the console to catch up", |line| line.contains(&mark));
+        self.console_so_far().join("\n")
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        // Asked first, so Chrome takes its helper processes down with it.
+        let _ = self.commands.write_all(b"{\"id\":0,\"method\":\"Browser.close\"}\0");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(self.chrome.try_wait(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = self.chrome.kill();
+        let _ = self.chrome.wait();
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
+
+fn probe_results(page: &mut Browser) -> Value {
+    let line = page.wait_for_line("the probe to report", |line| line.contains("\"FACTORY-PROBE "));
     let start = line.find("FACTORY-PROBE ").unwrap() + "FACTORY-PROBE ".len();
     let end = line.rfind("\", source:").unwrap();
     serde_json::from_str(&line[start..end]).unwrap_or_else(|e| panic!("probe output ({e}): {line}"))

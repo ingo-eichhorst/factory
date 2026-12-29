@@ -13,13 +13,19 @@ use serde::{Deserialize, Serialize};
 /// beside the harness rows it is shown with.
 pub use factory_kernel::{CodexAgentModel, CodexModelSource, CodexModelsFact, CodexServedModel};
 
-/// The command that shows a harness starts at all, `<harness> --version` for
-/// every built-in one. The first element is the program: a bare name is
+/// What shows a harness starts at all: its command, `<harness> --version` for
+/// every built-in one, and the companion programs it is no use without. The first element is the program: a bare name is
 /// looked up on the daemon's `PATH` the way `execvp` would, a path containing
 /// a `/` is used as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HealthProbe {
     pub command: Vec<String>,
+    /// The programs the harness starts from its own binary's folder, by file
+    /// name. Each one that is there is started too, with `--help`: codex
+    /// answers `--version` while macOS holds the `codex-code-mode-host` every
+    /// one of its tool calls goes through, and is no use to anybody then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companions: Vec<String>,
 }
 
 impl HealthProbe {
@@ -27,7 +33,14 @@ impl HealthProbe {
     pub fn version(program: impl Into<String>) -> Self {
         Self {
             command: vec![program.into(), "--version".into()],
+            companions: Vec::new(),
         }
+    }
+
+    /// And these companion programs beside it.
+    pub fn with_companions(mut self, companions: &[&str]) -> Self {
+        self.companions = companions.iter().map(|c| c.to_string()).collect();
+        self
     }
 
     pub fn program(&self) -> &str {

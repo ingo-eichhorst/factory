@@ -31,44 +31,53 @@ fn write_exe(path: &Path, body: &str) {
 
 struct Fixture {
     dir: PathBuf,
-    /// `<dir>/Caskroom/codex/0.157.0`
+    /// `<dir>/Caskroom/<cask>/<version>`
     folder: PathBuf,
-    /// Where `codex` is found on PATH: a symlink into the folder.
+    /// Where the program is found on PATH: a symlink into the folder.
     bin_dir: PathBuf,
     /// The stub `codesign`, first on PATH when used.
     stub_dir: PathBuf,
 }
 
 impl Fixture {
+    /// codex, with the companion it starts from beside itself.
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("factory-repair-{name}-{}", uuid::Uuid::new_v4()));
-        let folder = dir.join("Caskroom/codex/0.157.0");
-        let binary = folder.join("bin/codex");
+        let f = Self::cask(name, "codex", "0.157.0", "bin/codex");
+        // The companion stalls the same way, and answers `--help` rather than
+        // `--version`.
         write_exe(
-            &binary,
-            &format!(
-                "#!/bin/sh\nif xattr -p {STUCK_ATTR} \"$0\" >/dev/null 2>&1; then sleep 30; fi\necho 'codex-cli 0.157.0'\n"
-            ),
-        );
-        // A companion codex starts from beside itself, which stalls the same
-        // way and answers `--help` rather than `--version`.
-        write_exe(
-            &folder.join("bin/codex-code-mode-host"),
+            &f.folder.join("bin/codex-code-mode-host"),
             &format!(
                 "#!/bin/sh\nif xattr -p {STUCK_ATTR} \"$0\" >/dev/null 2>&1; then sleep 30; fi\n[ \"$1\" = --help ] || exit 2\necho 'Usage: codex-code-mode-host [OPTIONS]'\n"
             ),
         );
-        std::fs::write(folder.join("codex-package.json"), "{}").unwrap();
+        std::fs::write(f.folder.join("codex-package.json"), "{}").unwrap();
+        f
+    }
+
+    /// One Homebrew cask, its program at `inside` the version folder and
+    /// linked on PATH under its own file name.
+    fn cask(name: &str, cask: &str, version: &str, inside: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("factory-repair-{name}-{}", uuid::Uuid::new_v4()));
+        let folder = dir.join("Caskroom").join(cask).join(version);
+        let binary = folder.join(inside);
+        let program = binary.file_name().unwrap().to_str().unwrap().to_string();
+        write_exe(
+            &binary,
+            &format!(
+                "#!/bin/sh\nif xattr -p {STUCK_ATTR} \"$0\" >/dev/null 2>&1; then sleep 30; fi\necho '{program} {version}'\n"
+            ),
+        );
         let bin_dir = dir.join("bin");
         std::fs::create_dir_all(&bin_dir).unwrap();
-        std::os::unix::fs::symlink(&binary, bin_dir.join("codex")).unwrap();
+        std::os::unix::fs::symlink(&binary, bin_dir.join(&program)).unwrap();
         let stub_dir = dir.join("stub");
         write_exe(
             &stub_dir.join("codesign"),
             "#!/bin/sh\n\
              case \"$1\" in\n\
                --verify) exit \"${FAKE_SIGN_STATUS:-0}\" ;;\n\
-               -dv) echo \"Identifier=codex\" >&2; echo \"TeamIdentifier=${FAKE_TEAM:-2DC432GLL2}\" >&2; exit 0 ;;\n\
+               -dv) echo \"Identifier=fake\" >&2; echo \"TeamIdentifier=${FAKE_TEAM:-2DC432GLL2}\" >&2; exit 0 ;;\n\
              esac\n\
              exit 1\n",
         );
@@ -260,4 +269,87 @@ fn a_harness_with_no_known_team_or_no_cask_is_refused() {
     let out = f.run(&["claude"], true, &[]);
     assert!(!out.status.success());
     assert!(text(&out).contains("not inside a Homebrew cask"), "{}", text(&out));
+}
+
+/// The other cask agents in the table: program, cask, version, where the
+/// program sits in the version folder, and the team that signs it. Written
+/// out here a second time on purpose: a changed team in the script is a
+/// changed trust decision, and has to be made twice.
+const CASK_AGENTS: [(&str, &str, &str, &str, &str); 3] = [
+    ("copilot", "copilot-cli", "1.0.129", "copilot", "VEKTX9H2N7"),
+    ("kiro-cli", "kiro-cli", "3.14.0", "kirocli/bin/kiro-cli", "94KV3E626L"),
+    ("junie", "junie", "4327.12", "Applications/junie.app/Contents/MacOS/junie", "2ZEFAR8TH3"),
+];
+
+#[test]
+fn the_other_cask_agents_are_repaired_from_where_their_cask_puts_them() {
+    for (program, cask, version, inside, team) in CASK_AGENTS {
+        let f = Fixture::cask(program, cask, version, inside);
+        f.stick_one(inside);
+        let out = f.run(&[program], true, &[("FAKE_TEAM", team)]);
+        let said = text(&out);
+        assert!(out.status.success(), "{program}: {said}");
+        assert!(said.contains(&format!("team {team}")) && said.contains("repaired"), "{program}: {said}");
+        assert_eq!(f.versions(), vec![version.to_string(), format!("{version}.stuck")], "{program}");
+        let fresh = Command::new(f.bin_dir.join(program)).arg("--version").output().unwrap();
+        assert!(fresh.status.success(), "{program} in place starts");
+    }
+}
+
+#[test]
+fn the_other_cask_agents_are_refused_under_any_team_but_their_own() {
+    for (program, cask, version, inside, team) in CASK_AGENTS {
+        let f = Fixture::cask(program, cask, version, inside);
+        f.stick_one(inside);
+        // A real team, and one this table trusts -- for another program.
+        let out = f.run(&[program], true, &[("FAKE_TEAM", "2DC432GLL2")]);
+        let said = text(&out);
+        assert!(!out.status.success(), "{program}: {said}");
+        assert!(said.contains("refusing") && said.contains("2DC432GLL2") && said.contains(team), "{program}: {said}");
+        assert_eq!(f.versions(), vec![version], "{program}");
+    }
+}
+
+/// kiro-cli keeps a hard link to its own binary outside the install folder
+/// and starts its sessions through it. A repair puts a new file in the
+/// folder; that link still names the old one, so "repaired" has to say so.
+#[test]
+fn a_repair_says_when_another_hard_link_still_names_the_old_file() {
+    let (program, cask, version, inside, team) = CASK_AGENTS[1];
+    let f = Fixture::cask("pinned", cask, version, inside);
+    let pinned = f.dir.join("run/chat-cli-3.14.0");
+    std::fs::create_dir_all(pinned.parent().unwrap()).unwrap();
+    std::fs::hard_link(f.folder.join(inside), &pinned).unwrap();
+    f.stick_one(inside);
+    let out = f.run(&[program], true, &[("FAKE_TEAM", team)]);
+    let said = text(&out);
+    assert!(out.status.success() && said.contains("repaired"), "{said}");
+    assert!(said.contains("1 other hard link"), "{said}");
+
+    // Without one there is nothing to say.
+    let f = Fixture::cask("unpinned", cask, version, inside);
+    f.stick_one(inside);
+    let said = text(&f.run(&[program], true, &[("FAKE_TEAM", team)]));
+    assert!(said.contains("repaired") && !said.contains("hard link"), "{said}");
+}
+
+/// `agy` on PATH is an unsigned wrapper that starts the signed program by its
+/// absolute path: checking the wrapper would check nothing, and a copy of it
+/// would start the old, held file.
+#[test]
+fn antigravity_is_refused_with_the_reason() {
+    let f = Fixture::cask("agy", "antigravity-cli", "1.6.4,1", ".homebrew-command-wrappers/agy");
+    f.stick_one(".homebrew-command-wrappers/agy");
+    let out = f.run(&["agy"], true, &[("FAKE_TEAM", "EQHXZ8M8AV")]);
+    assert!(!out.status.success());
+    assert!(text(&out).contains("wrapper"), "{}", text(&out));
+    assert_eq!(f.versions(), vec!["1.6.4,1"]);
+}
+
+#[test]
+fn the_usage_names_every_harness_in_the_table() {
+    let out = Fixture::new("usage").run(&["--help"], true, &[]);
+    for name in ["codex", "claude", "copilot", "kiro-cli", "junie"] {
+        assert!(text(&out).contains(name), "{name}: {}", text(&out));
+    }
 }
