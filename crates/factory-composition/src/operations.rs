@@ -56,11 +56,30 @@
 //! Every percentile here is nearest-rank over the sorted samples --
 //! `index = round(p * (n - 1))`, the rule `scenario.rs` already uses for its
 //! forecasts (one method, one place: [`factory_kernel::nearest_rank`]).
-//! A run's pace is judged against the cycle times of its own task's
-//! finished runs when there are at least [`MIN_HISTORY`] of them, else its
-//! scope's, else not at all: fewer than [`MIN_HISTORY`] finished runs is
-//! "not enough history", which means no pace colour and never an `aging`
-//! exception -- a percentile of three runs is a guess wearing a number.
+//! A run's pace is judged against the first of these there is
+//! ([`PaceBasis`]):
+//!
+//! 1. **its task's estimate**, as the task carries it now -- somebody said
+//!    how long this work takes. Past the high bound it is late, past
+//!    [`ESTIMATE_OVERRUN`] times that bound badly so ([`estimate_lines`]);
+//! 2. **its own task's finished runs**, at least [`MIN_HISTORY`] of them;
+//! 3. **the same agent's finished runs in the same scope**, at least
+//!    [`MIN_HISTORY`] of them;
+//! 4. nothing. Fewer than [`MIN_HISTORY`] finished runs is "not enough
+//!    history", which means no pace colour and never an `aging` exception
+//!    -- a percentile of three runs is a guess wearing a number.
+//!
+//! The third step is the agent's runs and not the whole scope's because a
+//! scope mixes work of very different lengths: a shell gate that fires
+//! every few minutes and ends in seconds outnumbers everything else, and
+//! its p85 calls every healthy coding run late. Nor is it the adapter's: a
+//! manager's two-minute sweeps and an hour of building can both be
+//! `claude-code`. A run with no pace is still not unwatched -- the
+//! runtime's own suspicion ([`ExceptionKind::SuspectedStuck`]) needs no
+//! history, and the run's timeout ends it as a failure.
+//!
+//! [`Aging::percentiles`] stays the whole scope's: the lines the chart
+//! draws behind its dots, never what a dot is judged by.
 //!
 //! ## No data is not zero
 //!
@@ -281,7 +300,9 @@ pub enum ExceptionKind {
     /// run replaces it, so how far back a failure can surface here is the
     /// history the daemon chooses to hand over.
     FailedExhausted,
-    /// Running past the p85 (medium) or p95 (high) of its pace basis.
+    /// Running past the p85 (medium) or p95 (high) of its pace basis --
+    /// with an estimate, past its high bound or [`ESTIMATE_OVERRUN`] times
+    /// that.
     Aging,
     /// A slot passed and the task was not dispatched.
     ScheduleLate,
@@ -645,6 +666,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
 
     // -- pace history ----------------------------------------------------
     let mut task_cycles: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+    let mut agent_cycles: BTreeMap<(String, &str), Vec<f64>> = BTreeMap::new();
     let mut scope_cycles: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     for run in &runs {
         if let Some(ct) = cycle_time(run) {
@@ -653,6 +675,10 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 .or_default()
                 .push(ct);
             if let Some(scope) = scope_of(&run.task_id) {
+                agent_cycles
+                    .entry((scope.clone(), run.agent.as_str()))
+                    .or_default()
+                    .push(ct);
                 scope_cycles.entry(scope).or_default().push(ct);
             }
         }
@@ -661,12 +687,21 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
         .iter()
         .map(|(s, c)| (s.clone(), age_percentiles(c)))
         .collect();
-    let basis_for = |task_id: &str, scope: Option<&str>| -> (PaceBasis, Option<AgePercentiles>) {
-        if let Some(lines) = task_cycles.get(task_id).and_then(|c| age_percentiles(c)) {
+    let basis_for = |run: &Run, task: Option<&Task>| -> (PaceBasis, Option<AgePercentiles>) {
+        if let Some(estimate) = task.and_then(Task::effective_estimate) {
+            return (PaceBasis::Estimate, Some(estimate_lines(&estimate.time)));
+        }
+        if let Some(lines) = task_cycles
+            .get(run.task_id.as_str())
+            .and_then(|c| age_percentiles(c))
+        {
             return (PaceBasis::Task, Some(lines));
         }
-        match scope.and_then(|s| scope_lines.get(s).copied().flatten()) {
-            Some(lines) => (PaceBasis::Scope, Some(lines)),
+        match task
+            .and_then(|t| agent_cycles.get(&(t.scope.clone(), run.agent.as_str())))
+            .and_then(|c| age_percentiles(c))
+        {
+            Some(lines) => (PaceBasis::Agent, Some(lines)),
             None => (PaceBasis::NotEnoughHistory, None),
         }
     };
@@ -725,7 +760,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
         flow.insert(scope.clone(), f);
 
         let age = seconds(now - run.started_at);
-        let (basis, lines) = basis_for(&run.task_id, task.map(|t| t.scope.as_str()));
+        let (basis, lines) = basis_for(run, task.copied());
         aging_items.push(AgingItem {
             run_id: Some(run.id.clone()),
             task_id: run.task_id.clone(),
@@ -807,9 +842,9 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                         Severity::Medium,
                         *last,
                         format!(
-                            "nothing said for {}, longer than the p95 of {} ({})",
+                            "nothing said for {}, longer than {} ({})",
                             human(silent),
-                            basis_words(basis),
+                            p95_words(basis),
                             human(lines.p95)
                         ),
                         vec![Action::Cancel],
@@ -820,8 +855,8 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             }
             if let Some(lines) = lines.as_ref() {
                 let severity = match pace(age, lines) {
-                    Pace::AboveP95 => Some((Severity::High, "p95", lines.p95)),
-                    Pace::P85ToP95 => Some((Severity::Medium, "p85", lines.p85)),
+                    Pace::AboveP95 => Some((Severity::High, p95_words(basis), lines.p95)),
+                    Pace::P85ToP95 => Some((Severity::Medium, p85_words(basis), lines.p85)),
                     _ => None,
                 };
                 if let Some((severity, line, value)) = severity {
@@ -830,9 +865,8 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                         severity,
                         run.started_at,
                         format!(
-                            "running for {}, past the {line} of {} ({})",
+                            "running for {}, past {line} ({})",
                             human(age),
-                            basis_words(basis),
                             human(value)
                         ),
                         vec![Action::Cancel],
@@ -1607,10 +1641,28 @@ fn describe(schedule: &Schedule) -> (String, Option<String>) {
     }
 }
 
-fn basis_words(basis: PaceBasis) -> &'static str {
+/// What the p85 line of `basis` is called in a reason.
+fn p85_words(basis: PaceBasis) -> String {
+    match basis {
+        PaceBasis::Estimate => "the high bound of its task's estimate".into(),
+        _ => format!("the p85 of {}", history_words(basis)),
+    }
+}
+
+/// [`p85_words`] for the p95 line.
+fn p95_words(basis: PaceBasis) -> String {
+    match basis {
+        PaceBasis::Estimate => {
+            format!("{ESTIMATE_OVERRUN} times the high bound of its task's estimate")
+        }
+        _ => format!("the p95 of {}", history_words(basis)),
+    }
+}
+
+fn history_words(basis: PaceBasis) -> &'static str {
     match basis {
         PaceBasis::Task => "this task's finished runs",
-        _ => "its scope's finished runs",
+        _ => "its agent's finished runs in this scope",
     }
 }
 
@@ -1936,11 +1988,11 @@ mod tests {
     }
 
     #[test]
-    fn a_task_with_little_history_falls_back_to_its_scope() {
+    fn a_task_with_little_history_falls_back_to_its_agents_runs_in_the_scope() {
         let tasks = vec![task("new", "demo"), task("a", "demo"), task("b", "demo")];
         let mut runs = history("a", 3, &[10]);
         runs.extend(history("b", 3, &[10]));
-        // 12 minutes against a scope whose runs all took 10: past p95.
+        // 12 minutes against an agent whose runs here all took 10: past p95.
         runs.push(run("live", "new", 1, RunStatus::Running, 12, None));
         let r = report(&input(&tasks, &runs));
         let item = r
@@ -1949,8 +2001,194 @@ mod tests {
             .iter()
             .find(|i| i.run_id.as_deref() == Some("live"))
             .unwrap();
-        assert_eq!(item.basis, PaceBasis::Scope);
-        assert!(r.attention.iter().any(|e| e.kind == ExceptionKind::Aging));
+        assert_eq!(item.basis, PaceBasis::Agent);
+        let aging = r
+            .attention
+            .iter()
+            .find(|e| e.kind == ExceptionKind::Aging)
+            .unwrap();
+        assert_eq!(aging.severity, Severity::High);
+        assert_eq!(
+            aging.reason,
+            "running for 12m, past the p95 of its agent's finished runs in this scope (10m)"
+        );
+    }
+
+    /// `r`, made by `agent` on `adapter`.
+    fn by(mut r: Run, agent: &str, adapter: &str) -> Run {
+        r.agent = agent.into();
+        r.adapter = adapter.into();
+        r
+    }
+
+    /// A scope whose history is a shell gate's: 40 runs of a minute each.
+    fn gate_history() -> Vec<Run> {
+        history("gate", 40, &[1])
+    }
+
+    fn live(r: &OperationsReport) -> &AgingItem {
+        r.aging
+            .items
+            .iter()
+            .find(|i| i.run_id.as_deref() == Some("live"))
+            .unwrap()
+    }
+
+    fn estimated(mut t: Task, low: u64, expected: u64, high: u64) -> Task {
+        t.estimate = Some(factory_process::task::Estimate {
+            time: factory_process::task::TimeEstimateRange {
+                low,
+                expected,
+                high,
+            },
+            cost: None,
+        });
+        t
+    }
+
+    #[test]
+    fn a_run_within_its_tasks_estimate_is_not_aging_whatever_the_scope_usually_takes() {
+        // irrlicht, 2026-12-12: 45 minutes into work estimated at 2.5h to
+        // 5h, flagged against a scope of short gate runs.
+        let tasks = vec![
+            task("gate", "demo"),
+            estimated(task("t", "demo"), 9000, 13_500, 18_000),
+        ];
+        let mut runs = gate_history();
+        runs.push(run("live", "t", 1, RunStatus::Running, 45, None));
+        let r = report(&input(&tasks, &runs));
+        assert_eq!(live(&r).basis, PaceBasis::Estimate);
+        assert_eq!(live(&r).pace, Some(Pace::BelowP50));
+        assert!(r.attention.is_empty(), "{:?}", r.attention);
+    }
+
+    #[test]
+    fn an_estimate_outranks_the_tasks_own_finished_runs() {
+        let tasks = vec![estimated(task("t", "demo"), 1800, 3600, 7200)];
+        let mut runs = history("t", 5, &[1]);
+        runs.push(run("live", "t", 6, RunStatus::Running, 30, None));
+        let r = report(&input(&tasks, &runs));
+        assert_eq!(live(&r).basis, PaceBasis::Estimate);
+        assert!(r.attention.is_empty(), "{:?}", r.attention);
+    }
+
+    #[test]
+    fn a_run_past_its_estimate_is_aging_and_far_past_it_is_severe() {
+        // High bound 5h: late from there, badly late from 7.5h.
+        let tasks = vec![estimated(task("t", "demo"), 9000, 13_500, 18_000)];
+        let aging_at = |mins: i64| {
+            let runs = vec![run("live", "t", 1, RunStatus::Running, mins, None)];
+            let r = report(&input(&tasks, &runs));
+            r.attention
+                .into_iter()
+                .find(|e| e.kind == ExceptionKind::Aging)
+                .map(|e| (e.severity, e.reason))
+        };
+        assert_eq!(aging_at(300), None, "on the bound is not past it");
+        assert_eq!(
+            aging_at(330),
+            Some((
+                Severity::Medium,
+                "running for 5.5h, past the high bound of its task's estimate (5.0h)".into()
+            ))
+        );
+        assert_eq!(
+            aging_at(480),
+            Some((
+                Severity::High,
+                "running for 8.0h, past 1.5 times the high bound of its task's estimate (7.5h)"
+                    .into()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_point_estimate_is_its_own_high_bound() {
+        // The older `estimate_seconds` alone, as a task made before ranges has.
+        let mut t = task("t", "demo");
+        t.estimate_seconds = Some(3600);
+        let tasks = vec![t];
+        for (mins, severity) in [
+            (59, None),
+            (70, Some(Severity::Medium)),
+            (100, Some(Severity::High)),
+        ] {
+            let runs = vec![run("live", "t", 1, RunStatus::Running, mins, None)];
+            let r = report(&input(&tasks, &runs));
+            assert_eq!(live(&r).basis, PaceBasis::Estimate);
+            assert_eq!(r.attention.first().map(|e| e.severity), severity, "{mins}m");
+        }
+    }
+
+    #[test]
+    fn a_scope_full_of_short_shell_runs_says_nothing_about_another_agents_run() {
+        // The root scope, 2026-12-26: a claude-code run six minutes in,
+        // flagged against the 84s its scheduled shell runs take. The
+        // manager's short sweeps share its adapter and not its work.
+        let tasks = vec![
+            task("gate", "demo"),
+            task("sweep", "demo"),
+            task("t", "demo"),
+        ];
+        let mut runs = gate_history();
+        runs.extend(
+            history("sweep", 20, &[3])
+                .into_iter()
+                .map(|r| by(r, "manager", "claude-code")),
+        );
+        runs.push(by(
+            run("live", "t", 1, RunStatus::Running, 6, None),
+            "claude-code",
+            "claude-code",
+        ));
+        let mut inp = input(&tasks, &runs);
+        inp.last_progress.insert("live".into(), ago(5));
+        let r = report(&inp);
+        assert_eq!(live(&r).basis, PaceBasis::NotEnoughHistory);
+        assert_eq!(live(&r).pace, None);
+        assert!(r.attention.is_empty(), "{:?}", r.attention);
+
+        // Without a pace, the runtime's own suspicion still gets through.
+        runs.last_mut().unwrap().block_suspected_since = Some(ago(4));
+        let r = report(&input(&tasks, &runs));
+        assert_eq!(r.attention.len(), 1, "{:?}", r.attention);
+        assert_eq!(r.attention[0].kind, ExceptionKind::SuspectedStuck);
+    }
+
+    #[test]
+    fn a_real_overrun_is_still_flagged_in_a_scope_full_of_short_shell_runs() {
+        // Five builds of 30 minutes by the same agent: 40 minutes is late,
+        // 20 is not, whatever the gate's runs or another scope's take.
+        let tasks = vec![
+            task("gate", "demo"),
+            task("built", "demo"),
+            task("elsewhere", "other"),
+            task("t", "demo"),
+        ];
+        let mut runs = gate_history();
+        for (task, mins) in [("built", 30), ("elsewhere", 600)] {
+            runs.extend(
+                history(task, 5, &[mins])
+                    .into_iter()
+                    .map(|r| by(r, "builder", "claude-code")),
+            );
+        }
+        for (mins, late) in [(20, false), (40, true)] {
+            let mut runs = runs.clone();
+            runs.push(by(
+                run("live", "t", 1, RunStatus::Running, mins, None),
+                "builder",
+                "claude-code",
+            ));
+            let r = report(&input(&tasks, &runs));
+            assert_eq!(live(&r).basis, PaceBasis::Agent);
+            let flagged: Vec<_> = r.attention.iter().map(|e| (e.kind, e.severity)).collect();
+            let expected = match late {
+                true => vec![(ExceptionKind::Aging, Severity::High)],
+                false => vec![],
+            };
+            assert_eq!(flagged, expected, "{mins}m");
+        }
     }
 
     #[test]
