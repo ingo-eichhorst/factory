@@ -124,7 +124,7 @@ pub enum Tier {
 ///     tier: production
 ///     url: https://factory.example.ts.net:8790
 ///     checks:
-///       - { kind: http, path: /api/status, expect: 200, every: 60s, timeout: 5s }
+///       - { kind: http, path: /, expect: 200, every: 60s, timeout: 5s }
 ///     slo: { availability: 99.5%, window: 28d }
 /// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

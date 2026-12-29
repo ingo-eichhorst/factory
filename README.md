@@ -4440,14 +4440,14 @@ scope:
       tier: production                 # production | staging | ephemeral (the default)
       url: https://factory.example.ts.net:8790
       checks:
-        - { kind: http, path: /api/status, expect: 200, every: 60s, timeout: 5s }
+        - { kind: http, path: /, expect: 200, every: 60s, timeout: 5s }
       slo: { availability: 99.5%, window: 28d }
     - name: staging
       tier: staging
       promotes_to: production
       url: https://factory.example.ts.net:8791
       checks:
-        - { kind: http, path: /api/status, body: '"instance"', every: 60s }
+        - { kind: http, path: /, body: '<title>Factory', every: 60s }
         - { name: disk, kind: command, command: 'test "$(df -P . | awk "NR==2{print \$5+0}")" -lt 90' }
       slo: { availability: 99%, window: 28d }
 ```
@@ -4459,7 +4459,9 @@ daemon has no HTTP client, and what is worth checking is behind TLS -- with
 an expected status, 200 unless said, and an optional body substring), `tcp`
 (`host`, `port`), or `command` (run with `sh -c` in the scope's directory;
 exit 0 is healthy). `every` defaults to 60s and is at least 5s; `timeout`
-defaults to 10s and is at most 120s and never longer than `every`.
+defaults to 10s and is at most 120s and never longer than `every`. An `http`
+check logs in nowhere: for a Factory ask `/`, which answers 200 with the login
+page, not `/api/...`, which answers 401.
 Optional `slow_after_ms` is a positive integer below the timeout in milliseconds
 (e.g. `slow_after_ms: 750`). A successful response above it is recorded as
 slow, with its latency and reason, and makes the environment `degraded`.
