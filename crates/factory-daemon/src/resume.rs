@@ -134,10 +134,13 @@ async fn changes(dir: &Path, before: Option<&str>, after: Option<&str>) -> Strin
     }
 }
 
+/// `levelled`: a sandboxed run's checkout is fast-forwarded before its upload
+/// (`openshell.fast_forward`), so "nothing was fetched" would not be true.
 pub(crate) async fn summary(
     dir: &Path,
     previous: &ResumeContext,
     current: &ResumeContext,
+    levelled: bool,
 ) -> String {
     let branch = changes(
         dir,
@@ -167,5 +170,10 @@ pub(crate) async fn summary(
         }
         _ => "unknown (no readable PR or GitHub unavailable)",
     };
-    format!("Branch commits since the previous run:\n{branch}\nMain commits since the previous run:\n{main}\nPR conflicts: {conflicts}. No merge, fetch or reset was performed.")
+    let done = if levelled {
+        "Before this run its checkout was fast-forwarded to its upstream if that was possible; nothing else was merged or reset."
+    } else {
+        "No merge, fetch or reset was performed."
+    };
+    format!("Branch commits since the previous run:\n{branch}\nMain commits since the previous run:\n{main}\nPR conflicts: {conflicts}. {done}")
 }

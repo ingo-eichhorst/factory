@@ -39,9 +39,10 @@
 # is given the same value, so nothing on the gateway is recreated.
 #
 # The weekly audit is `--no-worktree`, so its working directory is the scope
-# itself: the tree and its .git go in by upload, the run publishes by pushing
-# an audit/YYYY-MM-DD branch and merging its pull request on GitHub, and
-# `fast_forward` then leaves the host checkout level with origin/main.
+# itself: the tree and its .git go in by upload, and the run publishes by
+# pushing an audit/YYYY-MM-DD branch and merging its pull request on GitHub.
+# `fast_forward` brings the host checkout level with origin/main before the
+# upload, so the run starts from what is merged, and again after the run.
 #
 # Binary paths are the image's (examples/openshell/build-image.sh). A rule
 # lists the executable that opens the connection; git's https helper and

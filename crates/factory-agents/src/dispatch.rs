@@ -112,6 +112,13 @@ pub trait Environments: CommandPort<Level = L3> + Send + Sync {
         key: &(String, String),
         config: &factory_environment::openshell::OpenshellConfig,
     ) -> std::result::Result<factory_environment::provision::Resolved, String>;
+    /// Bring the checkout a sandboxed run is uploaded from level with its upstream, when
+    /// its `openshell:` block asks for that.
+    async fn refresh_environment_checkout(
+        &self,
+        request: factory_environment::provision::Refresh<'_>,
+        notes: &dyn factory_environment::provision::Notes,
+    );
     async fn prepare_environment(
         &self,
         request: factory_environment::provision::PrepareRequest<'_>,
