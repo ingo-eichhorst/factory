@@ -699,11 +699,11 @@ pub fn run_usage_with_prior(
 
 /// The session id `factory task run --continue` (#178) should resume: from
 /// `snapshots` (a previous run's own), the harness session named by the
-/// *newest* snapshot that saw one whose `adapter` matches. Older snapshots
-/// are never consulted even if a newer one is unknown -- an unanswered
-/// reading says nothing either way, so this looks further back only when the
-/// newer snapshot's `usage` is missing entirely, never when it simply lacks
-/// a session on this adapter (rule 6: never "latest session in this
+/// *newest* snapshot that saw one whose `adapter` matches. A snapshot that
+/// names none -- no answer, no session on this adapter, or only a process
+/// whose conversation the observer did not know
+/// (`HarnessUsage::is_process_placeholder`) -- says nothing either way, so
+/// this looks further back past it (rule 6: never "latest session in this
 /// directory", only what this task's own adapter was actually seen running
 /// as).
 pub fn newest_session_id_for_adapter(snapshots: &[UsageSnapshot], adapter: &str) -> Option<String> {
@@ -1724,6 +1724,26 @@ mod tests {
             newest_session_id_for_adapter(&snaps, "pi"),
             None,
             "never seen running as pi"
+        );
+    }
+
+    #[test]
+    fn newest_session_id_for_adapter_never_answers_with_a_process_listed_by_its_pid() {
+        let claude = |id: &str| {
+            let mut s = session(id, None, 0, None);
+            s.adapter = Some("claude-code".into());
+            s
+        };
+        let mut snaps = vec![snap(SnapshotPoint::Dispatch, 0, Some(usage(vec![claude("proc-4242")])))];
+        assert_eq!(newest_session_id_for_adapter(&snaps, "claude-code"), None);
+
+        // The newest reading knowing only the process takes nothing away
+        // from an older one that saw its conversation.
+        snaps.push(snap(SnapshotPoint::TurnEnded, 5, Some(usage(vec![claude("the-conversation")]))));
+        snaps.push(snap(SnapshotPoint::RunEnd, 9, Some(usage(vec![claude("proc-4242")]))));
+        assert_eq!(
+            newest_session_id_for_adapter(&snaps, "claude-code"),
+            Some("the-conversation".into())
         );
     }
 
