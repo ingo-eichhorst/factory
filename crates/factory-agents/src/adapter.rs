@@ -1267,8 +1267,9 @@ pub trait Agent: Send + Sync {
 
     /// The conversation a process of this harness that is running now is
     /// in, read from where the harness itself keeps it by process id --
-    /// declared the same way as `resume_spec`, and asked only by
-    /// `factory agent restart` when the runtime's usage named none. Never
+    /// declared the same way as `resume_spec`. Asked by `factory agent
+    /// restart` when the runtime's usage named none, and by the supervisor,
+    /// so an agent whose session dies comes back where it was. Never
     /// "the latest conversation in this directory": `None`, the default and
     /// what a plugin gets, means this harness keeps no such record, and the
     /// restart says it found no conversation rather than guessing one.

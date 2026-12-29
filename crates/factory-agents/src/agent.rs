@@ -133,9 +133,11 @@ pub struct AgentSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<DateTime<Utc>>,
     /// The harness's own conversation this instance is in, as far as Factory
-    /// knows it: written by `factory agent restart` before it stops anything,
-    /// so a restart that cannot finish still says which conversation to pick
-    /// back up, and kept on the session it resumed. A fresh start has none.
+    /// knows it: noted by the supervisor about once a minute while the
+    /// session is up, so one that dies comes back on it, and written by
+    /// `factory agent restart` before it stops anything, so a restart that
+    /// cannot finish still says which conversation to pick back up. A fresh
+    /// start has none until something is said in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
     pub started_at: DateTime<Utc>,

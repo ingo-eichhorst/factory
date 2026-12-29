@@ -52,7 +52,8 @@ pub enum RuntimeStatus {
     Idle,
     Working,
     Blocked,
-    /// The session is no longer there.
+    /// The session is no longer there, or the harness in it is not: a
+    /// terminal with nothing left in it but its shell will never answer.
     Gone,
     Unknown,
 }
@@ -359,13 +360,23 @@ pub trait AgentRuntime: Send + Sync {
     /// The processes in the foreground of this session now, harness first
     /// when the runtime can tell. Empty, the default, is the honest answer
     /// of a runtime that cannot see them; an error is one that could and
-    /// did not answer. Asked only by `factory agent restart`, for a
-    /// harness that keeps its live conversation id by process.
+    /// did not answer. Asked for a harness that keeps its live conversation
+    /// id by process: by `factory agent restart`, and by the supervisor,
+    /// which notes the conversation a standing agent would come back on.
     async fn processes(&self, _session: &SessionRef) -> Result<Vec<SessionProcess>> {
         Ok(Vec::new())
     }
 
     async fn stop(&self, session: &SessionRef) -> Result<()>;
+
+    /// Take away what a session that went `Gone` on its own left behind --
+    /// the terminal its harness ran in, with nothing in it but a shell -- once
+    /// another has taken its place. Unlike `stop` it touches nothing else, and
+    /// nothing at all while anything is still running there. The default is a
+    /// runtime that leaves nothing behind.
+    async fn clear_remains(&self, _session: &SessionRef) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
