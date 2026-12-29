@@ -2,14 +2,17 @@
 """The addresses of an instance's `http` interfaces, and nothing else in its
 config.
 
-    http_binds.py release      <config> <lan-ip> <port>
+    http_binds.py release      <config> 127.0.0.1|<lan-ip> <port>
+    http_binds.py lan          <config> <port>
     http_binds.py rebind       <config> <old-ip> <new-ip>
     http_binds.py has-loopback <config> <port>
 
-`release` puts the LAN entry on <lan-ip>:<port> and makes sure there is a
-loopback entry on the same port, which is the one Tailscale Serve proxies to.
-`rebind` moves the entries on <old-ip> to <new-ip>, ports kept, and touches no
-other. `has-loopback` answers with its exit status.
+`release` makes sure there is a loopback entry on <port>, which is the one
+Tailscale Serve proxies to. With a LAN address it also puts the LAN entry on
+<lan-ip>:<port>; with 127.0.0.1 it takes the LAN entry out, if there is one.
+`lan` prints the address the environment has on the LAN, and nothing for one
+that is loopback only. `rebind` moves the entries on <old-ip> to <new-ip>,
+ports kept, and touches no other. `has-loopback` answers with its exit status.
 
 The file is edited by line rather than parsed and written back: it is
 somebody's config, comments included, and macOS ships no YAML module. Only the
@@ -23,7 +26,9 @@ import pathlib
 import re
 import sys
 
+LOOPBACK = "127.0.0.1"
 DEFAULT_BIND = "127.0.0.1:8787"  # factory-infrastructure's DEFAULT_HTTP_BIND
+SERVE_NOTE = "             # loopback: Tailscale Serve proxies to this one"
 VALUE = r"""(?P<value>"[^"]*"|'[^']*'|[^\s#]\S*)?(?P<tail>\s*(?:\#.*)?)$"""
 
 
@@ -65,7 +70,7 @@ class Http:
             return self.host == "localhost"
 
     def serves_loopback(self, port):
-        return self.host in ("127.0.0.1", "localhost") and self.port == port
+        return self.host in (LOOPBACK, "localhost") and self.port == port
 
     def move(self, lines, bind):
         """Rewrites the bind in place. An entry without one gets a line, which
@@ -135,21 +140,44 @@ def insert_entry(lines, at, indent, bind, comment=""):
     lines[at:at] = ["%s- kind: http%s" % (" " * indent, comment), "%s  bind: %s" % (" " * indent, bind)]
 
 
-def lan_entry(entries, port):
-    """The entry a release owns. `init` writes a loopback one on the default
-    port; that one becomes the LAN entry, but never the one Serve uses."""
+def lan_entries(entries, port):
+    """The entries that put this environment on the LAN: none for one that is
+    loopback only. An entry on another port is somebody's own, unless nothing
+    is on this port yet: then it is what the environment had before."""
     outward = [e for e in entries if not e.is_loopback]
-    if outward:
-        return outward[0]
-    if entries and not any(e.serves_loopback(port) for e in entries):
-        return entries[0]
-    return None
+    here = [e for e in outward if e.port == port]
+    if here or any(e.serves_loopback(port) for e in entries):
+        return here
+    return outward[:1]
 
 
-def release(lines, lan, port):
+def release_on_loopback(lines, port):
+    bind = "%s:%s" % (LOOPBACK, port)
+    entries = http_entries(lines)
+    lan = lan_entries(entries, port)
+    ports = [port] + [e.port for e in lan]
+    ours = next((e for p in ports for e in entries if e.serves_loopback(p)), None)
+    # Without one, the LAN entry or the one `init` wrote becomes it.
+    ours = ours or (lan or entries or [None])[0]
+    if ours is None:
+        items = interface_items(lines)
+        insert_entry(lines, items[-1][1], indent_of(lines[items[0][0]]), bind, SERVE_NOTE)
+        return
+    gone = [i for i, e in enumerate(entries) if e in lan and e is not ours]
+    ours.move(lines, bind)
+    entries = http_entries(lines)
+    for i in reversed(gone):
+        del lines[entries[i].start:entries[i].end]
+
+
+def release_on_lan(lines, lan, port):
     bind = "%s:%s" % (lan, port)
     entries = http_entries(lines)
-    entry = lan_entry(entries, port)
+    entry = next(iter(lan_entries(entries, port)), None)
+    if entry is None and entries and not any(e.serves_loopback(port) for e in entries):
+        # `init` writes a loopback entry on the default port. That one becomes
+        # the LAN entry, but never the one Serve uses.
+        entry = entries[0]
     if entry is None:
         items = interface_items(lines)
         at = entries[0].start if entries else items[-1][1]
@@ -164,11 +192,10 @@ def release(lines, lan, port):
     # Any other one is somebody's own.
     ours = next((e for p in (port, old_port) for e in entries if e.serves_loopback(p)), None)
     if ours is not None:
-        ours.move(lines, "127.0.0.1:%s" % port)
+        ours.move(lines, "%s:%s" % (LOOPBACK, port))
     else:
         lan_now = next(e for e in entries if e.bind == bind)
-        insert_entry(lines, lan_now.end, indent_of(lines[lan_now.start]), "127.0.0.1:%s" % port,
-                     "             # loopback: Tailscale Serve proxies to this one")
+        insert_entry(lines, lan_now.end, indent_of(lines[lan_now.start]), "%s:%s" % (LOOPBACK, port), SERVE_NOTE)
 
 
 def rebind(lines, old, new):
@@ -190,8 +217,15 @@ def main(argv):
 
     if command == "has-loopback" and len(args) == 1:
         raise SystemExit(0 if any(e.serves_loopback(args[0]) for e in http_entries(lines)) else 1)
+    if command == "lan" and len(args) == 1:
+        for entry in lan_entries(http_entries(lines), args[0])[:1]:
+            print(entry.host)
+        return
     if command == "release" and len(args) == 2:
-        release(lines, *args)
+        if args[0] == LOOPBACK:
+            release_on_loopback(lines, args[1])
+        else:
+            release_on_lan(lines, *args)
     elif command == "rebind" and len(args) == 2:
         rebind(lines, *args)
     else:

@@ -1,6 +1,6 @@
 //! `.claude/skills/release/scripts/`: which address a released environment
-//! listens on and where Tailscale Serve points, when the host's LAN address
-//! changes and when it does not.
+//! listens on and where Tailscale Serve points: on loopback only, and on the
+//! LAN, when the host's address there changes and when it does not.
 //!
 //! Nothing here reaches a real environment. The skill is copied into a
 //! throwaway repository, `HOME` is a temporary directory, and every command
@@ -55,7 +55,8 @@ const STUBS: &[(&str, &str)] = &[
     ),
     (
         "launchctl",
-        "#!/bin/bash\nif [ \"$1\" = kickstart ]; then\n\
+        "#!/bin/bash\nif [ \"$1\" = print ] && [ -s \"$MODEL/starts\" ]; then echo 'state = running'; fi\n\
+         if [ \"$1\" = kickstart ]; then\n\
          \"$HOME/.local/bin/factory-daemon\" --root \"$HOME/business-factory\" run >> \"$MODEL/launchd.log\" 2>&1 &\nfi\n",
     ),
     ("sleep", "#!/bin/sh\n[ \"$1\" = 0.1 ] && exec /bin/sleep 0.01\nexec /bin/sleep \"$@\"\n"),
@@ -84,6 +85,11 @@ fn stderr(output: &Output) -> String {
 /// around it.
 fn config(interfaces: &str) -> String {
     format!("version: 1\ndaemon:\n  interfaces:\n  - kind: cli\n{interfaces}  tick_seconds: 5\nscopes: []\n")
+}
+
+/// `http` entries on these addresses, in this order.
+fn on(binds: &[&str]) -> String {
+    binds.iter().map(|bind| format!("  - kind: http\n    bind: {bind}\n")).collect()
 }
 
 /// One set of stubs and one daemon for every fixture: macOS checks a new
@@ -193,6 +199,27 @@ impl Host {
         .unwrap();
     }
 
+    /// The company instance: installed, with this config, not running.
+    fn company(&self, interfaces: &str) -> PathBuf {
+        let file = self.dir.join("business-factory/.factory/config.yaml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, config(interfaces)).unwrap();
+        let bin = self.dir.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(stubs().join("stub-daemon"), bin.join("factory-daemon")).unwrap();
+        file
+    }
+
+    /// Nothing listens on the LAN, nothing asked for an address there, and
+    /// Serve points at loopback.
+    fn is_off_the_lan(&self, port: u16, when: &str) {
+        assert_eq!(self.read("listening"), format!("http://127.0.0.1:{port}\n"), "{when}");
+        assert_eq!(self.read("serve"), format!("http://127.0.0.1:{port}\n"), "{when}");
+        let probes = self.read("probes");
+        assert!(probes.lines().any(|url| url == format!("https://host.example.ts.net:{port}")), "{when}: {probes}");
+        assert!(!probes.contains("192.168."), "{when}: the LAN was probed: {probes}");
+    }
+
     fn production_config(&self) -> PathBuf {
         self.env_file("production", "root/.factory/config.yaml")
     }
@@ -230,7 +257,63 @@ impl Drop for Host {
 const LOOPBACK_NOTE: &str = "             # loopback: Tailscale Serve proxies to this one";
 
 #[test]
-fn a_release_owns_the_lan_entry_and_one_loopback_entry_and_no_other_line() {
+fn a_loopback_only_release_owns_one_loopback_entry_and_takes_the_lan_entry_out() {
+    let host = Host::new(&[NEW]);
+    let (ours, lan) = ("127.0.0.1:8791", format!("{OLD}:8791"));
+    let cases = [
+        ("as it is", on(&[ours]), on(&[ours])),
+        ("what `init` writes", on(&["127.0.0.1:8787"]), on(&[ours])),
+        ("no bind of its own", "  - kind: http\n".into(), on(&[ours])),
+        ("no http entry", String::new(), format!("  - kind: http{LOOPBACK_NOTE}\n    bind: {ours}\n")),
+        ("both", on(&[&lan, ours]), on(&[ours])),
+        ("both, the other way round", on(&[ours, &lan]), on(&[ours])),
+        ("a LAN entry alone", on(&[&lan]), on(&[ours])),
+        ("a wildcard", on(&["0.0.0.0:8791"]), on(&[ours])),
+        ("two outward ones", on(&["0.0.0.0:8791", &lan, ours]), on(&[ours])),
+        ("another port before", on(&[&format!("{OLD}:8790"), "127.0.0.1:8790"]), on(&[ours])),
+        ("somebody's own ports", on(&[&lan, ours, "127.0.0.1:9999", "10.0.0.7:9998"]), on(&[ours, "127.0.0.1:9999", "10.0.0.7:9998"])),
+        (
+            "comments around it",
+            format!("  # one\n  - kind: http   # LAN\n    bind: {lan}\n  # two\n{}  # three\n", on(&[ours])),
+            format!("  # one\n  # two\n{}  # three\n", on(&[ours])),
+        ),
+    ];
+    for (name, before, after) in cases {
+        let (written, output) = host.binds(&config(&before), &["release", "127.0.0.1", "8791"]);
+        assert!(output.status.success(), "{name}: {}", stderr(&output));
+        assert_eq!(written, config(&after), "{name}");
+        let (again, _) = host.binds(&written, &["release", "127.0.0.1", "8791"]);
+        assert_eq!(again, written, "{name}: a second release changes nothing");
+    }
+}
+
+#[test]
+fn only_an_entry_on_the_environments_own_port_puts_it_on_the_lan() {
+    let host = Host::new(&[NEW]);
+    let lan = format!("{OLD}:8791");
+    let cases = [
+        ("loopback", on(&["127.0.0.1:8791"]), ""),
+        ("loopback, spelled otherwise", on(&["localhost:8791", "\"[::1]:8791\""]), ""),
+        ("what `init` writes", on(&["127.0.0.1:8787"]), ""),
+        ("no http entry", String::new(), ""),
+        ("both", on(&["127.0.0.1:8791", &lan]), OLD),
+        ("the LAN alone", on(&[&lan]), OLD),
+        ("a wildcard", on(&["0.0.0.0:8791"]), "0.0.0.0"),
+        ("another port before", on(&[&format!("{OLD}:8790"), "127.0.0.1:8790"]), OLD),
+        ("somebody's own port", on(&["127.0.0.1:8791", "10.0.0.7:9998"]), ""),
+    ];
+    for (name, interfaces, expected) in cases {
+        let (_, output) = host.binds(&config(&interfaces), &["lan", "8791"]);
+        assert!(output.status.success(), "{name}: {}", stderr(&output));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected, "{name}");
+    }
+    // Not knowing is an error, never "it is not on the LAN".
+    let (_, output) = host.binds(&config("  - { kind: http, bind: 0.0.0.0:8791 }\n"), &["lan", "8791"]);
+    assert!(!output.status.success());
+}
+
+#[test]
+fn a_release_on_the_lan_owns_that_entry_and_one_loopback_entry_and_no_other_line() {
     let host = Host::new(&[NEW]);
     let both = |note: &str| {
         config(&format!("  - kind: http\n    bind: {NEW}:8791\n  - kind: http{note}\n    bind: 127.0.0.1:8791\n"))
@@ -250,6 +333,11 @@ fn a_release_owns_the_lan_entry_and_one_loopback_entry_and_no_other_line() {
             config(&format!(
                 "  - kind: http\n    bind: {NEW}:8791\n  - kind: http{LOOPBACK_NOTE}\n    bind: 127.0.0.1:8791\n  - kind: http\n    bind: 127.0.0.1:9999\n"
             )),
+        ),
+        (
+            "somebody's own LAN port",
+            config(&on(&["127.0.0.1:8791", "10.0.0.7:9998"])),
+            config(&on(&[&format!("{NEW}:8791"), "127.0.0.1:8791", "10.0.0.7:9998"])),
         ),
     ];
     for (name, before, after) in cases {
@@ -283,16 +371,16 @@ fn a_release_keeps_the_company_configs_comments_and_health_checks() {
 #[test]
 fn a_config_that_cannot_be_edited_safely_is_refused_and_left_alone() {
     let host = Host::new(&[NEW]);
-    let on = |bind: &str| format!("  - kind: http\n    bind: {bind}\n");
-    let cases: [(&str, String, &[&str], &str); 6] = [
-        ("twice on one address", config(&on(&format!("{NEW}:8791")).repeat(2)), &["release", NEW, "8791"], "two http interfaces"),
+    let cases: [(&str, String, &[&str], &str); 7] = [
+        ("twice on one address", config(&on(&[&format!("{NEW}:8791")]).repeat(2)), &["release", NEW, "8791"], "two http interfaces"),
+        ("twice on loopback", config(&on(&["127.0.0.1:8791"]).repeat(2)), &["release", "127.0.0.1", "8791"], "two http interfaces"),
         ("flow style", config("  - { kind: http, bind: 127.0.0.1:8791 }\n"), &["release", NEW, "8791"], "several lines"),
         ("no list", "version: 1\ndaemon:\n  tick_seconds: 5\n".into(), &["release", NEW, "8791"], "interfaces"),
-        ("rebind of a wildcard", config(&on("0.0.0.0:8790")), &["rebind", OLD, NEW], "no http interface listens on"),
-        ("rebind of loopback", config(&on("127.0.0.1:8790")), &["rebind", OLD, NEW], "no http interface listens on"),
+        ("rebind of a wildcard", config(&on(&["0.0.0.0:8790"])), &["rebind", OLD, NEW], "no http interface listens on"),
+        ("rebind of loopback", config(&on(&["127.0.0.1:8790"])), &["rebind", OLD, NEW], "no http interface listens on"),
         (
             "rebind onto a taken address",
-            config(&format!("{}{}", on(&format!("{OLD}:8790")), on(&format!("{NEW}:8790")))),
+            config(&on(&[&format!("{OLD}:8790"), &format!("{NEW}:8790")])),
             &["rebind", OLD, NEW],
             "two http interfaces",
         ),
@@ -305,11 +393,126 @@ fn a_config_that_cannot_be_edited_safely_is_refused_and_left_alone() {
     }
 }
 
+/// The mode has no option to remember: whatever the scripts do to such an
+/// environment, and whatever address the host gets, it stays off the LAN.
 #[test]
-fn every_kind_of_release_listens_on_both_and_points_serve_at_loopback() {
-    // A fresh ad-hoc environment.
+fn a_loopback_only_environment_stays_so_through_every_script() {
+    let loopback = on(&["127.0.0.1:8790"]);
     let host = Host::new(&[NEW]);
-    let output = host.release("review-1", &["--scope", "demo=/tmp/demo"]);
+    host.production("127.0.0.1", &loopback);
+
+    let output = host.script("ensure.sh", &["production"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    host.is_off_the_lan(8790, "ensure.sh starts it");
+    let output = host.script("ensure.sh", &["production"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stderr(&output).contains("already running"), "{}", stderr(&output));
+    host.is_off_the_lan(8790, "ensure.sh finds it running");
+    assert!(!host.read("recorded").contains("LAN"), "the receipts name no LAN probe: {}", host.read("recorded"));
+
+    // Another lease, and then no address at all.
+    for addresses in [&[OLD][..], &[]] {
+        host.has_addresses(addresses);
+        let output = host.release("production", &[]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(stderr(&output).contains("not on the LAN"), "{}", stderr(&output));
+        host.is_off_the_lan(8790, "release.sh");
+        assert!(host.script("stop.sh", &["production"]).status.success());
+        let output = host.script("ensure.sh", &["production"]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        host.is_off_the_lan(8790, "ensure.sh after a release");
+    }
+    assert_eq!(std::fs::read_to_string(host.production_config()).unwrap(), config(&loopback));
+    let released = host.released();
+    assert!(released.contains("\nbind: 127.0.0.1\n") && released.contains("\nlan_url: http://127.0.0.1:8790\n"), "{released}");
+    let output = host.script("status.sh", &["production"]);
+    let line = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(line.contains(" up ") && line.contains("local http://127.0.0.1:8790"), "{line}");
+    host.is_off_the_lan(8790, "status.sh");
+
+    // The company instance, which launchd starts and `env_bind` used to put
+    // on the LAN whatever its config said.
+    let loopback = on(&["127.0.0.1:8791"]);
+    let host = Host::new(&[NEW]);
+    let company = host.company(&loopback);
+    for step in ["starts", "finds running"] {
+        let output = host.script("ensure.sh", &["staging"]);
+        assert!(output.status.success(), "{step}: {}", stderr(&output));
+        host.is_off_the_lan(8791, step);
+    }
+    assert_eq!(host.read("starts"), "started\n");
+    let output = host.release("staging", &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    host.is_off_the_lan(8791, "release.sh");
+    assert_eq!(std::fs::read_to_string(&company).unwrap(), config(&loopback));
+}
+
+/// As production was on 2026-12-29: taken off the LAN by hand, with RELEASED
+/// still naming the address, once still there and once gone.
+#[test]
+fn a_released_lan_address_does_not_put_an_environment_back_on_the_lan() {
+    let loopback = on(&["127.0.0.1:8790"]);
+    for addresses in [&[OLD][..], &[NEW]] {
+        let host = Host::new(addresses);
+        host.production(OLD, &loopback);
+        let output = host.script("ensure.sh", &["production"]);
+        assert!(output.status.success(), "{addresses:?}: {}", stderr(&output));
+        host.is_off_the_lan(8790, "ensure.sh");
+        let output = host.release("production", &[]);
+        assert!(output.status.success(), "{addresses:?}: {}", stderr(&output));
+        host.is_off_the_lan(8790, "release.sh");
+        assert_eq!(std::fs::read_to_string(host.production_config()).unwrap(), config(&loopback), "{addresses:?}");
+        assert!(host.released().contains("\nbind: 127.0.0.1\n"), "{}", host.released());
+    }
+}
+
+#[test]
+fn bind_is_how_an_environment_gets_on_the_lan_and_off_it() {
+    let host = Host::new(&[NEW]);
+    let both = on(&[&format!("{NEW}:8790"), "127.0.0.1:8790"]);
+    host.production("127.0.0.1", &on(&["127.0.0.1:8790"]));
+    let written = || std::fs::read_to_string(host.production_config()).unwrap();
+
+    // Refused before anything is built, written or stopped.
+    for wrong in ["0.0.0.0", "0", "::", "[::]", "*", "::1", "127.0.0.2", ""] {
+        let output = host.release("production", &["--bind", wrong]);
+        assert!(!output.status.success(), "--bind {wrong:?}");
+        assert_eq!(written(), config(&on(&["127.0.0.1:8790"])), "--bind {wrong:?}");
+    }
+    assert_eq!(host.read("starts"), "");
+
+    // Asked for once, kept by the next release.
+    for extra in [&["--bind", NEW][..], &[]] {
+        let output = host.release("production", extra);
+        assert!(output.status.success(), "{extra:?}: {}", stderr(&output));
+        assert_eq!(written(), config(&both), "{extra:?}");
+        assert_eq!(host.read("listening"), format!("http://{NEW}:8790\nhttp://127.0.0.1:8790\n"), "{extra:?}");
+        assert_eq!(host.read("serve"), "http://127.0.0.1:8790\n", "{extra:?}");
+        assert!(host.released().contains(&format!("\nbind: {NEW}\n")), "{extra:?}: {}", host.released());
+    }
+
+    // And off again, for good.
+    std::fs::write(host.model("probes"), "").unwrap();
+    for extra in [&["--bind", "localhost"][..], &[]] {
+        let output = host.release("production", extra);
+        assert!(output.status.success(), "{extra:?}: {}", stderr(&output));
+        assert_eq!(written(), config(&on(&["127.0.0.1:8790"])), "{extra:?}");
+        host.is_off_the_lan(8790, "taken off");
+    }
+}
+
+#[test]
+fn every_kind_of_release_on_the_lan_listens_on_both_and_points_serve_at_loopback() {
+    // A fresh ad-hoc environment, which is on the LAN only when told to be.
+    let host = Host::new(&[NEW]);
+    let output = host.release("review-0", &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let listening = host.read("listening");
+    assert!(listening.starts_with("http://127.0.0.1:88") && listening.lines().count() == 1, "{listening}");
+    assert!(!host.read("probes").contains(NEW), "{}", host.read("probes"));
+
+    let host = Host::new(&[NEW]);
+    let output = host.release("review-1", &["--bind", NEW, "--scope", "demo=/tmp/demo"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let written = std::fs::read_to_string(host.env_file("review-1", "root/.factory/config.yaml")).unwrap();
     assert!(written.contains("  name: review-1\n") && written.contains("- name: demo\n  path: /tmp/demo"), "{written}");
@@ -333,9 +536,7 @@ fn every_kind_of_release_listens_on_both_and_points_serve_at_loopback() {
     // The company instance, with two bare entries: the shape that used to end
     // with both on the LAN address and a daemon that did not start.
     let host = Host::new(&[NEW]);
-    let company = host.dir.join("business-factory/.factory/config.yaml");
-    std::fs::create_dir_all(company.parent().unwrap()).unwrap();
-    std::fs::write(&company, config(&format!("  - kind: http\n    bind: {OLD}:8791\n  - kind: http\n    bind: 127.0.0.1:8791\n"))).unwrap();
+    host.company(&on(&[&format!("{OLD}:8791"), "127.0.0.1:8791"]));
     let output = host.release("staging", &[]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(host.read("listening"), format!("http://{NEW}:8791\nhttp://127.0.0.1:8791\n"));
@@ -373,11 +574,11 @@ fn ensure_moves_an_isolated_environment_off_an_address_the_host_lost() {
 
     // With one, the LAN entry moves and Serve goes to loopback.
     let host = Host::new(&[NEW]);
-    let on = |lan: &str| config(&format!("  - kind: http\n    bind: {lan}:8790\n  - kind: http\n    bind: 127.0.0.1:8790\n"));
-    host.production(OLD, &format!("  - kind: http\n    bind: {OLD}:8790\n  - kind: http\n    bind: 127.0.0.1:8790\n"));
+    let both = |lan: &str| on(&[&format!("{lan}:8790"), "127.0.0.1:8790"]);
+    host.production(OLD, &both(OLD));
     let output = host.script("ensure.sh", &["production"]);
     assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(std::fs::read_to_string(host.production_config()).unwrap(), on(NEW));
+    assert_eq!(std::fs::read_to_string(host.production_config()).unwrap(), config(&both(NEW)));
     assert_eq!(host.read("serve"), "http://127.0.0.1:8790\n");
 
     // The next lease finds it running: it says what to do and restarts nothing.
@@ -387,7 +588,7 @@ fn ensure_moves_an_isolated_environment_off_an_address_the_host_lost() {
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("stop.sh production, then ensure.sh production"), "{}", stderr(&output));
     assert_eq!(host.read("starts"), "started\n");
-    assert_eq!(std::fs::read_to_string(host.production_config()).unwrap(), on(NEW));
+    assert_eq!(std::fs::read_to_string(host.production_config()).unwrap(), config(&both(NEW)));
 }
 
 #[test]
