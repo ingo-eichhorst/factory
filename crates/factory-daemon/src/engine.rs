@@ -348,6 +348,7 @@ impl Engine {
                 booted_at: Utc::now(),
                 interfaces,
                 login,
+                refusals: Default::default(),
                 site_walks: Default::default(),
                 site_memory: Default::default(),
             },
@@ -542,10 +543,14 @@ impl Engine {
     pub async fn handle(self: &Arc<Self>, envelope: Envelope) -> Response {
         let caller = match self.caller_for(envelope.token.as_deref()).await {
             Ok(c) => c,
-            Err(e) => return Response::error(e.code(), e.to_string()),
+            Err(e) => {
+                self.note_refusal(None, &crate::refusals::name_of(&envelope.request), &e).await;
+                return Response::error(e.code(), e.to_string());
+            }
         };
         let request = self.bind_caller(&caller, envelope.request);
         if let Err(e) = self.authorize(&caller, &request).await {
+            self.note_refusal(Some(caller.describe()), &crate::refusals::name_of(&request), &e).await;
             return Response::error(e.code(), e.to_string());
         }
         // The request dispatcher covers the whole protocol and is a large

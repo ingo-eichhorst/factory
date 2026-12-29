@@ -35,6 +35,8 @@ pub struct Shared {
     pub(crate) interfaces: Vec<String>,
     /// The web interface's password and logins -- see `crate::login`.
     pub(crate) login: crate::login::Login,
+    /// Repeated refusals not journaled yet -- see `crate::refusals`.
+    pub(crate) refusals: crate::refusals::Refusals,
     /// The last walk of each scope's directory, with when it was taken. The
     /// site view asks for a scope's size on every run and agent event now, and
     /// a repository does not change size between two of them -- see

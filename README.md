@@ -6971,6 +6971,13 @@ nobody in until a new password is set. `factory task log factory:login` shows
 logins, failures (the first at once, the rest counted every ten minutes),
 log-outs and new passwords, without password, secret or address.
 
+**Refused requests** of agents are in `factory task log factory:access`: a
+token nobody issued, and a request the agent's role or run does not allow, with
+who asked, for what, and why not. The first is written at once, the same one
+again counted every ten minutes. No token is written down. A browser without a
+login (401) is not listed there. `.factory/factory.sqlite`, which holds these
+journals beside every task and token, is mode 0600.
+
 **What it protects against** is other devices and people on the network. It does
 not protect against a process that runs as the same user: that one can use the
 control socket, which asks for no login. It does not encrypt either. Over plain
