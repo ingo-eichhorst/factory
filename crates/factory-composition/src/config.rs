@@ -1236,8 +1236,10 @@ pub struct EscalationConfig {
 /// daemon:
 ///   harness_health:
 ///     enabled: true            # probe before dispatch (the default)
-///     timeout_seconds: 10      # how long `<harness> --version` may take
-///     cache_seconds: 180       # how long a healthy answer is trusted
+///     timeout_seconds: 10      # how long `<harness> --version` may take,
+///                              # and `--help` of each companion program
+///     cache_seconds: 180       # how long a healthy answer is trusted; one
+///                              # that covered companions never is
 ///     retry_seconds: 60        # how often an unhealthy one is probed again
 ///     repair_script: /path/to/factory/scripts/repair-harness
 ///     auto_repair: false       # opt-in: run repair_script on its own
