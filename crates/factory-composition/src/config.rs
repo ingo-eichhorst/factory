@@ -443,17 +443,7 @@ impl Config {
                 Some(_) => {}
             }
         }
-        if let Some(orchestrator) = self.daemon.orchestrator.as_ref().filter(|o| o.enabled) {
-            let root = self.scope.as_ref().ok_or_else(|| {
-                FactoryError::BadRequest("daemon.orchestrator needs the instance root's own scope:, where its agent is declared".into())
-            })?;
-            if !root.agents_with(&self.daemon.foreman).iter().any(|a| a.name() == orchestrator.agent) {
-                return Err(FactoryError::BadRequest(format!(
-                    "daemon.orchestrator.agent names {:?}, which the root scope {:?} does not declare",
-                    orchestrator.agent, root.name
-                )));
-            }
-        }
+        self.refuse_undeclared_orchestrator(self.scope.as_ref())?;
         self.validate_environments()?;
         self.validate_memory(self.scope.iter().chain(&self.scopes))?;
         for scope in self.scope.iter().chain(&self.scopes) {
@@ -482,6 +472,26 @@ impl Config {
                     )));
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Refuse an enabled `daemon.orchestrator` whose agent `root`, the
+    /// instance root's own scope, does not declare. The daemon asks the same
+    /// question of the scope as it would be before the roster takes an agent
+    /// out of it.
+    pub fn refuse_undeclared_orchestrator(&self, root: Option<&Scope>) -> Result<()> {
+        let Some(orchestrator) = self.daemon.orchestrator.as_ref().filter(|o| o.enabled) else {
+            return Ok(());
+        };
+        let root = root.ok_or_else(|| {
+            FactoryError::BadRequest("daemon.orchestrator needs the instance root's own scope:, where its agent is declared".into())
+        })?;
+        if !root.agents_with(&self.daemon.foreman).iter().any(|a| a.name() == orchestrator.agent) {
+            return Err(FactoryError::BadRequest(format!(
+                "daemon.orchestrator.agent names {:?}, which the root scope {:?} does not declare",
+                orchestrator.agent, root.name
+            )));
         }
         Ok(())
     }

@@ -602,6 +602,12 @@ Locally declared agents can be deleted from the same selected-scope roster;
 deleting a standing declaration also closes its session. Synthesized foremen
 and undeclared adapter defaults are shown but cannot be deleted there.
 
+The root scope is edited the same way. Its file is the instance's config too,
+so `roles:`, `dashboard:`, `infrastructure:` and the other instance-wide
+blocks stay as they are; a nested scope's file with a top-level `roles:` is
+refused. The agent an enabled `daemon.orchestrator` names cannot be deleted or
+renamed from here, because the daemon would not start again without it.
+
 **Renaming one (`#351`).** A locally declared agent can be renamed from its
 roster row -- **Rename…** is offered wherever **Delete** is -- or from the CLI:
 

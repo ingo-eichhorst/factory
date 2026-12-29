@@ -513,11 +513,22 @@ impl Engine {
         factory.config.secrets = secrets;
     }
 
+    /// One scope's declaration, after a write to its config. The root scope is
+    /// in the snapshot twice: discovery copies it into `config.scopes` and
+    /// leaves `config.scope`, which `Config::validate` reads as well -- left
+    /// as it was, the next role or dashboard edit would be checked against
+    /// agents that are gone.
     pub(crate) fn replace_scope(&self, id: &str, replacement: factory_core::config::Scope) {
         let mut factory = self
             .shared.factory
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(root) = factory.config.scope.as_mut().filter(|root| root.id == id) {
+            // Only the copy carries the path discovery gave it.
+            let path = std::mem::take(&mut root.path);
+            *root = replacement.clone();
+            root.path = path;
+        }
         if let Some(scope) = factory.config.scopes.iter_mut().find(|scope| scope.id == id) {
             *scope = replacement;
         }
