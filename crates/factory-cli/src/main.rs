@@ -63,7 +63,7 @@ struct Cli {
 
     /// Say which agent is calling. Factory sets FACTORY_TOKEN in every session
     /// it opens, so an agent rarely has to pass this.
-    #[arg(long, global = true, env = "FACTORY_TOKEN")]
+    #[arg(long, global = true, env = "FACTORY_TOKEN", hide_env_values = true)]
     token: Option<String>,
 
     #[command(subcommand)]
@@ -1848,7 +1848,7 @@ enum TaskCmd {
         error: Option<String>,
         /// Defaults to FACTORY_TASK_TOKEN, which the daemon sets in the
         /// session alongside FACTORY_TOKEN.
-        #[arg(long = "run-token", env = "FACTORY_TASK_TOKEN")]
+        #[arg(long = "run-token", env = "FACTORY_TASK_TOKEN", hide_env_values = true)]
         token: Option<String>,
     },
     /// `#275`: file a suggestion -- friction or an improvement idea -- on
@@ -1879,7 +1879,7 @@ enum TaskCmd {
         /// Your own estimate of tokens burned on this, if you can tell.
         #[arg(long = "wasted-tokens")]
         wasted_tokens: Option<u64>,
-        #[arg(long = "run-token", env = "FACTORY_TASK_TOKEN")]
+        #[arg(long = "run-token", env = "FACTORY_TASK_TOKEN", hide_env_values = true)]
         token: Option<String>,
     },
     /// Attach an immutable CycloneDX scan document to this run.
@@ -1890,7 +1890,7 @@ enum TaskCmd {
         /// Defaults to FACTORY_TASK_ID.
         #[arg(long)]
         id: Option<String>,
-        #[arg(long = "run-token", env = "FACTORY_TASK_TOKEN")]
+        #[arg(long = "run-token", env = "FACTORY_TASK_TOKEN", hide_env_values = true)]
         token: Option<String>,
     },
     /// What a harness's turn-end hook runs -- Claude Code's `Stop` and
@@ -1903,7 +1903,7 @@ enum TaskCmd {
         id: Option<String>,
         #[arg(long, value_enum)]
         event: HookEvent,
-        #[arg(long = "run-token", env = "FACTORY_TASK_TOKEN")]
+        #[arg(long = "run-token", env = "FACTORY_TASK_TOKEN", hide_env_values = true)]
         token: Option<String>,
     },
     /// What a sandboxed Claude Code run's status line runs: keeps the running
@@ -10560,5 +10560,31 @@ mod tests {
             part: Some(definition.part_shape().unwrap()),
         };
         assert!(super::lint_text(&lint).contains("over two sample parts (b after a)"));
+    }
+
+    #[test]
+    fn help_never_prints_the_value_of_a_secret_environment_variable() {
+        // Agents run `--help` inside a run, where these hold the run's own
+        // tokens, and clap prints an env-backed option's current value unless
+        // told not to. Only a variable known to hold no secret may be shown.
+        const SHOWN: [&str; 2] = ["FACTORY_ROOT", "FACTORY_URL"];
+        fn visit(command: &clap::Command, path: &str, seen: &mut Vec<String>, leaks: &mut Vec<String>) {
+            for arg in command.get_arguments() {
+                let Some(name) = arg.get_env().and_then(|name| name.to_str()) else { continue };
+                seen.push(name.to_string());
+                if !SHOWN.contains(&name) && !arg.is_hide_env_values_set() {
+                    leaks.push(format!("{path} --{} ({name})", arg.get_long().unwrap_or_default()));
+                }
+            }
+            for sub in command.get_subcommands() {
+                visit(sub, &format!("{path} {}", sub.get_name()), seen, leaks);
+            }
+        }
+        let (mut seen, mut leaks) = (Vec::new(), Vec::new());
+        visit(&<Cli as clap::CommandFactory>::command(), "factory", &mut seen, &mut leaks);
+        for name in ["FACTORY_TOKEN", "FACTORY_TASK_TOKEN"] {
+            assert!(seen.iter().any(|s| s == name), "{name} backs no option any more: {seen:?}");
+        }
+        assert!(leaks.is_empty(), "set hide_env_values = true on: {leaks:#?}");
     }
 }

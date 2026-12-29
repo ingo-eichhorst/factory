@@ -58,7 +58,7 @@ pub(crate) struct Target {
     /// Write the owner profile instead of this scope's facts.
     #[arg(long)]
     profile: bool,
-    #[arg(long = "run-token", env = "FACTORY_TASK_TOKEN")]
+    #[arg(long = "run-token", env = "FACTORY_TASK_TOKEN", hide_env_values = true)]
     token: Option<String>,
 }
 
@@ -102,7 +102,7 @@ pub(crate) enum SkillCmd {
         /// Defaults to FACTORY_TASK_ID.
         #[arg(long)]
         task: Option<String>,
-        #[arg(long = "run-token", env = "FACTORY_TASK_TOKEN")]
+        #[arg(long = "run-token", env = "FACTORY_TASK_TOKEN", hide_env_values = true)]
         token: Option<String>,
     },
     /// Proposed changes, newest first. Open ones unless --state says
