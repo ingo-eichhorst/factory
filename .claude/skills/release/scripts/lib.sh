@@ -102,14 +102,32 @@ known_envs() {
       ! -name '.*' -exec basename {} \; ; } 2>/dev/null | sort -u
 }
 
+# Is this environment kept off the LAN? Its config decides, because that is
+# what the daemon listens on. Where the config cannot be read, RELEASED does.
+# With neither, yes: the LAN is only ever something a person asked for.
+loopback_only() {
+  local lan
+  if lan="$(python3 "$HTTP_BINDS" lan "$(env_config "$1")" "$(port_for "$1")" 2>/dev/null)"; then
+    [ -z "$lan" ]
+  else
+    case "$(released_field "$1" bind || true)" in
+      ''|127.0.0.1) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+}
+
 env_bind() {
-  # The company service follows the machine's current LAN address. Isolated
+  # A loopback-only environment is on 127.0.0.1 whatever the LAN does. On the
+  # LAN, the company service follows the machine's current address. Isolated
   # environments keep the address they were released with so ensure.sh never
   # silently widens or narrows their reach. The one exception is an address
   # this host has lost (a new DHCP lease): ensure.sh then moves the environment
   # from that LAN address to the current one, writes it to RELEASED, and says
   # so -- see released_address_gone.
-  if [ "$(mode_for "$1")" = company ]; then
+  if loopback_only "$1"; then
+    printf '127.0.0.1\n'
+  elif [ "$(mode_for "$1")" = company ]; then
     lan_ipv4 || true
   else
     released_field "$1" bind || true
@@ -156,6 +174,7 @@ host_has_ipv4() {
 released_address_gone() {
   local bind
   [ "$(mode_for "$1")" != company ] || return 1
+  ! loopback_only "$1" || return 1
   bind="$(released_field "$1" bind || true)"
   is_private_ipv4 "$bind" || return 1
   ! host_has_ipv4 "$bind"
@@ -223,8 +242,8 @@ http_base() {
 
 loopback_base() { printf 'http://127.0.0.1:%s\n' "$(port_for "$1")"; }
 
-# Every release writes this interface. An instance last released before that
-# was so has only its LAN address until its next release.
+# Every release writes this interface. An instance on the LAN that was last
+# released before that was so has only its LAN address until its next release.
 has_loopback() {
   python3 "$HTTP_BINDS" has-loopback "$(env_config "$1")" "$(port_for "$1")" 2>/dev/null
 }
@@ -261,20 +280,22 @@ tailscale_url() {
 # move. The LAN address is the target only for an instance without one: sending
 # Serve to a loopback port nobody listens on would cut the route it repairs.
 configure_tailscale_serve() {
-  local env="$1" lan_url="${2:-}" bin port target
+  local env="$1" local_url="${2:-}" bin port target
   bin="$(tailscale_bin)" || { note "Tailscale CLI is unavailable"; return 1; }
   port="$(port_for "$env")"
-  if has_loopback "$env"; then
+  if loopback_only "$env" || has_loopback "$env"; then
     target="$(loopback_base "$env")"
     wait_for_http "$target" \
       || { note "$env: its loopback interface did not answer: $target; Tailscale Serve is unchanged"; return 1; }
   else
-    target="${lan_url:-$(http_base "$env")}"
+    target="${local_url:-$(http_base "$env")}"
     note "$env has no loopback interface until its next release; Tailscale Serve stays on $target"
   fi
   "$bin" serve --bg --yes --https="$port" "$target" >/dev/null
 }
 
+# The Tailscale URL, and the address the environment is on locally: the LAN
+# one, or loopback for an environment that is loopback only.
 verify_network_access() {
   local env="$1" local_url="${2:-}" tail_url
   local_url="${local_url:-$(http_base "$env")}"
@@ -284,7 +305,7 @@ verify_network_access() {
   wait_for_http "$tail_url" \
     || { note "$env: Tailscale URL did not answer: $tail_url"; return 1; }
   wait_for_http "$local_url" \
-    || { note "$env: local-network URL did not answer: $local_url"; return 1; }
+    || { note "$env: local URL did not answer: $local_url"; return 1; }
 }
 
 port_is_free() {

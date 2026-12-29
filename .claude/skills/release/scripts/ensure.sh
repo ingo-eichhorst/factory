@@ -9,7 +9,8 @@
 # which is the only honest thing to do without being told to release something
 # newer. The one thing it changes is an isolated environment's LAN address,
 # when this host no longer has the one it was released on: it moves to the
-# current one, and the output says so.
+# current one, and the output says so. An environment that is loopback only
+# has none, is checked on 127.0.0.1 and through Tailscale, and stays that way.
 #
 # Exits non-zero if anything that should be running is not, so it is safe to
 # put on a timer.
@@ -31,7 +32,7 @@ fi
 failed=0
 for env in "${targets[@]}"; do
   if is_running "$env"; then
-    if ! action="$(recovery_begin "$env" 'verify and repair routes for a running daemon' 'verify LAN and repair configured Tailscale Serve routes')"; then
+    if ! action="$(recovery_begin "$env" 'verify and repair routes for a running daemon' 'verify local HTTP and repair configured Tailscale Serve routes')"; then
       note "$env: could not persist a recovery start; no route repair was attempted"
       failed=1
       continue
@@ -53,7 +54,7 @@ for env in "${targets[@]}"; do
       note "$env is running but is not reachable through every required network route"
       failed=1
     fi
-    if ! recovery_end "$action" "$code" "$local_ok" "$routes_ok" 'ensure.sh observed its LAN and required-route probes'; then
+    if ! recovery_end "$action" "$code" "$local_ok" "$routes_ok" 'ensure.sh observed its local HTTP and required-route probes'; then
       note "$env: finish receipt could not be persisted; action $action remains awaiting a receipt"
       failed=1
     fi
@@ -131,7 +132,7 @@ for env in "${targets[@]}"; do
     tail -10 "$(env_log "$env")" >&2 || true
     failed=1
   fi
-  if ! recovery_end "$action" "$code" "$local_ok" "$routes_ok" "ensure.sh launch status $launch_code; observed LAN and required-route probes"; then
+  if ! recovery_end "$action" "$code" "$local_ok" "$routes_ok" "ensure.sh launch status $launch_code; observed local HTTP and required-route probes"; then
     note "$env: finish receipt could not be persisted; action $action remains awaiting a receipt"
     failed=1
   fi

@@ -22,10 +22,13 @@ usage: release.sh <env> <ref|worktree-path> [options]
                       before it is merged
 
 options:
-  --bind ADDR         LAN address to listen on (default: this machine's current
-                      default-route IPv4 address). Do not use a wildcard: it
-                      conflicts with Tailscale Serve on the same port. The
-                      environment also listens on 127.0.0.1, for Serve.
+  --bind ADDR         where to listen. Without it an environment stays as its
+                      config has it: loopback only, which is also what a new
+                      one gets, or on the LAN, at this machine's current
+                      default-route IPv4 address. A LAN address puts it on the
+                      LAN as well as on 127.0.0.1, where Tailscale Serve
+                      reaches it; 127.0.0.1 takes it off the LAN. Not a
+                      wildcard: that conflicts with Serve on the same port.
   --scope NAME=PATH   declare a scope on first release of this environment.
                       Repeatable. Later releases leave the config alone.
   --debug             build without optimisation -- faster, for ad-hoc looks
@@ -43,7 +46,7 @@ FORCE=0
 SCOPES=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --bind) [ $# -ge 2 ] || usage; BIND="$2"; shift 2 ;;
+    --bind) [ -n "${2:-}" ] || usage; BIND="$2"; shift 2 ;;
     --scope) [ $# -ge 2 ] || usage; SCOPES+=("$2"); shift 2 ;;
     --debug) PROFILE="debug"; shift ;;
     --force) FORCE=1; shift ;;
@@ -52,14 +55,23 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-BIND="${BIND:-$(lan_ipv4 || true)}"
-[ -n "$BIND" ] || die "cannot determine the local-network IPv4 address; pass --bind ADDR"
-case "$BIND" in
-  0.0.0.0|127.*|localhost|::1) die "--bind must be a LAN address, not $BIND" ;;
-esac
-
 case "$ENV_NAME" in
   ''|*[!a-zA-Z0-9_-]*) die "environment name must be letters, digits, - or _" ;;
+esac
+
+case "$BIND" in
+  '')
+    # The LAN is what a person asks for, once: an environment already on it
+    # stays there, and no other one is put there.
+    if loopback_only "$ENV_NAME"; then
+      BIND=127.0.0.1
+    else
+      BIND="$(lan_ipv4 || true)"
+      [ -n "$BIND" ] || die "$ENV_NAME is on the LAN, and this machine's address there cannot be determined; pass --bind ADDR"
+    fi ;;
+  127.0.0.1|localhost) BIND=127.0.0.1 ;;
+  0|0.0.0.0|'*'|::|'[::]') die "--bind must not be a wildcard ($BIND); pass a LAN address, or 127.0.0.1 for loopback only" ;;
+  127.*|::1|'[::1]') die "loopback only is --bind 127.0.0.1, not $BIND" ;;
 esac
 
 PORT="$(port_for "$ENV_NAME")"
@@ -147,6 +159,11 @@ fi
 
 DESCRIBE="$(git -C "$REPO" describe --tags --always "$SHA" 2>/dev/null || git -C "$REPO" rev-parse --short "$SHA")"
 note "releasing $ENV_NAME <- $SOURCE_DESC ($(git -C "$REPO" rev-parse --short "$SHA")${DIRTY:+, dirty=$DIRTY})"
+if [ "$BIND" = 127.0.0.1 ]; then
+  note "it listens on 127.0.0.1:$PORT, not on the LAN"
+else
+  note "it listens on the LAN, at $BIND:$PORT, and on 127.0.0.1:$PORT"
+fi
 
 # ----------------------------------------------------------------- the build
 
@@ -186,8 +203,9 @@ fi
 # The company instance is never fresh here; only its HTTP binds are changed.
 #
 # Those binds are the one thing every release must own: the environment's port
-# is not the instance's to remember across a rebind. One is the LAN address,
-# the other loopback, where Tailscale Serve reaches it whatever the LAN does.
+# is not the instance's to remember across a rebind. One is loopback, where
+# Tailscale Serve reaches it whatever the LAN does. The other is the LAN
+# address, for an environment that is on the LAN and for no other.
 python3 "$HTTP_BINDS" release "$CONFIG" "$BIND" "$PORT" \
   || die "could not set the http interfaces in $CONFIG; $ENV_NAME is left as it was"
 python3 - "$CONFIG" "$FRESH" "$ENV_NAME" "${SCOPES[@]+"${SCOPES[@]}"}" <<'PY'
@@ -293,7 +311,7 @@ if ! verify_network_access "$ENV_NAME" "$BASE"; then
   if [ "$MODE" != company ]; then
     "$(dirname "${BASH_SOURCE[0]}")/stop.sh" "$ENV_NAME" >/dev/null 2>&1 || true
   fi
-  die "$ENV_NAME is not reachable through both Tailscale and the local network"
+  die "$ENV_NAME is not reachable through both Tailscale and $BASE"
 fi
 
 TAILSCALE_URL="$(tailscale_url "$ENV_NAME")"
