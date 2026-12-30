@@ -1032,7 +1032,9 @@ lifecycle follow-up, pending whether herdr can reattach `sandbox exec --tty`.
   that is not a repository, through `download: workdir`, which never copies
   `.git` back over a live repository. A run in a git worktree is refused --
   its `.git` is a pointer into a repository the sandbox never receives --
-  with the way out in the reason: run the task with `--no-worktree`.
+  with the way out in the reason: run the task with `--no-worktree`. A bench
+  attempt always has a worktree, so `factory bench run` refuses such an agent
+  before it starts anything. With `upload: none` neither refusal applies.
 
 **Keeping the checkout level (`fast_forward`).** The host checkout is
 fast-forwarded to its branch's upstream twice: before the upload, so a run
@@ -2128,6 +2130,10 @@ nothing is stored or dispatched. It is a check at that moment, not a
 reservation: other work, including an earlier start's pending attempts,
 can still take a slot afterwards, and the attempt that then finds none is
 `skipped` as above. Restart recovery is not checked.
+
+An agent in an OpenShell sandbox with `upload: workdir` is refused in the same
+way, by name: that sandbox cannot carry a git worktree, and every attempt runs
+in one. An agent with nothing missing in this start is not looked at.
 
 Cancelling settles every attempt that was going, of the whole run or of the
 one agent named, as `cancelled`, even one whose judgement was already queued
