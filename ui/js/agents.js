@@ -1,6 +1,6 @@
 //! The roster and the agent: one line per agent with what it is doing and one
 //! button, and behind its name the agent itself in the detail overlay (#415)
-//! -- now, its tasks, its setup and, for a standing one, its terminal. All the
+//! -- now, its tasks, its setup and, for a standing one, its chat and its terminal. All the
 //! actions live there, per standing instance (#330): its own Terminal, Connect
 //! and Stop / Start, and a word before stopping one that somebody would lose
 //! something by.
@@ -11,6 +11,7 @@ import { readinessTag } from "./sandboxes.js";
 import { dateBadges } from "./dates.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { terminalBlock, wireTerminal, setTerminal } from "./terminal.js";
+import { showChat, stopChat } from "./chat.js";
 import { openDetail, registerDetail, showLayer } from "./detail.js";
 import { openCreate } from "./task-form.js";
 import { agentConfigurePayload, agentDeletePayload } from "./agent-config.js";
@@ -211,17 +212,19 @@ let spareOpen = false;
 /// The overlay while an agent is in it: whose, and what is looked at.
 let open = null;
 
-const PANE = { now: "Now", tasks: "Tasks", setup: "Setup", terminal: "Terminal" };
+const PANE = { now: "Now", tasks: "Tasks", setup: "Setup", chat: "Chat", terminal: "Terminal" };
+/// The ones that are about one instance, which their address then names.
+const OF_ONE = ["chat", "terminal"];
 
 function openAgentLayer(args) {
   const at = readAgentLayer(args);
   const a = findDeclared(at.scope, at.name);
-  const panes = (a ? (a.lifetime === "task" ? ["now", "tasks", "setup"] : ["now", "tasks", "setup", "terminal"]) : ["now"])
+  const panes = (a ? (a.lifetime === "task" ? ["now", "tasks", "setup"] : ["now", "tasks", "setup", "chat", "terminal"]) : ["now"])
     .map((id) => ({ id, label: PANE[id] }));
   const view = openDetail({
     init: () => { open = { ...at, view: null, pointed: "", timer: null }; },
     kind: "agent", what: "Agent", panes, tab: at.tab,
-    args: () => agentLayer(open.scope, open.name, open.view?.tab || open.tab, open.view?.tab === "terminal" ? open.instance : null).slice(1),
+    args: () => agentLayer(open.scope, open.name, open.view?.tab || open.tab, OF_ONE.includes(open.view?.tab) ? open.instance : null).slice(1),
     onTab: () => renderAgent(),
   });
   open.view = view;
@@ -295,7 +298,7 @@ export function renderAgent() {
 
   const tasks = [...state.tasks.values()].filter((t) => t.scope === scope && t.agent === name)
     .sort((x, y) => String(y.last_run_at || y.updated_at).localeCompare(String(x.last_run_at || x.updated_at)));
-  const tabs = view.pane("terminal") ? ["now", "tasks", "setup", "terminal"] : ["now", "tasks", "setup"];
+  const tabs = view.pane("terminal") ? ["now", "tasks", "setup", "chat", "terminal"] : ["now", "tasks", "setup"];
   view.tabs(tabs.map((id) => ({
     id, label: PANE[id], count: id === "tasks" ? tasks.length : undefined,
     dot: id === "now" && (a.error || a.active.some((w) => w.status === "blocked")) ? (a.error ? "bad" : "warn") : false,
@@ -305,6 +308,8 @@ export function renderAgent() {
   setHtml(view.pane("tasks"), tasksHtml(tasks));
   setHtml(view.pane("setup"), setupHtml(scope, a, standing, instances));
   if (view.tab === "terminal") renderAgentTerminal(scope, a, instances);
+  if (view.tab === "chat") renderAgentChat(a, instances);
+  else stopChat();
 }
 
 const facts = (rows) => `<dl class="d-facts">${rows.filter((r) => r && r[1] !== "").map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>`;
@@ -411,11 +416,34 @@ function agentNotes(a) {
   return notes.join(" · ");
 }
 
+/// The instance the chat or the terminal is of: the one asked for, else one
+/// that is up.
+function shownInstance(instances) {
+  return instances.find((i) => i.instance === open.instance) || instances.find(isLive) || instances[0];
+}
+
+/// `act` is what a press on another instance does.
+function instancePicker(instances, id, act) {
+  return instances.length > 1 ? `<div class="seg" role="group" aria-label="Instance">${instances.map((i) =>
+    `<button type="button" data-act="${act}" data-id="${esc(i.id)}" class="${i.id === id ? "on" : ""}" aria-pressed="${i.id === id}">#${esc(String(i.instance))}</button>`).join("")}</div>` : "";
+}
+
+/// Its chat, likewise: `showChat` leaves one that is already up alone.
+function renderAgentChat(a, instances) {
+  const pane = open.view.pane("chat");
+  const instance = shownInstance(instances);
+  if (!$("a-chat")) pane.innerHTML = `<div id="a-chat-instances"></div><div class="c-chat" id="a-chat"></div>`;
+  if (instance) open.instance = instance.instance;
+  const id = instance?.id || a.id;
+  setHtml($("a-chat-instances"), instancePicker(instances, id, "chat"));
+  showChat($("a-chat"), id, instance ? isLive(instance) : isLive(a));
+}
+
 /// The terminal of one instance, built once so that an update leaves the
 /// stream and what is on it alone.
 function renderAgentTerminal(scope, a, instances) {
   const pane = open.view.pane("terminal");
-  const instance = instances.find((i) => i.instance === open.instance) || instances.find(isLive) || instances[0];
+  const instance = shownInstance(instances);
   const id = instance?.id || a.id;
   if (!$("t-term")) {
     pane.innerHTML = `<div class="a-bar"><div id="a-instances"></div>
@@ -426,8 +454,7 @@ function renderAgentTerminal(scope, a, instances) {
     wireTerminalButtons();
   }
   if (instance) open.instance = instance.instance;
-  setHtml($("a-instances"), instances.length > 1 ? `<div class="seg" role="group" aria-label="Instance">${instances.map((i) =>
-    `<button type="button" data-act="term" data-id="${esc(i.id)}" class="${i.id === id ? "on" : ""}" aria-pressed="${i.id === id}">#${esc(String(i.instance))}</button>`).join("")}</div>` : "");
+  setHtml($("a-instances"), instancePicker(instances, id, "term"));
   const live = instance ? isLive(instance) : isLive(a);
   $("a-stop").disabled = !live;
   const at = `${id}:${live}`;
@@ -543,6 +570,8 @@ export async function agentAction(el) {
       await api("/api/agents/role", { method: "POST", body: JSON.stringify({ id: el.dataset.id, role: el.value }) });
     } else if (act === "term") {
       return openAgent(el.dataset.id);
+    } else if (act === "chat") {
+      return openAgent(el.dataset.id, "chat");
     } else if (act === "task") {
       return openCreate({ scope: el.dataset.scope, agent: el.dataset.agent });
     } else if (act === "configure") {
@@ -923,8 +952,8 @@ async function createAgent(scope) {
   }
 }
 
-/// One instance's terminal (#330): the agent's overlay, on that instance.
-export function openAgent(id) {
+/// One instance's terminal (#330) or chat: the agent's overlay, on that instance.
+export function openAgent(id, tab = "terminal") {
   const found = findInstance(state.scopes, id);
-  if (found) showLayer(agentLayer(found.scope, found.agent.name, "terminal", found.instance.instance));
+  if (found) showLayer(agentLayer(found.scope, found.agent.name, tab, found.instance.instance));
 }

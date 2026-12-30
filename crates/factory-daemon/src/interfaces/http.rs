@@ -268,6 +268,8 @@ pub(super) fn router(engine: Arc<Engine>) -> Router {
         .route("/api/harness-models", get(harness_models))
         .route("/api/agents/input", post(agent_input))
         .route("/api/agents/output", post(agent_output))
+        .route("/api/agents/chat", post(agent_chat))
+        .route("/api/agents/say", post(agent_say))
         // The raw envelope is how a sandboxed run reaches the daemon at all,
         // `page publish` included (`#343`), so its body may be as large as a
         // page and its data together can be, JSON-escaped.
@@ -2808,6 +2810,31 @@ async fn agent_output(
         },
     )
     .await
+}
+
+/// `{id, known?, limit?}`: that instance's conversation as a chat.
+#[derive(serde::Deserialize)]
+struct ChatBody {
+    id: String,
+    #[serde(default)]
+    known: Option<String>,
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+async fn agent_chat(State(engine): State<Arc<Engine>>, Json(body): Json<ChatBody>) -> AxumResponse {
+    run(&engine, Request::AgentChat { id: body.id, known: body.known, limit: body.limit }).await
+}
+
+/// `{id, text}`: one message to that instance.
+#[derive(serde::Deserialize)]
+struct SayBody {
+    id: String,
+    text: String,
+}
+
+async fn agent_say(State(engine): State<Arc<Engine>>, Json(body): Json<SayBody>) -> AxumResponse {
+    run(&engine, Request::AgentSay { id: body.id, text: body.text }).await
 }
 
 async fn agent_input(State(engine): State<Arc<Engine>>, Json(body): Json<Input>) -> AxumResponse {

@@ -281,7 +281,7 @@ impl Engine {
             // restart never leaves one down and never brings up one somebody
             // stopped, so a nightly job may hold it without holding either.
             Request::AgentRestart { .. } => Grant::AgentRestart,
-            Request::AgentInput { .. } => Grant::AgentInput,
+            Request::AgentInput { .. } | Request::AgentSay { .. } => Grant::AgentInput,
             Request::RunInput { .. } => Grant::RunInput,
             // Typing into a run's session, however narrowed (`#106`) -- or
             // resuming its conversation with the answer, which reaches the
@@ -457,6 +457,9 @@ impl Engine {
             // Giving an agent a role is the owner's alone. An agent that could
             // hand itself one is not bounded by the one it has.
             Request::AgentRole { .. } => return Needs::Owner,
+            // Everything ever said to an agent, which may be private to its
+            // scope: for the owner's own page, not for other agents.
+            Request::AgentChat { .. } => return Needs::Owner,
             // For the same reason, and not `agent.configure`: an agent that can
             // rewrite what a role allows can widen the one it holds.
             Request::RoleDefine { .. } | Request::RoleDelete { .. } => return Needs::Owner,
@@ -824,6 +827,7 @@ impl Engine {
             // and those below it), as for a stop.
             Request::AgentStop { id }
             | Request::AgentInput { id, .. }
+            | Request::AgentSay { id, .. }
             | Request::AgentStopCheck { id }
             | Request::AgentHarness { id, .. }
             | Request::AgentRestart { id, .. } => match def.reach {
@@ -2701,10 +2705,14 @@ mod tests {
                 allowed(&e, &me, Request::AgentInput { id: id.into(), text: Some("hi".into()), keys: vec![] }).await,
                 "{id}"
             );
+            assert!(allowed(&e, &me, Request::AgentSay { id: id.into(), text: "hi".into() }).await, "{id}");
+            // Its own included: what was said to it is the owner's to read.
+            assert!(!allowed(&e, &me, Request::AgentChat { id: id.into(), known: None, limit: None }).await, "{id}");
         }
         for id in ["demo/w2", "demo/w2#2", "other/w#2", "demo/ww"] {
             assert!(!allowed(&e, &me, Request::AgentStop { id: id.into() }).await, "{id}");
             assert!(!allowed(&e, &me, Request::AgentStopCheck { id: id.into() }).await, "{id}");
+            assert!(!allowed(&e, &me, Request::AgentSay { id: id.into(), text: "hi".into() }).await, "{id}");
         }
         // Resolving an attach command needs no grant: `factory agents` prints
         // the same line to anyone.

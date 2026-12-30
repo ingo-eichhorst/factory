@@ -1,4 +1,5 @@
 pub mod agents;
+mod chat;
 pub mod knowledge_keyword;
 pub mod runtime_herdr;
 pub mod store_sqlite;

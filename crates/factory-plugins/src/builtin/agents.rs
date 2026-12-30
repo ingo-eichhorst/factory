@@ -3,7 +3,7 @@
 
 use async_trait::async_trait;
 use factory_core::adapter::agent::{
-    memory_section, truncate_tail, Agent, AgentContext, LaunchKind, LaunchSpec, LiveConversation,
+    memory_section, truncate_tail, Agent, AgentContext, LaunchKind, LaunchSpec, LiveConversation, Transcript,
     ResumeSpec, UpstreamOutput, UPSTREAM_RESULT_BYTE_CAP,
 };
 use std::path::{Path, PathBuf};
@@ -55,6 +55,25 @@ impl HarnessAgent {
 
     pub fn opencode() -> Self {
         Self::new("opencode", "opencode", "opencode")
+    }
+}
+
+impl HarnessAgent {
+    /// Where the harness keeps its own files: what its variable names, else
+    /// its folder in the home directory.
+    fn home(&self) -> Option<PathBuf> {
+        let (var, dir) = match self.harness.as_str() {
+            "claude" => ("CLAUDE_CONFIG_DIR", ".claude"),
+            "codex" => ("CODEX_HOME", ".codex"),
+            "pi" => ("", ".pi"),
+            _ => return None,
+        };
+        (!var.is_empty())
+            .then(|| std::env::var_os(var))
+            .flatten()
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(dir)))
     }
 }
 
@@ -194,19 +213,18 @@ impl Agent for HarnessAgent {
     /// read from the files the process has open. pi and OpenCode keep no
     /// record by process.
     fn live_conversation(&self, pid: u32) -> Option<LiveConversation> {
-        let home = |var: &str, dir: &str| {
-            std::env::var_os(var)
-                .filter(|dir| !dir.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(dir)))
-        };
         let found = match self.harness.as_str() {
-            "claude" => claude_conversation_of(&home("CLAUDE_CONFIG_DIR", ".claude")?, pid),
-            "codex" => codex_conversation_of(&home("CODEX_HOME", ".codex")?, &open_files(pid)?),
+            "claude" => claude_conversation_of(&self.home()?, pid),
+            "codex" => codex_conversation_of(&self.home()?, &open_files(pid)?),
             _ => None,
         }?;
         let (LiveConversation::In(id) | LiveConversation::Empty(id)) = &found;
         self.resume_spec(id).is_some().then_some(found)
+    }
+
+    /// OpenCode keeps its conversations in a database of its own.
+    fn transcript(&self, conversation: &str) -> Option<Transcript> {
+        super::chat::transcript(&self.harness, &self.home()?, conversation)
     }
 
     async fn prompt(&self, ctx: &AgentContext) -> Result<String> {

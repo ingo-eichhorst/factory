@@ -9,6 +9,7 @@
 pub mod adapter;
 pub mod agent;
 pub mod assignment;
+pub mod chat;
 pub mod dispatch;
 pub mod harness;
 pub mod memory;
