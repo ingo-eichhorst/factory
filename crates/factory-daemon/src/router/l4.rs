@@ -224,8 +224,12 @@ impl Engine {
                 // only spawn a second hold attempt on the same wait, and the
                 // journal would say so twice for no reason.
                 if let Some(wait) = &task.slot_wait {
+                    let next = match &wait.stuck {
+                        Some(why) => format!("this will not clear by itself: {why}"),
+                        None => "cancel or close it, or wait for a slot to open".into(),
+                    };
                     return Err(FactoryError::BadRequest(format!(
-                        "this task is already waiting for a {} slot, since {}; cancel or close it, or wait for a slot to open",
+                        "this task is already waiting for a {} slot, since {}; {next}",
                         wait.agent,
                         wait.since.to_rfc3339(),
                     )));

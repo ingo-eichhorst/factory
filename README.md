@@ -150,8 +150,11 @@ startup every instance that outlived the daemon is adopted, none is started
 twice, and a permanent instance whose session dies is brought back as itself.
 `instances: 0`, any count on a task agent, and more instances than the
 agent's or its scope's `max_sessions` are refused at load, naming the scope
-and both numbers: each live instance holds one of those sessions, so a run
-could otherwise never be admitted.
+and both numbers: each live instance holds one of those sessions, so there
+could never be that many. Exactly as many as `max_sessions` is accepted, since
+an agent people only talk to needs nothing more, but it leaves no session for a
+run: `factory agent scale` and the roster's + answer with a warning, and a task
+for that agent waits until `max_sessions` is raised or the agent scaled down.
 
 The count can be changed live, without touching the YAML by hand:
 
@@ -391,6 +394,13 @@ Operations tab's Flow card and `factory stats` show a scope's own cap the
 same way they show everything else about a scope (see "Operations" below).
 A held task appears in the L4 pending board as "waiting for a slot" rather
 than "due" or "manual, not run".
+When the agent's own standing instances hold every slot, no run ending will
+free one. The `slot_wait` then carries that as `stuck`, and the journal entry,
+`factory task show`, the board and a refused `factory task run` all say that the
+wait will not clear by itself, and what to change: raise `max_sessions` in the
+scope's `.factory/config.yaml` and restart the daemon, or scale the agent down.
+The wait follows such a change, with one more journal entry and its place in
+the queue kept.
 
 `args` works in both the singular `agent:` block and entries in `agents:`. The
 daemon appends these arguments after any defaults supplied by the adapter, so a

@@ -35,12 +35,17 @@ pub enum FactoryError {
     /// `agent`, or its scope, already has `max_sessions` sessions in use
     /// (`#179`). Held at the same point `HarnessUnhealthy` is -- before any
     /// run row exists -- but the task stays `Pending`, waiting for a slot,
-    /// rather than `Blocked` waiting for a person.
-    #[error("waiting for a {agent} slot ({in_use}/{max} in use)")]
+    /// rather than `Blocked` waiting for a person. `stuck` says why no slot
+    /// will open by itself, when standing instances hold every one.
+    #[error(
+        "waiting for a {agent} slot ({in_use}/{max} in use){}",
+        .stuck.as_ref().map(|why| format!("; this will not clear by itself: {why}")).unwrap_or_default()
+    )]
     CapacityHeld {
         agent: String,
         in_use: u32,
         max: u32,
+        stuck: Option<String>,
     },
 
     /// Another dispatch already claimed this task or advanced its attempt.

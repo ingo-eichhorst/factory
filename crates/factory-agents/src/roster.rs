@@ -252,6 +252,36 @@ impl ScopeAgent {
         self.instances.unwrap_or(1).max(1)
     }
 
+    /// Why no run of it can ever be admitted, when the standing instances it
+    /// keeps take all of its own `max_sessions` or of its scope's. Each holds
+    /// one session for as long as it is up, and none ends by itself, so a
+    /// task for it waits until somebody changes one of the two numbers.
+    /// `None` when a slot is left for runs. A warning, never a refusal: an
+    /// agent people only talk to needs no slot for runs.
+    pub fn no_slot_for_runs(&self, scope_max: Option<u32>) -> Option<String> {
+        if !self.lifetime.is_standing() {
+            return None;
+        }
+        let n = self.instance_count();
+        let full = |max: Option<u32>| max.is_some_and(|max| n >= max);
+        let limit = match (full(self.max_sessions), full(scope_max)) {
+            (true, true) => "its max_sessions and its scope's",
+            (true, false) => "its max_sessions",
+            (false, true) => "its scope's max_sessions",
+            (false, false) => return None,
+        };
+        let name = self.name();
+        let (holders, fewer) = if n == 1 {
+            (format!("{name}'s standing instance holds"), "stop that instance")
+        } else {
+            (format!("{name}'s {n} standing instances hold"), "scale it down")
+        };
+        Some(format!(
+            "{holders} all of {limit} ({n}), so no task of it can start; raise {limit} \
+             in the config and restart the daemon, or {fewer}"
+        ))
+    }
+
     pub fn autostart(&self) -> bool {
         self.autostart
             .unwrap_or(self.lifetime == Lifetime::Permanent)

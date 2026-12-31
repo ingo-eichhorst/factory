@@ -1326,7 +1326,9 @@ enum AgentCmd {
     },
     /// Keep N standing sessions of a standing agent up (`instances:`), or move
     /// the count by +N / -N. Written into the scope's own config; instances
-    /// that are busy or that somebody is attached to are never stopped.
+    /// that are busy or that somebody is attached to are never stopped. A count
+    /// that takes all of `max_sessions` is kept, with a warning: no task of the
+    /// agent can start then.
     Scale {
         scope: String,
         name: String,
@@ -1334,11 +1336,15 @@ enum AgentCmd {
         #[arg(allow_hyphen_values = true)]
         instances: String,
     },
-    /// Declare an agent in a scope's own config, or replace the declaration
-    /// that has its name. The file holds one declaration as it stands under
-    /// `agents:`, in YAML or JSON:
+    /// Add an agent to a scope's own config. The file holds one declaration as
+    /// it stands under `agents:`, in YAML or JSON:
     ///
     ///   { name: reviewer, harness: claude-code, role: worker }
+    ///
+    /// A name the scope already declares is refused, never replaced. `agent
+    /// scale` and `agent rename` change the count and the name of one it has;
+    /// anything else is an edit of the scope's `.factory/config.yaml`, followed
+    /// by a restart of the daemon.
     Configure {
         scope: String,
         /// The declaration; `-` reads it from stdin.
@@ -8442,6 +8448,13 @@ fn detail(t: &Task) -> String {
     }
     if let Some(next) = t.next_run_at {
         s.push_str(&format!("  next run   {}\n", next.to_rfc3339()));
+    }
+    if let Some(wait) = &t.slot_wait {
+        s.push_str(&format!("  waiting    for a {} slot since {}", wait.agent, wait.since.to_rfc3339()));
+        if let Some(why) = &wait.stuck {
+            s.push_str(&format!("; this will not clear by itself: {why}"));
+        }
+        s.push('\n');
     }
     // The one thing `AGENTS.md` warns loudest about getting wrong: a task
     // sitting `pending` on a stale `error` from an attempt a retry already

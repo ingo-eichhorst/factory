@@ -330,6 +330,7 @@ mod tests {
             queued_at: chrono::Utc::now(),
             scheduled_for: None,
             since: chrono::Utc::now(),
+            stuck: None,
         };
         engine
             .l4

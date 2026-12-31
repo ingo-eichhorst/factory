@@ -3,6 +3,8 @@
 //! `admission_lock` and by the status page. The one L3 input, how many live
 //! standing instances of the same name hold a slot each, is L3's `StandingAgentLiveFact`.
 
+use factory_core::config::ScopeAgent;
+
 // ============================================================== capacity
 
 /// One (scope, agent)'s admission picture against its declared limits
@@ -18,6 +20,8 @@ pub struct Capacity {
     pub max: Option<u32>,
     pub scope_in_use: u32,
     pub scope_max: Option<u32>,
+    /// How many of `in_use` are live standing instances rather than runs.
+    pub standing: u32,
 }
 
 impl Capacity {
@@ -37,6 +41,17 @@ impl Capacity {
         } else {
             (self.scope_in_use, self.scope_max.unwrap_or(self.scope_in_use))
         }
+    }
+
+    /// Why this hold will not clear by itself: every instance `declared`
+    /// keeps is up, and together they are all it or its scope may have.
+    /// `None` when runs hold some of the slots, or an instance above the
+    /// count does that is only draining after a scale-down: those end.
+    pub fn stuck(&self, declared: &ScopeAgent) -> Option<String> {
+        if self.standing < declared.instance_count() {
+            return None;
+        }
+        declared.no_slot_for_runs(self.scope_max)
     }
 }
 
@@ -72,7 +87,7 @@ pub fn capacity(
             in_use += 1;
         }
     }
-    Capacity { in_use, max: agent_max, scope_in_use, scope_max }
+    Capacity { in_use, max: agent_max, scope_in_use, scope_max, standing: standing_live }
 }
 
 
@@ -125,6 +140,38 @@ mod tests {
         let full = capacity("demo", "codex", Some(5), None, [counted[0].clone(), counted[0].clone()], 3);
         assert!(full.held());
         assert_eq!(full.holding_pair(), (5, 5));
+    }
+
+    fn standing(max: Option<u32>, instances: u32) -> ScopeAgent {
+        serde_json::from_value(serde_json::json!({
+            "name": "codex", "harness": "codex", "lifetime": "permanent",
+            "max_sessions": max, "instances": instances,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_hold_is_stuck_only_when_the_instances_the_config_keeps_take_every_slot() {
+        let run = || vec![("demo".to_string(), "codex".to_string())];
+        // Both slots are standing sessions: nothing that ends frees one.
+        let cap = capacity("demo", "codex", Some(2), None, [], 2);
+        assert!(cap.held());
+        assert!(cap.stuck(&standing(Some(2), 2)).unwrap().contains("2 standing instances hold all of its max_sessions (2)"));
+        // The scope's own limit has the same edge.
+        let cap = capacity("demo", "codex", None, Some(2), [], 2);
+        assert!(cap.held());
+        assert!(cap.stuck(&standing(None, 2)).unwrap().contains("its scope's max_sessions (2)"));
+        // One of them is a run: it ends.
+        let cap = capacity("demo", "codex", Some(2), None, run(), 1);
+        assert!(cap.held());
+        assert_eq!(cap.stuck(&standing(Some(2), 1)), None);
+        // An instance is down and a run has its slot: held by the run.
+        let cap = capacity("demo", "codex", Some(2), None, run(), 1);
+        assert_eq!(cap.stuck(&standing(Some(2), 2)), None);
+        // Scaled down to one, the second still draining: it goes once idle.
+        let cap = capacity("demo", "codex", Some(2), None, [], 2);
+        assert!(cap.held());
+        assert_eq!(cap.stuck(&standing(Some(2), 1)), None);
     }
 
     #[test]

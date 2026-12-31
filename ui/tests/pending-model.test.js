@@ -63,6 +63,15 @@ test("a task waiting for a slot says which agent and since when (#179)", () => {
   assert.match(note, /max_sessions/);
 });
 
+test("a task whose slots are all standing sessions does not promise that one opens", () => {
+  const stuck = "codex's 2 standing instances hold all of its max_sessions (2), so no task of it can start";
+  const note = notStartedNote({ ...waiting, slot_wait: { ...slotWait, stuck } });
+  assert.match(note, /will not clear by itself/);
+  assert.ok(note.includes(stuck), note);
+  assert.doesNotMatch(note, /as soon as one opens/);
+  assert.match(notStartedNote(waiting), /as soon as one opens/);
+});
+
 test("a task that has been started gets no note", () => {
   assert.equal(notStartedNote(running), null);
   assert.equal(notStartedNote(null), null);

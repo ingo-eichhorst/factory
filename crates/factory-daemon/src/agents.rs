@@ -1529,6 +1529,7 @@ impl L3Service<'_> {
             name: name.to_string(),
             previous,
             wanted,
+            warning: decl.no_slot_for_runs(self.wiring.snapshot().scope(scope)?.max_sessions),
             ..ScaleReport::default()
         };
         let mut to_start = Vec::new();
@@ -2483,6 +2484,77 @@ pub(crate) mod tests {
         assert_eq!((report.previous, report.wanted), (3, 4));
         assert_eq!(started(&stub, 4).await.len(), 4);
         assert!(std::fs::read_to_string(config_file(&root)).unwrap().contains("instances: 4\n"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A count that takes every session is kept -- people may only want to
+    /// talk to the agent -- but the scale says so, and so does a task that
+    /// then waits for a slot no run will ever free. Scaled down again, the
+    /// task starts.
+    #[tokio::test]
+    async fn a_count_that_leaves_no_slot_for_runs_is_kept_with_a_warning_and_its_tasks_say_why_they_wait() {
+        let (engine, stub, root) = scaled_engine(
+            "  - name: watcher\n    harness: configured\n    lifetime: permanent\n    max_sessions: 2\n",
+        );
+        engine.l3_service().reconcile_agents().await;
+        let report = scale(&engine, Some(2), None).await.unwrap();
+        assert_eq!((report.previous, report.wanted), (1, 2), "accepted all the same");
+        let warning = report.warning.clone().unwrap();
+        assert!(warning.contains("watcher's 2 standing instances hold all of its max_sessions (2)"), "{warning}");
+        assert!(report.summary().contains(&warning), "{}", report.summary());
+        assert_eq!(started(&stub, 2).await.len(), 2);
+        assert!(std::fs::read_to_string(config_file(&root)).unwrap().contains("instances: 2\n"));
+
+        let task = engine
+            .l4_service()
+            .create(factory_core::task::NewTask {
+                title: "its scheduled work".into(),
+                instructions: "true".into(),
+                scope: Some("demo".into()),
+                agent: Some("watcher".into()),
+                worktree: Some(false),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        engine.l4_service().start_run(&task.id, factory_core::run::Trigger::Manual).await;
+        let held = engine.l4.store.get(&task.id).await.unwrap().unwrap();
+        let wait = held.slot_wait.unwrap();
+        assert_eq!(wait.stuck.as_deref(), Some(warning.as_str()), "the task gives the same reason");
+        let journal = |entries: Vec<factory_core::task::TaskEntry>| -> Vec<String> {
+            entries.into_iter().filter(|e| e.kind == "capacity_held").map(|e| e.message).collect()
+        };
+        let said = journal(engine.l4.store.entries(&task.id, 20).await.unwrap());
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("waiting for a watcher slot (2/2 in use); this will not clear by itself: "), "{said:?}");
+        let refused = match engine
+            .handle_request(Request::TaskRun { id: task.id.clone(), reason: None, continue_run: false, override_wait: false })
+            .await
+        {
+            Response::Error { message, .. } => message,
+            other => panic!("{other:?}"),
+        };
+        assert!(refused.contains("this will not clear by itself"), "{refused}");
+
+        // Trying again changes nothing and is not journaled again.
+        engine.l4_service().recheck_capacity().await;
+        assert_eq!(journal(engine.l4.store.entries(&task.id, 20).await.unwrap()).len(), 1);
+
+        // #2 is busy, so it stays up after the scale-down, but it will go:
+        // the wait keeps its place and no longer says it is stuck.
+        stub.set_status("demo/watcher#2", RuntimeStatus::Working);
+        let report = scale(&engine, Some(1), None).await.unwrap();
+        assert_eq!((report.kept.len(), report.warning), (1, None));
+        engine.l4_service().recheck_capacity().await;
+        let after = engine.l4.store.get(&task.id).await.unwrap().unwrap().slot_wait.unwrap();
+        assert_eq!((after.stuck, after.since), (None, wait.since));
+        assert_eq!(journal(engine.l4.store.entries(&task.id, 20).await.unwrap()).len(), 2);
+
+        // It goes, and the task is admitted.
+        stub.set_status("demo/watcher#2", RuntimeStatus::Idle);
+        engine.l3_service().supervise_agents().await;
+        engine.l4_service().recheck_capacity().await;
+        assert!(engine.l4.store.get(&task.id).await.unwrap().unwrap().slot_wait.is_none(), "the slot is free");
         std::fs::remove_dir_all(root).ok();
     }
 
