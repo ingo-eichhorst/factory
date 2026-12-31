@@ -7142,6 +7142,20 @@ on, which is usually a first-run trust dialog or a login. Every agent also
 offers **Start task…**, which opens the create form with that scope and agent
 already chosen. A task run's terminal takes the same input.
 
+Next to **Terminal** a standing agent has a **Chat**, which is the one to use
+on a phone: a terminal opens no keyboard there. It reads the conversation from
+the file the harness itself keeps (Claude Code, codex and pi), so it is the
+same conversation the terminal shows, whoever wrote in it: what was said is
+text, and what the agent did in between is one line that opens. What you send
+goes in with Enter; while the agent works it waits, marked *sent, not read
+yet*, until the agent takes it, and **Interrupt** presses Escape. A question
+on the agent's screen -- a permission prompt, a menu -- is in no conversation
+file, so then the chat shows that screen with keys to answer it, and sends
+nothing as a message: its Enter would be an answer. A harness whose
+conversations Factory cannot read has its screen there and the same box. The
+conversation is read for the owner alone (`agent.chat`), not for other agents:
+unlike a screen, it is everything that was ever said to that one.
+
 **Agent-runtime** shows the connection underneath those sessions. It groups
 scopes that use the same effective runtime and asks the adapter for a
 read-only diagnostic. For Herdr that includes its session and socket, client

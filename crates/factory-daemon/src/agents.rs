@@ -2122,6 +2122,8 @@ pub(crate) mod tests {
         resume_failing: std::sync::atomic::AtomicBool,
         /// The sessions whose remains were cleared away.
         cleared: std::sync::Mutex<Vec<String>>,
+        /// What was submitted, in order.
+        said: std::sync::Mutex<Vec<String>>,
     }
 
     impl StubRuntime {
@@ -2138,7 +2140,12 @@ pub(crate) mod tests {
                 stop_failing: std::sync::atomic::AtomicBool::new(false),
                 resume_failing: std::sync::atomic::AtomicBool::new(false),
                 cleared: std::sync::Mutex::new(Vec::new()),
+                said: std::sync::Mutex::new(Vec::new()),
             }
+        }
+
+        pub(crate) fn said(&self) -> Vec<String> {
+            self.said.lock().unwrap().clone()
         }
 
         /// The usage `id`'s session reports: one harness session of
@@ -2157,7 +2164,7 @@ pub(crate) mod tests {
             self.usages.lock().unwrap().insert(Self::handle(id), usage);
         }
 
-        fn set_processes(&self, id: &str, pids: &[u32]) {
+        pub(crate) fn set_processes(&self, id: &str, pids: &[u32]) {
             let processes = pids
                 .iter()
                 .map(|pid| factory_core::adapter::runtime::SessionProcess { pid: *pid, name: None, argv: Vec::new() })
@@ -2224,7 +2231,11 @@ pub(crate) mod tests {
         fn attach_command(&self, session: &SessionRef) -> Option<String> {
             Some(format!("herdr --session qa agent attach {}", session.meta.get("agent_name")?))
         }
-        async fn submit(&self, _session: &SessionRef, _text: &str) -> Result<()> {
+        fn takes_messages(&self, session: &SessionRef) -> bool {
+            session.meta.contains_key("agent_name")
+        }
+        async fn submit(&self, _session: &SessionRef, text: &str) -> Result<()> {
+            self.said.lock().unwrap().push(text.to_string());
             Ok(())
         }
         async fn status(&self, session: &SessionRef) -> Result<RuntimeStatus> {
@@ -2751,6 +2762,20 @@ pub(crate) mod tests {
                 _ => None,
             }
         }
+        fn transcript(&self, conversation: &str) -> Option<factory_core::adapter::agent::Transcript> {
+            use factory_core::chat::{ChatMessage, Speaker};
+            fn entry(line: &serde_json::Value) -> Vec<ChatMessage> {
+                let said = |key: &str, from| line[key].as_str().map(|text| ChatMessage { from, text: text.into(), at: None, tool: None });
+                said("person", Speaker::Person).or_else(|| said("agent", Speaker::Agent)).into_iter().collect()
+            }
+            let path = chat_file(conversation);
+            path.is_file().then_some(factory_core::adapter::agent::Transcript { path, entry })
+        }
+    }
+
+    /// Where `ByPid` writes a conversation.
+    pub(crate) fn chat_file(conversation: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("factory-bypid-{}-{conversation}.jsonl", std::process::id()))
     }
 
     /// A standing claude-code agent, `demo/keeper`, declared with `args`.

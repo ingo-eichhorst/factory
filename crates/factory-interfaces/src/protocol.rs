@@ -4,6 +4,7 @@
 
 use crate::event::Event;
 use factory_agents::agent::{AgentSession, AttachTarget, HarnessChoice, HarnessChosen, Restarted, ScaleReport, StopCheck};
+use factory_agents::chat::AgentChat;
 use factory_agents::harness::HarnessModels;
 use factory_agents::role::{RoleOrigin, RoleSpec};
 use factory_agents::runtime::{RuntimeConnectionDiagnostic, Screen};
@@ -189,6 +190,25 @@ pub enum Request {
         keys: Vec<String>,
         id: String,
     },
+    /// A standing agent's own conversation, as a chat: what was said in it and
+    /// what the agent did in between. The owner's alone, unlike its screen:
+    /// this is all of a conversation, not the part that happens to be shown.
+    #[serde(rename = "agent.chat")]
+    AgentChat {
+        id: String,
+        /// The `version` the caller has; the messages come back only when
+        /// there is a newer one.
+        #[serde(default)]
+        known: Option<String>,
+        /// How many things said to go back, 40 unless given.
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    /// Say one thing to a standing agent: the text and Enter, the way its
+    /// runtime hands over a task. Refused while it is asking something on its
+    /// screen, where Enter would be an answer.
+    #[serde(rename = "agent.say")]
+    AgentSay { id: String, text: String },
     #[serde(rename = "agent.output")]
     AgentOutput {
         id: String,
@@ -1632,6 +1652,8 @@ impl Request {
             Request::RoleDelete { .. } |
             Request::AgentRole { .. } |
             Request::AgentInput { .. } |
+            Request::AgentChat { .. } |
+            Request::AgentSay { .. } |
             Request::AgentOutput { .. } |
             Request::AgentScreen { .. } |
             Request::MemoryShow { .. } |
@@ -1940,6 +1962,9 @@ pub enum Payload {
     },
     Screen {
         screen: Screen,
+    },
+    Chat {
+        chat: AgentChat,
     },
     SiteFootprint {
         footprint: SiteFootprint,
