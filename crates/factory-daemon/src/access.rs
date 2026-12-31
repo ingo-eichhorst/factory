@@ -256,10 +256,12 @@ impl Engine {
             Request::AgentStart { .. } => Grant::AgentStart,
             // A scale rewrites the declaration's `instances:` in its scope's
             // config (`#329`), so it is the same write as adding one.
-            // A rename (`#351`) rewrites the declaration's `name:` the same way.
+            // A rename (`#351`) rewrites the declaration's `name:` the same way,
+            // and a new limit its `max_sessions:`.
             Request::AgentConfigure { .. }
             | Request::AgentDelete { .. }
             | Request::AgentScale { .. }
+            | Request::AgentMaxSessions { .. }
             | Request::AgentRename { .. }
             // One instance's own harness and model: what a declaration's
             // `harness:` and `args:` say, for that instance.
@@ -799,6 +801,7 @@ impl Engine {
             Request::AgentConfigure { scope: s, .. }
             | Request::AgentDelete { scope: s, .. }
             | Request::AgentScale { scope: s, .. }
+            | Request::AgentMaxSessions { scope: s, .. }
             | Request::AgentRename { scope: s, .. } => match def.reach {
                 Reach::Scope | Reach::Subtree => in_scope(s),
                 Reach::Own => Err(deny("configure an agent declaration")),
@@ -2666,6 +2669,12 @@ mod tests {
         assert!(allowed(&e, &wearing("scope-editor"), scale("demo")).await);
         assert!(!allowed(&e, &wearing("scope-editor"), scale("other")).await);
         assert!(!allowed(&e, &wearing("self-editor"), scale("demo")).await);
+        // So does a new `max_sessions`, and an agent never lifts its own limit.
+        let limit = |scope: &str| Request::AgentMaxSessions { scope: scope.into(), name: "w".into(), max_sessions: 2 };
+        assert!(allowed(&e, &wearing("scope-editor"), limit("demo")).await);
+        assert!(!allowed(&e, &wearing("scope-editor"), limit("other")).await);
+        assert!(!allowed(&e, &wearing("self-editor"), limit("demo")).await);
+        assert!(!allowed(&e, &worker("w"), limit("demo")).await);
         // So does a rename (`#351`), and an agent never renames itself.
         let rename = |scope: &str| Request::AgentRename { scope: scope.into(), from: "w".into(), to: "v".into() };
         assert!(allowed(&e, &wearing("scope-editor"), rename("demo")).await);

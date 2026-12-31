@@ -87,6 +87,18 @@ pub enum Event {
         /// The whole answer, in a line.
         summary: String,
     },
+    /// An agent's `max_sessions` was written into its scope's own
+    /// configuration and is in force, with who asked for it.
+    AgentMaxSessionsSet {
+        scope: String,
+        name: String,
+        /// Absent when it had no limit.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<u32>,
+        max_sessions: u32,
+        /// `"the owner"`, or the agent that asked.
+        by: String,
+    },
     /// A declaration was renamed in its scope's own configuration, and its
     /// waiting tasks and standing sessions moved with it (`#351`).
     AgentRenamed {
@@ -201,6 +213,7 @@ impl Event {
             | Event::AgentConfigured { .. }
             | Event::AgentDeleted { .. }
             | Event::AgentScaled { .. }
+            | Event::AgentMaxSessionsSet { .. }
             | Event::AgentRenamed { .. }
             | Event::RolesChanged { .. }
             | Event::DashboardChanged { .. }

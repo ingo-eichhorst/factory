@@ -6280,6 +6280,42 @@ edges: [{id: next, from: implement, to: review}]
             std::fs::remove_dir_all(scope_dir).ok();
         }
 
+        /// `agent max-sessions` and `agent scale` change a declaration live:
+        /// neither costs a run its conversation, and other changes still do.
+        #[tokio::test]
+        async fn continue_survives_a_new_session_limit_but_not_new_arguments() {
+            let scope_dir = temp_dir("continue-limit");
+            let (engine, _) = continue_engine(scope_dir.clone(), true, RuntimeStatus::Gone);
+            let declare = |agent: serde_json::Value| {
+                let mut scope = engine.factory_snapshot().scope("demo").unwrap().clone();
+                scope.agents = vec![serde_json::from_value(agent).unwrap()];
+                engine.replace_scope("scope-id", scope);
+            };
+            let base = serde_json::json!({ "name": "recording", "harness": "recording", "lifetime": "permanent" });
+            let with = |key: &str, value: serde_json::Value| {
+                let mut agent = base.clone();
+                agent[key] = value;
+                agent
+            };
+            declare(with("max_sessions", 2.into()));
+            let task = task_for(&engine, false).await;
+            let mut previous = dispatched_then_failed(&engine, &task, FailKind::AckTimeout).await;
+            for (agent, resumes) in [
+                (with("max_sessions", 3.into()), true),
+                (with("instances", 2.into()), true),
+                (with("args", serde_json::json!(["--other"])), false),
+            ] {
+                seed_session_id(&engine, &previous, "recorded-session").await;
+                let ended = engine.l4_service().require_run(&previous.id).await.unwrap();
+                declare(agent.clone());
+                let next = engine.l4_service().dispatch(&task.id, Trigger::Manual, Due::now(), Some(ended)).await.unwrap();
+                assert_eq!(next.resumed_session.is_some(), resumes, "{agent}");
+                engine.l4_service().fail_run(&next.id, FailKind::AckTimeout, "outage").await;
+                previous = next;
+            }
+            std::fs::remove_dir_all(scope_dir).ok();
+        }
+
         #[tokio::test]
         async fn continue_falls_back_to_fresh_when_no_session_id_was_recorded() {
             let scope_dir = temp_dir("continue-no-session-id");

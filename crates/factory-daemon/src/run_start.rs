@@ -10,7 +10,7 @@ use factory_core::adapter::agent::{
     truncate_tail, AgentContext, AgentExitContext, TaskBinding, UpstreamOutput,
     UPSTREAM_RESULT_BYTE_CAP,
 };
-use factory_core::config::Sandbox;
+use factory_core::config::{Sandbox, ScopeAgent};
 use factory_core::error::{FactoryError, Result};
 use factory_core::event::Event;
 use factory_core::run::{BlockSource, FailKind, NewRun, Run, RunPatch, RunStatus, Trigger};
@@ -295,8 +295,12 @@ impl L4Service<'_> {
         // that asked the question -- each harness reads its own session
         // files across patch releases.
         let series = version.as_deref().map(harness_series);
+        // How many sessions an agent may have is not how one of them runs:
+        // `agent max-sessions` and `agent scale` change it live, and must not
+        // cost a waiting run its conversation.
+        let runs_as = declaration.clone().map(|d| ScopeAgent { max_sessions: None, instances: None, ..d });
         let guide_inputs = format!("{:?}", (
-            &role, &policy_frameworks, &goal, &quality, &declaration,
+            &role, &policy_frameworks, &goal, &quality, &runs_as,
             &task.runtime, &task.instructions, &task.title, (&task.scope, &scope_path),
             &task.worktree, &series,
             include_str!("../../factory-core/src/adapter/agent.rs"),
@@ -417,7 +421,7 @@ impl L4Service<'_> {
             let cap = self.capacity_for(&task.scope, &agent_name, agent_max).await?;
             if cap.held() {
                 let (in_use, max) = cap.holding_pair();
-                let stuck = declaration.as_ref().and_then(|d| cap.stuck(d));
+                let stuck = declaration.as_ref().and_then(|d| cap.stuck(&task.scope, d));
                 return Err(FactoryError::CapacityHeld { agent: agent_name.clone(), in_use, max, stuck });
             }
             match existing {

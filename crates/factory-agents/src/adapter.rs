@@ -903,7 +903,7 @@ impl AgentContext {
                 ),
                 Grant::AgentStart => format!("agent.start -> {bin} agent start {scope} <name> [--instance <n>]"),
                 Grant::AgentConfigure => format!(
-                    "agent.configure -> {bin} agent scale {scope} <name> <n|+n|-n> keeps that many standing instances of an agent up; {bin} agent rename {scope} <from> <to> renames one, and the tasks waiting for it move with it; {bin} agent harness <id> <harness> [--model <model>] puts one standing instance on another harness or model, on a new session (its conversation is left behind; --config goes back to the declaration); adding or deleting a declaration is the web UI's Roster, not this CLI"
+                    "agent.configure -> {bin} agent scale {scope} <name> <n|+n|-n> keeps that many standing instances of an agent up; {bin} agent max-sessions {scope} <name> <n> sets how many sessions of an agent may be open at once, standing instances and runs together, and the tasks waiting for a slot start once it allows them; {bin} agent rename {scope} <from> <to> renames one, and the tasks waiting for it move with it; {bin} agent harness <id> <harness> [--model <model>] puts one standing instance on another harness or model, on a new session (its conversation is left behind; --config goes back to the declaration); {bin} agent configure {scope} --file <agent.yaml> adds a declaration; deleting one is the web UI's Roster, not this CLI"
                 ),
                 Grant::AgentStop => format!("agent.stop -> {bin} agent stop <id> (one instance: <scope>/<name> is the first, '<scope>/<name>#2' the second)"),
                 Grant::AgentRestart => format!(
@@ -1499,6 +1499,13 @@ mod tests {
             !scope_guide.contains("every scope below it"),
             "{scope_guide}"
         );
+    }
+
+    #[test]
+    fn the_guide_for_agent_configure_names_what_this_cli_does_and_what_only_the_roster_does() {
+        let guide = base(Some(custom(&[Grant::AgentConfigure], Reach::Scope))).factory_guide();
+        assert!(guide.contains("agent max-sessions demo <name> <n> sets how many sessions"), "{guide}");
+        assert!(guide.contains("agent configure demo --file <agent.yaml> adds a declaration; deleting one is the web UI's Roster"), "{guide}");
     }
 
     #[test]
