@@ -1160,14 +1160,19 @@ fn a_no_worktree_scope_in_the_instance_repo_reports_artifacts_through_the_shell_
     daemon.spawn();
 
     // Each writer is bounded, so a run that never reaches `kill` cannot
-    // leave it running for long.
+    // leave it running for long. `kill $churn` is such a line: an accepted
+    // `done` closes the pane before the report returns, and it is the pane's
+    // HUP that ends that writer. So each is an `sh` of its own, not a
+    // `( ... )` of the pane's zsh: that one answers a HUP by running the
+    // shell's exit hooks, and one caught inside `printf` waits there for ever
+    // for the stdio lock it already holds.
     let instructions = "mkdir -p out data\n\
         printf 'radar html' > out/radar.html\nprintf 'radar md' > out/radar.md\nprintf '{\"events\":[]}' > data/events.json\n\
-        ( n=0; while [ $n -lt 300000 ]; do printf x >> out/radar.md; n=$((n+1)); done ) & writer=$!\n\
+        sh -c 'n=0; while [ $n -lt 300000 ]; do printf x >> out/radar.md; n=$((n+1)); done' & writer=$!\n\
         \"$FACTORY_BIN\" task report \"$FACTORY_TASK_ID\" --status done --artifact out/radar.html --artifact out/radar.md --artifact data/events.json --result 'radar' > ../../refused.txt 2>&1\n\
         echo \"exit $?\" >> ../../refused.txt\n\
         kill $writer; wait $writer 2>/dev/null\n\
-        ( n=0; while [ $n -lt 300000 ]; do printf x >> ../../company-notes.md; n=$((n+1)); done ) & churn=$!\n\
+        sh -c 'n=0; while [ $n -lt 300000 ]; do printf x >> ../../company-notes.md; n=$((n+1)); done' & churn=$!\n\
         \"$FACTORY_BIN\" task report \"$FACTORY_TASK_ID\" --status done --artifact out/radar.html --artifact out/radar.md --artifact data/events.json --result 'radar built'\n\
         reported=$?\n\
         kill $churn; wait $churn 2>/dev/null\n\
