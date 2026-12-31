@@ -69,7 +69,7 @@ mod tests {
         )
         .await
         .is_some());
-        let before = checkpoint(&directory, "guide".into(), 2).await;
+        let before = checkpoint(&directory, "fingerprint".into(), 2).await;
         assert!(on_branch(&directory, "main").await);
         assert!(!on_branch(&directory, "changed").await);
         assert_eq!(
@@ -96,7 +96,7 @@ mod tests {
         )
         .await
         .is_some());
-        let after = checkpoint(&directory, "guide".into(), 3).await;
+        let after = checkpoint(&directory, "fingerprint".into(), 3).await;
         let commits = changes(
             &directory,
             before.branch_head.as_deref(),

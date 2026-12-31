@@ -6013,14 +6013,18 @@ journal entry naming the one reason it fell back.
 - **Falls back to fresh, journaled with the reason, when:** the task's agent
   or adapter changed since the previous run; no session id was recorded; the
   adapter declares no resume; the worktree is gone or on another branch;
-  the guide, role, declaration or the harness's release series changed --
+  the role, policies, goal, quality attributes, scope, runtime, the agent's
+  declaration (other than `max_sessions` and `instances`), the task's title,
+  instructions or worktree setting, or the harness's release series changed --
   `2.1` for Claude Code `2.1.306`, so the nightly patch upgrade does not cut
-  off a run blocked overnight, while a minor release does (legacy runs with
-  no compatibility checkpoint also fall back); eight consecutive
-  resumes have been used; or the runtime does not
+  off a run blocked overnight, while a minor release does (a run with no
+  checkpoint, or with one from a Factory that hashed other inputs, also falls
+  back); eight consecutive resumes have been used; or the runtime does not
   confirm the previous session is gone (`AgentRuntime::status`, asked at
   `--continue` time) -- Factory never runs two processes on one conversation,
-  so an unconfirmed answer refuses rather than risks it.
+  so an unconfirmed answer refuses rather than risks it. A new guide text is
+  not a reason: every resumed run, in a sandbox or not, is launched with the
+  current guide.
 - **What changed.** A resumed prompt includes bounded, read-only git changes
   since the previous run ended, for both its branch and the locally recorded
   `origin/main` (local `main` when no remote ref exists), plus GitHub's PR

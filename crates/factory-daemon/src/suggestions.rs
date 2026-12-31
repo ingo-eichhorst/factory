@@ -251,7 +251,7 @@ impl L5Service<'_> {
     /// preserved-sandbox check) says the harness cannot resume. `dispatch`
     /// applies a few guard conditions of its own before it ever reaches
     /// `resolve_continue` (a workflow node declaring `session: fresh`, an
-    /// unknown harness version, the guide/role/declaration fingerprint
+    /// unknown harness version, the resume fingerprint (role, declaration, ...)
     /// changing since, or the eight-round resume cap) that this pre-check
     /// does not replicate -- an edge case here, since ask targets a task's
     /// own just-ended run rather than a drifted one. If `dispatch` still
@@ -324,7 +324,7 @@ impl L5Service<'_> {
         let run = Box::pin(self.wiring.l4().port().dispatch_with(&task_id, Trigger::Manual, Due::now(), Some(prev), vec![ask_note])).await?;
         if run.resumed_session.is_none() {
             // `dispatch` applies a few guards of its own beyond
-            // `resolve_continue` (guide/role fingerprint drift, an unknown
+            // `resolve_continue` (resume fingerprint drift, an unknown
             // harness version, a sandboxed run's deleted workspace, the
             // eight-round resume cap) that this pre-check does not
             // replicate. Caught here rather than never: the run is
