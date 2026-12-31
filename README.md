@@ -4828,10 +4828,13 @@ scope:
 
 Nothing calls the daemon from outside: its HTTP interface has no
 authentication. The document is the collector's export (`version: 1`,
-`generated_at`, `zone`, `sites`), plus two optional keys the fetch may add:
+`generated_at`, `zone`, `sites`), plus three optional keys the fetch may add:
 `collector`, its public address, which fills in the tracking code, and per site
 `comparison: { with, days: { "2026-12-26": { visits: [ours, theirs], views:
-[ours, theirs] } } }`, shown while an older service is being replaced. A file
+[ours, theirs] } } }`, shown while an older service is being replaced, and
+`history: { source, from, to }`, when the fetch put that service's own days
+before the collector's: the page says whose they are, and shows visitors as
+unknown rather than zero for days that have visits only. A file
 that is missing, over 16 MiB, outside the instance, in a `secrets` directory or
 not that document is a reason on the page, never a failed start or request.
 `GET /api/web-analysis?scope=` answers with the scope's and its descendants'

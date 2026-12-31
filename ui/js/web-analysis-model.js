@@ -4,6 +4,7 @@
 //!
 //!   sites[name] = { days: { "2026-12-26": { visits: {all: 3}, ref: {…}, … } },
 //!                   recent: [{ day, time, country, ref, device, platform }],
+//!                   history?: { source, from, to },
 //!                   comparison?: { with, days: { "2026-12-26": { visits: [ours, theirs], views: [ours, theirs] } } } }
 //!
 //! Everything in it that a visitor sent -- pages, referring hosts -- is text to
@@ -33,7 +34,7 @@ export function today(zone, now = new Date()) {
 export function siteRows(report) {
   return (report?.scopes || []).flatMap((s) => Object.entries(s.sites || {}).map(([site, data]) => ({
     scope: s.scope, site, zone: s.zone, collector: s.collector || null, generated_at: s.generated_at,
-    days: data?.days || {}, recent: data?.recent || [], comparison: data?.comparison || null,
+    days: data?.days || {}, recent: data?.recent || [], comparison: data?.comparison || null, history: data?.history || null,
   }))).sort((a, b) => a.site.localeCompare(b.site));
 }
 
@@ -77,6 +78,14 @@ export function totals(days, from, to) {
 }
 
 export const total = (sums, field) => sums[field]?.all || 0;
+
+/// What a range holds of the days an older service counted (`history`), which
+/// knew visits but no visitors. Null when it holds none of them; `since` is the
+/// first day visitors are known for, null when the whole range is older.
+export function borrowed(history, from, to) {
+  if (!history || from > history.to || to < history.from) return null;
+  return { source: history.source, to: history.to, since: to > history.to ? addDays(history.to, 1) : null };
+}
 
 /// The chart's columns: a day each, months once there are more than 92 days.
 /// A day without an entry had no visits.
