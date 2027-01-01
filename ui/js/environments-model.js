@@ -1,4 +1,4 @@
-//! Pure helpers for the L1 Operations tab (#185): the environments the
+//! Pure helpers for the Process Operations tab (#185): the environments the
 //! systems Factory builds are deployed to, what runs on each, whether it is
 //! healthy and whether it meets its SLO.
 //!
@@ -367,4 +367,46 @@ export function isEnvironmentsEvent(ev) {
 /// The query string for the rail's selection: nothing for every scope.
 export function environmentsQuery(scope) {
   return scope === null || scope === undefined ? "" : `?scope=${encodeURIComponent(scope)}`;
+}
+
+/// A single, scoped metrics request for the daily scans of the visible servers.
+export function scanQuery(report, scope) {
+  const sources = new Set((report?.environments || []).map(c => c.server_metrics).filter(Boolean));
+  if (!sources.size) return null;
+  const ids = [...sources].flatMap(source => ["scan_age_hours", "update_backlog_days", "critical_findings"]
+    .map(field => `reported.${source}.server_${field}`));
+  const params = new URLSearchParams({ ids: ids.join(",") });
+  if (scope) params.set("scope", scope);
+  return `/api/metrics?${params}`;
+}
+
+export function serverScan(card, metrics, now) {
+  if (!card.server_metrics) return null;
+  const read = field => metrics?.values?.find(v => v.id === `reported.${card.server_metrics}.server_${field}`);
+  const age = read("scan_age_hours");
+  const hours = Number.isFinite(age?.value) ? age.value + Math.max(0, Date.parse(now) - Date.parse(age.as_of)) / 3600000 : null;
+  const days = read("update_backlog_days")?.value;
+  const critical = read("critical_findings")?.value;
+  return {
+    age: Number.isFinite(hours) ? fmtSpan(Math.round(hours * 3600)) : MISSING,
+    updates: days == null ? MISSING : days === 0 ? "None" : `${days} d pending`,
+    critical: critical ?? MISSING,
+    attention: !Number.isFinite(hours) || hours >= 48 || days == null || days >= 7 || critical == null || critical > 0,
+  };
+}
+
+export function serverSummary(cards, metrics, now) {
+  const up = cards.filter(c => c.status === "up").length;
+  const down = cards.filter(c => c.status === "down").length;
+  const attention = cards.filter(c => ["degraded", "down"].includes(c.status) || serverScan(c, metrics, now)?.attention);
+  return { up, down, attention: attention.map(c => c.name), unknown: cards.filter(c => c.status === "unknown").length };
+}
+
+export function serverInboxRows(report, elapsed = 0) {
+  return (report?.environments || []).filter(c => c.status === "down").map(c => ({
+    id: `environment:${c.name}`, kind: "environment_down", scope: c.scope, title: c.name,
+    tone: "red", label: "Down", age: c.status_since ? Math.max(0, (Date.parse(report.generated_at) - Date.parse(c.status_since)) / 1000 + elapsed) : null,
+    reason: c.checks.filter(check => check.last?.ok === false).map(check => `${check.target} · ${check.last.detail || "failed"}`).join(" · ") || "Health check failed",
+    actions: [],
+  }));
 }

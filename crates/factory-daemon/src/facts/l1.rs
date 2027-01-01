@@ -39,6 +39,12 @@ pub(super) fn codex_models_provider(
 ) -> factory_infrastructure::codex_models::Provider<'_> {
     service(engine).codex_models_provider()
 }
+pub(crate) fn web_traffic_provider(
+    engine: &Engine,
+) -> factory_infrastructure::web_analysis::Provider {
+    service(engine).web_traffic_provider()
+}
+
 pub(crate) fn environment_provider(
     engine: &Engine,
 ) -> factory_infrastructure::environment_facts::Provider<'_> {

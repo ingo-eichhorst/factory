@@ -157,7 +157,7 @@ function comparison(row) {
   const service = row.comparison.with || "the other service";
   let said = "No full day has been counted by both yet.";
   if (rows.length) said = same ? `The last ${same} full ${same === 1 ? "day agrees" : "days agree"}.` : "The last full day does not agree.";
-  return `<div class="wa-wide"><h4>Compared with ${esc(service)} <span class="sub">until it is switched off</span></h4>
+  return `<div class="wa-wide"><h4>Compared with ${esc(service)}</h4>
     <p>${esc(said)} <span class="sub">A day agrees when visits differ by no more than 10 %, or by two on a quiet day.</span></p>
     ${rows.length ? `<div class="ops-tscroll"><table><thead><tr><th>Day</th><th>Visits here</th><th>Visits at ${esc(service)}</th><th>Page views here / there</th><th></th></tr></thead><tbody>${rows.slice(0, 14).map((r) => `<tr>
       <td>${esc(formatDay(`${r.day}T12:00:00Z`))}</td><td>${num(r.ours)}</td><td>${num(r.theirs)}</td><td>${r.views ? `${num(r.views[0])} / ${num(r.views[1])}` : "—"}</td>

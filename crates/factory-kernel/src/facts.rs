@@ -280,6 +280,28 @@ impl Fact for EnvironmentMetricFact {
     type Producer = L1;
 }
 
+/// Daily counts from a scope's own collector export. A site has no
+/// cross-day visitor identity. Imported comparison data stays separate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebTrafficFact {
+    pub scope: String,
+    pub site: String,
+    pub generated_at: Option<DateTime<Utc>>,
+    pub zone: Option<String>,
+    pub days: BTreeMap<chrono::NaiveDate, WebTrafficDay>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebTrafficDay {
+    pub visitors: u64,
+    pub views: u64,
+}
+
+impl Fact for WebTrafficFact {
+    type Producer = L1;
+}
+
 /// Current tags in the L5 knowledge vault, never a persisted status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KnowledgeTags {
@@ -1067,6 +1089,10 @@ pub const FACT_CATALOGUE: &[FactCatalogueEntry] = &[
     FactCatalogueEntry {
         fact: "StandingAgentLiveFact", producer: "L3", readers: &["L4 admission capacity"],
         lives_in_kernel: true, note: "how many of one standing agent's instances are live, read fresh from L3's own rows; no session, token or role",
+    },
+    FactCatalogueEntry {
+        fact: "WebTrafficFact", producer: "L1", readers: &["L5 metrics"],
+        lives_in_kernel: true, note: "daily visitors and page views from the scope's own web analysis file",
     },
     FactCatalogueEntry {
         fact: "MetricValuesFact", producer: "L5", readers: &["L6 Goals", "L6 Scenarios"],

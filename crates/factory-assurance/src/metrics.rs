@@ -531,6 +531,23 @@ fn backup_verified_age_days_def() -> MetricDef {
     ))
 }
 
+fn web_visitors_def() -> MetricDef {
+    fixed("web_visitors", "Website visitors",
+        "Daily visitors summed across sites in the scope, over the last 14 complete days by default. A return on another day counts again.",
+        Unit::Count, Better::Higher, "Web analysis • visitors.all")
+}
+
+fn web_page_views_def() -> MetricDef {
+    fixed(
+        "web_page_views",
+        "Website page views",
+        "Page loads across sites in the scope, over the last 14 complete days by default.",
+        Unit::Count,
+        Better::Higher,
+        "Web analysis • views.all",
+    )
+}
+
 fn agent_hours_def() -> MetricDef {
     fixed(
         "agent_hours",
@@ -732,6 +749,8 @@ pub fn registry() -> Vec<MetricDef> {
         throughput_week_def(),
         first_pass_yield_def(),
         scrap_rate_def(),
+        web_visitors_def(),
+        web_page_views_def(),
         agent_hours_def(),
         blocked_hours_def(),
         backup_age_hours_def(),
@@ -818,6 +837,8 @@ pub fn resolve(id: &MetricId) -> std::result::Result<MetricDef, MetricError> {
         ["needs_info_rate"] => needs_info_rate_def(),
         ["duplicate_rate"] => duplicate_rate_def(),
         ["intake_lead_time"] => intake_lead_time_def(),
+        ["web_visitors"] => web_visitors_def(),
+        ["web_page_views"] => web_page_views_def(),
         ["agent_hours"] => agent_hours_def(),
         ["blocked_hours"] => blocked_hours_def(),
         ["backup_age_hours"] => backup_age_hours_def(),

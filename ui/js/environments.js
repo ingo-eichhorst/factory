@@ -18,7 +18,7 @@ import { applyFilters, filterField, layerLink, onMore, pageTabs, paged, scopeLin
 import { pageDetail } from "./detail.js";
 import { formatDay, formatTime } from "./ui-model.js";
 import { disclose, stat } from "./infra-model.js";
-import { dateBadges, loadDateBadges } from "./dates.js";
+import { certificateExpiry, dateBadges, loadDateBadges } from "./dates.js";
 import { scrim, dropModal, closeModal } from "./modal.js";
 import { loadWebAnalysis, wireWebAnalysis } from "./web-analysis.js";
 import { loadFunnel, wireFunnel } from "./funnel.js";
@@ -48,6 +48,9 @@ import {
   statusLabel,
   statusText,
   statusTone,
+  scanQuery,
+  serverScan,
+  serverSummary,
   samplesSelection,
   samplesQuery,
   tierLabel,
@@ -256,7 +259,10 @@ export async function loadEnvironments() {
   let report = null;
   let error = null;
   try {
-    report = (await api(`/api/environments${environmentsQuery(state.scope)}`)).report;
+    const scope = state.scope;
+    report = (await api(`/api/environments${environmentsQuery(scope)}`)).report;
+    const query = scanQuery(report, scope);
+    if (query && mine === asked) report.scans = await api(query).catch(() => null);
   } catch (e) {
     error = e;
   }
@@ -411,6 +417,17 @@ function incidents(card) {
   return `<p>${layerLink(["incidents", card.name], label, { cls: open ? "bk-bad" : "" })}</p>`;
 }
 
+function serverDetails(c, now) {
+  const scan = serverScan(c, state.environments.scans, now);
+  const pages = c.pages_deployment;
+  const deployment = pages ? `${formatTime(pages.at)} · ${pages.sha.slice(0, 7)}` : MISSING;
+  return [
+    c.url?.startsWith("https://") ? fact("Certificate expires", certificateExpiry(c) || MISSING) : "",
+    c.github_pages ? fact("Last GitHub Pages deployment", deployment) : "",
+    scan ? fact("Last server scan", scan.age) + fact("Updates", scan.updates) + fact("Critical findings", scan.critical) : "",
+  ].join("");
+}
+
 function card(c, now) {
   const tone = statusTone(c.status);
   const current = c.current
@@ -435,7 +452,8 @@ function card(c, now) {
     ${recoveryButton(c)}
     ${running}
     <dl class="infra-facts">
-      ${fact("Running", current)}
+      ${serverDetails(c, now)}
+      ${c.current || (!c.github_pages && !c.server_metrics) ? fact("Running", current) : ""}
       ${fact("SLO", sloText(c.slo), c.slo ? null : "none")}
       ${fact("Uptime 24h", fmtPct(c.uptime_24h), uptimeLevel(c.uptime_24h, c.slo))}
       ${fact("Uptime 7d", fmtPct(c.uptime_7d), uptimeLevel(c.uptime_7d, c.slo))}
@@ -445,7 +463,7 @@ function card(c, now) {
     </dl>
     ${checks(c, now)}
     ${incidents(c)}
-    <p>${layerLink(["delivery", c.name], "Delivery metrics (DORA)")}</p>
+    ${c.current || (!c.github_pages && !c.server_metrics) ? `<p>${layerLink(["delivery", c.name], "Delivery metrics (DORA)")}</p>` : ""}
   </article>`;
 }
 
@@ -639,8 +657,11 @@ export function renderEnvironments() {
   }
   page.hidden = false;
   const now = report.generated_at;
+  const summary = serverSummary(report.environments, report.scans, now);
+  const attention = summary.attention.length ? esc(summary.attention.join(", ")) : "None";
   const cards = report.environments.length
-    ? `<div class="sys-cards">${report.environments.map(c => card(c, now)).join("")}</div>`
+    ? `<p class="env-note ${summary.attention.length ? "warn" : ""}"><strong>${summary.up} of ${report.environments.length} up</strong> · ${summary.down} down · ${summary.unknown} unknown · Needs attention: ${attention}</p>
+      <div class="sys-cards">${report.environments.map(c => card(c, now)).join("")}</div>`
     : empty();
   const mirrorMessage = mirrorNotice?.scope === state.scope ? `<p role="status">${esc(mirrorNotice.message)}</p>` : "";
   const panes = {
@@ -653,10 +674,10 @@ export function renderEnvironments() {
   page.innerHTML = [promotionNoticeHTML(), mirrorMessage, `<div id="sys-tabs"></div>`,
     ...Object.entries(panes).map(([id, html]) => `<div id="sys-pane-${id}">${html}</div>`)].join("");
   const pane = (id) => page.querySelector?.(`#sys-pane-${id}`);
-  const down = report.environments.filter(c => statusTone(c.status) === "bad").length;
+  const needsAttention = summary.attention.length;
   const tab = (id, label, more = {}) => (panes[id] ? [{ id, label, ...more, els: [pane(id)] }] : []);
   environmentTabs.apply(page.querySelector?.("#sys-tabs"), [
-    ...tab("environments", "Server status", { count: down || undefined, dot: down > 0 }),
+    ...tab("environments", "Server status", { count: needsAttention || undefined, dot: needsAttention > 0 }),
     { id: "web", label: "Web analysis", els: [$("web-analysis")] },
     { id: "funnel", label: "Funnel", els: [$("funnel")] },
     ...tab("deployments", "Deployments", { dot: report.environments.some(c => c.running) }),

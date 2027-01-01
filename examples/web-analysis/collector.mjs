@@ -86,7 +86,13 @@ export function language(header) {
 /** "aidevelopercards.com" from an Origin header, null when it is not a page we measure. */
 export function siteOf(origin, sites) {
   let host;
-  try { host = new URL(origin).hostname.replace(/^www\./, ""); } catch { return null; }
+  try {
+    const url = new URL(origin);
+    if (!["http:", "https:"].includes(url.protocol)) return null;
+    host = url.hostname.replace(/^www\./, "");
+  } catch { return null; }
+  if (host === "localhost" || host.endsWith(".localhost") || isIP(host.replace(/^\[|\]$/g, ""))) return null;
+  if (/(^|\.)(translate\.goog|translate\.googleusercontent\.com|translate\.google\.com|translate\.yandex\.com)$/.test(host)) return null;
   return sites.includes(host) ? host : null;
 }
 
@@ -244,6 +250,7 @@ export function handler({ sites, steps = [], tokenHash, store, country = () => n
     // A browser's objection (Art. 21(5) GDPR): not counted as a visitor, only as an objection.
     if (headers.dnt === "1" || headers["sec-gpc"] === "1") { store.count(site, day, { skipped: `objection ${kind}` }); return 204; }
     const ip = (headers["x-forwarded-for"] || "").split(",").at(-1).trim();
+    if (!isIP(ip) || ip === "::1" || /^(?:::ffff:)?127\./i.test(ip)) return 204;
     const one = visitors.touch(visitors.key(site, day, ip, ua), moment);
     if (!one) return 429;
 

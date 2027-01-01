@@ -184,6 +184,17 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
                 }
                 if last_prune.is_none_or(|t| t.elapsed() >= PRUNE_EVERY) {
                     last_prune = Some(std::time::Instant::now());
+                    let repositories: BTreeSet<_> = factory.config.environments().into_iter()
+                        .filter(|(_, env)| !env.paused)
+                        .filter_map(|(_, env)| env.github_pages)
+                        .collect();
+                    for repository in repositories {
+                        let store = engine.l1.environments.clone();
+                        tokio::spawn(async move {
+                            let latest = checks::pages_deployment(&repository).await;
+                            store.record_pages(repository, latest);
+                        });
+                    }
                     let before = Utc::now() - Duration::days(env::SAMPLE_RETENTION_DAYS);
                     match engine.l1.environments.prune_samples(before).await {
                         Ok(0) => {}

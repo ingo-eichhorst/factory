@@ -33,6 +33,7 @@ fn every_fact_is_in_l0_and_its_catalogue_producer_matches_its_type() {
     assert_producer::<ScheduledRunDatesFact, L4>("ScheduledRunDatesFact", "L4");
     assert_producer::<DaemonConfigFact, L1>("DaemonConfigFact", "L1");
     assert_producer::<ScopeCapacityFact, L1>("ScopeCapacityFact", "L1");
+    assert_producer::<WebTrafficFact, L1>("WebTrafficFact", "L1");
     assert_producer::<EnvironmentMetricFact, L1>("EnvironmentMetricFact", "L1");
     assert_producer::<BackupFact, L1>("BackupFact", "L1");
     assert_producer::<CodexModelsFact, L1>("CodexModelsFact", "L1");
@@ -243,6 +244,7 @@ fn catalogue_is_complete_unique_and_has_readers() {
         "DaemonConfigFact",
         "ScopeCapacityFact",
         "EnvironmentMetricFact",
+        "WebTrafficFact",
         "BackupFact",
         "CodexModelsFact",
         "SecretsPresence",

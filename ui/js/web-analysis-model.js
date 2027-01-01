@@ -228,6 +228,7 @@ export function csv(days, from, to) {
 /// What a page of the site carries: `examples/web-analysis/snippet.html`.
 export const snippet = (collector) => `<script>
   (function () {
+    if (navigator.doNotTrack === "1" || navigator.globalPrivacyControl) return;
     var from = '';
     try { from = new URL(document.referrer).host; } catch (e) {}
     function send(kind) {

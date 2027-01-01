@@ -134,6 +134,9 @@ impl Recorded {
 
 #[derive(Clone)]
 pub struct EnvironmentStore {
+    // Public deployment metadata only. Refetched at startup, independent of
+    // local release history and of the health verdict.
+    pages: Arc<Mutex<BTreeMap<String, crate::environments::PagesDeployment>>>,
     conn: Arc<Mutex<Connection>>,
 }
 
@@ -144,6 +147,7 @@ impl EnvironmentStore {
             .map_err(error)?;
         initialize(&mut conn)?;
         Ok(Self {
+            pages: Default::default(),
             conn: Arc::new(Mutex::new(conn)),
         })
     }
@@ -152,8 +156,27 @@ impl EnvironmentStore {
         let mut conn = Connection::open_in_memory().map_err(error)?;
         initialize(&mut conn)?;
         Ok(Self {
+            pages: Default::default(),
             conn: Arc::new(Mutex::new(conn)),
         })
+    }
+
+    pub fn record_pages(
+        &self,
+        repository: String,
+        deployment: Option<crate::environments::PagesDeployment>,
+    ) {
+        if let Ok(mut pages) = self.pages.lock() {
+            if let Some(deployment) = deployment {
+                pages.insert(repository, deployment);
+            } else {
+                pages.remove(&repository);
+            }
+        }
+    }
+
+    pub fn pages(&self, repository: &str) -> Option<crate::environments::PagesDeployment> {
+        self.pages.lock().ok()?.get(repository).cloned()
     }
 
     async fn with_conn<T, F>(&self, f: F) -> Result<T>

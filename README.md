@@ -4851,6 +4851,45 @@ standing out, with who, via, duration and verification; and the release
 catalogue. Polled every 30s and refetched on `deployment_updated` and
 `environment_status_changed`. `GET /api/environments?scope=` answers it.
 
+Server status counts environments that are up, down or unknown and names
+those that need attention. The Inbox links a down environment to its scope
+until the checks recover. HTTPS cards show the certificate expiry from
+Important Dates, including whether the last probe failed. Response times come
+from the individual checks.
+
+Sites only need a URL and checks. For public GitHub Pages, `github_pages`
+names the repository. Once an hour and at startup Factory asks GitHub's
+public deployments API for the most recent successful `github-pages`
+deployment among the latest five. It shows the date and revision, or a dash
+if unavailable. This read is independent of `github_deployments` and the
+health check. For a VPS, `server_metrics` names the existing scope metrics
+source. The card reads `reported.<source>.server_scan_age_hours`,
+`server_update_backlog_days` and `server_critical_findings`. A scan at least
+48 hours old, updates pending for seven days, a critical finding or missing
+scan evidence calls for attention.
+
+For example, in the ai-cards scope:
+
+```yaml
+scope:
+  environments:
+    - name: aidevelopercards-website
+      tier: production
+      url: https://aidevelopercards.com
+      github_pages: ingo-eichhorst/aidevelopercards.com
+      checks:
+        - { kind: http, path: /, expect: 200, body: "<title", every: 5m, timeout: 15s }
+    - name: aidevelopercards-app
+      tier: production
+      url: https://app.aidevelopercards.com
+      server_metrics: ai-cards
+      checks:
+        - { kind: http, path: /api/health, expect: 200, every: 5m, timeout: 15s }
+```
+
+For irrlicht.io use `github_pages: ingo-eichhorst/Irrlicht` on the website
+environment in its own scope.
+
 **Web analysis** (`#431`) is the tab's second section: who visits the public
 sites, counted without a third party and without storing anything in the
 browser. Three parts, and the daemon is only the last. A collector on a public
@@ -4865,8 +4904,8 @@ scope:
     file: .factory/metrics/web-analysis.json   # relative to the scope
 ```
 
-Nothing calls the daemon from outside: its HTTP interface has no
-authentication. The document is the collector's export (`version: 1`,
+Keep the daemon on the private network. The collector never calls it. The
+document is the collector's export (`version: 1`,
 `generated_at`, `zone`, `sites`), plus three optional keys the fetch may add:
 `collector`, its public address, which fills in the tracking code, and per site
 `comparison: { with, days: { "2026-12-26": { visits: [ours, theirs], views:
@@ -4880,6 +4919,16 @@ not that document is a reason on the page, never a failed start or request.
 files. The page cuts everything else out of the daily totals: periods, trend,
 origins, sources, countries, pages, languages, devices, browsers, hours,
 weekdays, the latest visits and a CSV download.
+
+**Metrics.** `web_visitors` and `web_page_views` are available to goals and
+dashboard tiles. They sum `visitors.all` and `views.all` across the selected
+subtree for the last 14 complete days by default (`day`, `14d` or `90d`).
+One visitor returning on a different day counts again. The daily series use
+the collector's calendar. Missing days between observations count as zero.
+Missing coverage, duplicate sites, incompatible days or exports at least two
+hours old give a reason instead of a partial total. Days up to a site's
+`history.to` are an older service's: both metrics leave them out, and a window
+that reaches back to them gives a reason too.
 
 **Funnel** is the section after it, from the same file: how many visitors reach
 each step on the way to a site's goal, and where most are lost. The main path is

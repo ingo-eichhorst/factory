@@ -82,6 +82,7 @@ import { openActionDialog, itemRow, groupedRows, hint } from "./operations.js";
 import { inboxClockRows } from "./clock-model.js";
 import { signpostObservations } from "./signposts-model.js";
 import { fetchDates } from "./dates.js";
+import { serverInboxRows } from "./environments-model.js";
 import { renewalInboxRows, datesSummary } from "./dates-model.js";
 import { SKILL_ACTION_LABELS, SKILL_PROPOSALS_PATH, isSkillAction, skillActionRequest, skillInboxRows } from "./skills-model.js";
 import { taskUsageLine, costFigure } from "./usage-model.js";
@@ -1096,6 +1097,7 @@ function costTile() {
 /// the first fetch, `null` when it failed -- kept apart so "loading", "not
 /// available" and "nothing waiting" read as three different things.
 let inboxReport;
+let serversReport;
 /// The last `/api/policy/clock` answer (`#157`/`#170` phase 2), fetched
 /// alongside it. `null` covers both "not fetched" and "the read failed" --
 /// unlike `inboxReport`, its own failure never blanks the Inbox: it is an
@@ -1176,6 +1178,10 @@ function clockFindingHref(scope) {
   return routeHref(scope, "dependencies");
 }
 
+function serverWarnings(elapsed) {
+  return serverInboxRows(serversReport, elapsed).map(row => ({ ...row, href: routeHref(row.scope, "environments") }));
+}
+
 /// The Inbox's whole list: the daemon's own attention queue (`inboxItems`,
 /// `operations-model.js`) plus the reporting clock's own overdue and
 /// due-soon deadlines (`inboxClockRows`, `clock-model.js`) -- read from a
@@ -1186,7 +1192,7 @@ function clockFindingHref(scope) {
 /// each block is already ordered within itself, and a missed legal
 /// deadline leads.
 function inboxRows(elapsedS) {
-  return [...inboxClockRows(clockReport, elapsedS, clockReportTitle, clockFindingHref), ...renewalInboxRows(renewalReport), ...inboxItems(inboxReport, elapsedS), ...skillInboxRows(skillReport)];
+  return [...inboxClockRows(clockReport, elapsedS, clockReportTitle, clockFindingHref), ...renewalInboxRows(renewalReport), ...serverWarnings(elapsedS), ...inboxItems(inboxReport, elapsedS), ...skillInboxRows(skillReport)];
 }
 
 /// The Inbox is the daemon's attention list (`#106`), every scope, minus
@@ -1199,9 +1205,13 @@ export async function loadInbox() {
   // Two refetches can overlap; only the newest one's answer is drawn, or a
   // slow old read could land last and bring back what was just resolved.
   const mine = ++inboxAsked;
-  const [ops, clock, renewals, , skills] = await Promise.all([fetchOperationsReport(), fetchClock(), fetchDates(), loadSignposts(), fetchSkillProposals()]);
+  const [ops, clock, renewals, , skills, servers] = await Promise.all([
+    fetchOperationsReport(), fetchClock(), fetchDates(), loadSignposts(), fetchSkillProposals(),
+    api("/api/environments").then(answer => answer.report).catch(() => null),
+  ]);
   if (mine !== inboxAsked) return;
   inboxReport = ops;
+  serversReport = servers;
   clockReport = clock;
   renewalReport = renewals;
   skillReport = skills;
@@ -1366,7 +1376,7 @@ export function renderInbox() {
   if (inboxReport === undefined) { host.innerHTML = "loading…"; return; }
   const elapsed = (Date.now() - inboxReceivedAt) / 1000;
   const lists = {
-    needs: [...inboxClockRows(clockReport, elapsed, clockReportTitle, clockFindingHref), ...inboxItems(inboxReport, elapsed)],
+    needs: [...inboxClockRows(clockReport, elapsed, clockReportTitle, clockFindingHref), ...serverWarnings(elapsed), ...inboxItems(inboxReport, elapsed)],
     renewals: renewalInboxRows(renewalReport),
     skills: skillInboxRows(skillReport),
   };
@@ -1387,6 +1397,7 @@ export function renderInbox() {
     // A source that did not answer says so on whichever tab is open.
     const missing = [
       inboxReport ? "" : "Process attention is unavailable; this list may omit process warnings.",
+      serversReport ? "" : "Server status is unavailable; this list may omit outages.",
       renewalReport ? "" : "Renewal metadata is unavailable; this list may omit expiry warnings.",
     ].filter(Boolean).map((text) => `<p class="sub">${text}</p>`).join("");
     const empty = missing
@@ -1413,7 +1424,7 @@ export function renderInbox() {
 function inboxTile() {
   if (inboxReport === undefined) return dcard("Inbox", "", `<div class="inbox-list"><div class="empty">loading…</div></div>`);
   const items = inboxRows((Date.now() - inboxReceivedAt) / 1000).filter((it) => it.kind === "renewal" && it.scopes.length ? it.scopes.some(inScope) : !it.scope || inScope(it.scope));
-  if (!items.length) return dcard("Inbox", "", `<div class="inbox-list"><div class="empty">${inboxReport && renewalReport ? "Nothing waiting on a person right now." : "Some attention sources are unavailable; the list may be incomplete."}</div></div>`);
+  if (!items.length) return dcard("Inbox", "", `<div class="inbox-list"><div class="empty">${inboxReport && renewalReport && serversReport ? "Nothing waiting on a person right now." : "Some attention sources are unavailable; the list may be incomplete."}</div></div>`);
   const top = items.slice(0, 5).map((row) => inboxItemRow(row)).join("");
   return dcard("Inbox", `${items.length} waiting`, `<div class="inbox-list">${top}</div>`);
 }

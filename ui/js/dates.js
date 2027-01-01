@@ -2,7 +2,7 @@
 //! permission for L1 to read L2/L4/L6. All surfaces share the read-only API.
 import { $, api, esc, state } from "./core.js";
 import { datesQuery, datesSummary, expiryText, stateText, dateTone, dependencyText, dependencyWarnings, sortEntries } from "./dates-model.js";
-import { formatRelative, formatTime } from "./ui-model.js";
+import { formatDay, formatRelative, formatTime } from "./ui-model.js";
 import { layerLink, pageTabs, setHtml, timeText } from "./ui.js";
 import { pageDetail } from "./detail.js";
 import { stat } from "./infra-model.js";
@@ -22,6 +22,13 @@ export async function loadDateBadges() {
   const mine = ++badgeAsked;
   const report = await fetchDates();
   if (mine === badgeAsked) badgeReport = report;
+}
+
+export function certificateExpiry(card) {
+  const entry = badgeReport?.entries.find(({ observation: item }) => item.source === "tls" &&
+    item.affects?.some(dep => dep.scope === card.scope && dep.environment === card.name));
+  if (!entry?.observation.expires_at) return null;
+  return formatDay(entry.observation.expires_at) + (entry.observation.issue ? " (last known)" : "");
 }
 
 export function dateBadges(dependency) {

@@ -2,6 +2,7 @@
   // Own visitor statistics: sends this page's path and the host you came from.
   // Stores nothing in the browser and reads nothing from it but these two.
   (function () {
+    if (navigator.doNotTrack === "1" || navigator.globalPrivacyControl) return;
     var from = '';
     try { from = new URL(document.referrer).host; } catch (e) {}
     function send(kind) {

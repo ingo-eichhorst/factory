@@ -16,7 +16,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use factory_kernel::{
     Attestation, AttestedRun, BackupFact, CostReport, EnvironmentMetricFact, FactoryError, Facts,
     KnowledgeTags, ProcessMetricFact, ProductionBin, ProductionBucket, ProductionFact, Provide,
-    Result, ScopeNode, ScopeTree, L5,
+    Result, ScopeNode, ScopeTree, WebTrafficFact, L5,
 };
 use factory_process::{
     measurements::{AttestedQuery, ProcessMetricsQuery, ProductionQuery},
@@ -60,6 +60,13 @@ pub trait Ports: evidence::Ports {
         Value = BTreeMap<String, EnvironmentMetricFact>,
         Error = FactoryError,
     >;
+    type WebTraffic: Provide<
+        WebTrafficFact,
+        Query = Option<String>,
+        Value = Vec<WebTrafficFact>,
+        Error = FactoryError,
+    >;
+    fn web_traffic(&self) -> &Self::WebTraffic;
     fn production(&self) -> &Self::Production;
     fn process(&self) -> &Self::Process;
     fn environments(&self) -> &Self::Environments;
@@ -668,6 +675,19 @@ impl<'a, P: Ports> Service<'a, P> {
             None
         };
 
+        let web_traffic = if computing.iter().any(|(id, result)| {
+            result.is_ok() && matches!(id.as_str(), "web_visitors" | "web_page_views")
+        }) {
+            let sites = facts
+                .get::<WebTrafficFact, _>(
+                    self.evidence.ports.web_traffic(),
+                    &canonical_scope.map(str::to_string),
+                )
+                .await?;
+            Some(web_totals(&sites, now, window))
+        } else {
+            None
+        };
         let reported_sources = ReportedSources {
             catalogue: &plan.catalogue,
             docs: &reported_docs,
@@ -681,6 +701,7 @@ impl<'a, P: Ports> Service<'a, P> {
             attested: attested.as_deref(),
             backup: backup_fact.as_ref(),
             environments: environments.as_ref(),
+            web_traffic: web_traffic.as_ref(),
             reported: reported_sources,
         };
         let mut computed: BTreeMap<MetricId, MetricValue> = BTreeMap::new();
@@ -917,6 +938,46 @@ impl<'a, P: Ports> Service<'a, P> {
                 backup_metric_value(id, sources.backup.expect("needs_backup set")),
                 None,
             )
+        } else if matches!(id.as_str(), "web_visitors" | "web_page_views") {
+            match sources.web_traffic.expect("web traffic requested") {
+                Ok((as_of, days)) => {
+                    let points: Vec<_> = days
+                        .iter()
+                        .map(|(day, counts)| {
+                            (
+                                *day,
+                                if id.as_str() == "web_visitors" {
+                                    counts.0
+                                } else {
+                                    counts.1
+                                },
+                            )
+                        })
+                        .collect();
+                    let value = MetricValue {
+                        id: id.clone(),
+                        as_of: *as_of,
+                        reason: None,
+                        value: Some(points.iter().map(|(_, n)| n).sum()),
+                    };
+                    (
+                        value,
+                        Some(MetricSeries {
+                            id: id.clone(),
+                            points,
+                        }),
+                    )
+                }
+                Err(reason) => (
+                    MetricValue {
+                        id: id.clone(),
+                        value: None,
+                        as_of: now,
+                        reason: Some(reason.clone()),
+                    },
+                    None,
+                ),
+            }
         } else if let Some((name, env)) = environment_metric(id.as_str()) {
             (
                 environment_value(
@@ -1437,6 +1498,7 @@ struct ComputeSources<'a> {
     process: &'a BTreeMap<String, factory_kernel::ProcessMetricFact>,
     backup: Option<&'a factory_kernel::BackupFact>,
     environments: Option<&'a BTreeMap<String, EnvironmentMetricFact>>,
+    web_traffic: Option<&'a WebTotals>,
     /// `#158`: `attested_runs`'s finished runs, shared by
     /// `conformance_rate.<category>` and `gate_fail_rate`.
     attested: Option<&'a [crate::conformance::AttestedRun]>,
@@ -1452,6 +1514,69 @@ struct ReportedSources<'a> {
     catalogue: &'a reported::Catalogue,
     docs: &'a ReportedDocs,
     members: Option<&'a BTreeSet<String>>,
+}
+
+type WebTotals = std::result::Result<(DateTime<Utc>, BTreeMap<NaiveDate, (f64, f64)>), String>;
+
+/// Align complete calendar days. A sparse export omits quiet days, but
+/// missing coverage, stale files and duplicate sites must not look like zero.
+fn web_totals(
+    sites: &[WebTrafficFact],
+    now: DateTime<Utc>,
+    window: Option<MetricsWindow>,
+) -> WebTotals {
+    let mut names = BTreeSet::new();
+    let mut as_of = now;
+    let mut today = None;
+    let mut days = BTreeMap::new();
+    for site in sites {
+        if let Some(reason) = &site.reason {
+            return Err(format!("{}: {reason}", site.scope));
+        }
+        if !names.insert(&site.site) {
+            return Err(format!("{} occurs in more than one scope", site.site));
+        }
+        let at = site.generated_at.ok_or("missing export time")?;
+        if at > now || now - at >= chrono::Duration::hours(2) {
+            return Err(format!("{}: web analysis is out of date", site.site));
+        }
+        as_of = as_of.min(at);
+        let zone: chrono_tz::Tz = site
+            .zone
+            .as_deref()
+            .unwrap_or("UTC")
+            .parse()
+            .map_err(|_| format!("{}: unknown time zone", site.site))?;
+        let date = now.with_timezone(&zone).date_naive();
+        if at.with_timezone(&zone).date_naive() != date || today.is_some_and(|d| d != date) {
+            return Err("the exports do not cover the same complete days".into());
+        }
+        today = Some(date);
+        let first = site
+            .days
+            .keys()
+            .next()
+            .ok_or_else(|| format!("{}: no data yet", site.site))?;
+        let length = window.unwrap_or(MetricsWindow::FourteenDays).days();
+        for offset in 1..=length {
+            let day = date - chrono::Duration::days(offset);
+            if day < *first {
+                return Err(format!(
+                    "{}: fewer than {length} complete days of data",
+                    site.site
+                ));
+            }
+            let totals = days.entry(day).or_insert((0.0, 0.0));
+            if let Some(count) = site.days.get(&day) {
+                totals.0 += count.visitors as f64;
+                totals.1 += count.views as f64;
+            }
+        }
+    }
+    if days.is_empty() {
+        return Err("no web analysis declared in this scope".into());
+    }
+    Ok((as_of, days))
 }
 
 /// One environment metric off the card the Operations tab draws, so the

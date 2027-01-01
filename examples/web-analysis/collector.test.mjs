@@ -160,6 +160,17 @@ test("bots and visitors who object are not counted, only how many were left out"
   assert.deepEqual((await totals())["example.org"].days["2026-12-25"], { skipped: { "bot visit": 1, "objection view": 1, "objection visit": 1 } });
 });
 
+test("local requests and translations never produce visits, even with a matching site configured", async (t) => {
+  const { hit, totals } = await running(t);
+  for (const ip of ["127.0.0.1", "::1", "::ffff:127.0.0.1", ""]) {
+    assert.equal((await hit("view", { ip })).status, 204);
+  }
+  assert.deepEqual((await totals())["example.org"].days, {});
+  for (const host of ["localhost", "example-org.translate.goog", "translate.googleusercontent.com"]) {
+    assert.equal(siteOf("https://" + host, [host]), null);
+  }
+});
+
 test("other sites, localhost and broken requests are refused", async (t) => {
   const { base, hit, totals } = await running(t);
   assert.equal((await hit("view", { origin: "https://evil.example" })).status, 403);

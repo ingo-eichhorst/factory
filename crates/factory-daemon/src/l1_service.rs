@@ -90,17 +90,27 @@ impl<'s> L1Service<'s> {
         Provide::<factory_kernel::CodexModelsFact>::get(&provider, &()).await.ok()
     }
 
+    pub(crate) fn web_traffic_provider(&self) -> factory_infrastructure::web_analysis::Provider {
+        let snapshot = self.wiring.snapshot();
+        factory_infrastructure::web_analysis::Provider {
+            root: snapshot.root.clone(),
+            scopes: snapshot.scope_tree(),
+            declarations: snapshot
+                .config
+                .scopes
+                .iter()
+                .filter_map(|s| Some((s.name.clone(), s.web_analysis.clone()?)))
+                .collect(),
+        }
+    }
+
     /// The visitor totals (`#431`) of the public sites a scope and everything
     /// below it declare: the declared files, read fresh. L1 keeps no copy.
-    pub(crate) fn web_analysis(&self, scope: Option<&str>) -> factory_core::error::Result<factory_infrastructure::web_analysis::WebAnalysisReport> {
-        let snapshot = self.wiring.snapshot();
-        let (_, within) = factory_kernel::scope_subtree(&snapshot.config.scopes, scope)?;
-        Ok(factory_infrastructure::web_analysis::WebAnalysisReport {
-            scopes: within
-                .into_iter()
-                .filter_map(|s| Some(factory_infrastructure::web_analysis::read(&snapshot.root, &s.name, &s.path, s.web_analysis.as_ref()?)))
-                .collect(),
-        })
+    pub(crate) fn web_analysis(
+        &self,
+        scope: Option<&str>,
+    ) -> factory_core::error::Result<factory_infrastructure::web_analysis::WebAnalysisReport> {
+        self.web_traffic_provider().report(scope)
     }
 }
 
@@ -198,6 +208,40 @@ mod web_analysis_tests {
         assert_eq!(names(None), ["site", "blog"], "a scope that declares nothing has no row");
         assert_eq!(names(Some("site")), ["site", "blog"]);
         assert_eq!(names(Some("blog")), ["blog"]);
+        let now = "2026-12-29T00:30:00Z".parse().unwrap();
+        let ids =
+            ["web_visitors", "web_page_views"].map(|id| factory_kernel::MetricId::new(id).unwrap());
+        let file = root.join("projects/site/blog/web.json");
+        std::fs::write(
+            &file,
+            r#"{"version":1,"generated_at":"2026-12-29T00:15:00Z","zone":"Europe/Berlin",
+            "sites":{"example.org":{"days":{"2026-12-28":{"visitors":{"all":2},"views":{"all":8}},
+                "2026-12-29":{"visitors":{"all":1},"views":{"all":3}}}}}}"#,
+        )
+        .unwrap();
+        let day = Some(factory_core::metrics::MetricsWindow::Day);
+        let metrics = engine
+            .metrics_for(&ids, now, Some("blog"), day)
+            .await
+            .unwrap();
+        assert_eq!(
+            metrics.values.iter().map(|v| v.value).collect::<Vec<_>>(),
+            [Some(2.0), Some(8.0)]
+        );
+        assert_eq!(metrics.series[0].points.len(), 1);
+        let parent = engine
+            .metrics_for(&ids, now, Some("site"), day)
+            .await
+            .unwrap();
+        assert!(parent
+            .values
+            .iter()
+            .all(|v| v.value.is_none() && v.reason.is_some()));
+        let stale = engine
+            .metrics_for(&ids, now + chrono::Duration::hours(3), Some("blog"), day)
+            .await
+            .unwrap();
+        assert!(stale.values.iter().all(|v| v.value.is_none()));
         assert!(names(Some("plain")).is_empty());
         assert!(rows(Some("site"))[0].reason.is_some() && rows(Some("blog"))[0].sites.contains_key("example.org"));
         assert!(engine.l1_service().web_analysis(Some("nowhere")).is_err());
