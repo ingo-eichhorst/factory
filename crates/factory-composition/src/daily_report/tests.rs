@@ -478,13 +478,16 @@ fn what_the_manager_decided_is_in_it_once_from_either_record() {
             // Too late: it decided nothing.
             journal("d4", KINDS.decision, json!({ "decision": "answer", "reason": "late reason", "items": items("t4") })),
             { let (t, mut e) = journal("t4", KINDS.stale, json!({})); e.message = "the answer of d4 came too late".into(); (t, e) },
+            // Settled, and never of a task: its kind is all that is left.
+            journal("d6", KINDS.decision, json!({ "decision": "settle", "reason": "it came back", "items": [{ "id": "m2", "kind": "server", "scope": "app" }] })),
             // What an entry was before it named its items.
             journal("d5", KINDS.decision, json!({ "decision": "answer" })),
         ]),
         ..quiet()
     };
     let decided = section(&written(&records, None, &frame()), "What the manager decided for you");
-    assert_eq!(decided.matches("• ").count(), 2, "{decided}");
+    assert_eq!(decided.matches("• ").count(), 3, "{decided}");
+    assert!(decided.contains("• A server that did not answer (app)\n  Dealt with.\n  Why: it came back\n  https://factory.example/#app/dash/inbox"), "{decided}");
     assert!(decided.contains("• Deploy the site (site)\n  Answer: EU\n  Why: the docs say so\n"), "{decided}");
     assert!(decided.contains("• Renew the key (site)\n  Dealt with.\n  Why: renewed it\n"), "{decided}");
 }
@@ -553,6 +556,7 @@ fn what_was_finished_is_by_scope_and_a_schedules_runs_are_only_counted() {
             "Also 2 scheduled runs.",
             "app: 1 task",
             "• App work",
+            "Other scopes",
             "• ops: 1 scheduled run",
             "Pull requests these runs named. Factory does not know which are merged already:",
             "• acme/site#3: Workflow",

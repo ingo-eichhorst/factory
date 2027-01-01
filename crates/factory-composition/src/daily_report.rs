@@ -26,7 +26,7 @@ use factory_direction::policy_report::PolicyReport;
 use factory_kernel::{CostReport, DateSource, ImportantDateEntry, StatusKind};
 use factory_process::owner_messages::config::Language;
 use factory_process::owner_messages::report::{Before, Letter};
-use factory_process::owner_messages::{encode_segment, inbox_href, task_href, Class, OwnerMessage, SOURCE_NOTIFY};
+use factory_process::owner_messages::{self as om, encode_segment, inbox_href, task_href, Class, OwnerMessage, SOURCE_NOTIFY};
 use factory_process::run::{Run, RunStatus};
 use factory_process::task::{Task, TaskEntry};
 use letter::{clean, lines, short, Block, Entry, Section};
@@ -43,6 +43,7 @@ const PULLS: usize = 10;
 const CHANGES: usize = 10;
 const DATES: usize = 10;
 const COSTS: usize = 6;
+const LIMITS: usize = 8;
 
 const TITLE: usize = 110;
 const TEXT: usize = 180;
@@ -265,6 +266,25 @@ impl<'a> Writer<'a> {
         format!("{} {word}", if self.day.frame.language == Language::De { figure.replace('.', ",") } else { figure })
     }
 
+    /// What something without a task was: a settled message has no title any
+    /// more, and its kind is what is left of it.
+    fn kind(&self, kind: &str) -> &'a str {
+        match kind {
+            om::KIND_APPROVAL => self.pick("An approval", "Eine Freigabe"),
+            om::KIND_DEADLINE => self.pick("A reporting deadline", "Eine Meldefrist"),
+            om::KIND_DATE => self.pick("A date that came near", "Ein Termin, der näher kam"),
+            om::KIND_SERVER => self.pick("A server that did not answer", "Ein Server, der nicht antwortete"),
+            om::KIND_SKILL_PROPOSAL => self.pick("A proposed skill change", "Ein Vorschlag für einen Skill"),
+            om::KIND_BACKUP => self.pick("A backup", "Ein Backup"),
+            om::KIND_INTAKE => self.pick("New intake", "Ein neuer Eingang"),
+            "harness_unhealthy" => self.pick("An agent program that did not work", "Ein Agentenprogramm, das nicht lief"),
+            "sandbox_not_ready" | "sandbox_image_stale" => self.pick("A sandbox that was not ready", "Eine Sandbox, die nicht bereit war"),
+            "credential_expiring" => self.pick("A credential about to expire", "Ein Zugang, der bald abläuft"),
+            "liveness_lost" => self.pick("An agent that went silent", "Ein Agent, der verstummte"),
+            _ => self.pick("Something that waited for you", "Etwas, das auf dich wartete"),
+        }
+    }
+
     fn unread(&self) -> Block {
         Block::Line(self.pick("This could not be read just now. Look in Factory.", "Das ließ sich gerade nicht lesen. Schau in Factory nach.").into())
     }
@@ -467,7 +487,7 @@ impl<'a> Writer<'a> {
                 let field = |key: &str| item.get(key).and_then(|v| v.as_str()).map(str::to_string);
                 let task = field("task_id").filter(|t| !t.is_empty());
                 let known = task.as_deref().and_then(|t| self.tasks.get(t).copied());
-                let what = known.map(|t| t.title.clone()).or_else(|| field("kind").map(|k| k.replace('_', " "))).unwrap_or_default();
+                let what = known.map_or_else(|| self.kind(field("kind").as_deref().unwrap_or_default()).to_string(), |t| t.title.clone());
                 let scope = field("scope").or_else(|| known.map(|t| t.scope.clone()));
                 let why = said(entry, "reason").filter(|_| scope.is_some() || self.may_tell(known));
                 all.push((entry.at, Decided { what, scope, task, how: Some(how.into()), why }));
@@ -623,14 +643,20 @@ impl<'a> Writer<'a> {
             blocks.push(Block::Line(self.pick("Nothing.", "Nichts.").into()));
         }
         let left = scopes.len().saturating_sub(SCOPES);
-        // The scopes where the most was done first, and what only went
-        // through last.
+        // The scopes where the most was done first, and last the ones that
+        // are one line: where only a schedule ran, or that may only be
+        // counted.
+        let is_line = |scope: &str, once: usize| once == 0 || self.is_reduced(Some(scope));
         let mut order: Vec<_> = scopes.into_iter().collect();
-        order.sort_by_key(|(name, (once, routine))| (std::cmp::Reverse(once.len()), std::cmp::Reverse(*routine), *name));
+        order.sort_by_key(|(name, (once, routine))| (is_line(name, once.len()), std::cmp::Reverse(once.len()), std::cmp::Reverse(*routine), *name));
+        let mut others = order.iter().any(|(name, (once, _))| !is_line(name, once.len()));
         for (scope, (once, routine)) in order.into_iter().take(SCOPES) {
             let name = if scope.is_empty() { self.pick("Without a scope", "Ohne Scope") } else { scope };
             let routine = (routine > 0).then(|| self.count(routine, ("scheduled run", "scheduled runs"), ("geplanter Lauf", "geplante Läufe")));
-            if self.is_reduced(Some(scope)) || once.is_empty() {
+            if is_line(scope, once.len()) {
+                if std::mem::take(&mut others) {
+                    blocks.push(Block::Head(self.pick("Other scopes", "Andere Scopes").into()));
+                }
                 let tasks = (!once.is_empty()).then(|| self.count(once.len(), ("task", "tasks"), ("Aufgabe", "Aufgaben")));
                 let said = tasks.into_iter().chain(routine).collect::<Vec<_>>().join(", ");
                 blocks.push(Block::Entry(Entry { title: format!("{name}: {said}"), link: self.page(Some(scope), "proc/tasks"), lines: Vec::new() }));
@@ -834,9 +860,12 @@ impl<'a> Writer<'a> {
         if let Some(report) = &self.day.records.budgets {
             blocks.push(Block::Line(format!("{}: {}.", self.pick("This month so far", "Diesen Monat bisher"), self.money(self.total(&report.spend).usd))));
             let counted: Vec<&str> = report.budgets.iter().filter(|b| self.is_reduced(Some(&b.scope))).map(|b| b.path.as_str()).collect();
-            for b in report.budgets.iter().filter(|b| !self.is_reduced(Some(&b.scope))) {
-                let Some(limit) = b.monthly_usd else { continue };
-                let over = b.assessment.state == budget::State::Over;
+            let is_over = |b: &budget::ScopeBudget| b.assessment.state == budget::State::Over;
+            let mut limits: Vec<_> = report.budgets.iter().filter(|b| !self.is_reduced(Some(&b.scope))).filter_map(|b| Some((b, b.monthly_usd?))).collect();
+            limits.sort_by_key(|(b, _)| !is_over(b));
+            let left = limits.len().saturating_sub(LIMITS);
+            for (b, limit) in limits.into_iter().take(LIMITS) {
+                let over = is_over(b);
                 let title = if counted.iter().any(|path| is_below(path, &b.path)) {
                     let state = if over { self.pick("over its monthly limit", "über dem Monatslimit") } else { self.pick("within its monthly limit", "im Monatslimit") };
                     format!("{}: {state}", b.scope)
@@ -847,6 +876,7 @@ impl<'a> Writer<'a> {
                 };
                 blocks.push(Block::Entry(Entry { title, link: self.page(Some(&b.scope), "dir/budget"), lines: Vec::new() }));
             }
+            blocks.extend(self.more(left, self.page(None, "dir/budget")));
         }
         Section { title, blocks }
     }
