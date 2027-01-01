@@ -363,9 +363,6 @@ impl Notifications {
         if self.manager_first.is_some() {
             parts.push("manager_first");
         }
-        if self.daily_report.is_some() || Class::ALL.iter().any(|c| self.route(*c).send == SendTiming::DailyReport) {
-            parts.push("daily_report");
-        }
         if Class::ALL.iter().any(|c| self.declared(*c).is_some_and(|r| r.fallback_after.is_some())) {
             parts.push("fallback_after");
         }
@@ -558,7 +555,7 @@ daily_report: { channel: mail, at: "07:30" }
 
     #[test]
     fn what_nothing_acts_on_yet_is_said() {
-        assert_eq!(read(ISSUE).unwrap().without_effect(), ["manager_first", "daily_report"]);
+        assert_eq!(read(ISSUE).unwrap().without_effect(), ["manager_first"]);
         let plain = read("routes: { question: { channel: phone }, report: { channel: phone, send: { at: [\"07:00\"] } } }").unwrap();
         assert!(plain.without_effect().is_empty());
     }

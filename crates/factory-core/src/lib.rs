@@ -16,6 +16,7 @@ pub use factory_process::choice;
 pub mod config;
 pub mod conformance;
 pub mod control_plan;
+pub mod daily_report;
 pub mod dashboard;
 pub mod dataset;
 pub mod dependencies;

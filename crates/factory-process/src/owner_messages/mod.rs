@@ -15,13 +15,15 @@
 //! - [`route`]: which class an item has, when it is due, what goes together;
 //! - [`sync`]: what one look at the sources changes;
 //! - [`render`]: the words;
-//! - [`store`]: the two tables.
+//! - [`report`]: when the daily report goes, and what became of the last;
+//! - [`store`]: the tables.
 //!
 //! The daemon's `owner_items.rs` gathers the items across the levels, and
 //! its `outbox.rs` runs the pass and hands the sends down to L3.
 
 pub mod config;
 pub mod render;
+pub mod report;
 pub mod route;
 pub mod store;
 pub mod sync;
@@ -366,6 +368,9 @@ impl OwnerMessage {
 #[serde(rename_all = "snake_case")]
 pub enum SendState {
     Sent,
+    /// The channel had all of it and did not say whether it takes it. It
+    /// counts as sent.
+    Unconfirmed,
     Failed,
 }
 

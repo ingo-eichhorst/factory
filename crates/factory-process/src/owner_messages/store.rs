@@ -1,13 +1,14 @@
-//! The outbox's two tables (`#463`), on the instance's own database: one row
-//! per owner message, one per send.
+//! The outbox's tables (`#463`), on the instance's own database: one row per
+//! owner message, one per send, and one per daily report.
 //!
 //! What a message says is in its row only while somebody may still have to
 //! read it. Settling one blanks it (`OwnerMessage::settle`), and the
 //! connection overwrites what a row held before instead of leaving it in the
 //! file's free pages.
 
+use super::report::Row;
 use super::{OwnerMessage, Send};
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Days, SecondsFormat, Utc};
 use factory_kernel::error::{FactoryError, Result};
 use rusqlite::{params, Connection};
 use std::path::Path;
@@ -34,6 +35,11 @@ CREATE TABLE IF NOT EXISTS owner_message_sends (
     data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS owner_message_sends_channel ON owner_message_sends(channel, at);
+CREATE TABLE IF NOT EXISTS owner_message_reports (
+    day TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    data TEXT NOT NULL
+);
 "#;
 
 fn error(error: impl std::fmt::Display) -> FactoryError {
@@ -198,6 +204,42 @@ impl OwnerMessageStore {
         .await
     }
 
+    /// The newest daily reports first.
+    pub async fn reports(&self, limit: u32) -> Result<Vec<Row>> {
+        self.with(move |conn| {
+            let mut query = conn.prepare("SELECT data FROM owner_message_reports ORDER BY day DESC LIMIT ?1").map_err(error)?;
+            let rows = query.query_map(params![limit], |row| row.get::<_, String>(0)).map_err(error)?;
+            let rows: Vec<String> = rows.collect::<rusqlite::Result<_>>().map_err(error)?;
+            // One that another version wrote is passed over: a report too
+            // many is better than none from then on.
+            Ok(rows.iter().filter_map(|data| serde_json::from_str(data).ok()).collect())
+        })
+        .await
+    }
+
+    /// One day's report as it stands now. The ones from before `KEEP_DAYS`
+    /// go with it.
+    pub async fn write_report(&self, row: Row) -> Result<()> {
+        self.with(move |conn| {
+            let state = serde_json::to_value(row.state).map_err(error)?;
+            conn.execute(
+                "INSERT INTO owner_message_reports (day, state, data) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(day) DO UPDATE SET state = excluded.state, data = excluded.data",
+                params![row.day.to_string(), state.as_str(), serde_json::to_string(&row).map_err(error)?],
+            )
+            .map_err(error)?;
+            let before = row.day.checked_sub_days(Days::new(super::sync::KEEP_DAYS as u64)).unwrap_or(row.day);
+            conn.execute("DELETE FROM owner_message_reports WHERE day < ?1", params![before.to_string()]).map_err(error)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// The report was switched off.
+    pub async fn forget_reports(&self) -> Result<()> {
+        self.with(move |conn| conn.execute("DELETE FROM owner_message_reports", []).map(|_| ()).map_err(error)).await
+    }
+
     /// Drop what was settled, and sent, before `before`; how many messages
     /// that were. Looks first, so an ordinary pass takes no write lock.
     pub async fn prune(&self, before: DateTime<Utc>) -> Result<usize> {
@@ -288,6 +330,30 @@ mod tests {
         assert!(!holds());
         drop(store);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_day_has_one_report_and_the_old_ones_go() {
+        use super::super::report::State::{Failed, Sending, Sent};
+        let store = OwnerMessageStore::in_memory().unwrap();
+        let row = |day: &str, state| Row {
+            day: day.parse().unwrap(),
+            state,
+            until: at("2026-11-02T06:30:00Z"),
+            attempts: 0,
+            channel: Some("mail".into()),
+            seen: serde_json::json!({ "controls": {} }),
+            error: None,
+        };
+        for (day, state) in [("2026-07-01", Sent), ("2026-11-02", Sending), ("2026-11-01", Failed), ("2026-11-02", Sent)] {
+            store.write_report(row(day, state)).await.unwrap();
+        }
+        assert_eq!(store.reports(10).await.unwrap(), [row("2026-11-02", Sent), row("2026-11-01", Failed)]);
+        assert_eq!(store.reports(1).await.unwrap().len(), 1);
+        store.conn.lock().unwrap().execute("UPDATE owner_message_reports SET data = '{}' WHERE day = '2026-11-02'", []).unwrap();
+        assert_eq!(store.reports(10).await.unwrap(), [row("2026-11-01", Failed)]);
+        store.forget_reports().await.unwrap();
+        assert!(store.reports(10).await.unwrap().is_empty());
     }
 
     #[tokio::test]
