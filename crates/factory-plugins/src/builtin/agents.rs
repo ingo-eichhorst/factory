@@ -191,6 +191,10 @@ impl Agent for HarnessAgent {
 
     /// Recorded identities only; never an interactive picker or "latest".
     fn resume_spec(&self, session_id: &str) -> Option<ResumeSpec> {
+        let session_id = match self.harness.as_str() {
+            "pi" => pi_session_id(session_id),
+            _ => session_id,
+        };
         if session_id.is_empty() || session_id.starts_with('-') || session_id.chars().any(char::is_control) {
             return None;
         }
@@ -680,6 +684,27 @@ fn shell_single_quote(s: &str) -> Option<String> {
     Some(format!("'{}'", s.replace('\'', r"'\''")))
 }
 
+/// The id pi opens a session by, from the name one was recorded under. The
+/// runtime names a pi session by its file, `<timestamp>_<id>.jsonl` without
+/// the ending, and `pi --session` finds that under no id. The timestamp is
+/// always `2026-12-29T23-29-53-006Z`; a name that does not start with one is
+/// the id already, whatever underscores are in it. What pi reads as a path is
+/// left as one.
+fn pi_session_id(recorded: &str) -> &str {
+    const STAMP: &[u8] = b"0000-00-00T00-00-00-000Z";
+    if recorded.contains(['/', '\\']) || recorded.ends_with(".jsonl") {
+        return recorded;
+    }
+    let Some((stamp, id)) = recorded.split_once('_') else { return recorded };
+    let is_stamp = stamp.len() == STAMP.len()
+        && stamp.bytes().zip(STAMP).all(|(b, form)| if *form == b'0' { b.is_ascii_digit() } else { b == *form });
+    if is_stamp {
+        id
+    } else {
+        recorded
+    }
+}
+
 /// The `sessionId` in Claude Code's `<config>/sessions/<pid>.json`, when that
 /// file is there and says it is this process's: a record left by an earlier
 /// process that happened to have the same pid names another `pid`. Claude Code
@@ -817,6 +842,60 @@ mod tests {
         // one of the two knows is held without a repair, or repaired unseen.
         let script = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/repair-harness")).unwrap();
         assert!(script.contains(&format!("companions=\"{}\"", codex.join(" "))), "the script's own list differs");
+    }
+
+    #[test]
+    fn a_pi_conversation_named_by_its_file_is_resumed_by_its_id() {
+        const STAMP: &str = "2026-12-29T23-29-53-006Z";
+        const UUID: &str = "01a2c423-896e-7148-be9f-bfcf15999012";
+        let resumed = |harness: &str, recorded: &str| {
+            HarnessAgent::new("x", harness, "test")
+                .resume_spec(recorded)
+                .map(|spec| spec.args)
+        };
+        let session = |id: &str| Some(vec!["--session".to_string(), id.to_string()]);
+
+        assert_eq!(resumed("pi", &format!("{STAMP}_{UUID}")), session(UUID));
+        assert_eq!(
+            resumed("pi", &format!("{STAMP}_nightly_books")),
+            session("nightly_books")
+        );
+        // The file's own timestamp only, never a part of the id after it.
+        assert_eq!(
+            resumed("pi", &format!("{STAMP}_{STAMP}_b")),
+            session(&format!("{STAMP}_b"))
+        );
+
+        // An id that is one already, whatever underscores or dates are in it.
+        for id in [
+            UUID,
+            "nightly_books",
+            "2026-12-29_books",
+            "2026-12-29T23-29-53Z_books",
+            STAMP,
+        ] {
+            assert_eq!(resumed("pi", id), session(id));
+        }
+
+        // A path stays the path it is.
+        for path in [
+            format!("/sessions/{STAMP}_{UUID}.jsonl"),
+            format!("{STAMP}_{UUID}.jsonl"),
+        ] {
+            assert_eq!(resumed("pi", &path), session(&path));
+        }
+
+        // What is left has to be an id still.
+        for name in [format!("{STAMP}_"), format!("{STAMP}_--fork")] {
+            assert_eq!(resumed("pi", &name), None);
+        }
+
+        // Another harness's id is never read as a pi file name.
+        let name = format!("{STAMP}_{UUID}");
+        assert_eq!(
+            resumed("claude", &name),
+            Some(vec!["--resume".to_string(), name.clone()])
+        );
     }
 
     #[test]

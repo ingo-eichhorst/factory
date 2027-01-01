@@ -5964,8 +5964,9 @@ journal entry naming the one reason it fell back.
   Agent seam: declared, never run, `None` by default and for every
   out-of-process plugin (the plugin protocol does not change). `claude-code`
   answers `--resume <id>`, `codex` answers the subcommand `resume <id>`;
-  `pi` answers `--session <recorded-id-or-path>`; `opencode` and `shell`
-  declare none, which sends `--continue` straight
+  `pi` answers `--session <id-or-path>`, the id without the
+  `<timestamp>_` of the file name the runtime records a pi session under;
+  `opencode` and `shell` declare none, which sends `--continue` straight
   to the fresh-session fallback for them. `ResumeSpec::args` is prepended to
   the launch, ahead of anything `launch_spec` or a scope's own declared args
   add, so a subcommand like codex's stays first.

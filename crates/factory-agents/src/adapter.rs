@@ -1266,7 +1266,9 @@ pub trait Agent: Send + Sync {
     /// a plugin gets (the out-of-process protocol has no wire for this), means
     /// this harness never resumes: `--continue` falls back to a fresh session
     /// and journals why. Only the built-in `HarnessAgent` overrides it, and
-    /// only for `claude-code` and `codex`.
+    /// only for `claude-code`, `codex` and `pi`. `session_id` is the name the
+    /// conversation was recorded under; turning that into what the harness's
+    /// own CLI takes is this method's job, so no caller has to.
     fn resume_spec(&self, session_id: &str) -> Option<ResumeSpec> {
         let _ = session_id;
         None
