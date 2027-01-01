@@ -575,6 +575,11 @@ pub enum Request {
         /// is an answer to what had been asked by then.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<chrono::DateTime<chrono::Utc>>,
+        /// The newest message that went out before it in that conversation,
+        /// Factory's or anybody else's. A number on its own approves
+        /// something only when that one was about it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
     },
     /// `#339`: add, replace or remove one entry of this task's scope's
     /// memory -- its facts, or the owner profile -- from the task's active

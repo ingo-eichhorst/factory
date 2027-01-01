@@ -255,8 +255,10 @@ async fn a_daemon_that_is_away_hears_what_happened_when_it_is_back() {
     rig.turn(&mut bridge, 1300).await;
     assert_eq!(rig.sent().len(), 1, "sent once");
     assert_eq!(rig.desk.state(&id).await, (DeliveryState::Sent, Some(guid.clone()), None));
+    let sent = guid.clone();
     assert_eq!(rig.desk.replies(), [("1 3".to_string(), Some(guid), reply.clone())]);
     let asked = rig.desk.asked.borrow();
+    assert!(asked.iter().any(|r| matches!(r, Request::ChannelReply { after: Some(after), .. } if *after == sent)), "and what it stands after");
     let named = asked.iter().position(|r| matches!(r, Request::ChannelReport { channel_id: Some(_), .. })).unwrap();
     let replied = asked.iter().position(|r| matches!(r, Request::ChannelReply { .. })).unwrap();
     assert!(named < replied, "a reply names the message by the id that is reported");

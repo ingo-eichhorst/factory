@@ -1789,6 +1789,10 @@ factory bridge imessage --channel owner-imessage
   messages (press and hold, then Reply), or on its own a number, several, or
   `all` and `none`, while a question that offers them is open there. With
   several open, one line asks which, by letter, and `B 1 3` answers it.
+  An approval or a rework takes a number on its own only when the message right
+  before it was Factory's and about that one thing; in every other case, such
+  as when an assistant wrote in between, Factory asks back by letter, and a
+  letter counts only right after Factory's own words.
   Everything else in that conversation is left alone, and so are groups, other
   people and tapbacks. `1 3`, `1 und 3`, `alle` and `keine` are read as in the
   [answers to pick from](#answers-to-pick-from).

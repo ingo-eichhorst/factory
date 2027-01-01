@@ -261,7 +261,7 @@ async fn the_bridges_requests_are_the_owners_and_a_channel_has_one_bridge() {
     for request in [
         claim("mac", "b1"),
         Request::ChannelReport { channel: "mac".into(), id: "x".into(), state: DeliveryState::Sent, channel_id: None, error: None },
-        Request::ChannelReply { channel: "mac".into(), text: "1".into(), in_reply_to: None, channel_id: "g".into(), at: None },
+        Request::ChannelReply { channel: "mac".into(), text: "1".into(), in_reply_to: None, channel_id: "g".into(), at: None, after: None },
     ] {
         match rig.ask(request, Some("agent-token")).await {
             Response::Error { message, .. } => assert!(!message.contains(OWNER), "{message}"),
@@ -317,7 +317,23 @@ impl Rig {
 
     /// The owner writes `text`, as the message `id`.
     async fn write(&self, id: &str, text: &str, in_reply_to: Option<&str>) -> ReplyOutcome {
-        let request = Request::ChannelReply { channel: "mac".into(), text: text.into(), in_reply_to: in_reply_to.map(Into::into), channel_id: id.into(), at: None };
+        self.written(id, text, in_reply_to, None, None).await
+    }
+
+    /// On its own, right after the message `after` in that conversation.
+    async fn write_after(&self, id: &str, text: &str, after: &str) -> ReplyOutcome {
+        self.written(id, text, None, Some(after), None).await
+    }
+
+    async fn written(&self, id: &str, text: &str, in_reply_to: Option<&str>, after: Option<&str>, at: Option<DateTime<Utc>>) -> ReplyOutcome {
+        let request = Request::ChannelReply {
+            channel: "mac".into(),
+            text: text.into(),
+            in_reply_to: in_reply_to.map(Into::into),
+            channel_id: id.into(),
+            at,
+            after: after.map(Into::into),
+        };
         match self.owner(request).await {
             Payload::ChannelReplied { outcome } => outcome,
             other => panic!("{other:?}"),
@@ -343,6 +359,21 @@ impl Rig {
             ..Default::default()
         };
         let run = self.run(&task, title, patch).await;
+        (task, run)
+    }
+
+    /// A run held because a required step failed.
+    async fn failed_a_gate(&self, title: &str) -> (Task, Run) {
+        let task = self.task("demo", title, |_| {}).await;
+        let patch = RunPatch {
+            status: Some(RunStatus::Blocked),
+            blocked_since: Some(Utc::now()),
+            blocked_source: Some(BlockSource::Verification),
+            ..Default::default()
+        };
+        let run = self.run(&task, title, patch).await;
+        let said = TaskEntry::new("daemon", "blocked", "the required step tests failed: exit 1").in_run(&run.id);
+        self.engine.l4_service().entry(&task.id, said).await;
         (task, run)
     }
 
@@ -390,10 +421,8 @@ async fn a_number_from_before_the_question_is_no_answer_to_it() {
     let task = rig.task("demo", "Tidy up", |_| {}).await;
     rig.asks_with(&task, "Which of these?", Some(&several())).await;
     rig.look_and_carry(1).await;
-    let written = |id: &str, at: DateTime<Utc>| Request::ChannelReply { channel: "mac".into(), text: "2".into(), in_reply_to: None, channel_id: id.into(), at: Some(at) };
     for (id, at, outcome) in [("in-1", Utc::now() - Duration::hours(1), ReplyOutcome::NotAnAnswer), ("in-2", Utc::now(), ReplyOutcome::Taken)] {
-        let Payload::ChannelReplied { outcome: said } = rig.owner(written(id, at)).await else { panic!() };
-        assert_eq!(said, outcome);
+        assert_eq!(rig.written(id, "2", None, None, Some(at)).await, outcome);
     }
     assert_eq!(rig.answers(&task).await.len(), 1);
 }
@@ -420,7 +449,7 @@ async fn with_several_open_it_asks_which_and_a_reply_to_one_needs_no_asking() {
     assert_eq!(rig.answers(&tasks[0]).await[0].data.as_ref().unwrap()["picked"], serde_json::json!([1]));
     rig.line("guid-11").await;
     // The letters stay what they were.
-    assert_eq!(rig.write("in-3", "b 1 3", None).await, ReplyOutcome::Taken);
+    assert_eq!(rig.write_after("in-3", "b 1 3", "guid-11").await, ReplyOutcome::Taken);
     assert_eq!(rig.answers(&tasks[1]).await[0].data.as_ref().unwrap()["picked"], serde_json::json!([0, 2]));
     assert_eq!(rig.line("guid-12").await, "✓ Release: 1 and 3 taken.");
     // To the line that asked, and one is left: no letter needed. In words,
@@ -428,7 +457,7 @@ async fn with_several_open_it_asks_which_and_a_reply_to_one_needs_no_asking() {
     assert_eq!(rig.write("in-4", "the docs, but not today", Some("guid-10")).await, ReplyOutcome::Taken);
     assert_eq!(rig.answers(&tasks[2]).await.len(), 1);
     rig.line("guid-13").await;
-    assert_eq!(rig.write("in-5", "A 1", None).await, ReplyOutcome::Taken);
+    assert_eq!(rig.write_after("in-5", "A 1", "guid-13").await, ReplyOutcome::Taken);
     assert_eq!(rig.line("guid-14").await, "That has been settled already; nothing was done with this.");
     assert_eq!(rig.answers(&tasks[0]).await.len(), 1);
 }
@@ -474,16 +503,103 @@ async fn an_approval_says_its_numbers_and_takes_them() {
     assert_eq!(rig.write("in-1", "yes, but later", Some("guid-1")).await, ReplyOutcome::Taken);
     assert!(rig.line("guid-2").await.contains("reply 1 to approve or 2 to reject"));
     assert!(!rig.kinds(&task.id).await.contains(&"approved".to_string()));
-    assert_eq!(rig.write("in-2", "1", None).await, ReplyOutcome::Taken);
+    // Under the line that was about it.
+    assert_eq!(rig.write_after("in-2", "1", "guid-2").await, ReplyOutcome::Taken);
     assert_eq!(rig.line("guid-3").await, "✓ Release 2: approved.");
     let approved = rig.journal(&task.id).await.into_iter().find(|e| e.kind == "approved").unwrap();
     assert_eq!((approved.message.as_str(), approved.run_id.as_deref()), ("replied on mac", Some(run.id.as_str())));
 
-    let (other, _) = rig.held("Release 3").await;
+    // Under the message itself, and nothing between them.
+    let (direct, _) = rig.held("Release 3").await;
     rig.look_and_carry(4).await;
-    assert_eq!(rig.write("in-3", "2", Some("guid-4")).await, ReplyOutcome::Taken);
-    assert_eq!(rig.line("guid-5").await, "✓ Release 3: rejected.");
+    assert_eq!(rig.write_after("in-3", "1", "guid-4").await, ReplyOutcome::Taken);
+    assert_eq!(rig.line("guid-5").await, "✓ Release 3: approved.");
+    assert!(rig.kinds(&direct.id).await.contains(&"approved".to_string()));
+
+    let (other, _) = rig.held("Release 4").await;
+    rig.look_and_carry(6).await;
+    assert_eq!(rig.write("in-4", "2", Some("guid-6")).await, ReplyOutcome::Taken);
+    assert_eq!(rig.line("guid-7").await, "✓ Release 4: rejected.");
     assert!(rig.kinds(&other.id).await.contains(&"rejected".to_string()));
+}
+
+/// The owner's assistant writes in the same conversation and may have asked
+/// for that number, and what an approval lets go may not be undone.
+#[tokio::test]
+async fn a_number_that_may_be_for_somebody_else_approves_nothing_and_accepts_no_rework() {
+    for (kind, title, how) in [("approved", "Release 2", "Reply A 1 to approve or A 2 to reject."), ("rework_accepted", "Import", "Reply A 1 to accept the rework.")] {
+        let rig = calm(ROUTES);
+        // Settled by now, and its message is one of ours about another thing.
+        rig.held("Release 1").await;
+        rig.look_and_carry(1).await;
+        rig.write("in-0", "1", Some("guid-1")).await;
+        rig.line("guid-2").await;
+        let (task, _) = if kind == "approved" { rig.held(title).await } else { rig.failed_a_gate(title).await };
+        assert_eq!(rig.look_and_carry(3).await.len(), 1);
+
+        let mut n = 0;
+        for (text, after) in [("1", Some("the assistant's")), ("1", None), ("1", Some("guid-1")), ("A 1", Some("the assistant's")), ("A 1", None)] {
+            n += 1;
+            assert_eq!(rig.written(&format!("in-{n}"), text, None, after, None).await, ReplyOutcome::AskedBack, "{text} after {after:?}");
+            let line = rig.line(&format!("line-{n}")).await;
+            assert_eq!(line, format!("Did you mean this?\nA  {title} (demo)\n{how}"));
+            assert!(!rig.kinds(&task.id).await.contains(&kind.to_string()), "{text} after {after:?}");
+        }
+        assert_eq!(rig.write_after("in-9", "A 1", "line-5").await, ReplyOutcome::Taken);
+        assert!(rig.line("guid-9").await.starts_with(&format!("✓ {title}: ")));
+        assert!(rig.kinds(&task.id).await.contains(&kind.to_string()));
+        // It is over, and a letter after somebody else's words is theirs.
+        assert_eq!(rig.write_after("in-10", "A 1", "the assistant's").await, ReplyOutcome::NotAnAnswer);
+    }
+}
+
+/// The last thing of ours about it, a reminder, was not delivered: what the
+/// owner saw last is not known.
+#[tokio::test]
+async fn a_number_after_a_reminder_that_never_arrived_approves_nothing() {
+    let rig = calm(&ROUTES.replace("question: { channel: mac, fallback: phone }", "question: { channel: mac, fallback: phone, repeat: { every: 24h, max: 3 } }"));
+    let (task, _) = rig.held("Release 2").await;
+    rig.look_and_carry(1).await;
+    // The outbox hears that it went, and counts from there.
+    rig.look(Utc::now()).await;
+    let tomorrow = Utc::now() + Duration::hours(25);
+    rig.look(tomorrow).await;
+    let reminder = rig.claim().await.message.expect("it is reminded of");
+    rig.report(&reminder, DeliveryState::Sent, Some("guid-2")).await;
+    rig.report(&reminder, DeliveryState::Failed, Some("guid-2")).await;
+    let later = tomorrow + Duration::minutes(1);
+    assert_eq!(rig.written("in-1", "1", None, Some("guid-2"), Some(later)).await, ReplyOutcome::AskedBack);
+    assert!(!rig.kinds(&task.id).await.contains(&"approved".to_string()));
+    assert_eq!(rig.written("in-2", "1", None, Some("guid-1"), Some(later)).await, ReplyOutcome::Taken, "the message itself had arrived");
+}
+
+/// The only open question takes its number whatever was written in between. A
+/// letter is the answer to the line that gave it, here as well.
+#[tokio::test]
+async fn a_question_takes_its_number_with_somebody_elses_message_in_between() {
+    let rig = calm(ROUTES);
+    let task = rig.task("demo", "Tidy up", |_| {}).await;
+    rig.asks_with(&task, "Which of these?", Some(&several())).await;
+    rig.look_and_carry(1).await;
+    assert_eq!(rig.write_after("in-1", "1 3", "the assistant's").await, ReplyOutcome::Taken);
+    assert_eq!(rig.answers(&task).await[0].data.as_ref().unwrap()["picked"], serde_json::json!([0, 2]));
+    rig.line("guid-2").await;
+    rig.look(Utc::now()).await;
+
+    let mut tasks = Vec::new();
+    for (n, title) in ["Release", "Import"].into_iter().enumerate() {
+        let task = rig.task("demo", title, |_| {}).await;
+        rig.asks_with(&task, &format!("Which of these, for {title}?"), Some(&several())).await;
+        rig.look_and_carry(n + 3).await;
+        tasks.push(task);
+    }
+    assert_eq!(rig.write_after("in-2", "2", "guid-4").await, ReplyOutcome::AskedBack);
+    rig.line("guid-5").await;
+    assert_eq!(rig.write_after("in-3", "B 2", "the assistant's").await, ReplyOutcome::AskedBack);
+    assert!(rig.line("guid-6").await.starts_with("Which one?"));
+    assert!(rig.answers(&tasks[1]).await.is_empty());
+    assert_eq!(rig.write_after("in-4", "B 2", "guid-6").await, ReplyOutcome::Taken);
+    assert_eq!(rig.answers(&tasks[1]).await.len(), 1);
 }
 
 /// An approval under another text than the one that was sent is not given by
@@ -496,7 +612,7 @@ async fn an_approval_that_changed_since_is_not_given_by_a_reply_to_what_it_was()
     let said = TaskEntry::new("daemon", "blocked", "waiting for the second approval: budget").in_run(&run.id);
     rig.engine.l4_service().entry(&task.id, said).await;
     rig.look(Utc::now()).await;
-    assert_eq!(rig.write("in-1", "1", None).await, ReplyOutcome::Taken);
+    assert_eq!(rig.write_after("in-1", "1", "guid-1").await, ReplyOutcome::Taken);
     let line = rig.line("guid-2").await;
     assert!(line.contains("something else by now") && line.contains("https://factory.example.net/#demo/proc/tasks/task/"), "{line}");
     assert!(!rig.kinds(&task.id).await.contains(&"approved".to_string()));

@@ -112,8 +112,16 @@ impl Engine {
                 messages: self.l4_service().owner_messages(open_only, limit).await?,
             }),
             // `#463`: what the owner wrote where a bridge reads along.
-            Request::ChannelReply { channel, text, in_reply_to, channel_id, at } => Ok(Payload::ChannelReplied {
-                outcome: Box::pin(self.channel_reply(&channel, &text, in_reply_to.as_deref(), &channel_id, at)).await?,
+            Request::ChannelReply { channel, text, in_reply_to, channel_id, at, after } => Ok(Payload::ChannelReplied {
+                outcome: {
+                    let written = crate::owner_reply::Written {
+                        text: &text,
+                        in_reply_to: in_reply_to.as_deref(),
+                        at: at.unwrap_or_else(chrono::Utc::now),
+                        after: after.as_deref(),
+                    };
+                    Box::pin(self.channel_reply(&channel, &channel_id, written)).await?
+                },
             }),
             Request::ChannelRecord { channel, record } => {
                 self.l4_service().record_inbound(&channel, record).await?;

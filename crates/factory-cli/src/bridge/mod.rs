@@ -368,6 +368,7 @@ impl<D: Daemon> Bridge<D> {
                 in_reply_to: message.in_reply_to,
                 channel_id: message.guid.clone(),
                 at: Some(message.at),
+                after: message.after,
             };
             match self.daemon.ask(request).await {
                 Ok(Response::Ok { data: Payload::ChannelReplied { outcome } }) => {

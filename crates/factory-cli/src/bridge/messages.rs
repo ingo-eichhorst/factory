@@ -37,6 +37,9 @@ pub struct Incoming {
     pub at: DateTime<Utc>,
     /// The message it is an inline reply to.
     pub in_reply_to: Option<String>,
+    /// The newest message this Mac had sent there before it, by whatever
+    /// program. `None` when there is none, or nobody can say yet.
+    pub after: Option<String>,
 }
 
 /// How far a message of ours got.
@@ -126,6 +129,24 @@ impl Messages {
         }))
     }
 
+    /// The newest ordinary message from this Mac in `chat` before the row
+    /// `rowid`. One that is not filed yet may be it, and then it is unknown.
+    fn own_before(&self, chat: i64, rowid: i64) -> Result<Option<String>> {
+        let newest: Option<(String, Option<i64>)> = self
+            .0
+            .query_row(
+                "SELECT m.guid, cm.chat_id FROM message m LEFT JOIN chat_message_join cm ON cm.message_id = m.ROWID \
+                 WHERE m.ROWID < ?1 AND m.is_from_me = 1 AND COALESCE(m.is_system_message, 0) = 0 AND COALESCE(m.associated_message_type, 0) = 0 \
+                 AND (cm.chat_id IS NULL OR cm.chat_id = ?2 \
+                 OR cm.chat_id IN (SELECT ROWID FROM chat WHERE chat_identifier = (SELECT chat_identifier FROM chat WHERE ROWID = ?2))) \
+                 ORDER BY m.ROWID DESC LIMIT 1",
+                params![rowid, chat],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(newest.filter(|(_, chat)| chat.is_some()).map(|(guid, _)| guid))
+    }
+
     /// What the owner wrote after the row `after`, in the conversation with
     /// nobody else in it; and the last row that was looked at.
     pub fn incoming(&self, recipient: &str, after: i64, now: DateTime<Utc>) -> Result<(Vec<Incoming>, i64)> {
@@ -146,7 +167,8 @@ impl Messages {
                 return Ok((incoming, rowid - 1));
             }
             let Some(text) = plain(row.get(2)?, row.get(3)?).filter(|t| !t.is_empty() && people == 1) else { continue };
-            incoming.push(Incoming { rowid, guid: row.get(1)?, text, at, in_reply_to: row.get(5)? });
+            let after = chat.map(|chat| self.own_before(chat, rowid)).transpose()?.flatten();
+            incoming.push(Incoming { rowid, guid: row.get(1)?, text, at, in_reply_to: row.get(5)?, after });
         }
         Ok((incoming, newest))
     }
@@ -231,6 +253,9 @@ pub mod testing {
         pub fn sent(&self, text: &str, at: DateTime<Utc>) -> String {
             self.insert(1, 0, true, text, at, None)
         }
+        pub fn sent_to_the_group(&self, text: &str, at: DateTime<Utc>) -> String {
+            self.insert(2, 0, true, text, at, None)
+        }
         pub fn set(&self, guid: &str, what: &str) {
             assert_eq!(self.conn.execute(&format!("UPDATE message SET {what} WHERE guid = ?1"), params![guid]).unwrap(), 1);
         }
@@ -295,6 +320,30 @@ mod tests {
         assert!(incoming.iter().all(|m| m.guid != empty));
         assert_eq!((incoming.len(), until), (1, 8));
         assert_eq!((incoming[0].guid.as_str(), incoming[0].text.as_str(), incoming[0].in_reply_to.as_deref()), (answer.as_str(), "1 3", Some("GUID-2")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Whoever sent it from this Mac, and nothing that only looks like it.
+    #[test]
+    fn a_message_comes_with_the_one_that_went_out_before_it() {
+        let dir = dir();
+        let fake = Fake::new(&dir);
+        let now = at("2026-11-02T09:00:00Z");
+        fake.writes("first", now, None);
+        fake.sent("ours", now);
+        let assistants = fake.sent("the assistant's", now);
+        let tapback = fake.sent("Liked “first”", now);
+        fake.set(&tapback, "associated_message_type = 2001");
+        fake.sent_to_the_group("somewhere else", now);
+        fake.somebody_else_writes("hello", now);
+        fake.writes("1", now, None);
+        let late = fake.sent("only just sent", now);
+        fake.unfile(&late);
+        fake.writes("2", now, None);
+        fake.sent("after all of it", now);
+        let (incoming, _) = Messages::open(&fake.path).unwrap().incoming("owner@example.com", 0, now).unwrap();
+        let after: Vec<_> = incoming.iter().map(|m| (m.text.as_str(), m.after.as_deref())).collect();
+        assert_eq!(after, [("first", None), ("1", Some(assistants.as_str())), ("2", None)], "one that is not filed yet may be it");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

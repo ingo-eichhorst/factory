@@ -905,8 +905,10 @@ impl Gateway {
     /// channel is; a question this channel's own conversation asked, as
     /// before.
     async fn answer_reply(&self, to: i64, text: &str, message: i64) -> bool {
-        use crate::owner_reply::OwnerReply;
-        let line = match Box::pin(self.engine.owner_reply(&self.channel, text, Some(&to.to_string()), Utc::now())).await {
+        use crate::owner_reply::{OwnerReply, Written};
+        let to_id = to.to_string();
+        let written = Written { text, in_reply_to: Some(&to_id), at: Utc::now(), after: None };
+        let line = match Box::pin(self.engine.owner_reply(&self.channel, written)).await {
             Ok(OwnerReply::Taken { line, .. } | OwnerReply::AskBack { line, .. }) => Some(line),
             Ok(OwnerReply::NotAnAnswer) => None,
             Err(e) => Some(self.words.failed(&e.to_string())),

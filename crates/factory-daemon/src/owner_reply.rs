@@ -9,6 +9,11 @@
 //! open there; with several open the owner is asked which, by letter. Who
 //! else reads that conversation is left everything else.
 //!
+//! Somebody else may write there too, and ask for a number. So an approval
+//! takes one on its own only right after a message of ours about it, and is
+//! asked about by letter in every other case: what it lets go may not be
+//! undone.
+//!
 //! What it says is read by fixed rules (`owner_messages::replies`) and
 //! carried out by the handlers the Inbox uses, as the owner, with the reason
 //! "replied on <channel>". One line goes back. What was written is in no
@@ -34,6 +39,18 @@ const REPLY_DAYS: i64 = 14;
 /// How long a letter on its own still means one of the last ones asked about.
 const LETTER_HOURS: i64 = 24;
 
+/// Something the owner wrote on a channel, and where it stands.
+#[derive(Clone, Copy)]
+pub(crate) struct Written<'a> {
+    pub text: &'a str,
+    /// The message it is a reply to, by the channel's id.
+    pub in_reply_to: Option<&'a str>,
+    pub at: DateTime<Utc>,
+    /// The newest message that went out before it there, whoever sent it.
+    /// `None` when that is not known.
+    pub after: Option<&'a str>,
+}
+
 /// What became of something the owner wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OwnerReply {
@@ -58,16 +75,15 @@ impl L4Service<'_> {
         &self,
         setup: &Setup,
         channel: &ChannelDecl,
-        text: &str,
-        in_reply_to: Option<&str>,
-        written: DateTime<Utc>,
+        written: Written<'_>,
         now: DateTime<Utc>,
     ) -> Result<Read> {
+        let text = written.text;
         // The answer may be quicker than the next look at what the bridge
         // reported, and until then its message has no id a reply could name.
         self.follow_deliveries(setup, now).await?;
         let sends = self.state.outbox.store.sends(&channel.name, now - Duration::days(REPLY_DAYS)).await?;
-        if let Some(to) = in_reply_to {
+        if let Some(to) = written.in_reply_to {
             let Some(send) = sends.iter().find(|s| s.channel_ids.iter().any(|id| id == to)) else {
                 return Ok(Read::Said(OwnerReply::NotAnAnswer));
             };
@@ -87,14 +103,28 @@ impl L4Service<'_> {
             return Ok(Read::Said(OwnerReply::NotAnAnswer));
         }
         // What had not been asked when it was written is not what it answers.
-        let sends: Vec<Send> = sends.into_iter().filter(|s| s.at <= written).collect();
-        let asked_back = sends.iter().find(|s| s.line == Some(Line::Which) && s.at >= written - Duration::hours(LETTER_HOURS));
-        if let Some(which) = asked_back {
+        let sends: Vec<Send> = sends.into_iter().filter(|s| s.at <= written.at).collect();
+        // Ours, when the last thing the owner saw there was: then everything
+        // up to it is what they had seen of us.
+        let before = written.after.and_then(|after| sends.iter().find(|s| reached(s) && s.channel_ids.iter().any(|id| id == after)));
+        let seen: Vec<Send> = before.map(|b| sends.iter().filter(|s| s.at <= b.at && reached(s)).cloned().collect()).unwrap_or_default();
+
+        let letters = |s: &&Send| s.line == Some(Line::Which) && s.at >= written.at - Duration::hours(LETTER_HOURS);
+        let last_seen = seen.iter().find(letters);
+        if let Some(which) = last_seen.or_else(|| sends.iter().find(letters)) {
             if let Some((at, rest)) = replies::lettered(text, which.message_ids.len()) {
-                let named = self.state.outbox.store.get(&which.message_ids[at..=at]).await?;
+                let id = &which.message_ids[at];
+                let named = self.state.outbox.store.get(std::slice::from_ref(id)).await?;
                 if named.first().is_some_and(|m| Asks::of(&m.item).is_answered_by(rest)) {
-                    let id = &which.message_ids[at];
-                    return self.read_answer(setup, channel, said_in(&sends, which, id), id, rest).await;
+                    if last_seen.is_some() {
+                        return self.read_answer(setup, channel, said_in(&seen, which, id), id, rest).await;
+                    }
+                    // Somebody else wrote since, and a letter may be for them.
+                    let open = self.numbered_on(setup, channel, &sends, rest).await?;
+                    return Ok(match open.iter().any(|m| m.id == *id) {
+                        true => self.which(setup, &open.iter().collect::<Vec<_>>()),
+                        false => Read::Said(OwnerReply::NotAnAnswer),
+                    });
                 }
             }
         }
@@ -102,8 +132,13 @@ impl L4Service<'_> {
         match open.as_slice() {
             [] => Ok(Read::Said(OwnerReply::NotAnAnswer)),
             [one] => {
-                let newest = sends.iter().find(|s| s.line.is_none() && s.message_ids.contains(&one.id));
-                self.read_answer(setup, channel, newest, &one.id, text).await
+                let told = |sends: &[Send]| sends.iter().find(|s| s.line.is_none() && s.message_ids.contains(&one.id)).cloned();
+                let said = match Asks::of(&one.item) {
+                    Asks::Approval | Asks::Rework if before.is_some_and(|b| b.message_ids == [one.id.clone()]) => told(&seen),
+                    Asks::Approval | Asks::Rework => return Ok(self.which(setup, &[one])),
+                    Asks::Question(_) | Asks::Nothing => told(&sends),
+                };
+                self.read_answer(setup, channel, said.as_ref(), &one.id, text).await
             }
             several => Ok(self.which(setup, &several.iter().collect::<Vec<_>>())),
         }
@@ -120,8 +155,8 @@ impl L4Service<'_> {
     /// The open messages that reached `channel` alone and that `text`, on its
     /// own, could be an answer to; oldest first.
     async fn numbered_on(&self, setup: &Setup, channel: &ChannelDecl, sends: &[Send], text: &str) -> Result<Vec<OwnerMessage>> {
-        let reached = |s: &&Send| s.line.is_none() && s.message_ids.len() == 1 && !matches!(s.state, SendState::Queued | SendState::Failed);
-        let mut ids: Vec<String> = sends.iter().filter(reached).map(|s| s.message_ids[0].clone()).collect();
+        let alone = |s: &&Send| s.line.is_none() && s.message_ids.len() == 1 && reached(s);
+        let mut ids: Vec<String> = sends.iter().filter(alone).map(|s| s.message_ids[0].clone()).collect();
         ids.sort();
         ids.dedup();
         let mut open = self.state.outbox.store.get(&ids).await?;
@@ -261,6 +296,11 @@ impl L4Service<'_> {
     }
 }
 
+/// Whether the owner can have seen it.
+fn reached(send: &Send) -> bool {
+    !matches!(send.state, SendState::Queued | SendState::Failed)
+}
+
 /// The send that told the owner what `id` says: `to` itself, or for a line of
 /// ours the newest one before it.
 fn said_in<'a>(sends: &'a [Send], to: &'a Send, id: &str) -> Option<&'a Send> {
@@ -280,20 +320,12 @@ fn line_id(channel_id: &str) -> String {
 }
 
 impl Engine {
-    /// What the owner wrote on `channel`, in reply to the message the channel
-    /// calls `in_reply_to` when it was one, at `written`: find what it
-    /// answers and do that.
-    pub(crate) async fn owner_reply(
-        self: &Arc<Self>,
-        channel: &str,
-        text: &str,
-        in_reply_to: Option<&str>,
-        written: DateTime<Utc>,
-    ) -> Result<OwnerReply> {
+    /// What the owner wrote on `channel`: find what it answers and do that.
+    pub(crate) async fn owner_reply(self: &Arc<Self>, channel: &str, written: Written<'_>) -> Result<OwnerReply> {
         let l4 = self.l4_service();
         let Some(setup) = l4.setup() else { return Ok(OwnerReply::NotAnAnswer) };
         let Some(declared) = ch::find(&setup.channels, channel) else { return Ok(OwnerReply::NotAnAnswer) };
-        let (message, asked, answer) = match l4.read_reply(&setup, declared, text, in_reply_to, written, Utc::now()).await? {
+        let (message, asked, answer) = match l4.read_reply(&setup, declared, written, Utc::now()).await? {
             Read::Said(reply) => return Ok(reply),
             Read::Do { message, asked, answer } => (message, asked, answer),
         };
@@ -329,14 +361,7 @@ impl Engine {
 
     /// `Request::ChannelReply`: [`Self::owner_reply`] for a channel with a
     /// bridge, whose line goes back through its queue.
-    pub(crate) async fn channel_reply(
-        self: &Arc<Self>,
-        channel: &str,
-        text: &str,
-        in_reply_to: Option<&str>,
-        channel_id: &str,
-        written: Option<DateTime<Utc>>,
-    ) -> Result<ReplyOutcome> {
+    pub(crate) async fn channel_reply(self: &Arc<Self>, channel: &str, channel_id: &str, written: Written<'_>) -> Result<ReplyOutcome> {
         let l4 = self.l4_service();
         if !ch::find(&self.factory_snapshot().config.channels, channel).is_some_and(|c| c.kind.has_bridge()) {
             return Err(FactoryError::BadRequest(format!("no channel {channel:?} with a bridge is declared")));
@@ -348,7 +373,7 @@ impl Engine {
         if let Some(outcome) = l4.replied_before(channel_id).await? {
             return Ok(outcome);
         }
-        let (line, about, kind, outcome) = match self.owner_reply(channel, text, in_reply_to, written.unwrap_or_else(Utc::now)).await? {
+        let (line, about, kind, outcome) = match self.owner_reply(channel, written).await? {
             OwnerReply::NotAnAnswer => return Ok(ReplyOutcome::NotAnAnswer),
             OwnerReply::Taken { line, about } => (line, about, Line::Said, ReplyOutcome::Taken),
             OwnerReply::AskBack { line, about } => (line, about, Line::Which, ReplyOutcome::AskedBack),

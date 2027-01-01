@@ -182,16 +182,31 @@ pub fn refused(language: Language, why: &str) -> String {
     format!("{}: {why}", Words(language).pick("That was not taken", "Das wurde nicht angenommen"))
 }
 
-/// Several are open: which of them, by letter.
+/// Several are open: which of them, by letter. Or one, and it is not certain
+/// that it was meant.
 pub fn which(language: Language, messages: &[&OwnerMessage]) -> String {
     let words = Words(language);
-    let mut out = String::from(words.pick("Which one? Several are open:", "Welche? Mehrere sind offen:"));
+    let (head, how) = match messages {
+        [one] => (
+            words.pick("Did you mean this?", "Meinst du das hier?"),
+            match Asks::of(&one.item) {
+                Asks::Approval => words.pick("Reply A 1 to approve or A 2 to reject.", "Antworte A 1 zum Freigeben oder A 2 zum Ablehnen."),
+                Asks::Rework => words.pick("Reply A 1 to accept the rework.", "Antworte A 1, um die Nacharbeit anzunehmen."),
+                Asks::Question(_) | Asks::Nothing => words.pick("Reply with A and your answer, such as A 1.", "Antworte mit A und deiner Antwort, etwa A 1."),
+            },
+        ),
+        _ => (
+            words.pick("Which one? Several are open:", "Welche? Mehrere sind offen:"),
+            words.pick("Reply with the letter and your answer, such as A 1.", "Antworte mit dem Buchstaben und deiner Antwort, etwa A 1."),
+        ),
+    };
+    let mut out = String::from(head);
     for (at, message) in messages.iter().enumerate() {
         let scope = message.item.scope.as_ref().map(|s| format!(" ({s})")).unwrap_or_default();
         out.push_str(&format!("\n{}  {}{scope}", letter(at), short(&message.item.title)));
     }
     out.push('\n');
-    out.push_str(words.pick("Reply with the letter and your answer, such as A 1.", "Antworte mit dem Buchstaben und deiner Antwort, etwa A 1."));
+    out.push_str(how);
     out
 }
 
@@ -297,5 +312,12 @@ mod tests {
             which(Language::En, &[&a, &b]),
             "Which one? Several are open:\nA  title of blocked:1 (demo)\nB  title of blocked:2 (demo)\nReply with the letter and your answer, such as A 1."
         );
+        // One that is open, and somebody else may have been meant.
+        assert_eq!(which(Language::En, &[&a]), "Did you mean this?\nA  title of blocked:1 (demo)\nReply with A and your answer, such as A 1.");
+        let (mut held, mut failed) = (a.clone(), b.clone());
+        held.item.actions = vec![Action::Approve, Action::Reject];
+        failed.item.actions = vec![Action::AcceptRework];
+        assert_eq!(which(Language::De, &[&held]), "Meinst du das hier?\nA  title of blocked:1 (demo)\nAntworte A 1 zum Freigeben oder A 2 zum Ablehnen.");
+        assert!(which(Language::En, &[&failed]).ends_with("Reply A 1 to accept the rework."));
     }
 }
