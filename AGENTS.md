@@ -17,6 +17,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     crates/factory-plugins   built-in adapters, the plugin host, the registry
     crates/factory-daemon    engine, scheduler, interfaces, the binary
     crates/factory-daemon/src/outbox.rs       L4: every message to the owner (#463); the rules, times and words are pure in factory-process/src/owner_messages/
+    crates/factory-daemon/src/outbox_manager.rs L4: the orchestrator's turn before the owner's (`manager_first:`), its decisions, the owner's answers and the standing rules; pure half in owner_messages/{manager,rules}.rs
     crates/factory-daemon/src/owner_items.rs  the page that gathers what the outbox reports, and its timer; a new source of messages is added here
     crates/factory-cli       the `factory` binary
     ui/                      the web UI, compiled into the daemon

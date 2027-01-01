@@ -1627,6 +1627,10 @@ It does not stop an agent that ignores its instructions.
 session) and needs `task.report`, with the same reach as a report: the
 orchestrator answers only the question its own task was made for.
 
+With `notifications.manager_first` the orchestrator goes first for everything
+that waits for the owner, has a limit on its time, and must say more when it
+passes something on: [the manager goes first](#the-manager-goes-first).
+
 ### Messages to the owner: the outbox (#463)
 
 Without more configuration, an agent's question reaches the owner's phone
@@ -1717,7 +1721,98 @@ most 3000 characters and no file: a file goes through a channel by its name.
 The name `owner` is the outbox's while the block is there, so no channel may
 have it then.
 
-**Changing it** takes effect with the next send, without a restart:
+#### The manager goes first
+
+```yaml
+notifications:
+  manager_first: { max_wait: 2h, batch: 15m }   # batch is 15m by default
+```
+
+The manager is the agent `daemon.orchestrator` names. With `manager_first:`
+every new message is its first, and reaches the owner only when it says so or
+does not decide in time. A message of class `urgent` goes to both at once.
+
+- **How it is asked.** A question, a failed run or anything else of class
+  `question` is one decision task at once. Updates and reports are collected
+  and handed over together, one decision task per `batch`, and never two of
+  them open at the same time. The task's label `decides.items` has the ids of
+  the messages; its prompt says of each what it is, since when, in which
+  scope, its facts, its link, and the commands that could help.
+- **What it can do**, for each of them, once. An id may be shortened, and is
+  not needed when the task holds one thing.
+
+  ```sh
+  factory decision settle <id> --reason "<what you did, or why nothing needs doing>"
+  factory decision answer "<the answer>" --reason "<why>"      # a blocked run's question only
+  factory decision escalate <id> --tried "<what you did or looked up>" --why money \
+    --recommend "<what you would do>" --reason "<why the owner must decide>" --option "<choice>" --option "<choice>"
+  ```
+
+  `--why` is `money`, `people` (it reaches people outside), `legal`, `secret`,
+  `irreversible`, `sensitive` or `preference` (reasonable owners would choose
+  differently). Without `--tried`, `--why` and `--recommend` an escalation is
+  refused, and the refusal says what is missing. The owner's message shows all
+  of it.
+- **What it settles** never reaches a channel, even while its source goes on
+  reporting it: no message, no reminder. It stays in the Inbox as long as it
+  is true. What waits for a word, a question or an approval, cannot be
+  settled; it is answered or escalated.
+- **After `max_wait`** the owner gets it, with one line that the manager did
+  not decide: a question now, an update with its next bundle. The same happens at once when the decision task ends without a
+  word about it. What the manager decides later is recorded and dropped.
+  Without an orchestrator, or with it switched off, what waited for it goes
+  to the owner on the next look.
+- **Never the manager's:** a scope under `orchestrator.exclude`, here with the
+  scopes nested below it; what somebody sent with `factory notify owner`; a
+  chat's question; benchmarks; its own decision tasks, and every question its
+  own agent asks in any task. Not a word of an excluded scope gets into a
+  decision task, which is stored and read by its model.
+- **Nothing is asked twice.** An agent that puts its question in other words
+  while nobody has answered gets it to the owner, and not to the manager
+  again. A new attempt that asks the same as the one before goes on under the
+  same message, within 7 days: a reply to it answers the attempt that waits
+  now. A run that fails while its question is open is still that question.
+
+Every decision is a `decision` entry in the decision task's journal:
+`{ "decision": "answer" | "settle" | "escalate", "reason": "...", "items":
+[{ "id", "key", "kind", "scope", "task_id" }] }`, with `"stale": true` when it
+came too late.
+
+#### Answering any message
+
+```sh
+factory notifications answer <id> "<what you decide>"       # or --pick 1,3
+factory notifications answer <id> "<what you decide>" --always
+```
+
+A run's question is answered as `factory task answer` does. Anything else
+becomes one task for the orchestrator, "the owner has decided: carry it out";
+the message is answered, and nothing more is sent about it. It needs an
+orchestrator and a scope that is not kept from it. An approval is not
+answered this way: `factory run approve`, `reject` and `rework` are.
+
+**Standing rules.** With `--always` (also on `factory task answer`, and as a
+checkbox in the Inbox's answer dialog) the answer is also written into the
+orchestrator's policy file, for cases like it. Rules stand between
+`<!-- factory:standing-rules -->` and `<!-- /factory:standing-rules -->`, with
+an id, the date, the scope, what was asked and what was answered. Factory
+writes only between the two lines. The same question in the same scope
+replaces its earlier rule. A scope that is excluded or under `sensitive:`
+makes no rule, and then the answer is refused with it, because a model reads
+the file.
+
+```sh
+factory rule list
+factory rule withdraw <id>
+```
+
+Over HTTP: `POST /api/owner-messages/{id}/answer` (`{"text": "...",
+"picked": [0], "always": true}`), `GET /api/rules` and `DELETE
+/api/rules/{id}`. All of it is the owner's alone.
+
+#### Changing the routes
+
+A change takes effect with the next send, without a restart:
 
 ```sh
 factory notifications                       # the routes, with every default filled in
@@ -1734,10 +1829,9 @@ the file stays as it is. Over HTTP: `GET` and `PUT /api/notifications` (`{"notif
 (`{"class": "urgent"}`). All of it is the owner's alone.
 
 **Not built yet** (#463 lists the steps): the daily report, so a `report`
-message is kept and listed but goes nowhere; asking the orchestrator about
-more than a blocked question (`manager_first:`); and channels that answer
-later than at once (`fallback_after:`). The three keys are read and checked,
-and `factory notifications` says that nothing acts on them.
+message is kept and listed but goes nowhere, and channels that answer later
+than at once (`fallback_after:`). Both keys are read and checked, and
+`factory notifications` says that nothing acts on them.
 
 ## Dependencies
 
@@ -7122,6 +7216,7 @@ alone for the config's), `GET /api/harness-models?harness=`,
 `GET /api/agent-runtime`, `GET /api/environment`, `GET /api/infrastructure`,
 `GET /api/backup`, `POST /api/backup/run`, `POST /api/backup/verify?snapshot=`,
 `GET`/`PUT /api/notifications`, `GET /api/owner-messages?open=&limit=`,
+`POST /api/owner-messages/{id}/answer`, `GET /api/rules`, `DELETE /api/rules/{id}`,
 `GET /api/notifications/preview` and `POST /api/notifications/test` (see
 "Messages to the owner" above),
 `GET /api/knowledge?scope=&own=`,
