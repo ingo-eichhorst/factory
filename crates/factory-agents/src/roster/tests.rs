@@ -284,23 +284,24 @@ fn an_agent_whose_instances_take_every_session_says_no_run_can_start() {
     };
     let two = agent("lifetime: permanent\nmax_sessions: 2\ninstances: 2");
     assert_eq!(
-        two.no_slot_for_runs(None).unwrap(),
+        two.no_slot_for_runs("projects/demo", None).unwrap(),
         "critic's 2 standing instances hold all of its max_sessions (2), so no task of it can start; \
-         raise its max_sessions in the config and restart the daemon, or scale it down"
+         raise it with `factory agent max-sessions projects/demo critic 3`, or scale it down"
     );
-    let both = two.no_slot_for_runs(Some(2)).unwrap();
+    let both = two.no_slot_for_runs("demo", Some(2)).unwrap();
     assert!(both.contains("all of its max_sessions and its scope's (2)"), "{both}");
-    assert!(both.contains("raise its max_sessions and its scope's in the config"), "{both}");
+    assert!(both.contains("raise its own with `factory agent max-sessions demo critic 3` and its scope's in the config, then restart"), "{both}");
 
     // One instance is the least a scale leaves, so stopping it is the way out.
-    let one = agent("lifetime: permanent\nmax_sessions: 1").no_slot_for_runs(None).unwrap();
+    let one = agent("lifetime: permanent\nmax_sessions: 1").no_slot_for_runs("demo", None).unwrap();
     assert!(one.contains("critic's standing instance holds all of its max_sessions (1)"), "{one}");
     assert!(one.ends_with("or stop that instance"), "{one}");
-    let scope = agent("lifetime: temporary\ninstances: 3").no_slot_for_runs(Some(3)).unwrap();
+    let scope = agent("lifetime: temporary\ninstances: 3").no_slot_for_runs("demo", Some(3)).unwrap();
     assert!(scope.contains("hold all of its scope's max_sessions (3)"), "{scope}");
+    assert!(scope.contains("raise that in the scope's config and restart the daemon"), "the command is not for this one: {scope}");
 
     // A slot left for a run, no limit at all, and a task agent, which keeps none up.
-    assert_eq!(agent("lifetime: permanent\nmax_sessions: 3\ninstances: 2").no_slot_for_runs(Some(4)), None);
-    assert_eq!(agent("lifetime: permanent\ninstances: 9").no_slot_for_runs(None), None);
-    assert_eq!(agent("lifetime: task\nmax_sessions: 1").no_slot_for_runs(Some(1)), None);
+    assert_eq!(agent("lifetime: permanent\nmax_sessions: 3\ninstances: 2").no_slot_for_runs("demo", Some(4)), None);
+    assert_eq!(agent("lifetime: permanent\ninstances: 9").no_slot_for_runs("demo", None), None);
+    assert_eq!(agent("lifetime: task\nmax_sessions: 1").no_slot_for_runs("demo", Some(1)), None);
 }

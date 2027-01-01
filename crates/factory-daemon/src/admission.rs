@@ -47,11 +47,12 @@ impl Capacity {
     /// keeps is up, and together they are all it or its scope may have.
     /// `None` when runs hold some of the slots, or an instance above the
     /// count does that is only draining after a scale-down: those end.
-    pub fn stuck(&self, declared: &ScopeAgent) -> Option<String> {
+    /// `scope` is the declaring scope's name, for the way out it gives.
+    pub fn stuck(&self, scope: &str, declared: &ScopeAgent) -> Option<String> {
         if self.standing < declared.instance_count() {
             return None;
         }
-        declared.no_slot_for_runs(self.scope_max)
+        declared.no_slot_for_runs(scope, self.scope_max)
     }
 }
 
@@ -156,22 +157,22 @@ mod tests {
         // Both slots are standing sessions: nothing that ends frees one.
         let cap = capacity("demo", "codex", Some(2), None, [], 2);
         assert!(cap.held());
-        assert!(cap.stuck(&standing(Some(2), 2)).unwrap().contains("2 standing instances hold all of its max_sessions (2)"));
+        assert!(cap.stuck("demo", &standing(Some(2), 2)).unwrap().contains("2 standing instances hold all of its max_sessions (2)"));
         // The scope's own limit has the same edge.
         let cap = capacity("demo", "codex", None, Some(2), [], 2);
         assert!(cap.held());
-        assert!(cap.stuck(&standing(None, 2)).unwrap().contains("its scope's max_sessions (2)"));
+        assert!(cap.stuck("demo", &standing(None, 2)).unwrap().contains("its scope's max_sessions (2)"));
         // One of them is a run: it ends.
         let cap = capacity("demo", "codex", Some(2), None, run(), 1);
         assert!(cap.held());
-        assert_eq!(cap.stuck(&standing(Some(2), 1)), None);
+        assert_eq!(cap.stuck("demo", &standing(Some(2), 1)), None);
         // An instance is down and a run has its slot: held by the run.
         let cap = capacity("demo", "codex", Some(2), None, run(), 1);
-        assert_eq!(cap.stuck(&standing(Some(2), 2)), None);
+        assert_eq!(cap.stuck("demo", &standing(Some(2), 2)), None);
         // Scaled down to one, the second still draining: it goes once idle.
         let cap = capacity("demo", "codex", Some(2), None, [], 2);
         assert!(cap.held());
-        assert_eq!(cap.stuck(&standing(Some(2), 1)), None);
+        assert_eq!(cap.stuck("demo", &standing(Some(2), 1)), None);
     }
 
     #[test]

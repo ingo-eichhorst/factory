@@ -1337,15 +1337,27 @@ enum AgentCmd {
         #[arg(allow_hyphen_values = true)]
         instances: String,
     },
+    /// Set how many sessions of an agent may be open at once (`max_sessions:`):
+    /// its standing instances and the runs of its tasks together. Written into
+    /// the scope's own config and in force at once, without a restart; tasks
+    /// waiting for a slot start within seconds once it allows them. A lower
+    /// limit ends nothing that is open. Refused below the instances the agent
+    /// keeps (`agent scale` changes those). Taking the limit away, and the
+    /// scope's own `max_sessions`, stay edits of the scope's config.
+    MaxSessions {
+        scope: String,
+        name: String,
+        max_sessions: u32,
+    },
     /// Add an agent to a scope's own config. The file holds one declaration as
     /// it stands under `agents:`, in YAML or JSON:
     ///
     ///   { name: reviewer, harness: claude-code, role: worker }
     ///
     /// A name the scope already declares is refused, never replaced. `agent
-    /// scale` and `agent rename` change the count and the name of one it has;
-    /// anything else is an edit of the scope's `.factory/config.yaml`, followed
-    /// by a restart of the daemon.
+    /// scale`, `agent max-sessions` and `agent rename` change the count, the
+    /// limit and the name of one it has; anything else is an edit of the scope's
+    /// `.factory/config.yaml`, followed by a restart of the daemon.
     Configure {
         scope: String,
         /// The declaration; `-` reads it from stdin.
@@ -6397,6 +6409,13 @@ async fn agent_cmd(json: bool, client: &Client, cmd: AgentCmd) -> Result<()> {
                 _ => None,
             })
         }
+        AgentCmd::MaxSessions { scope, name, max_sessions } => {
+            let payload = client.send(Request::AgentMaxSessions { scope, name, max_sessions }).await?;
+            print(&payload, json, |p| match p {
+                Payload::MaxSessions { limit } => Some(limit.summary()),
+                _ => None,
+            })
+        }
         AgentCmd::Configure { scope, file } => {
             let agent = agent_declaration(&file)?;
             let done = format!("{} is declared in {scope}", agent.name());
@@ -8593,6 +8612,9 @@ fn describe_event(e: &Event) -> String {
         Event::AgentScaled { scope, name, previous, wanted, by, .. } => {
             format!("agent    {scope}/{name}  scaled {previous} -> {wanted} by {by}")
         }
+        Event::AgentMaxSessionsSet { scope, name, max_sessions, by, .. } => {
+            format!("agent    {scope}/{name}  max_sessions {max_sessions} by {by}")
+        }
         Event::AgentRenamed { scope, from, to } => {
             format!("agent    {scope}/{from}  renamed {to}")
         }
@@ -9015,6 +9037,9 @@ mod tests {
         // `-1` is the count, not a flag.
         let cli = Cli::try_parse_from(["factory", "agent", "scale", "root", "claude", "-1"]).unwrap();
         assert!(matches!(cli.command, Command::Agent(AgentCmd::Scale { ref instances, .. }) if instances == "-1"));
+        let cli = Cli::try_parse_from(["factory", "agent", "max-sessions", "root", "claude", "3"]).unwrap();
+        assert!(matches!(cli.command, Command::Agent(AgentCmd::MaxSessions { max_sessions: 3, .. })));
+        assert!(Cli::try_parse_from(["factory", "agent", "max-sessions", "root", "claude"]).is_err(), "the limit is required");
         let cli = Cli::try_parse_from(["factory", "agent", "rename", "projects/factory", "Codex Builder", "reviewer"]).unwrap();
         assert!(matches!(
             cli.command,

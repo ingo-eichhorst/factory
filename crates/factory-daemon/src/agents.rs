@@ -10,7 +10,7 @@ use factory_core::adapter::agent::{Agent, AgentContext, LiveConversation};
 use factory_core::adapter::runtime::{AgentRuntime, RuntimeStatus, Screen, StartRequest};
 use factory_core::agent::{
     AgentSession, AgentState, AttachTarget, HarnessChoice, HarnessChosen, KeptInstance, KeptUp, Lifetime, MovedInstance,
-    RenameCheck, RenameSessions, Restarted, ScaleReport, StopCheck, StopReason,
+    MaxSessionsReport, RenameCheck, RenameSessions, Restarted, ScaleReport, StopCheck, StopReason,
 };
 use factory_core::harness::{HarnessModels, ModelSource};
 use factory_core::role::Role;
@@ -1529,7 +1529,7 @@ impl L3Service<'_> {
             name: name.to_string(),
             previous,
             wanted,
-            warning: decl.no_slot_for_runs(self.wiring.snapshot().scope(scope)?.max_sessions),
+            warning: decl.no_slot_for_runs(scope, self.wiring.snapshot().scope(scope)?.max_sessions),
             ..ScaleReport::default()
         };
         let mut to_start = Vec::new();
@@ -1571,6 +1571,21 @@ impl L3Service<'_> {
             .filter(|a| a.state.is_live())
             .count() as u32;
         Ok((report, to_start))
+    }
+
+    /// What a new `max_sessions` means for an agent, once `factory agent
+    /// max-sessions` has written it. Nothing is lined up with it here: open
+    /// sessions stay, and a task waiting for a slot is tried again on every
+    /// scheduler tick, against the limit as it is then.
+    pub fn max_sessions_report(&self, scope: &str, name: &str, previous: Option<u32>, max_sessions: u32) -> Result<MaxSessionsReport> {
+        let scope_max = self.wiring.snapshot().scope(scope)?.max_sessions;
+        Ok(MaxSessionsReport {
+            scope: scope.to_string(),
+            name: name.to_string(),
+            previous,
+            max_sessions,
+            warning: self.declared(scope, name)?.no_slot_for_runs(scope, scope_max),
+        })
     }
 
     /// What renaming `name` now would interrupt (`#351`): the first of its
@@ -2566,6 +2581,82 @@ pub(crate) mod tests {
         engine.l3_service().supervise_agents().await;
         engine.l4_service().recheck_capacity().await;
         assert!(engine.l4.store.get(&task.id).await.unwrap().unwrap().slot_wait.is_none(), "the slot is free");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The way out the warning names: a raised limit lets the waiting task in
+    /// without a restart, and a lowered one ends neither its run nor a
+    /// standing session.
+    #[tokio::test]
+    async fn a_new_session_limit_admits_a_waiting_task_and_a_lower_one_ends_nothing() {
+        let (engine, stub, root) = scaled_engine(
+            "  - name: watcher\n    harness: configured\n    lifetime: permanent\n    max_sessions: 2\n    instances: 2\n",
+        );
+        engine.l3_service().reconcile_agents().await;
+        let limit = |max_sessions| {
+            let engine = engine.clone();
+            async move {
+                match engine
+                    .handle_request(Request::AgentMaxSessions { scope: "demo".into(), name: "watcher".into(), max_sessions })
+                    .await
+                {
+                    Response::Ok { data: Payload::MaxSessions { limit } } => Ok(limit),
+                    Response::Error { message, .. } => Err(message),
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let mut waiting = Vec::new();
+        for title in ["first", "second"] {
+            let task = engine
+                .l4_service()
+                .create(factory_core::task::NewTask {
+                    title: title.into(),
+                    instructions: "true".into(),
+                    scope: Some("demo".into()),
+                    agent: Some("watcher".into()),
+                    worktree: Some(false),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            engine.l4_service().start_run(&task.id, factory_core::run::Trigger::Manual).await;
+            waiting.push(task.id);
+        }
+        let waits = |id: String| {
+            let engine = engine.clone();
+            async move { engine.l4.store.get(&id).await.unwrap().unwrap().slot_wait }
+        };
+        let stuck = waits(waiting[0].clone()).await.unwrap().stuck.unwrap();
+        assert!(stuck.contains("raise it with `factory agent max-sessions demo watcher 3`"), "{stuck}");
+
+        let raised = limit(3).await.unwrap();
+        assert_eq!((raised.previous, raised.max_sessions, raised.warning), (Some(2), 3, None));
+        engine.l4_service().recheck_capacity().await;
+        assert!(waits(waiting[0].clone()).await.is_none(), "one slot, the first in the queue");
+        let run = engine.l4.store.active_run(&waiting[0]).await.unwrap().unwrap();
+        assert_eq!(waits(waiting[1].clone()).await.unwrap().stuck, None, "the second waits for that run, which ends");
+
+        // Back to two, with three sessions open: all three stay.
+        let lowered = limit(2).await.unwrap();
+        assert!(lowered.warning.unwrap().contains("hold all of its max_sessions (2)"));
+        engine.l3_service().supervise_agents().await;
+        engine.l4_service().recheck_capacity().await;
+        assert!(stub.stopped_handles().is_empty(), "nothing was stopped");
+        assert_eq!(engine.l4.store.active_run(&waiting[0]).await.unwrap().map(|r| r.id), Some(run.id));
+        assert_eq!(rows(&engine).await, ["demo/watcher", "demo/watcher#2"]);
+
+        let before = std::fs::read_to_string(config_file(&root)).unwrap();
+        let e = limit(1).await.unwrap_err();
+        assert!(e.contains("instances: 2 but max_sessions: 1"), "{e}");
+        assert_eq!(std::fs::read_to_string(config_file(&root)).unwrap(), before);
+        let said = journal(&engine).await;
+        assert!(
+            said.iter().any(|(source, kind, message)| source == "owner"
+                && kind == "agent_max_sessions_set"
+                && message == "demo/watcher max_sessions set by the owner: watcher in demo: max_sessions 2 -> 3"),
+            "{said:#?}"
+        );
         std::fs::remove_dir_all(root).ok();
     }
 

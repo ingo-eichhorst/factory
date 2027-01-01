@@ -853,8 +853,9 @@ pub fn refuse_misplaced_scope_channels(document: &serde_yaml_ng::Value, path: &P
 /// A `max_sessions: 0` would never run anything -- which is never what
 /// somebody meant by it, only ever a stand-in for "unlimited" that should
 /// have been left out (`#179`). Refused at load, naming the scope's path so
-/// there is no ambiguity about which of two same-named scopes it was.
-fn refuse_zero_max_sessions(scope: &Scope) -> Result<()> {
+/// there is no ambiguity about which of two same-named scopes it was. And by
+/// `factory agent max-sessions` before it writes.
+pub fn refuse_zero_max_sessions(scope: &Scope) -> Result<()> {
     if scope.max_sessions == Some(0) {
         return Err(FactoryError::BadRequest(format!(
             "scope {:?} at {} sets max_sessions: 0, which would never run anything; leave it out for no limit",
