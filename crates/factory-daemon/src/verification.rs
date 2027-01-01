@@ -358,7 +358,7 @@ impl L4Service<'_> {
                 Err(FactoryError::DispatchSuperseded(_)) => {
                     return self.require_run(&run.id).await;
                 }
-                Err(FactoryError::CapacityHeld { agent, in_use, max }) => {
+                Err(ref held @ FactoryError::CapacityHeld { ref agent, ref stuck, .. }) => {
                     // Approval is durable; a busy slot is a queue, not a
                     // failed attempt. The normal release/sweep worker resumes
                     // this same frozen run when capacity becomes available.
@@ -371,12 +371,13 @@ impl L4Service<'_> {
                             queued_at: run.queued_at.unwrap_or(run.started_at),
                             scheduled_for: run.scheduled_for,
                             since: Utc::now(),
+                            stuck: stuck.clone(),
                         }),
                         ..Default::default()
                     }).await?;
                     self.entry(&task.id, TaskEntry::new(
                         "daemon", "capacity_held",
-                        format!("approved; waiting for a {agent} slot ({in_use}/{max} in use)"),
+                        format!("approved; {held}"),
                     ).in_run(&run.id)).await;
                     self.publish_task(&task.id).await;
                     self.sync_workflow_for_task(&task.id, spawner).await;

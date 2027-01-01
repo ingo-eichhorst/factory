@@ -368,6 +368,10 @@ pub struct ScaleReport {
     pub stopped: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<KeptInstance>,
+    /// Set when the count now leaves no session for a run of this agent
+    /// (`ScopeAgent::no_slot_for_runs`). The scale was done all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 impl ScaleReport {
@@ -389,6 +393,9 @@ impl ScaleReport {
                 kept.id,
                 kept.why.words()
             ));
+        }
+        if let Some(warning) = &self.warning {
+            out.push_str(&format!("; warning: {warning}"));
         }
         out
     }
@@ -651,7 +658,7 @@ mod tests {
 
     #[test]
     fn a_scale_report_says_what_it_left_up_and_why() {
-        let report = ScaleReport {
+        let mut report = ScaleReport {
             scope: "root".into(),
             name: "claude".into(),
             previous: 3,
@@ -660,12 +667,15 @@ mod tests {
             started: Vec::new(),
             stopped: vec!["root/claude#2".into()],
             kept: vec![KeptInstance { id: "root/claude#3".into(), instance: 3, why: KeptUp::Working }],
+            warning: None,
         };
         assert_eq!(
             report.summary(),
             "claude in root: 1 wanted, 2 up; stopped root/claude#2; \
              root/claude#3 left up because it is working -- it stops once it is idle"
         );
+        report.warning = Some("no slot is left".into());
+        assert!(report.summary().ends_with("once it is idle; warning: no slot is left"), "{}", report.summary());
     }
 
     #[test]

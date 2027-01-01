@@ -68,6 +68,9 @@ export function notStartedNote(t, tasks) {
   if (t.after != null) {
     return `${waitingLabel(t, tasks)}. Starts automatically when released. Running early requires \`factory task run ${t.id} --override-wait --reason "…"\`, recorded in the journal.`;
   }
+  if (t.slot_wait?.stuck) {
+    return `Waiting for a slot since ${formatTime(t.slot_wait.since)}, and this will not clear by itself: ${t.slot_wait.stuck}.`;
+  }
   if (t.slot_wait) {
     return `Waiting for a slot: ${t.slot_wait.agent} already has \`max_sessions\` in use, since ${formatTime(t.slot_wait.since)}. It starts as soon as one opens.`;
   }

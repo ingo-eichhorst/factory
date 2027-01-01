@@ -103,6 +103,8 @@ function nowLine(t, column) {
   }
   if (column === "waiting") {
     if (s) return { tone: "wait", html: esc(s.text) };
+    // Standing instances hold every slot, so no slot opens until somebody acts.
+    if (t.slot_wait?.stuck) return { tone: "fault", html: `No slot will open by itself: ${esc(t.slot_wait.stuck)}`, title: t.slot_wait.stuck };
     if (t.slot_wait) return { tone: "wait", html: `Waiting for a free slot since ${ago(t.slot_wait.since)}` };
     return { tone: "wait", html: `Due ${ago(t.next_run_at)}` };
   }

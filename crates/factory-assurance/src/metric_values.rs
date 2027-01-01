@@ -92,10 +92,11 @@ pub(crate) fn copy_input_error(error: &FactoryError) -> FactoryError {
         FactoryError::BadRequest(message) => FactoryError::BadRequest(message.clone()),
         FactoryError::Denied(message) => FactoryError::Denied(message.clone()),
         FactoryError::HarnessUnhealthy(message) => FactoryError::HarnessUnhealthy(message.clone()),
-        FactoryError::CapacityHeld { agent, in_use, max } => FactoryError::CapacityHeld {
+        FactoryError::CapacityHeld { agent, in_use, max, stuck } => FactoryError::CapacityHeld {
             agent: agent.clone(),
             in_use: *in_use,
             max: *max,
+            stuck: stuck.clone(),
         },
         FactoryError::DispatchSuperseded(message) => {
             FactoryError::DispatchSuperseded(message.clone())
@@ -125,6 +126,7 @@ mod tests {
                 agent: "a".into(),
                 in_use: 1,
                 max: 1,
+                stuck: Some("a standing instance holds it".into()),
             },
             FactoryError::DispatchSuperseded("newer attempt".into()),
             FactoryError::Other(anyhow::anyhow!("input read failed")),

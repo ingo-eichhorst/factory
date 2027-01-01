@@ -276,3 +276,31 @@ fn a_choice_changes_the_harness_and_what_belongs_to_it_and_nothing_else() {
     assert_eq!(elsewhere.provider, None, "the declared account is another harness's");
     assert_eq!(elsewhere.name.as_deref(), Some("pi"), "a nameless declaration is still called what it was");
 }
+
+#[test]
+fn an_agent_whose_instances_take_every_session_says_no_run_can_start() {
+    let agent = |yaml: &str| -> ScopeAgent {
+        serde_yaml_ng::from_str(&format!("harness: pi\nname: critic\n{yaml}")).unwrap()
+    };
+    let two = agent("lifetime: permanent\nmax_sessions: 2\ninstances: 2");
+    assert_eq!(
+        two.no_slot_for_runs(None).unwrap(),
+        "critic's 2 standing instances hold all of its max_sessions (2), so no task of it can start; \
+         raise its max_sessions in the config and restart the daemon, or scale it down"
+    );
+    let both = two.no_slot_for_runs(Some(2)).unwrap();
+    assert!(both.contains("all of its max_sessions and its scope's (2)"), "{both}");
+    assert!(both.contains("raise its max_sessions and its scope's in the config"), "{both}");
+
+    // One instance is the least a scale leaves, so stopping it is the way out.
+    let one = agent("lifetime: permanent\nmax_sessions: 1").no_slot_for_runs(None).unwrap();
+    assert!(one.contains("critic's standing instance holds all of its max_sessions (1)"), "{one}");
+    assert!(one.ends_with("or stop that instance"), "{one}");
+    let scope = agent("lifetime: temporary\ninstances: 3").no_slot_for_runs(Some(3)).unwrap();
+    assert!(scope.contains("hold all of its scope's max_sessions (3)"), "{scope}");
+
+    // A slot left for a run, no limit at all, and a task agent, which keeps none up.
+    assert_eq!(agent("lifetime: permanent\nmax_sessions: 3\ninstances: 2").no_slot_for_runs(Some(4)), None);
+    assert_eq!(agent("lifetime: permanent\ninstances: 9").no_slot_for_runs(None), None);
+    assert_eq!(agent("lifetime: task\nmax_sessions: 1").no_slot_for_runs(Some(1)), None);
+}

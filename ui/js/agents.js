@@ -565,6 +565,7 @@ export async function agentAction(el) {
       if (scale && scale.kept && scale.kept.length) {
         toast(scale.kept.map(k => `${k.id} is still up: ${keptWords(k.why)}. It stops once it is idle.`).join("\n"), "warn");
       }
+      if (scale && scale.warning) toast(`Scaled, but ${scale.warning}.`, "warn");
     } else if (act === "role") {
       el.disabled = true;
       await api("/api/agents/role", { method: "POST", body: JSON.stringify({ id: el.dataset.id, role: el.value }) });

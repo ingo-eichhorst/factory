@@ -113,27 +113,28 @@ impl L4Service<'_> {
             // waiting for a person. A repeat hold on the same wait (the tick
             // sweep, another trigger arriving while it already waits) keeps
             // the original `slot_wait` rather than restarting its clock or
-            // spamming the journal every time.
-            Err(FactoryError::CapacityHeld { agent, in_use, max }) => {
-                let reason = format!("waiting for a {agent} slot ({in_use}/{max} in use)");
+            // spamming the journal every time -- unless what holds the slots
+            // changed between runs, which end, and standing instances, which
+            // do not: that is said again, in the same place in the queue.
+            Err(ref held @ FactoryError::CapacityHeld { ref agent, ref stuck, .. }) => {
+                let reason = held.to_string();
                 if let Ok(Some(task)) = self.state.store.get(task_id).await {
-                    let already_this_wait = task
-                        .slot_wait
-                        .as_ref()
-                        .is_some_and(|w| w.agent == agent && w.scope == task.scope);
+                    let this_wait = task.slot_wait.filter(|w| w.agent == *agent && w.scope == task.scope);
                     // The tick sweep re-tries every waiting task every few
                     // seconds; only the first hold is worth an info line.
-                    if already_this_wait {
+                    if this_wait.as_ref().is_some_and(|w| w.stuck == *stuck) {
                         tracing::debug!(task = task_id, "{reason}");
                     } else {
                         tracing::info!(task = task_id, "{reason}");
+                        let since = this_wait.map_or_else(Utc::now, |w| w.since);
                         let wait = SlotWait {
-                            agent,
+                            agent: agent.clone(),
                             scope: task.scope.clone(),
                             trigger,
                             queued_at: due.queued_at,
                             scheduled_for: due.scheduled_for,
-                            since: Utc::now(),
+                            since,
+                            stuck: stuck.clone(),
                         };
                         // Forced to `Pending` even from `Blocked` (a
                         // scheduled task that exhausted its retries, tried
@@ -416,7 +417,8 @@ impl L4Service<'_> {
             let cap = self.capacity_for(&task.scope, &agent_name, agent_max).await?;
             if cap.held() {
                 let (in_use, max) = cap.holding_pair();
-                return Err(FactoryError::CapacityHeld { agent: agent_name.clone(), in_use, max });
+                let stuck = declaration.as_ref().and_then(|d| cap.stuck(d));
+                return Err(FactoryError::CapacityHeld { agent: agent_name.clone(), in_use, max, stuck });
             }
             match existing {
                 Some(run) => self.state.store.update_run(

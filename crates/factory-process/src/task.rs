@@ -347,6 +347,11 @@ pub struct SlotWait {
     /// When the hold itself began. Kept apart from `queued_at`, which can be
     /// earlier still for a retry or a slot `dispatchable_from` moved back.
     pub since: DateTime<Utc>,
+    /// Why no slot will open by itself: the agent's standing instances hold
+    /// every one. Absent while runs hold them, which end. Every retry of the
+    /// wait decides it again, so it follows a changed limit or count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<String>,
 }
 
 pub use factory_kernel::SessionRef;
@@ -999,6 +1004,7 @@ mod tests {
             queued_at: "2024-01-01T00:00:00Z".parse().unwrap(),
             scheduled_for: None,
             since: "2024-01-01T00:00:00Z".parse().unwrap(),
+            stuck: None,
         });
         assert!(!task.fires(), "already claimed by the wait it is in");
     }

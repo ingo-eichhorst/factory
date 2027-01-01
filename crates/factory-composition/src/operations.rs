@@ -2500,6 +2500,7 @@ mod tests {
             queued_at: ago(30),
             scheduled_for: Some(ago(30)),
             since: ago(30),
+            stuck: None,
         });
         let r = report(&input(&[t], &[]));
         let e = r
@@ -2528,6 +2529,7 @@ mod tests {
             queued_at: ago(40),
             scheduled_for: None,
             since: ago(20),
+            stuck: None,
         });
         assert!(!t.fires());
         let r = report(&input(&[t], &[]));
@@ -2548,6 +2550,7 @@ mod tests {
             queued_at: ago(40),
             scheduled_for: None,
             since: ago(20),
+            stuck: None,
         });
         let r = report(&input(&[t], &[]));
         assert_eq!(r.flow[0].wip.queued, 1);
@@ -2577,6 +2580,7 @@ mod tests {
             queued_at: ago(30),
             scheduled_for: Some(ago(30)),
             since: ago(30),
+            stuck: None,
         });
         let r = report(&input(&[t], &[]));
         assert_eq!(r.flow[0].wip.queued, 1, "counted once");
