@@ -72,28 +72,26 @@ impl Engine {
         let mut block_reasons = BTreeMap::new();
         let mut questions = BTreeMap::new();
         let mut escalated = BTreeMap::new();
+        let mut choices = BTreeMap::new();
+        let mut answered = BTreeMap::new();
         let mut last_progress = BTreeMap::new();
         let read = |r: &&factory_core::run::Run| !r.status.is_terminal() || newest_failed.contains(&r.id);
         for run in runs.iter().filter(read).filter(|r| in_scope(&r.task_id)) {
             let entries = self.l4.store.run_entries(&run.id, OPEN_RUN_ENTRIES).await?;
-            // The orchestrator's escalation of the question still waiting:
-            // newer than the agent's latest question, or it was another's.
-            let newest = entries.iter().rev().find(|e| {
-                e.kind == crate::escalation::ORCHESTRATOR_ESCALATED_KIND || (e.source == "agent" && e.kind == "blocked")
-            });
-            if let Some(said) = newest.filter(|e| e.kind == crate::escalation::ORCHESTRATOR_ESCALATED_KIND) {
-                let data = said.data.clone().unwrap_or_default();
-                let why = data.get("reason").and_then(|r| r.as_str()).unwrap_or_default().to_string();
-                let options = data
-                    .get("options")
-                    .and_then(|o| serde_json::from_value::<Vec<String>>(o.clone()).ok())
-                    .unwrap_or_default();
-                escalated.insert(run.id.clone(), (why, options));
+            // The question still waiting, with what it offers to pick from
+            // and, when the orchestrator left it to the owner, why.
+            if let Some(waiting) = factory_core::choice::waiting(&entries) {
+                if let Some(choice) = &waiting.choice {
+                    choices.insert(run.id.clone(), (waiting.key(), choice.clone()));
+                }
+                if let Some(why) = waiting.escalated {
+                    escalated.insert(run.id.clone(), why);
+                }
+                if run.status.is_terminal() {
+                    questions.insert(run.id.clone(), waiting.question);
+                }
             }
             if run.status.is_terminal() {
-                if let Some(question) = operations::pending_question(&entries) {
-                    questions.insert(run.id.clone(), question.to_string());
-                }
                 continue;
             }
             if let Some(last) = entries.last() {
@@ -102,6 +100,9 @@ impl Engine {
             if run.status == RunStatus::Blocked {
                 if let Some(said) = entries.iter().rev().find(|e| e.kind == "blocked") {
                     block_reasons.insert(run.id.clone(), said.message.clone());
+                }
+                if let Some(at) = factory_core::choice::answered_at(&entries) {
+                    answered.insert(run.id.clone(), at);
                 }
             }
         }
@@ -159,6 +160,8 @@ impl Engine {
             block_reasons,
             questions,
             escalated,
+            choices,
+            answered,
             last_progress,
             skipped,
             signposts: Vec::new(),

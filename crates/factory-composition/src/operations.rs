@@ -108,6 +108,7 @@
 use chrono::{DateTime, Duration, Utc};
 use factory_agents::agent::{AgentSession, AgentState, Lifetime};
 use factory_assurance::metrics::MetricId;
+use factory_process::choice::{self, Choice};
 use factory_process::run::{FailKind, Run, RunStatus, Trigger};
 use factory_process::task::{Schedule, Task, TaskEntry, TaskStatus};
 use serde::{Deserialize, Serialize};
@@ -197,9 +198,14 @@ pub struct OperationsInput<'a> {
     /// ended (`pending_question`), by run id -- its task can be answered,
     /// which resumes the conversation, rather than only run again.
     pub questions: BTreeMap<String, String>,
-    /// A question the orchestrator escalated to the owner, by run id: why,
-    /// and the options it offers.
-    pub escalated: BTreeMap<String, (String, Vec<String>)>,
+    /// A question the orchestrator escalated to the owner, by run id: why.
+    pub escalated: BTreeMap<String, String>,
+    /// What the question a run is waiting on offers to pick from, by run id,
+    /// with the question's short name (`choice::Waiting::key`).
+    pub choices: BTreeMap<String, (String, Choice)>,
+    /// A blocked run whose question was answered and whose agent has not said
+    /// anything since, by run id: when it was answered.
+    pub answered: BTreeMap<String, DateTime<Utc>>,
     /// When each open run last said anything, by run id: its newest
     /// journal entry. Silence past the p95 of its pace basis is a suspicion.
     pub last_progress: BTreeMap<String, DateTime<Utc>>,
@@ -405,10 +411,40 @@ pub struct Exception {
     /// Other kinds the same run also matched -- a run appears once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<ExceptionKind>,
-    /// The answers an escalated question offers the owner, each a
-    /// one-press answer (`task.answer` with that text).
+    /// The answers the question offers, to pick one from with one press or,
+    /// with `multi`, `min` to `max` of (`task.answer` with `picked`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multi: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<u32>,
+    /// Which question those options are under, to send back with a pick
+    /// (`task.answer`'s `asked`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
+    /// The question was answered then, and its agent has not said that it
+    /// went on: still blocked, but waiting for nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<DateTime<Utc>>,
+}
+
+impl Exception {
+    /// What the question offers to pick from, if anything.
+    pub fn choice(&self) -> Option<Choice> {
+        (!self.options.is_empty()).then(|| Choice { options: self.options.clone(), multi: self.multi, min: self.min, max: self.max })
+    }
+
+    fn offering(mut self, offered: Option<&(String, Choice)>) -> Self {
+        if let Some((asked, choice)) = offered {
+            self.options = choice.options.clone();
+            (self.multi, self.min, self.max) = (choice.multi, choice.min, choice.max);
+            self.asked = Some(asked.clone());
+        }
+        self
+    }
 }
 
 /// Work in flight by state, for one scope.
@@ -612,27 +648,15 @@ fn is_zero(n: &u32) -> bool {
 /// the agent's own came after it. A note does not take a question back.
 /// `entries` oldest first, the way the store returns a run's journal.
 pub fn pending_question(entries: &[TaskEntry]) -> Option<&str> {
-    for entry in entries.iter().rev() {
-        if entry.kind == "answer" {
-            return None;
-        }
-        if entry.source == "agent" {
-            match entry.kind.as_str() {
-                "blocked" => return Some(entry.message.as_str()),
-                "note" | "routed_to" => continue,
-                _ => return None,
-            }
-        }
-    }
-    None
+    choice::open_question(entries).map(|entry| entry.message.as_str())
 }
 
 /// A question's reason with the orchestrator's word on why it is the
-/// owner's, and the options it offered -- when it escalated one.
-fn with_escalation(reason: String, escalated: Option<&(String, Vec<String>)>) -> (String, Vec<String>) {
+/// owner's, when it escalated one.
+fn with_escalation(reason: String, escalated: Option<&String>) -> String {
     match escalated {
-        Some((why, options)) => (format!("{reason} -- the orchestrator escalated it: {why}"), options.clone()),
-        None => (reason, Vec::new()),
+        Some(why) => format!("{reason} -- the orchestrator escalated it: {why}"),
+        None => reason,
     }
 }
 
@@ -791,6 +815,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 observation: false,
                 also: Vec::new(),
                 options: Vec::new(),
+                multi: false, min: None, max: None, asked: None, answered_at: None,
             }
         };
         if run.status == RunStatus::Blocked {
@@ -816,9 +841,9 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 }
                 _ => vec![Action::Answer, Action::Cancel],
             };
-            let (reason, options) = with_escalation(reason, input.escalated.get(&run.id));
-            let mut blocked = base(ExceptionKind::Blocked, Severity::High, since, reason, actions);
-            blocked.options = options;
+            let reason = with_escalation(reason, input.escalated.get(&run.id));
+            let mut blocked = base(ExceptionKind::Blocked, Severity::High, since, reason, actions).offering(input.choices.get(&run.id));
+            blocked.answered_at = input.answered.get(&run.id).copied();
             found.push(blocked);
         } else {
             if let Some(since) = run.block_suspected_since {
@@ -1000,11 +1025,11 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                     }
                     None => format!("attempt {} failed: {why}", run.attempt),
                 };
-                let (reason, options) = match question {
-                    Some(_) => with_escalation(reason, input.escalated.get(&run.id)),
-                    None => (reason, Vec::new()),
+                let (reason, offered) = match question {
+                    Some(_) => (with_escalation(reason, input.escalated.get(&run.id)), input.choices.get(&run.id)),
+                    None => (reason, None),
                 };
-                attention.push(Exception {
+                let failed = Exception {
                     kind: ExceptionKind::FailedExhausted,
                     severity: Severity::High,
                     scope: Some(task.scope.clone()),
@@ -1019,8 +1044,10 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                     suspicion: false,
                     observation: false,
                     also: Vec::new(),
-                    options,
-                });
+                    options: Vec::new(),
+                    multi: false, min: None, max: None, asked: None, answered_at: None,
+                };
+                attention.push(failed.offering(offered));
             }
         }
 
@@ -1104,6 +1131,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 observation: false,
                 also: Vec::new(),
                 options: Vec::new(),
+                multi: false, min: None, max: None, asked: None, answered_at: None,
             });
         }
         if let Some(entries) = skipped.filter(|_| skipped_count > 0) {
@@ -1152,6 +1180,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 observation: false,
                 also: Vec::new(),
                 options: Vec::new(),
+                multi: false, min: None, max: None, asked: None, answered_at: None,
             });
         }
     }
@@ -1190,6 +1219,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             observation: false,
             also: Vec::new(),
             options: Vec::new(),
+            multi: false, min: None, max: None, asked: None, answered_at: None,
         });
     }
 
@@ -1239,6 +1269,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             observation: false,
             also: Vec::new(),
             options: Vec::new(),
+            multi: false, min: None, max: None, asked: None, answered_at: None,
         });
     }
 
@@ -1275,6 +1306,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 observation: false,
                 also: Vec::new(),
                 options: Vec::new(),
+                multi: false, min: None, max: None, asked: None, answered_at: None,
             });
         }
         if let Some(failure) = &sb.readiness.image_build_failure {
@@ -1301,6 +1333,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 observation: false,
                 also: Vec::new(),
                 options: Vec::new(),
+                multi: false, min: None, max: None, asked: None, answered_at: None,
             });
         }
         for expiring in &sb.readiness.expiring {
@@ -1343,6 +1376,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 observation: false,
                 also: Vec::new(),
                 options: Vec::new(),
+                multi: false, min: None, max: None, asked: None, answered_at: None,
             });
         }
     }
@@ -1365,6 +1399,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             observation: true,
             also: Vec::new(),
             options: Vec::new(),
+            multi: false, min: None, max: None, asked: None, answered_at: None,
         });
     }
 
@@ -2952,6 +2987,7 @@ mod tests {
             observation: false,
             also: Vec::new(),
             options: Vec::new(),
+            multi: false, min: None, max: None, asked: None, answered_at: None,
         };
         let mut q = vec![
             mk(

@@ -5,8 +5,9 @@
 //! reschedule journaled as the owner's, and intake. Runs go to a quiet fake
 //! runtime: nothing here reaches herdr or Telegram.
 
-use super::TelegramInterface;
+use super::{Gateway, TelegramInterface, Words};
 use crate::engine::Engine;
+use factory_core::choice::Choice;
 use factory_core::adapter::interface::{Interface, InterfaceContext};
 use factory_core::adapter::{AgentRuntime, StartRequest};
 use factory_core::protocol::{Envelope, Payload, Request, Response};
@@ -63,6 +64,19 @@ impl Call {
             .find(|b| b["text"] == label)
             .and_then(|b| b["callback_data"].as_str().map(str::to_string))
     }
+
+    /// Every button under the message, a row each: its label and its data.
+    fn rows(&self) -> Vec<(String, String)> {
+        let markup: serde_json::Value = serde_json::from_str(&self.field("reply_markup").unwrap_or_default()).unwrap_or_default();
+        let rows = markup["inline_keyboard"].as_array().cloned().unwrap_or_default();
+        let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+        rows.iter().map(|row| (text(&row[0]["text"]), text(&row[0]["callback_data"]))).collect()
+    }
+
+    /// The ticked options, as the keyboard shows them, from 1.
+    fn ticked(&self) -> Vec<usize> {
+        self.rows().iter().enumerate().filter(|(_, (label, _))| label.starts_with('☑')).map(|(i, _)| i + 1).collect()
+    }
 }
 
 #[derive(Default)]
@@ -71,6 +85,8 @@ struct Bot {
     updates: Mutex<Vec<serde_json::Value>>,
     files: Mutex<HashMap<String, (String, Vec<u8>)>>,
     conflict: AtomicBool,
+    /// Edits of a keyboard are refused, as when Telegram is unwell.
+    stuck: AtomicBool,
     next: AtomicI64,
 }
 
@@ -203,6 +219,10 @@ fn answer(stream: std::net::TcpStream, bot: &Bot) -> std::io::Result<()> {
                 ),
             }
         }
+        "editMessageReplyMarkup" if bot.stuck.load(Ordering::SeqCst) => {
+            let refusal = serde_json::json!({ "ok": false, "error_code": 500, "description": "Internal Server Error" });
+            respond(writer, "500 Internal Server Error", "application/json", &json(refusal))
+        }
         "answerCallbackQuery" => respond(writer, "200 OK", "application/json", &json(serde_json::json!({ "ok": true, "result": true }))),
         _ => {
             let id = bot.next.fetch_add(1, Ordering::SeqCst);
@@ -211,8 +231,13 @@ fn answer(stream: std::net::TcpStream, bot: &Bot) -> std::io::Result<()> {
     }
 }
 
-/// A run that starts and then says nothing: the test reports for it.
-struct QuietRuntime;
+/// A run that starts and then says nothing: the test reports for it. What is
+/// typed into its session is kept, and the session can be `gone`.
+#[derive(Default)]
+struct QuietRuntime {
+    typed: Mutex<Vec<String>>,
+    gone: AtomicBool,
+}
 
 #[async_trait::async_trait]
 impl AgentRuntime for QuietRuntime {
@@ -226,9 +251,13 @@ impl AgentRuntime for QuietRuntime {
         Ok(())
     }
     async fn status(&self, _: &SessionRef) -> factory_core::error::Result<factory_core::adapter::RuntimeStatus> {
-        Ok(factory_core::adapter::RuntimeStatus::Working)
+        Ok(match self.gone.load(Ordering::SeqCst) {
+            true => factory_core::adapter::RuntimeStatus::Gone,
+            false => factory_core::adapter::RuntimeStatus::Working,
+        })
     }
-    async fn send_text(&self, _: &SessionRef, _: &str) -> factory_core::error::Result<()> {
+    async fn send_text(&self, _: &SessionRef, text: &str) -> factory_core::error::Result<()> {
+        self.typed.lock().unwrap().push(text.to_string());
         Ok(())
     }
     async fn send_keys(&self, _: &SessionRef, _: &[String]) -> factory_core::error::Result<()> {
@@ -246,6 +275,7 @@ pub(crate) struct Rig {
     pub(crate) engine: Arc<Engine>,
     pub(crate) root: PathBuf,
     pub(crate) bot: FakeBotApi,
+    runtime: Arc<QuietRuntime>,
     token: String,
     shutdown: Option<tokio::sync::watch::Sender<bool>>,
 }
@@ -319,10 +349,11 @@ fn rig_on(token: &str, bot: FakeBotApi, inbound_extra: &str, escalate: bool) -> 
     config.validate().unwrap();
     let store: Arc<dyn factory_core::adapter::TaskStore> = Arc::new(SqliteStore::open(&root.join(".factory/factory.sqlite")).unwrap());
     let mut registry = Registry::with_builtins();
-    registry.add_runtime(Arc::new(QuietRuntime), "test");
+    let runtime = Arc::new(QuietRuntime::default());
+    registry.add_runtime(runtime.clone(), "test");
     let factory = Factory { root: root.clone(), config };
     let engine = Arc::new(Engine::new(factory, registry, store, PathBuf::from("/bin/factory"), Vec::new()));
-    Rig { engine, root, bot, token: token.into(), shutdown: None }
+    Rig { engine, root, bot, runtime, token: token.into(), shutdown: None }
 }
 
 fn fresh_token() -> String {
@@ -434,6 +465,7 @@ impl Rig {
             result: result.map(str::to_string),
             send_to: None,
             error: None,
+            choice: None,
             token: Some(run_token.into()),
         };
         match self.ask(Request::TaskReport { id: task.id.clone(), report }, None).await {
@@ -573,7 +605,7 @@ async fn only_the_owner_answers_a_message_or_puts_buttons_under_one_and_an_answe
     }
     let sent = rig.bot.sent();
     assert_eq!(sent.iter().map(Call::replies_to).collect::<Vec<_>>(), vec![Some(10), Some(11)]);
-    let buttons = vec![ch::Button { text: "Ja".into(), data: "ok:1".into() }];
+    let buttons = vec![ch::Button { text: "Ja".into(), data: "ok:1".into(), row: false }];
     rig.ask(notify(None, buttons.clone()), None).await;
     assert_eq!(rig.bot.sent().last().unwrap().button("Ja").as_deref(), Some("ok:1"));
 
@@ -931,10 +963,10 @@ async fn a_questions_button_answers_it_with_that_option() {
 
     // With options -- what an escalation from the orchestrator carries.
     let run = rig.engine.l4.store.active_run(&task.id).await.unwrap().unwrap();
-    let options = vec!["Merge as-is".to_string(), "Suppress, then merge".to_string()];
+    let options = factory_core::choice::Choice::one_of(vec!["Merge as-is".to_string(), "Suppress, then merge".to_string()]);
     rig.engine
         .l4_service()
-        .escalate_to_owner(&run, "merge while CodeScene is red?", Some("Merging outside the task's rule is yours to decide."), &options)
+        .escalate_to_owner(&run, "merge while CodeScene is red?", Some("Merging outside the task's rule is yours to decide."), options.as_ref())
         .await
         .unwrap();
     let asked = wait_for("the options", || rig.bot.sent().into_iter().find(|c| c.button("Suppress, then merge").is_some())).await;
@@ -945,6 +977,265 @@ async fn a_questions_button_answers_it_with_that_option() {
     let done = wait_for("the confirmation", || rig.bot.sent().into_iter().find(|c| c.text().starts_with("✓"))).await;
     assert!(done.text().contains("typed into attempt 1"), "{}", done.text());
     assert_eq!(rig.entry(&task.id, "answer").await.data.unwrap()["reason"], "chose on owner-telegram");
+}
+
+// --------------------------------------------- answers to pick from (#463)
+
+const ASKED: &str = "What should I do first?";
+
+fn three(min: Option<u32>, max: Option<u32>) -> Choice {
+    Choice { options: vec!["Update the docs".into(), "Add a test".into(), "Bump the version".into()], multi: true, min, max }
+}
+
+impl Rig {
+    /// The agent of `task`'s run asks, with answers to pick from; the
+    /// message that reached the owner, and its id.
+    async fn asks(&self, task: &Task, run_token: &str, question: &str, choice: Choice) -> (Call, i64) {
+        let before = self.bot.sent().len();
+        let report = TaskReport {
+            artifacts: Vec::new(),
+            status: Some(RunStatus::Blocked),
+            message: Some(question.into()),
+            result: None,
+            send_to: None,
+            error: None,
+            choice: Some(choice),
+            token: Some(run_token.into()),
+        };
+        let said = self.ask(Request::TaskReport { id: task.id.clone(), report }, None).await;
+        assert!(matches!(said, Response::Ok { .. }), "{said:?}");
+        let asked = wait_for("the question", || self.bot.sent().into_iter().skip(before).find(|c| c.text().contains(question))).await;
+        for _ in 0..300 {
+            let sent = self.journal(&task.id).await.into_iter().rev().find(|e| {
+                e.kind == crate::escalation::ESCALATION_SENT_KIND && e.data.as_ref().is_some_and(|d| d["question"] == question)
+            });
+            if let Some(id) = sent.and_then(|e| e.data.unwrap()["message_ids"][0].as_i64()) {
+                return (asked, id);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the question was not recorded as sent");
+    }
+
+    /// A gateway that has just started: it remembers nothing.
+    fn gateway(&self) -> Gateway {
+        let inbound = ch::find(&self.engine.factory_snapshot().config.channels, "owner-telegram").unwrap().inbound.clone().unwrap();
+        Gateway {
+            engine: self.engine.clone(),
+            escalates: true,
+            channel: "owner-telegram".into(),
+            consumer: "test".into(),
+            words: Words(Default::default()),
+            inbound,
+            state: Default::default(),
+        }
+    }
+
+    /// The keyboards drawn since the question went out, oldest first.
+    fn redrawn(&self) -> Vec<Call> {
+        self.bot.calls().into_iter().filter(|c| c.method() == "editMessageReplyMarkup").collect()
+    }
+
+    fn typed(&self) -> Vec<String> {
+        self.runtime.typed.lock().unwrap().clone()
+    }
+
+    async fn in_the_inbox(&self, task: &Task) -> bool {
+        let report = self.engine.operations_report(None, factory_core::operations::HealthWindow::Week, false).await.unwrap();
+        report.attention.iter().any(|e| e.task_id.as_deref() == Some(task.id.as_str()))
+    }
+}
+
+fn pressed(data: &str, under: i64) -> ch::Inbound {
+    ch::Inbound::Button { update: 1, message: Some(under), from: OWNER, data: data.into() }
+}
+
+/// The whole way, over the wire: two of three ticked, sent, read by the
+/// agent, and gone from the Inbox once it goes on.
+#[tokio::test]
+async fn two_of_three_answers_are_ticked_and_sent() {
+    let mut rig = rig_escalating();
+    rig.serve();
+    let (task, run_token) = rig.running_task("Tidy up").await;
+    let (asked, id) = rig.asks(&task, &run_token, ASKED, three(None, None)).await;
+    assert!(asked.text().contains("1. Update the docs\n2. Add a test\n3. Bump the version"), "{}", asked.text());
+    let rows = asked.rows();
+    assert_eq!(rows.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), [
+        "☐ 1. Update the docs",
+        "☐ 2. Add a test",
+        "☐ 3. Bump the version",
+        "Send: none of them"
+    ]);
+
+    // Two presses before the first tick is drawn: both from the keyboard the
+    // question came with. Between them somebody who is not allowed presses.
+    rig.bot.push(press(1, OWNER, &rows[0].1, id));
+    rig.bot.push(press(2, STRANGER, &rows[1].1, id));
+    rig.bot.push(press(3, OWNER, &rows[2].1, id));
+    let drawn = wait_for("both ticks", || rig.redrawn().get(1).cloned()).await;
+    assert_eq!((drawn.field("message_id"), drawn.ticked()), (Some(id.to_string()), vec![1, 3]));
+    assert_eq!(drawn.rows()[3].0, "Send (2)");
+    assert_eq!(rig.redrawn().len(), 2, "a stranger's press ticks nothing");
+    assert!(rig.in_the_inbox(&task).await && rig.typed().is_empty(), "a tick answers nothing");
+
+    rig.bot.push(press(4, OWNER, &drawn.rows()[3].1, id));
+    let done = wait_for("the confirmation", || rig.bot.sent().into_iter().find(|c| c.text().starts_with("✓"))).await;
+    assert_eq!(done.text(), "✓ 1 and 3 taken: typed into attempt 1's session");
+    assert_eq!(rig.typed(), ["Picked 2 of the 3 options: 1. \"Update the docs\"; 3. \"Bump the version\""]);
+    assert_eq!(rig.entry(&task.id, "answer").await.data.unwrap()["picked"], serde_json::json!([0, 2]));
+
+    rig.report(&task, &run_token, RunStatus::Running, Some("docs and version, then"), None).await;
+    assert!(!rig.in_the_inbox(&task).await);
+    rig.bot.push(press(5, OWNER, &drawn.rows()[1].1, id));
+    wait_for("the late press's answer", || rig.bot.sent().into_iter().find(|c| c.text().contains("answered already"))).await;
+    assert_eq!(rig.typed().len(), 1);
+}
+
+/// A restart forgets the ticks in memory; the buttons carry what they showed.
+#[tokio::test]
+async fn ticks_survive_a_restart_and_a_press_delivered_twice_is_one_tick() {
+    let rig = rig_escalating();
+    let (task, run_token) = rig.running_task("Tidy up").await;
+    let (asked, id) = rig.asks(&task, &run_token, ASKED, three(None, None)).await;
+    rig.gateway().take(pressed(&asked.rows()[0].1, id)).await;
+    let first = rig.redrawn().pop().unwrap();
+    assert_eq!(first.ticked(), [1]);
+
+    // Another gateway, and the press after it: what was ticked still is.
+    rig.gateway().take(pressed(&first.rows()[2].1, id)).await;
+    assert_eq!(rig.redrawn().pop().unwrap().ticked(), [1, 3]);
+    // The same press again, from a Telegram that never heard it was handled.
+    rig.gateway().take(pressed(&first.rows()[2].1, id)).await;
+    let drawn = rig.redrawn().pop().unwrap();
+    assert_eq!(drawn.ticked(), [1, 3]);
+
+    // While one gateway runs, a second press of a ticked option unticks it.
+    let gateway = rig.gateway();
+    gateway.take(pressed(&drawn.rows()[1].1, id)).await;
+    gateway.take(pressed(&drawn.rows()[1].1, id)).await;
+    assert_eq!(rig.redrawn().pop().unwrap().ticked(), [1, 3]);
+    gateway.take(pressed(&drawn.rows()[3].1, id)).await;
+    assert!(rig.typed()[0].starts_with("Picked 2 of the 3 options"), "{:?}", rig.typed());
+}
+
+/// The most is enforced at the tick and the fewest at Send, each with a
+/// word; neither answers anything nor changes what is ticked.
+#[tokio::test]
+async fn one_tick_too_many_and_a_send_with_too_few_are_refused_with_the_reason() {
+    let rig = rig_escalating();
+    let (task, run_token) = rig.running_task("Tidy up").await;
+    let (asked, id) = rig.asks(&task, &run_token, ASKED, three(Some(2), Some(2))).await;
+    let (rows, gateway) = (asked.rows(), rig.gateway());
+    let last_said = || rig.bot.sent().pop().unwrap().text();
+    gateway.take(pressed(&rows[0].1, id)).await;
+    gateway.take(pressed(&rows[3].1, id)).await;
+    assert!(last_said().contains("pick at least 2 of them, not 1"), "{}", last_said());
+    gateway.take(pressed(&rows[1].1, id)).await;
+    gateway.take(pressed(&rows[2].1, id)).await;
+    assert!(last_said().contains("pick at most 2 of them"), "{}", last_said());
+    assert!(rig.typed().is_empty() && rig.in_the_inbox(&task).await);
+    gateway.take(pressed(&rows[3].1, id)).await;
+    assert_eq!(last_said(), "✓ 1 and 2 taken: typed into attempt 1's session");
+}
+
+/// A tick that could not be drawn is not counted behind the person's back:
+/// the next press goes by what the keyboard shows.
+#[tokio::test]
+async fn a_tick_that_could_not_be_drawn_is_not_remembered() {
+    let rig = rig_escalating();
+    let (task, run_token) = rig.running_task("Tidy up").await;
+    let (asked, id) = rig.asks(&task, &run_token, ASKED, three(None, None)).await;
+    let (rows, gateway) = (asked.rows(), rig.gateway());
+    rig.bot.bot.stuck.store(true, Ordering::SeqCst);
+    gateway.take(pressed(&rows[0].1, id)).await;
+    assert!(rig.bot.sent().pop().unwrap().text().starts_with("That did not work"));
+    rig.bot.bot.stuck.store(false, Ordering::SeqCst);
+    gateway.take(pressed(&rows[2].1, id)).await;
+    assert_eq!(rig.redrawn().pop().unwrap().ticked(), [3]);
+}
+
+#[tokio::test]
+async fn numbers_typed_in_a_reply_pick_and_numbers_that_fit_nothing_are_asked_about() {
+    let mut rig = rig_escalating();
+    rig.serve();
+    let (task, run_token) = rig.running_task("Tidy up").await;
+    let (_, id) = rig.asks(&task, &run_token, ASKED, three(None, None)).await;
+    rig.bot.push(reply(1, 500, id, "1 9"));
+    let refused = wait_for("the refusal", || rig.bot.sent().into_iter().find(|c| c.replies_to() == Some(500))).await;
+    assert!(refused.text().contains("no option 9") && refused.text().contains("still open"), "{}", refused.text());
+    assert!(rig.typed().is_empty() && rig.in_the_inbox(&task).await);
+
+    rig.bot.push(reply(2, 501, id, "1 3"));
+    let done = wait_for("the confirmation", || rig.bot.sent().into_iter().find(|c| c.replies_to() == Some(501))).await;
+    assert_eq!(done.text(), "✓ 1 and 3 taken: typed into attempt 1's session");
+    assert_eq!(rig.typed(), ["Picked 2 of the 3 options: 1. \"Update the docs\"; 3. \"Bump the version\""]);
+    assert!(rig.tasks().await.iter().all(|t| !t.labels.contains_key(ch::LABEL_MESSAGE)), "no reply became a task");
+}
+
+/// A run may ask twice. What is pressed or typed under the first question
+/// never answers the second, whose options are others.
+#[tokio::test]
+async fn an_answer_under_an_earlier_question_is_refused_and_words_still_answer() {
+    let rig = rig_escalating();
+    let (task, run_token) = rig.running_task("Tidy up").await;
+    let one = Choice { options: vec!["Now".into(), "Later".into()], multi: false, min: None, max: None };
+    let (asked, first) = rig.asks(&task, &run_token, "When?", one.clone()).await;
+    let now = asked.button("Now").unwrap();
+    let (_, second) = rig.asks(&task, &run_token, ASKED, three(None, None)).await;
+    let gateway = rig.gateway();
+    let typed = |to: i64, text: &str| ch::Inbound::Message {
+        update: 1,
+        message: 600 + to,
+        from: OWNER,
+        at: chrono::DateTime::UNIX_EPOCH,
+        text: text.into(),
+        files: Vec::new(),
+        refused: Vec::new(),
+        reply_to: Some(to),
+    };
+    gateway.take(pressed(&now, first)).await;
+    gateway.take(typed(first, "2")).await;
+    for said in &rig.bot.sent()[2..] {
+        assert!(said.text().contains("has asked another one since"), "{}", said.text());
+    }
+    assert!(rig.typed().is_empty());
+    gateway.take(typed(second, "the docs, and only the README")).await;
+    assert_eq!(rig.typed(), ["the docs, and only the README"]);
+}
+
+/// The session is gone by the time Send is pressed: a new attempt resumes
+/// with what was picked.
+#[tokio::test]
+async fn a_pick_for_a_gone_session_starts_a_new_attempt() {
+    let rig = rig_escalating();
+    let (task, run_token) = rig.running_task("Tidy up").await;
+    let (asked, id) = rig.asks(&task, &run_token, ASKED, three(None, None)).await;
+    rig.runtime.gone.store(true, Ordering::SeqCst);
+    let gateway = rig.gateway();
+    gateway.take(pressed(&asked.rows()[1].1, id)).await;
+    gateway.take(pressed(&asked.rows()[3].1, id)).await;
+    let said = rig.bot.sent().pop().unwrap().text();
+    assert!(said.starts_with("✓ 2 taken: attempt 1's session is gone; a new attempt resumes"), "{said}");
+    for _ in 0..300 {
+        let runs = rig.engine.l4.store.runs(&task.id, 5).await.unwrap();
+        if runs.len() == 2 {
+            assert_eq!(runs[0].attempt, 2);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no new attempt started");
+}
+
+/// Only a reply to a question is its answer. One to any other message goes
+/// to the assistant, like a message that replies to nothing.
+#[tokio::test]
+async fn a_reply_to_a_message_that_asked_nothing_is_a_message_like_any_other() {
+    let mut rig = rig_escalating();
+    rig.serve();
+    rig.bot.push(reply(1, 700, 42, "und morgen?"));
+    let (task, _) = rig.message_task(700).await;
+    assert!(task.instructions.contains("und morgen?"), "{}", task.instructions);
 }
 
 #[tokio::test]
