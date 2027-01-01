@@ -243,7 +243,7 @@ impl Engine {
             // anything else is refused there and the refusal journaled on
             // the run. Not an outward-effect grant like `intake.publish`
             // either: no role holds the approval, so no wildcard sweeps it in.
-            Request::Notify { .. } => return Needs::Nothing,
+            Request::Notify { .. } | Request::NotifyOwner { .. } => return Needs::Nothing,
             // Create improvement task: the same door `PolicyRemediate` and
             // `QualityRemediate` open, checked against the scope the named
             // suggestion(s) were filed from -- never the root scope the
@@ -486,6 +486,15 @@ impl Engine {
             // in speaks for the owner's gateway. Both are the owner's alone
             // -- the daemon's own Telegram gateway calls them as the owner.
             Request::ChannelPoll { .. } | Request::ChannelRecord { .. } => return Needs::Owner,
+            // `#463`: what is waiting for the owner, in every scope's own
+            // words, and where it is sent. An agent that could read it would
+            // read past its scope; one that could write the routes could
+            // make the owner hear of nothing.
+            Request::Notifications
+            | Request::NotificationsSet { .. }
+            | Request::NotificationsPreview
+            | Request::NotificationsTest { .. }
+            | Request::OwnerMessages { .. } => return Needs::Owner,
             // A reply on the owner's channel answers in the owner's name;
             // only the owner's gateway relays one.
             Request::EscalationReply { .. } | Request::EscalationChoose { .. } => return Needs::Owner,

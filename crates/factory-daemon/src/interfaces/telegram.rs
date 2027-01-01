@@ -87,13 +87,8 @@ impl Interface<Engine> for TelegramInterface {
         // whoever started the daemon, rather than on the first message.
         snapshot.scope(&inbound.scope)?;
         engine.resolve_agent(&inbound.scope, &inbound.agent)?;
-        // The daemon sends blocked runs' questions to this channel itself
-        // (`daemon.escalation`), each one answerable by a reply: the
-        // gateway's own "waiting for you" would only say it twice.
-        let escalates = snapshot.config.daemon.escalation.channel.as_deref() == Some(self.channel.as_str());
         let gateway = Arc::new(Gateway {
             engine,
-            escalates,
             channel: self.channel.clone(),
             consumer: format!("telegram-gateway-{}", uuid::Uuid::new_v4()),
             words: Words(inbound.language.unwrap_or_default()),
@@ -454,8 +449,6 @@ impl Words {
 
 struct Gateway {
     engine: Arc<Engine>,
-    /// The daemon sends this channel the questions blocked runs ask.
-    escalates: bool,
     channel: String,
     consumer: String,
     inbound: InboundDecl,
@@ -916,6 +909,15 @@ impl Gateway {
         self.say(message, said, Vec::new()).await;
     }
 
+    /// The daemon says by itself that a run is blocked, each question
+    /// answerable by a reply: the gateway's own "waiting for you" would only
+    /// say it twice. Asked each time, because `notifications:` (`#463`) is
+    /// changed while the daemon runs.
+    fn escalates(&self) -> bool {
+        let config = self.engine.factory_snapshot().config;
+        config.notifications.is_some() || config.daemon.escalation.channel.as_deref() == Some(self.channel.as_str())
+    }
+
     /// Look at every waiting answer once.
     async fn watch(&self) {
         let waiting: Vec<(String, i64, Option<DateTime<Utc>>)> =
@@ -931,7 +933,7 @@ impl Gateway {
             };
             match task.status {
                 // The daemon sent the question itself, as a reply here.
-                TaskStatus::Blocked if self.escalates => {}
+                TaskStatus::Blocked if self.escalates() => {}
                 TaskStatus::Blocked => {
                     let (at, why) = self.blocked_reason(&task.id).await;
                     if told_blocked.is_some() && told_blocked >= at {
@@ -1011,7 +1013,7 @@ impl Drop for Staged {
 
 #[cfg(test)]
 #[path = "telegram_tests.rs"]
-mod engine_tests;
+pub(crate) mod engine_tests;
 
 #[cfg(test)]
 mod tests {

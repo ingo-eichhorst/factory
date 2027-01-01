@@ -147,6 +147,12 @@ pub(super) fn router(engine: Arc<Engine>) -> Router {
         // The L1 Mac tab (`#260`): read the power mode, or set it.
         .route("/api/host/power-mode", get(host_power_mode).post(host_power_mode_set))
         .route("/api/important-dates", get(important_dates))
+        // The outbox (`#463`): where a message to the owner goes, and what
+        // is in it.
+        .route("/api/notifications", get(notifications).put(notifications_set))
+        .route("/api/notifications/preview", get(notifications_preview))
+        .route("/api/notifications/test", post(notifications_test))
+        .route("/api/owner-messages", get(owner_messages))
         .route("/api/infrastructure", get(infrastructure))
         .route("/api/environments", get(environments))
         .route("/api/web-analysis", get(web_analysis))
@@ -659,6 +665,49 @@ async fn doctor(State(engine): State<Arc<Engine>>) -> AxumResponse {
 
 async fn important_dates(State(engine): State<Arc<Engine>>, Query(q): Query<PolicyQuery>) -> AxumResponse {
     run(&engine, Request::ImportantDates { scope: q.scope.filter(|scope| !scope.trim().is_empty()) }).await
+}
+
+async fn notifications(State(engine): State<Arc<Engine>>) -> AxumResponse {
+    run(&engine, Request::Notifications).await
+}
+
+/// `PUT /api/notifications`'s body: `{"notifications": {...}}`, the whole
+/// block, or `null` to take it out.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotificationsBody {
+    #[serde(deserialize_with = "factory_core::protocol::said")]
+    notifications: Option<factory_process::owner_messages::config::Notifications>,
+}
+
+async fn notifications_set(State(engine): State<Arc<Engine>>, Json(body): Json<NotificationsBody>) -> AxumResponse {
+    run(&engine, Request::NotificationsSet { notifications: body.notifications }).await
+}
+
+async fn notifications_preview(State(engine): State<Arc<Engine>>) -> AxumResponse {
+    run(&engine, Request::NotificationsPreview).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotificationsTestBody {
+    class: factory_process::owner_messages::Class,
+}
+
+async fn notifications_test(State(engine): State<Arc<Engine>>, Json(body): Json<NotificationsTestBody>) -> AxumResponse {
+    run(&engine, Request::NotificationsTest { class: body.class }).await
+}
+
+#[derive(serde::Deserialize)]
+struct OwnerMessagesQuery {
+    /// `open=true` leaves the settled ones out.
+    #[serde(default)]
+    open: bool,
+    limit: Option<u32>,
+}
+
+async fn owner_messages(State(engine): State<Arc<Engine>>, Query(q): Query<OwnerMessagesQuery>) -> AxumResponse {
+    run(&engine, Request::OwnerMessages { open_only: q.open, limit: q.limit }).await
 }
 
 async fn host_power_mode(State(engine): State<Arc<Engine>>) -> AxumResponse {

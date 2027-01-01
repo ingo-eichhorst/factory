@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const CHAT: i64 = 4242424242;
-const OWNER: i64 = 7_000_001;
+pub(crate) const CHAT: i64 = 4242424242;
+pub(crate) const OWNER: i64 = 7_000_001;
 const STRANGER: i64 = 9_000_009;
 
 /// One request the fake Bot API saw.
@@ -37,7 +37,7 @@ impl Call {
     }
 
     /// A multipart form field's value, as curl sent it.
-    fn field(&self, name: &str) -> Option<String> {
+    pub(crate) fn field(&self, name: &str) -> Option<String> {
         let body = String::from_utf8_lossy(&self.body);
         let marker = format!("name=\"{name}\"\r\n\r\n");
         let start = body.find(&marker)? + marker.len();
@@ -45,17 +45,17 @@ impl Call {
         Some(body[start..end].to_string())
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         self.field("text").unwrap_or_default()
     }
 
-    fn replies_to(&self) -> Option<i64> {
+    pub(crate) fn replies_to(&self) -> Option<i64> {
         let parameters: serde_json::Value = serde_json::from_str(&self.field("reply_parameters")?).ok()?;
         parameters["message_id"].as_i64()
     }
 
     /// The `callback_data` of the button labelled `label`.
-    fn button(&self, label: &str) -> Option<String> {
+    pub(crate) fn button(&self, label: &str) -> Option<String> {
         let markup: serde_json::Value = serde_json::from_str(&self.field("reply_markup")?).ok()?;
         markup["inline_keyboard"][0]
             .as_array()?
@@ -72,6 +72,8 @@ struct Bot {
     files: Mutex<HashMap<String, (String, Vec<u8>)>>,
     conflict: AtomicBool,
     next: AtomicI64,
+    /// The chats it refuses a message to.
+    closed: Mutex<Vec<i64>>,
 }
 
 /// A local stand-in for `api.telegram.org`, one thread per connection so a
@@ -109,12 +111,17 @@ impl FakeBotApi {
         self.bot.calls.lock().unwrap().clone()
     }
 
-    fn sent(&self) -> Vec<Call> {
+    pub(crate) fn sent(&self) -> Vec<Call> {
         self.calls().into_iter().filter(|c| c.method() == "sendMessage").collect()
     }
 
     pub(crate) fn push(&self, update: serde_json::Value) {
         self.bot.updates.lock().unwrap().push(update);
+    }
+
+    /// From now on no message reaches `chats`, and every other chat works.
+    pub(crate) fn close(&self, chats: &[i64]) {
+        *self.bot.closed.lock().unwrap() = chats.to_vec();
     }
 
     fn file(&self, id: &str, path: &str, bytes: &[u8]) {
@@ -204,6 +211,10 @@ fn answer(stream: std::net::TcpStream, bot: &Bot) -> std::io::Result<()> {
             }
         }
         "answerCallbackQuery" => respond(writer, "200 OK", "application/json", &json(serde_json::json!({ "ok": true, "result": true }))),
+        _ if call.field("chat_id").is_some_and(|c| bot.closed.lock().unwrap().iter().any(|closed| closed.to_string() == c)) => {
+            let refusal = serde_json::json!({ "ok": false, "error_code": 400, "description": "Bad Request: chat not found" });
+            respond(writer, "400 Bad Request", "application/json", &json(refusal))
+        }
         _ => {
             let id = bot.next.fetch_add(1, Ordering::SeqCst);
             respond(writer, "200 OK", "application/json", &json(serde_json::json!({ "ok": true, "result": { "message_id": id } })))
@@ -212,7 +223,7 @@ fn answer(stream: std::net::TcpStream, bot: &Bot) -> std::io::Result<()> {
 }
 
 /// A run that starts and then says nothing: the test reports for it.
-struct QuietRuntime;
+pub(crate) struct QuietRuntime;
 
 #[async_trait::async_trait]
 impl AgentRuntime for QuietRuntime {
@@ -259,7 +270,7 @@ impl Drop for Rig {
     }
 }
 
-fn private_file(path: &Path, text: &str) {
+pub(crate) fn private_file(path: &Path, text: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -325,7 +336,7 @@ fn rig_on(token: &str, bot: FakeBotApi, inbound_extra: &str, escalate: bool) -> 
     Rig { engine, root, bot, token: token.into(), shutdown: None }
 }
 
-fn fresh_token() -> String {
+pub(crate) fn fresh_token() -> String {
     format!("{}:TEST-{}", 100000 + (uuid::Uuid::new_v4().as_u128() % 800000), uuid::Uuid::new_v4().simple())
 }
 
@@ -333,24 +344,24 @@ pub(crate) fn rig() -> Rig {
     rig_with(&fresh_token(), FakeBotApi::start(), "")
 }
 
-fn message(update: i64, id: i64, from: i64, text: &str) -> serde_json::Value {
+pub(crate) fn message(update: i64, id: i64, from: i64, text: &str) -> serde_json::Value {
     serde_json::json!({ "update_id": update, "message": {
         "message_id": id, "date": 1_790_000_000, "from": { "id": from, "is_bot": false }, "chat": { "id": CHAT, "type": "private" }, "text": text } })
 }
 
 /// The owner's reply, with Telegram's reply, to the channel's message `to`.
-fn reply(update: i64, id: i64, to: i64, text: &str) -> serde_json::Value {
+pub(crate) fn reply(update: i64, id: i64, to: i64, text: &str) -> serde_json::Value {
     let mut update = message(update, id, OWNER, text);
     update["message"]["reply_to_message"] = serde_json::json!({ "message_id": to, "date": 0, "chat": { "id": CHAT } });
     update
 }
 
-fn press(update: i64, from: i64, data: &str, under: i64) -> serde_json::Value {
+pub(crate) fn press(update: i64, from: i64, data: &str, under: i64) -> serde_json::Value {
     serde_json::json!({ "update_id": update, "callback_query": {
         "id": format!("Q{update}"), "from": { "id": from }, "data": data, "message": { "message_id": under, "chat": { "id": CHAT } } } })
 }
 
-async fn wait_for<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
+pub(crate) async fn wait_for<T>(what: &str, mut found: impl FnMut() -> Option<T>) -> T {
     for _ in 0..300 {
         if let Some(value) = found() {
             return value;

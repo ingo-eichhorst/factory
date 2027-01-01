@@ -8,6 +8,11 @@
 //! into the session while it is open, resumed into a new attempt once it is
 //! gone.
 //!
+//! With a `notifications:` block (`#463`) the owner is asked by the outbox
+//! instead (`outbox.rs`), which asks here whose turn a question is
+//! (`asking`) and writes down where it went (`question_went_out`). Only a
+//! question out of a conversation still goes back into it from here.
+//!
 //! What was sent is kept in the journal rather than a table of its own: an
 //! `escalation_sent` entry on the run names the channel, the question, its
 //! options and the message ids a reply can name. Whether the question is
@@ -17,7 +22,7 @@
 
 use crate::access::Caller;
 use crate::l4_service::L4Service;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use factory_core::config::OrchestratorConfig;
 use factory_core::error::{FactoryError, Result};
 use factory_core::operations;
@@ -66,10 +71,25 @@ pub(crate) enum Decided {
     Stale,
 }
 
+/// A blocked run's question, and whose it is now (`asking`).
+pub(crate) struct Asking {
+    /// In the agent's own words.
+    pub question: String,
+    /// The outbox stays out of it: the orchestrator is deciding, it went into
+    /// the conversation it came from, or a benchmark is judging it.
+    pub held: bool,
+    /// Why it is the owner's, when the orchestrator had it first.
+    pub why: Option<String>,
+}
+
+/// How long a new question may be on its way -- to the orchestrator, or into
+/// its own conversation -- before the outbox takes it up all the same.
+const ON_ITS_WAY_SECONDS: i64 = 60;
+
 /// A question's buttons carry `ans:<run id>:<option>` -- under Telegram's
 /// 64-byte limit for a uuid -- and at most this many fit a phone's row.
 pub(crate) const ANSWER_BUTTON: &str = "ans";
-const MAX_OPTIONS: usize = 4;
+pub(crate) const MAX_OPTIONS: usize = 4;
 
 impl L4Service<'_> {
     /// The agent of `run_id` reported `blocked`. Its question goes to the
@@ -314,8 +334,18 @@ impl L4Service<'_> {
     /// Send `question` to the owner's channel, with `why` a person is being
     /// asked and up to four `options` as buttons. Nothing to do without a
     /// channel; the Inbox already has it. Sent once per question per run.
+    ///
+    /// With `notifications:` the outbox asks the owner (`#463`). What is left
+    /// here is a question out of a conversation: it goes back into that
+    /// thread, and the outbox leaves it alone (`asking`).
     pub(crate) async fn escalate_to_owner(&self, run: &Run, question: &str, why: Option<&str>, options: &[String]) -> Result<()> {
-        let Some(channel) = self.wiring.snapshot().config.daemon.escalation.channel.clone() else {
+        let task = self.require(&run.task_id).await?;
+        let config = self.wiring.snapshot().config;
+        let channel = match &config.notifications {
+            Some(_) => conversation(&task, &config.channels).map(str::to_string),
+            None => config.daemon.escalation.channel.clone(),
+        };
+        let Some(channel) = channel else {
             return Ok(());
         };
         let entries = self.state.store.run_entries(&run.id, QUESTION_ENTRIES).await?;
@@ -327,7 +357,6 @@ impl L4Service<'_> {
         if sent_before.as_deref() == Some(question) {
             return Ok(());
         }
-        let task = self.require(&run.task_id).await?;
         // A task that came in on this channel is a conversation already:
         // its question goes into that thread.
         let reply_to = match task.labels.get(ch::LABEL_CHANNEL) {
@@ -385,12 +414,99 @@ impl L4Service<'_> {
                     && entry.data.as_ref().and_then(|d| d.get("channel")?.as_str()) == Some(channel)
             })
             .ok_or_else(|| FactoryError::TaskNotFound(format!("a question sent for run {run_id} on {channel}")))?;
-        let text = entry
-            .data
-            .as_ref()
-            .and_then(|d| d.get("options")?.get(option)?.as_str().map(str::to_string))
-            .ok_or_else(|| FactoryError::BadRequest(format!("that question has no option {}", option + 1)))?;
+        let sent = entry.data.as_ref().and_then(|d| d.get("options")?.get(option)?.as_str().map(str::to_string));
+        let text = match sent {
+            Some(text) => Some(text),
+            // The outbox keeps no words in its record of a send (`#463`):
+            // the options are the ones the question still has.
+            None => {
+                let entries = self.state.store.run_entries(run_id, QUESTION_ENTRIES).await?;
+                let question = operations::pending_question(&entries).map(|q| ch::sha256_hex(q.as_bytes()));
+                let asked = entry.data.as_ref().and_then(|d| d.get("sha256")?.as_str());
+                if asked.is_some() && asked != question.as_deref() {
+                    return Err(FactoryError::BadRequest("that question has been answered already".into()));
+                }
+                escalated_options(&entries).into_iter().nth(option)
+            }
+        };
+        let text = text.ok_or_else(|| FactoryError::BadRequest(format!("that question has no option {}", option + 1)))?;
         Ok((task_id, text))
+    }
+
+    /// What the outbox needs to know of a blocked run (`#463`): its question,
+    /// and whether the owner is to hear of it now. `None` when no agent of it
+    /// waits for an answer -- it is held for an approval, or its harness
+    /// shows a prompt nobody has read.
+    pub(crate) async fn asking(&self, run_id: &str, now: DateTime<Utc>) -> Result<Option<Asking>> {
+        let run = self.require_run(run_id).await?;
+        let entries = self.state.store.run_entries(run_id, QUESTION_ENTRIES).await?;
+        let Some(question) = operations::pending_question(&entries).map(str::to_string) else { return Ok(None) };
+        let asked = entries.iter().rposition(|e| e.source == "agent" && e.kind == "blocked").unwrap_or_default();
+        let since = &entries[asked..];
+        let on_its_way = now - since[0].at < Duration::seconds(ON_ITS_WAY_SECONDS);
+        let task = self.require(&run.task_id).await?;
+        let held = |held: bool, why: Option<String>| Ok(Some(Asking { question: question.clone(), held, why }));
+
+        if task.bench_origin.is_some() {
+            return held(true, None);
+        }
+        if run.blocked_source != Some(BlockSource::Agent) {
+            return held(false, None);
+        }
+        let config = self.wiring.snapshot().config;
+        if conversation(&task, &config.channels).is_some() {
+            return held(on_its_way || since.iter().any(|e| e.kind == ESCALATION_SENT_KIND), None);
+        }
+        // `#463`, step 4, gives the orchestrator its turn inside the outbox,
+        // with a limit on it. Until then it is asked first exactly as without
+        // one, and the owner is told when it hands the question back.
+        let turn = since.iter().rev().find(|e| {
+            [ORCHESTRATOR_ASKED_KIND, ORCHESTRATOR_DECIDED_KIND, ORCHESTRATOR_ESCALATED_KIND, ORCHESTRATOR_SILENT_KIND].contains(&e.kind.as_str())
+        });
+        let Some(turn) = turn else {
+            return match self.orchestrator_for(&task).await? {
+                Ok(_) => held(on_its_way, None),
+                Err(why) => held(false, why),
+            };
+        };
+        let said = |key: &str| turn.data.as_ref().and_then(|d| d.get(key)?.as_str().map(str::to_string));
+        match turn.kind.as_str() {
+            ORCHESTRATOR_ESCALATED_KIND => held(false, said("reason")),
+            ORCHESTRATOR_SILENT_KIND => held(false, Some(turn.message.clone())),
+            // Decided: the answer is being typed. Still asking a minute
+            // later, it did not get there.
+            ORCHESTRATOR_DECIDED_KIND => held(now - turn.at < Duration::seconds(ON_ITS_WAY_SECONDS), None),
+            _ => {
+                let deciding = match said("decision_task") {
+                    Some(id) => self.state.store.get(&id).await?.is_some_and(|t| !t.is_settled()),
+                    None => false,
+                };
+                held(deciding, None)
+            }
+        }
+    }
+
+    /// The outbox sent `run_id`'s question as `message_ids` on `channel`:
+    /// written down where a reply and a button look for it, without the
+    /// question or its options. Nothing when it was answered meanwhile.
+    pub(crate) async fn question_went_out(&self, run_id: &str, channel: &str, message_ids: &[i64], owner_message: &str) -> Result<()> {
+        let run = self.require_run(run_id).await?;
+        let entries = self.state.store.run_entries(run_id, QUESTION_ENTRIES).await?;
+        let Some(question) = operations::pending_question(&entries).filter(|_| !message_ids.is_empty()) else { return Ok(()) };
+        self.entry(
+            &run.task_id,
+            TaskEntry::new("daemon", ESCALATION_SENT_KIND, format!("the question went to the owner on {channel}"))
+                .in_run(run_id)
+                .with_data(serde_json::json!({
+                    "channel": channel,
+                    "sha256": ch::sha256_hex(question.as_bytes()),
+                    "option_count": escalated_options(&entries).len(),
+                    "message_ids": message_ids,
+                    "owner_message": owner_message,
+                })),
+        )
+        .await;
+        Ok(())
     }
 
     /// Refused unless `run_id`'s question is still the one its task waits
@@ -405,6 +521,24 @@ impl L4Service<'_> {
         }
         Ok(())
     }
+}
+
+/// The channel whose conversation `task` is, when that channel can still
+/// carry it on.
+fn conversation<'a>(task: &'a Task, channels: &[ch::ChannelDecl]) -> Option<&'a str> {
+    let came_in = task.labels.get(ch::LABEL_CHANNEL)?;
+    ch::find(channels, came_in).filter(|c| c.inbound.is_some()).map(|_| came_in.as_str())
+}
+
+/// The options the orchestrator gave with the question a run still waits on.
+fn escalated_options(entries: &[TaskEntry]) -> Vec<String> {
+    entries
+        .iter()
+        .rev()
+        .find(|e| e.kind == ORCHESTRATOR_ESCALATED_KIND || (e.source == "agent" && e.kind == "blocked"))
+        .filter(|e| e.kind == ORCHESTRATOR_ESCALATED_KIND)
+        .and_then(|e| serde_json::from_value(e.data.as_ref()?.get("options")?.clone()).ok())
+        .unwrap_or_default()
 }
 
 /// What a decision run is shown of the run it decides for.
@@ -482,7 +616,7 @@ fn notice(title: &str, scope: &str, task_id: &str, attempt: u32, question: &str,
 }
 
 /// One button per option, each answering with its own text.
-fn buttons(run_id: &str, options: &[String]) -> Vec<Button> {
+pub(crate) fn buttons(run_id: &str, options: &[String]) -> Vec<Button> {
     options
         .iter()
         .enumerate()
