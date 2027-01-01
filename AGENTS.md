@@ -11,12 +11,15 @@ A daemon that gives tasks to coding agents and watches what happens.
     crates/factory-process        L4: tasks, runs, workflows, intake/ready, generic gates, usage, occupancy, TaskStore, run evidence/provenance store, the scope page store (#343) and owner messages (#463)
     crates/factory-assurance      L5: plan/check/Quality, metrics, benchmarks/datasets, benchmark store/timer and knowledge/provider seam 
     crates/factory-direction      L6: authored policy, goals/scenarios/budgets, reporting clock, policy export/report data, GoalsStore and policy receipt store
-    crates/factory-composition    outside stack: instance config/scope loading and dashboard/site/Line page projections
+    crates/factory-composition    outside stack: instance config/scope loading, dashboard/site/Line page projections and the daily report's text (#463)
     crates/factory-interfaces     outside stack: wire protocol, observer event stream and Interface seam
     crates/factory-core      compatibility re-export paths
     crates/factory-plugins   built-in adapters, the plugin host, the registry
     crates/factory-daemon    engine, scheduler, interfaces, the binary
     crates/factory-daemon/src/outbox.rs       L4: every message to the owner (#463); the rules, times and words are pure in factory-process/src/owner_messages/
+    crates/factory-daemon/src/outbox_report.rs  L4: when the daily report goes, once a day, and its rows
+    crates/factory-daemon/src/daily_report.rs  the page that gathers what the daily report says; its words are factory-composition/src/daily_report.rs
+    crates/factory-daemon/src/mail.rs         L2: one mail to a channel of kind `email`, through curl
     crates/factory-daemon/src/owner_items.rs  the page that gathers what the outbox reports, and its timer; a new source of messages is added here
     crates/factory-cli       the `factory` binary
     ui/                      the web UI, compiled into the daemon

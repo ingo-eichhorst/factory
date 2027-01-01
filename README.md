@@ -1272,8 +1272,9 @@ whether a file is there. No value is opened, held, logged, or returned --
 
 A run can hand the owner its result -- a message and files -- through a
 **channel** (`#337`): one Factory-owned send path, the same for every
-harness, through the callback binary and its `FACTORY_TOKEN`. Today the one
-kind is a Telegram bot writing to one chat. Channels are declared in the
+harness, through the callback binary and its `FACTORY_TOKEN`. There are two
+kinds: a Telegram bot writing to one chat, and a mail to one address
+([below](#a-mail-address-as-a-channel-463)). Channels are declared in the
 instance root's `.factory/config.yaml`, beside the secrets their tokens name:
 
 ```yaml
@@ -1286,7 +1287,7 @@ secrets:
 
 channels:
   - name: owner-telegram
-    kind: telegram                   # the only kind today
+    kind: telegram                   # or email
     token: { secret: telegram-bot-token }
     chat: { from: env, name: FACTORY_OWNER_TELEGRAM_CHAT }
     # api: https://api.telegram.org  # optional: a self-hosted Bot API server
@@ -1375,6 +1376,42 @@ factory task create "Konferenz-Radar" --scope conferenz-radar \
 The daemon reads `--file` paths on the host. A run inside an OpenShell
 sandbox (`FACTORY_URL`) can send text, but its paths name nothing there, so
 its files are refused as outside its working directory.
+
+### A mail address as a channel (#463)
+
+A channel of kind `email` hands each text to one mail server, for one
+address. It only sends: an `inbound:` on it is refused.
+
+```yaml
+channels:
+  - name: owner-mail
+    kind: email
+    smtp: smtps://smtp.example.net:465       # or smtp://smtp.example.net:587, with STARTTLS
+    user: { from: env, name: FACTORY_MAIL_USER }
+    password: { secret: mail-password }      # always an entry of secrets:
+    from: { from: env, name: FACTORY_MAIL_FROM }
+    to: { from: env, name: FACTORY_OWNER_MAIL }
+    # sensitive: full                        # reduced by default
+```
+
+- **The server.** `smtps://` is TLS from the first byte. On `smtp://` the
+  connection must turn to TLS with STARTTLS before anything is said, or
+  nothing is sent; only a server on this machine (`127.0.0.1`, `localhost`,
+  `[::1]`) may do without. `user:` and `password:` go together, and both may
+  be left out for a server that asks for none. Only use a server that is the
+  sender's own: what it does with the mail after taking it is its own affair.
+- **What is in it.** The text as plain text, and for the daily report the
+  same as HTML beside it. The subject says what it is; of a text sent with
+  `factory notify owner-mail "..."` it is the first line. No files, no
+  buttons, and no reply comes back: a mail is answered in Factory.
+- **Sent once.** A mail the server took is not sent again when the connection
+  breaks afterwards. When it breaks between the last line and the server's
+  answer, nobody can know; Factory counts that one as sent, and says so
+  (`did not confirm it`) instead of risking a second one. Everything before
+  that is a failure, and is tried again.
+- The login and both addresses reach `curl` on its stdin, like a bot's token.
+  They are in no command line, journal, log or error, and a mail's text is in
+  none of them either.
 
 ### Taking messages in (#338)
 
@@ -1653,6 +1690,7 @@ notifications:
   rules:
     - match: { kind: failed_exhausted, scope: shop }
       class: urgent
+  daily_report: { channel: owner-mail, at: "07:30" }
 ```
 
 | Class | For what | Goes by default |
@@ -1690,7 +1728,7 @@ notifications:
   reminded of, even while its agent has not gone on yet. A task that came in
   on a channel still asks in its own conversation.
 - **What a channel may carry.** A channel has `sensitive: full` or `reduced`;
-  `reduced` is the default for Telegram. Of a scope named in `sensitive:` (and
+  `reduced` is the default for Telegram and for mail. Of a scope named in `sensitive:` (and
   those nested below it) a reduced channel carries only that something waits in it,
   and the link: no title, no text, no options.
 - **Kept and not kept.** Messages are in the instance database; a settled one
@@ -1723,7 +1761,7 @@ have it then.
 factory notifications                       # the routes, with every default filled in
 factory notifications set --file new.yaml   # replaces the block; --off removes it
 factory notifications list [--all]          # what waits, what was sent, what failed
-factory notifications preview               # the next bundles, as they would read
+factory notifications preview               # the next bundles and the daily report, as they would read
 factory notifications test --class urgent   # a marked test, now
 ```
 
@@ -1733,11 +1771,46 @@ the file stays as it is. Over HTTP: `GET` and `PUT /api/notifications` (`{"notif
 `GET /api/notifications/preview` and `POST /api/notifications/test`
 (`{"class": "urgent"}`). All of it is the owner's alone.
 
-**Not built yet** (#463 lists the steps): the daily report, so a `report`
-message is kept and listed but goes nowhere; asking the orchestrator about
-more than a blocked question (`manager_first:`); and channels that answer
-later than at once (`fallback_after:`). The three keys are read and checked,
-and `factory notifications` says that nothing acts on them.
+**The daily report.** With `daily_report:` in the block the owner gets one
+message a day, at `at:` in the block's timezone, also after a quiet day: a
+missing one then means that something is wrong. It is made from Factory's own
+records, without a model and without asking anybody outside, in `language:`:
+
+1. what needs the owner, with the recommendation where there is one;
+2. what the orchestrator decided or settled, and why;
+3. what failed, and whether a later run of the same task succeeded;
+4. what was finished, by scope, and the pull requests the runs named.
+   Factory does not know whether one is merged, and says that;
+5. policy controls and goals whose state changed since the last report, and
+   the deadlines of the next 14 days;
+6. what the runs since the last report cost, and the month against its limits.
+
+Each section is short and counts the rest; every entry has its link. The
+`report` messages are at the end, and a text from `factory notify` is settled
+with that; one of the Inbox stays there until its cause is gone, and is not
+in the next report again.
+
+- **Once a day.** When the daemon was down at the time, the report goes as
+  soon as it is up, or when the quiet hours end; after several days there is
+  one that reaches back to the last, at most a week. At its own time it goes
+  whatever the quiet hours say.
+- **When it does not go** it is tried again after 1, 5 and 15 minutes, each
+  time written anew, then given up until the next morning. The next one says
+  that the last did not arrive and covers its time too. One that was under
+  way when the daemon went down is not sent again; the next says that nobody
+  knows whether it arrived.
+- **Of a sensitive scope** every section has how many and the link on a
+  reduced channel, no title and no amount; its cost is in no total either.
+- The first one comes at the next `at:` after the block got its
+  `daily_report:`. On a mail channel it is plain text and HTML without images
+  or anything loaded from elsewhere; on a chat it is the text.
+- Without `daily_report:` the `report` messages are kept and listed, and go
+  nowhere.
+
+**Not built yet** (#463 lists the steps): asking the orchestrator about more
+than a blocked question (`manager_first:`), and channels that answer later
+than at once (`fallback_after:`). Both keys are read and checked, and
+`factory notifications` says that nothing acts on them.
 
 ## Dependencies
 
@@ -6381,6 +6454,11 @@ channels:                    # optional: where a run can send the owner its resu
       users: [123456789]
       scope: assistant
       agent: assistant
+  - name: owner-mail           # a mail address, see "A mail address as a channel"
+    kind: email
+    smtp: smtps://smtp.example.net:465
+    from: { from: env, name: FACTORY_MAIL_FROM }
+    to: { from: env, name: FACTORY_OWNER_MAIL }
 
 scope:                       # optional: make the instance root a scope too
   id: cc23161d-82b9-4e75-8d88-e5195bc6d6e8
