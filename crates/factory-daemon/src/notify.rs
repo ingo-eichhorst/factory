@@ -436,7 +436,7 @@ impl L4Service<'_> {
                 // because sent again it could arrive twice.
                 let (id, messages, documents, unconfirmed) = match receipt {
                     Receipt::Sent { id, messages, documents } => (id, messages, documents, false),
-                    Receipt::Unconfirmed { id } | Receipt::Repeat { id, .. } => (id, Vec::new(), Vec::new(), true),
+                    Receipt::Unconfirmed { id } | Receipt::Repeat { id, .. } | Receipt::Queued { id } => (id, Vec::new(), Vec::new(), true),
                 };
                 // A mail has no number that anything could reply to.
                 let count = if documents.is_empty() { messages.len().max(1) } else { messages.len() };
@@ -478,6 +478,24 @@ impl L4Service<'_> {
                     messages: 0,
                     documents: 0,
                     sent_at: Some(sent_at),
+                    message_ids: Vec::new(),
+                    class: None,
+                    due_at: None,
+                    unconfirmed: false,
+                })
+            }
+            // `#463`: in the queue of the channel's bridge. It is approved and
+            // on its way, and what becomes of it is the bridge's to say.
+            Ok(Receipt::Queued { id }) => {
+                let message = format!("queued for the bridge of {channel}: {bytes} bytes");
+                self.entry(sender.journal(), sender.entry("notify_queued", message, with(data, serde_json::json!({ "delivery": id })))).await;
+                Ok(Notified {
+                    channel: channel.to_string(),
+                    outcome: NotifyOutcome::Queued,
+                    delivery: id,
+                    messages: 0,
+                    documents: 0,
+                    sent_at: None,
                     message_ids: Vec::new(),
                     class: None,
                     due_at: None,

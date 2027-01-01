@@ -57,10 +57,10 @@ pub struct Shown<'a> {
     pub reduced: bool,
 }
 
-struct Words(Language);
+pub(super) struct Words(pub(super) Language);
 
 impl Words {
-    fn pick<'a>(&self, en: &'a str, de: &'a str) -> &'a str {
+    pub(super) fn pick<'a>(&self, en: &'a str, de: &'a str) -> &'a str {
         match self.0 {
             Language::En => en,
             Language::De => de,
@@ -126,8 +126,30 @@ impl Words {
             }
         }
     }
+    /// The same for what is approved or accepted by a number.
+    fn how_to_decide(&self, item: &OwnerItem) -> Option<&'static str> {
+        if item.actions.contains(&Action::Approve) {
+            return Some(self.pick(
+                "Reply to this message with 1 to approve or 2 to reject.",
+                "Antworte auf diese Nachricht mit 1 zum Freigeben oder 2 zum Ablehnen.",
+            ));
+        }
+        item.actions.contains(&Action::AcceptRework).then(|| {
+            self.pick("Reply to this message with 1 to accept the rework.", "Antworte auf diese Nachricht mit 1, um die Nacharbeit anzunehmen.")
+        })
+    }
+    /// `choice::taken` in the configured language: "1 and 3 taken".
+    pub(super) fn taken(&self, picked: &[usize]) -> String {
+        let numbers: Vec<String> = picked.iter().map(|i| (i + 1).to_string()).collect();
+        let which = match numbers.as_slice() {
+            [] => self.pick("none of them", "nichts davon").to_string(),
+            [one] => one.clone(),
+            [rest @ .., last] => format!("{} {} {last}", rest.join(", "), self.pick("and", "und")),
+        };
+        format!("{which} {}", self.pick("taken", "übernommen"))
+    }
     /// `Choice::rule` in the configured language.
-    fn count(&self, choice: &Choice) -> String {
+    pub(super) fn count(&self, choice: &Choice) -> String {
         let (least, most, all) = (choice.least(), choice.most(), choice.options.len());
         match (self.0, least, most) {
             (Language::En, ..) => choice.rule(),
@@ -161,7 +183,7 @@ fn units(text: &str) -> usize {
 }
 
 /// At most `limit` units of `text`, cut at a word where there is one near.
-fn shorten(text: &str, limit: usize) -> String {
+pub(super) fn shorten(text: &str, limit: usize) -> String {
     if units(text) <= limit {
         return text.to_string();
     }
@@ -179,7 +201,7 @@ fn shorten(text: &str, limit: usize) -> String {
     format!("{}…", kept.trim_end())
 }
 
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -189,7 +211,8 @@ pub fn fits_a_list(item: &OwnerItem) -> bool {
     item.source != SOURCE_NOTIFY || (units(&one_line(&item.title)) <= LIST_TITLE && units(&one_line(&item.text)) <= LIST_TEXT)
 }
 
-fn link(frame: &Frame<'_>, href: &str) -> Option<String> {
+/// `href` as an address the owner can open from anywhere, when one is set.
+pub fn link(frame: &Frame<'_>, href: &str) -> Option<String> {
     let base = frame.link_base?.trim_end_matches('/');
     (!href.is_empty()).then(|| format!("{base}/{href}"))
 }
@@ -241,6 +264,8 @@ pub fn single(shown: Shown<'_>, frame: &Frame<'_>) -> String {
     let mut end = Vec::new();
     if item.is_answerable() && frame.takes_replies && !reduced {
         end.push(words.how(item.choice.as_ref(), frame.buttons));
+    } else if frame.takes_replies && !reduced {
+        end.extend(words.how_to_decide(item).map(str::to_string));
     }
     end.extend(link(frame, &item.href));
     end.extend(frame.instead_of.map(|c| words.instead_of(c)));

@@ -1,11 +1,12 @@
 //! What the owner should hear of now, gathered across the levels (`#463`).
 //!
 //! **Page (D5).** The attention queue, the reporting clock, the important
-//! dates, the environments, the proposed skill changes, the backup and the
-//! intake board each know part of it and belong to different levels. This
-//! reads them, puts each thing into one shape (`OwnerItem`) and hands the lot
-//! to L4's outbox, which decides what is new, when it goes and where
-//! (`outbox.rs`). No state: what was said before is the outbox's to know.
+//! dates, the environments, the proposed skill changes, the backup, the
+//! intake board and the channels' bridges each know part of it and belong to
+//! different levels. This reads them, puts each thing into one shape
+//! (`OwnerItem`) and hands the lot to L4's outbox, which decides what is new,
+//! when it goes and where (`outbox.rs`). No state: what was said before is
+//! the outbox's to know.
 //!
 //! This is the one place that knows the sources by name. A new one is a
 //! function here and, for a kind the outbox does not know yet, a `KIND_`.
@@ -25,7 +26,7 @@ use factory_core::run::RunStatus;
 use factory_direction::reporting_clock::{ClockDeadlineState, ReportingClock};
 use factory_infrastructure::backup_store::Recorded;
 use factory_infrastructure::environments::{EnvStatus, EnvironmentCard, Tier};
-use factory_kernel::{BackupFact, ClockDeadlineKind, DateSource, ImportantDateEntry, RenewalMilestone};
+use factory_kernel::{BackupFact, BridgeProblem, ChannelBridge, ChannelDeliveriesFact, ClockDeadlineKind, DateSource, ImportantDateEntry, RenewalMilestone};
 use factory_process::intake::{IntakeBoard, IntakeCard, SecurityState};
 use factory_process::owner_messages::sync::Gathered;
 use factory_process::owner_messages::{self as om, encode_segment, inbox_href, route, short_digest, task_href, Class, OwnerItem};
@@ -46,6 +47,10 @@ const DEADLINE_NEAR_HOURS: i64 = 6;
 /// A server is down once it has been for this long: one check that timed out
 /// wakes nobody.
 const DOWN_MINUTES: i64 = 2;
+/// A bridge calls every other second. With a message waiting for it, it is
+/// silent after this long, and after the other one in any case.
+const BRIDGE_SILENT_WAITED_FOR_MINUTES: i64 = 5;
+const BRIDGE_SILENT_MINUTES: i64 = 15;
 
 /// An item of `source` with everything that is often empty left empty.
 fn item(source: &str, kind: &str, key: String, class: Class, title: String, text: String, since: DateTime<Utc>) -> OwnerItem {
@@ -325,6 +330,50 @@ fn from_intake(board: &IntakeBoard) -> Vec<OwnerItem> {
     items
 }
 
+/// The bridges that are silent, or say that they cannot do their work. Of a
+/// channel in `used`, or with something waiting: one that nothing is sent on
+/// needs no bridge.
+fn from_bridges(bridges: &[ChannelBridge], used: &BTreeSet<&str>, now: DateTime<Utc>, tz: Tz) -> Vec<OwnerItem> {
+    let silent = |b: &ChannelBridge| {
+        let least = if b.waiting > 0 { BRIDGE_SILENT_WAITED_FOR_MINUTES } else { BRIDGE_SILENT_MINUTES };
+        b.quiet_since + Duration::minutes(least) <= now
+    };
+    bridges
+        .iter()
+        .filter(|b| b.waiting > 0 || used.contains(b.channel.as_str()))
+        .filter_map(|b| {
+            let name = &b.channel;
+            let (title, text) = match b.problem {
+                _ if silent(b) => (
+                    format!("The bridge of {name} is silent"),
+                    format!(
+                        "Nothing has been heard of it since {}, so nothing is sent on {name} and no reply arrives. \
+                         Start it in a terminal of your own session: factory bridge imessage --channel {name}",
+                        shown(b.quiet_since, tz)
+                    ),
+                ),
+                Some(BridgeProblem::CannotRead) => (
+                    format!("The bridge of {name} cannot read"),
+                    "It may not read the database of Messages, so it sees no reply and no receipt. \
+                     Give the terminal it runs in Full Disk Access, in System Settings under Privacy & Security."
+                        .into(),
+                ),
+                Some(BridgeProblem::CannotSend) => (
+                    format!("The bridge of {name} cannot send"),
+                    "Messages took nothing from it several times in a row. Look whether Messages is open and signed in, \
+                     and whether the terminal may control it, in System Settings under Privacy & Security, Automation."
+                        .into(),
+                ),
+                None => return None,
+            };
+            let mut item = item(om::SOURCE_BRIDGE, om::KIND_BRIDGE, format!("{}:{name}", om::KIND_BRIDGE), Class::Urgent, title, text, b.quiet_since);
+            item.severity = Some(Severity::High);
+            item.href = inbox_href(None);
+            Some(item)
+        })
+        .collect()
+}
+
 // =============================================================== the gather
 
 /// The sources a quick look leaves out.
@@ -355,6 +404,10 @@ impl Engine {
             Err(e) => (Err(e), BTreeSet::new()),
         };
         take(om::SOURCE_OPERATIONS, operations);
+        let bridges = crate::facts::Facts::<factory_kernel::People>::new(self).get::<ChannelDeliveriesFact>(&now).await;
+        let config = &self.factory_snapshot().config;
+        let used = config.notifications.as_ref().map(|n| n.channels()).unwrap_or_default();
+        take(om::SOURCE_BRIDGE, bridges.map(|fact| from_bridges(&fact.bridges, &used, now, tz)));
         take(om::SOURCE_INTAKE, self.l4_service().intake_board(None).await.map(|board| from_intake(&board)));
         if slow {
             take(om::SOURCE_CLOCK, self.l6_service().policy_clock(None).await.map(|clock| from_clock(&clock, tz)));
@@ -649,5 +702,26 @@ mod tests {
         let cards = provider.recent(at("2026-11-02T08:58:30Z")).await.unwrap();
         assert!(found(&cards, "2026-11-02T08:58:30Z").is_empty(), "90 seconds");
         assert_eq!(found(&cards, NOW), [("server:trial".to_string(), Class::Update), ("server:shop".to_string(), Class::Urgent)]);
+    }
+
+    #[test]
+    fn a_bridge_is_missed_sooner_when_something_waits_for_it_and_never_when_nobody_needs_it() {
+        let bridge = |quiet_since: &str, waiting, problem| ChannelBridge { channel: "mac".into(), quiet_since: at(quiet_since), waiting, problem };
+        let items = |b: ChannelBridge, used: &[&str]| from_bridges(&[b], &used.iter().copied().collect(), at(NOW), Tz::UTC);
+        for (b, used, is) in [
+            (bridge("2026-11-02T08:55:01Z", 1, None), true, false),
+            (bridge("2026-11-02T08:55:00Z", 1, None), true, true),
+            (bridge("2026-11-02T08:55:00Z", 0, None), true, false),
+            (bridge("2026-11-02T08:45:00Z", 0, None), true, true),
+            (bridge("2026-11-02T08:45:00Z", 0, None), false, false),
+            (bridge("2026-11-02T08:45:00Z", 1, None), false, true),
+            (bridge(NOW, 0, Some(BridgeProblem::CannotRead)), true, true),
+        ] {
+            assert_eq!(!items(b.clone(), if used { &["mac"] } else { &[] }).is_empty(), is, "{b:?}, used: {used}");
+        }
+        let silent = &items(bridge("2026-11-02T08:45:00Z", 2, Some(BridgeProblem::CannotSend)), &["mac"])[0];
+        assert_eq!((silent.key.as_str(), silent.class, silent.about_channel()), ("bridge:mac", Class::Urgent, Some("mac")));
+        assert!(silent.text.contains("since 2026-11-02 08:45") && silent.text.contains("factory bridge imessage --channel mac"), "{}", silent.text);
+        assert!(items(bridge(NOW, 0, Some(BridgeProblem::CannotSend)), &["mac"])[0].title.ends_with("cannot send"));
     }
 }

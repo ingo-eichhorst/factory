@@ -4,6 +4,7 @@
 //! Configuration validation and planning do not reach into whole-instance
 //! configuration, adapter traits, process tasks, or the router.
 pub mod channel_ledger;
+pub mod channel_queue;
 pub mod channels;
 pub(crate) mod checkout;
 pub mod credential_expiry;

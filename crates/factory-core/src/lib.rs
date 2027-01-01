@@ -11,6 +11,8 @@ pub use factory_assurance::{bench_store, bench_timer};
 pub mod building;
 pub mod budget;
 pub mod channels;
+pub use factory_environment::channel_queue;
+pub use factory_kernel::{BridgeProblem, DeliveryState};
 pub mod chat;
 pub use factory_process::choice;
 pub mod config;

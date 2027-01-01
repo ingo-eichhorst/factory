@@ -1,6 +1,7 @@
 //! Outbound channels (`#337`): the instance root's `channels:` block, and
 //! what one send through a channel is. A channel is somewhere Factory can
-//! hand the owner a message -- today a Telegram bot writing to one chat.
+//! hand the owner a message: a Telegram bot writing to one chat, or the
+//! Messages app of the Mac the owner is logged in to (`#463`).
 //!
 //! ```yaml
 //! channels:
@@ -41,6 +42,18 @@
 //!     password: { secret: mail-password }
 //!     from: { from: env, name: FACTORY_MAIL_FROM }
 //!     to: { from: env, name: FACTORY_OWNER_MAIL }
+//! ```
+//!
+//! `kind: imessage` has no API the daemon could call: macOS lets only a
+//! program from the owner's own session use Messages. What is sent there
+//! waits in the channel's queue (`channel_queue`) until that program,
+//! `factory bridge imessage`, takes it, and is heard of again when it says
+//! what became of it.
+//!
+//! ```yaml
+//!   - name: owner-imessage
+//!     kind: imessage
+//!     to: { secret: owner-phone }
 //! ```
 //!
 //! Everything in this module is pure: the declaration and its checks, how a
@@ -97,6 +110,7 @@ pub enum ChannelKind {
     Telegram,
     /// A mail to one address, send only (`#463`).
     Email,
+    Imessage,
 }
 
 impl ChannelKind {
@@ -104,6 +118,16 @@ impl ChannelKind {
         match self {
             Self::Telegram => "telegram",
             Self::Email => "email",
+            Self::Imessage => "imessage",
+        }
+    }
+
+    /// Its messages wait in a queue for a bridge, which says later what
+    /// became of them, and which hands over what the owner writes back.
+    pub fn has_bridge(self) -> bool {
+        match self {
+            Self::Telegram | Self::Email => false,
+            Self::Imessage => true,
         }
     }
 }
@@ -135,8 +159,9 @@ pub struct ChannelDecl {
     /// or a source written inline (`{ from: env, name: ... }`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<ProviderCredential>,
-    /// The one recipient of a channel whose kind is not a chat, given like
-    /// `chat`: for `email` a mail address.
+    /// The one address this channel writes to, where that is not a chat of a
+    /// bot: for `email` a mail address, for `imessage` a phone number or an
+    /// Apple account's address. Given like `chat`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<ProviderCredential>,
     /// `email`: the server, `smtps://host[:port]` or `smtp://host[:port]`.
@@ -176,7 +201,14 @@ impl ChannelDecl {
     pub fn sensitive(&self) -> Sensitive {
         self.sensitive.unwrap_or(match self.kind {
             ChannelKind::Telegram | ChannelKind::Email => Sensitive::Reduced,
+            // Encrypted from one end to the other.
+            ChannelKind::Imessage => Sensitive::Full,
         })
+    }
+
+    /// What the owner writes back on this channel reaches Factory.
+    pub fn takes_replies(&self) -> bool {
+        self.inbound.is_some() || self.kind.has_bridge()
     }
 
     /// The Bot API base, without a trailing slash.
@@ -299,6 +331,7 @@ fn kind_problem(channel: &ChannelDecl) -> Option<String> {
     let (needs, takes): (&[&str], &[&str]) = match channel.kind {
         ChannelKind::Telegram => (&["token", "chat"], &["api", "inbound"]),
         ChannelKind::Email => (&["smtp", "from", "to"], &["user", "password"]),
+        ChannelKind::Imessage => (&["to"], &[]),
     };
     let given = [
         ("token", channel.token.is_some()),
@@ -314,8 +347,10 @@ fn kind_problem(channel: &ChannelDecl) -> Option<String> {
     let (name, kind) = (&channel.name, channel.kind.as_str());
     given.into_iter().find_map(|(key, given)| match (given, needs.contains(&key), takes.contains(&key)) {
         (false, true, _) => Some(format!("{name:?} has no {key}:, which a channel of kind {kind} needs")),
-        (true, false, false) if key == "inbound" => Some(format!("{name:?} has inbound:, and a channel of kind {kind} only sends")),
-        (true, false, false) => Some(format!("{name:?} has {key}:, which a channel of kind {kind} does not take")),
+        (true, false, false) if key == "inbound" && channel.kind == ChannelKind::Email => {
+            Some(format!("{name:?} has inbound:, and a channel of kind {kind} only sends"))
+        }
+        (true, false, false) => Some(format!("{name:?} has {key}:, which means nothing on a channel of kind {kind}")),
         _ => None,
     }).or_else(|| {
         (channel.user.is_some() != channel.password.is_some())
@@ -1104,6 +1139,9 @@ pub enum Receipt {
     /// whether it takes it (`#463`). It may have arrived, so it counts as
     /// sent and is not sent again; who reads this says that it is not sure.
     Unconfirmed { id: String },
+    /// Not gone yet: it waits for the channel's bridge (`#463`). `id` is the
+    /// queue's, and `ChannelDeliveriesFact` says what becomes of it.
+    Queued { id: String },
 }
 
 /// L2's channel command (`Commands<L3, L2Port>`): send one message through a
@@ -1114,6 +1152,10 @@ pub trait ChannelSends: CommandPort<Level = L2> + Send + Sync {
     /// Put `buttons` under a `message` sent before, in place of its own
     /// (`#463`).
     async fn redraw_buttons(&self, channel: &str, message: i64, buttons: Vec<Button>) -> Result<()>;
+    /// Take back what `deliver` queued as `id` (`#463`): `true` when it will
+    /// not go any more, `false` when the bridge has it in its hands or it
+    /// went already.
+    async fn withdraw(&self, channel: &str, id: &str) -> Result<bool>;
 }
 
 #[cfg(test)]
@@ -1217,6 +1259,30 @@ mod tests {
         ] {
             let e = validate(&parse(&format!("[{{ name: m, {yaml} }}]")), &secrets()).unwrap_err().to_string();
             assert!(e.contains(expected), "{yaml}: {e}");
+        }
+    }
+
+    #[test]
+    fn an_imessage_channel_has_one_recipient_and_nothing_of_a_bot() {
+        let channels = parse("- { name: phone, kind: imessage, to: { secret: owner-chat } }\n- { name: mail, kind: imessage, to: { from: env, name: OWNER }, sensitive: reduced }");
+        validate(&channels, &secrets()).unwrap();
+        assert_eq!((channels[0].sensitive(), channels[1].sensitive()), (Sensitive::Full, Sensitive::Reduced));
+        assert!(channels[0].takes_replies() && channels[0].kind.has_bridge());
+        let again: Vec<ChannelDecl> = serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&channels).unwrap()).unwrap();
+        assert_eq!(again, channels);
+
+        for (channel, expected) in [
+            ("kind: imessage", "has no to:"),
+            ("kind: imessage, to: { secret: nope }", "names the to { secret: nope }"),
+            ("kind: imessage, to: { from: file, path: rel }", "absolute"),
+            ("kind: imessage, to: { secret: owner-chat }, token: { secret: telegram-bot-token }", "has token:, which means nothing"),
+            ("kind: imessage, to: { secret: owner-chat }, inbound: { users: [1], scope: s, agent: a }", "has inbound:"),
+            ("kind: telegram, chat: { secret: owner-chat }", "has no token:"),
+            ("kind: telegram, token: { secret: telegram-bot-token }", "has no chat:"),
+            ("kind: telegram, token: { secret: telegram-bot-token }, chat: { secret: owner-chat }, to: { secret: owner-chat }", "has to:"),
+        ] {
+            let e = validate(&parse(&format!("[{{ name: a, {channel} }}]")), &secrets()).unwrap_err().to_string();
+            assert!(e.contains(expected), "{channel}: {e}");
         }
     }
 

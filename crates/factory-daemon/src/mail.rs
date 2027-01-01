@@ -40,12 +40,12 @@ impl L2Service<'_> {
         }
 
         let server = Server::parse(channel.smtp.as_deref().unwrap_or_default()).map_err(refused)?;
-        let from = read(channel, &channel.from, "from", catalogue).await?;
-        let to = read(channel, &channel.to, "to", catalogue).await?;
+        let from = read(channel, channel.from.as_ref(), "from", catalogue).await?;
+        let to = read(channel, channel.to.as_ref(), "to", catalogue).await?;
         let (from, to) = (from.trim(), to.trim());
         let login = match (&channel.user, &channel.password) {
             (Some(user), Some(password)) => {
-                Some((read(channel, user, "user", catalogue).await?, read(channel, password, "password", catalogue).await?))
+                Some((read(channel, Some(user), "user", catalogue).await?, read(channel, Some(password), "password", catalogue).await?))
             }
             _ => None,
         };

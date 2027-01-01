@@ -12,7 +12,7 @@
 //! would teach the owner to read neither.
 
 use crate::l4_service::L4Service;
-use crate::outbox::{fields, Setup};
+use crate::outbox::{facts, Setup};
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
 use factory_core::error::{FactoryError, Result};
@@ -178,7 +178,7 @@ impl L4Service<'_> {
         let sizes = serde_json::json!({
             "text": { "bytes": letter.text.len(), "sha256": sha256_hex(letter.text.as_bytes()) },
             "html": { "bytes": letter.html.len() },
-            "messages": job.noted.iter().map(fields).collect::<Vec<_>>(),
+            "messages": job.noted.iter().map(facts).collect::<Vec<_>>(),
         });
         let outgoing = ch::Outgoing {
             subject: Some(letter.subject),

@@ -363,9 +363,6 @@ impl Notifications {
         if self.manager_first.is_some() {
             parts.push("manager_first");
         }
-        if Class::ALL.iter().any(|c| self.declared(*c).is_some_and(|r| r.fallback_after.is_some())) {
-            parts.push("fallback_after");
-        }
         parts
     }
 
