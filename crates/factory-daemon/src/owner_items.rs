@@ -13,7 +13,7 @@
 //! An item's key names the thing and never describes it: no text, no age, no
 //! count. A changed key is a new message to the owner.
 
-use crate::engine::Engine;
+use crate::engine::{Due, Engine};
 use crate::escalation::{Asking, Question};
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
@@ -21,7 +21,7 @@ use factory_core::error::Result;
 use factory_core::event::Event;
 use factory_core::operations::{Action, Exception, ExceptionKind, HealthWindow, Severity};
 use factory_core::protocol::ProposalState;
-use factory_core::run::RunStatus;
+use factory_core::run::{RunStatus, Trigger};
 use factory_direction::reporting_clock::{ClockDeadlineState, ReportingClock};
 use factory_infrastructure::backup_store::Recorded;
 use factory_infrastructure::environments::{EnvStatus, EnvironmentCard, Tier};
@@ -69,6 +69,7 @@ fn item(source: &str, kind: &str, key: String, class: Class, title: String, text
         recommendation: None,
         tried: None,
         why_owner: None,
+        also_of: Vec::new(),
     }
 }
 
@@ -86,15 +87,16 @@ fn slot(at: DateTime<Utc>) -> String {
 
 /// The attention queue, but for what it only noticed. `turns` says of its
 /// blocked runs whose turn they are; one that is not the owner's is not in
-/// the result.
+/// the result. Of a run that failed with its question open it says which
+/// question that is.
 fn from_operations(attention: &[Exception], turns: &BTreeMap<String, Asking>) -> Vec<OwnerItem> {
     let mut items = Vec::new();
     let mut keys = BTreeSet::new();
     for e in attention.iter().filter(|e| !e.observation) {
         let question = match e.run_id.as_ref().and_then(|run| turns.get(run)) {
-            Some(Asking::Held) => continue,
+            Some(Asking::Held) if e.kind == ExceptionKind::Blocked => continue,
             Some(Asking::Owner(question)) => Some(question),
-            Some(Asking::Nothing) | None => None,
+            Some(Asking::Nothing | Asking::Held) | None => None,
         };
         if let Some(item) = from_exception(e, question) {
             // Two agents on one credential are one thing to renew.
@@ -127,7 +129,13 @@ fn from_exception(e: &Exception, question: Option<&Question>) -> Option<OwnerIte
         }
         ExceptionKind::Blocked if e.actions.contains(&Action::AcceptRework) => (format!("rework:{run}"), named.to_string(), task_href()),
         ExceptionKind::Blocked => {
-            let asked = question.map_or_else(|| short_digest(&e.reason), |q| q.asked.clone());
+            let asked = question.map_or_else(|| short_digest(&e.reason), |q| q.key.clone());
+            (format!("blocked:{run}:{asked}"), named.to_string(), task_href())
+        }
+        // It went down while it waited for its answer, and waits for it
+        // still: the question that was asked already, not another thing.
+        ExceptionKind::FailedExhausted if question.is_some() => {
+            let asked = question.map(|q| q.key.as_str()).unwrap_or_default();
             (format!("blocked:{run}:{asked}"), named.to_string(), task_href())
         }
         ExceptionKind::FailedExhausted => (format!("failed_exhausted:{run}"), named.to_string(), task_href()),
@@ -230,9 +238,11 @@ fn from_dates(entries: &[ImportantDateEntry], credentials: &BTreeSet<(String, St
             None => "expires soon".to_string(),
         };
         let mut text = format!("It {when}.");
+        let mut also_of = Vec::new();
         if milestone == RenewalMilestone::ScheduledRun {
             if let Some(run) = entry.scheduled_risks.first() {
                 text.push_str(&format!(" The scheduled run of {:?} comes after that.", run.title));
+                also_of.push(run.scope.clone());
             }
         }
         if !o.renew.trim().is_empty() {
@@ -244,6 +254,7 @@ fn from_dates(entries: &[ImportantDateEntry], credentials: &BTreeSet<(String, St
         });
         let mut item = item(om::SOURCE_DATES, om::KIND_DATE, format!("date:{}:{step}", o.id), class, o.name.clone(), text, since);
         item.scope = o.scope.clone();
+        item.also_of = also_of;
         item.href = format!("#all/infra/dates/date/{}", encode_segment(&o.id));
         items.push(item);
     }
@@ -374,7 +385,8 @@ impl Engine {
     async fn owner_items_of_operations(&self, now: DateTime<Utc>) -> Result<(Vec<OwnerItem>, BTreeSet<(String, String, String)>)> {
         let report = self.operations_report(None, HealthWindow::Week, false).await?;
         let mut turns = BTreeMap::new();
-        for e in report.attention.iter().filter(|e| e.kind == ExceptionKind::Blocked && e.actions.contains(&Action::Answer)) {
+        let may_ask = [ExceptionKind::Blocked, ExceptionKind::FailedExhausted];
+        for e in report.attention.iter().filter(|e| may_ask.contains(&e.kind) && e.actions.contains(&Action::Answer)) {
             let Some(run) = &e.run_id else { continue };
             turns.insert(run.clone(), self.l4_service().asking(run, now).await?);
         }
@@ -432,7 +444,13 @@ pub(crate) async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::R
                 looked = Some(Instant::now());
             }
             let gathered = engine.owner_items(slow, now).await;
-            engine.l4_service().outbox_pass(gathered, now).await
+            engine.l4_service().outbox_pass(gathered, now).await.map(|decisions| {
+                // The orchestrator's decision tasks: dispatching one takes a
+                // while, and nothing here waits for it.
+                for task in decisions {
+                    engine.l4_spawner().spawn_start_run_due(task, Trigger::Manual, Due::now());
+                }
+            })
         } else if !off {
             // Once: what a block that was taken out of the file left behind.
             off = true;
@@ -489,7 +507,7 @@ mod tests {
     }
 
     fn question(text: &str, asked: &str) -> Question {
-        Question { asked: asked.into(), text: text.into(), why: None }
+        Question { asked: asked.into(), key: asked.into(), text: text.into(), why: None }
     }
 
     /// The ages, counts and words of a thing move while it is the same thing;
@@ -587,6 +605,18 @@ mod tests {
         assert!(steps(date("k", "cra_deadline", json!("expired"), json!({}))).is_empty(), "the clock says its own");
         let said = from_dates(&[date("k", "declaration", json!("expired"), json!({}))], &none, Tz::UTC).remove(0);
         assert_eq!(said.text, "It expired on 2026-11-03 09:00. To renew it: ask the vendor");
+    }
+
+    /// The title of a scheduled task is its own scope's words, and not the
+    /// credential's: whoever is kept from that scope is kept from the text.
+    #[test]
+    fn a_date_that_names_a_scheduled_task_says_whose_words_it_holds() {
+        let risk = json!([{ "task": "t1", "title": "Pay the bills", "scope": "private", "agent": "clerk", "next_run_at": "2026-11-04T09:00:00Z" }]);
+        let mut entry = serde_json::to_value(date("k", "declaration", json!("scheduled_run"), json!({}))).unwrap();
+        entry["scheduled_risks"] = risk;
+        let item = from_dates(&[serde_json::from_value(entry).unwrap()], &BTreeSet::new(), Tz::UTC).remove(0);
+        assert!(item.text.contains("Pay the bills"), "{}", item.text);
+        assert_eq!((item.scope.as_deref(), item.also_of), (Some("demo"), vec!["private".to_string()]));
     }
 
     #[test]

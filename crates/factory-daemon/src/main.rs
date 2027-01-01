@@ -63,6 +63,7 @@ mod occupancy;
 mod occupancy_page;
 mod openshell;
 mod outbox;
+mod outbox_manager;
 #[cfg(test)]
 mod outbox_tests;
 mod owner_items;

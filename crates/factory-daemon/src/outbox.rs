@@ -8,6 +8,9 @@
 //! what is due, hand it down to L3 (`Commands<L4, L3Port>`), which passes it
 //! to the channel's owner in L2, and write down what became of it.
 //!
+//! With `manager_first:` the orchestrator has a message before the owner:
+//! whose turn each one is, and what becomes of it, is `outbox_manager.rs`.
+//!
 //! Nothing here knows a source by name. `factory notify owner` is the one
 //! other way in (`queue`).
 //!
@@ -17,6 +20,7 @@
 //! the message's own row, which `factory notifications list` shows the owner.
 
 use crate::l4_service::L4Service;
+use crate::outbox_manager::Turns;
 use chrono::{DateTime, Duration, Utc};
 use factory_agents::dispatch::Channels;
 use factory_core::error::{FactoryError, Result};
@@ -41,20 +45,22 @@ const LISTED: u32 = 100;
 
 /// L4's outbox state: the two tables, and what keeps two writers apart.
 pub(crate) struct Outbox {
-    store: OwnerMessageStore,
+    pub(crate) store: OwnerMessageStore,
     /// One pass at a time, sends included.
     pass: tokio::sync::Mutex<()>,
     /// Held while rows are read, changed and written back, and never while
     /// something is being sent: `factory notify owner` does not wait for a
     /// channel that hangs.
-    edit: tokio::sync::Mutex<()>,
+    pub(crate) edit: tokio::sync::Mutex<()>,
     /// Something was put in, or the routes were changed: look now.
-    wake: tokio::sync::Notify,
+    pub(crate) wake: tokio::sync::Notify,
+    /// One writer of the orchestrator's policy file at a time.
+    pub(crate) policy: std::sync::Mutex<()>,
 }
 
 impl Outbox {
     pub(crate) fn new(store: OwnerMessageStore) -> Self {
-        Self { store, pass: Default::default(), edit: Default::default(), wake: Default::default() }
+        Self { store, pass: Default::default(), edit: Default::default(), wake: Default::default(), policy: Default::default() }
     }
 }
 
@@ -67,9 +73,15 @@ impl crate::engine::Engine {
     }
 }
 
+/// `scope` with every scope it is nested in.
+pub(crate) fn lineage(scopes: &ScopeTree, scope: &str) -> Vec<String> {
+    let Ok(node) = scopes.scope(scope) else { return vec![scope.to_string()] };
+    std::iter::once(node).chain(scopes.ancestors_of(node)).map(|s| s.name.clone()).collect()
+}
+
 /// The block in effect, and what of the instance it is read against.
-struct Setup {
-    config: Notifications,
+pub(crate) struct Setup {
+    pub(crate) config: Notifications,
     channels: Vec<ChannelDecl>,
     scopes: ScopeTree,
     sensitive: Vec<String>,
@@ -78,9 +90,7 @@ struct Setup {
 impl Setup {
     /// `scope` with every scope it is nested in.
     fn lineage(&self, scope: Option<&str>) -> Vec<String> {
-        let Some(name) = scope else { return Vec::new() };
-        let Ok(node) = self.scopes.scope(name) else { return vec![name.to_string()] };
-        std::iter::once(node).chain(self.scopes.ancestors_of(node)).map(|s| s.name.clone()).collect()
+        scope.map(|name| lineage(&self.scopes, name)).unwrap_or_default()
     }
 
     fn class_for(&self, item: &OwnerItem) -> Class {
@@ -89,8 +99,9 @@ impl Setup {
 
     /// Whether `channel` may say of `message` only that it is there.
     fn reduced(&self, message: &OwnerMessage, channel: Option<&ChannelDecl>) -> bool {
+        let mut scopes = message.item.scope.iter().chain(&message.item.also_of);
         channel.is_none_or(|c| c.sensitive() == Sensitive::Reduced)
-            && self.lineage(message.item.scope.as_deref()).iter().any(|s| self.sensitive.contains(s))
+            && scopes.any(|s| self.lineage(Some(s)).iter().any(|s| self.sensitive.contains(s)))
     }
 
     /// The frame for a send on `name`.
@@ -122,7 +133,7 @@ impl Setup {
 
 /// What an entry on the outbox's journal says of a message: everything but
 /// what it says.
-fn facts(message: &OwnerMessage) -> serde_json::Value {
+pub(crate) fn facts(message: &OwnerMessage) -> serde_json::Value {
     serde_json::json!({
         "id": message.id,
         "key": message.item.key,
@@ -133,7 +144,7 @@ fn facts(message: &OwnerMessage) -> serde_json::Value {
 }
 
 impl L4Service<'_> {
-    fn setup(&self) -> Option<Setup> {
+    pub(crate) fn setup(&self) -> Option<Setup> {
         let snapshot = self.wiring.snapshot();
         let config = snapshot.config.notifications.clone()?;
         // Unless the block says otherwise, what the orchestrator is kept out
@@ -151,7 +162,7 @@ impl L4Service<'_> {
         )
     }
 
-    async fn outbox_entry(&self, kind: &str, message: String, data: serde_json::Value) {
+    pub(crate) async fn outbox_entry(&self, kind: &str, message: String, data: serde_json::Value) {
         self.entry(OUTBOX_JOURNAL, TaskEntry::new("daemon", kind, message).with_data(data)).await;
     }
 
@@ -164,11 +175,13 @@ impl L4Service<'_> {
 
     /// Bring the outbox up to date with what the sources say, and send what
     /// is due. Does nothing without a `notifications:` block, and writes
-    /// nothing when nothing changed.
-    pub(crate) async fn outbox_pass(&self, gathered: Gathered, now: DateTime<Utc>) -> Result<()> {
-        let Some(setup) = self.setup() else { return Ok(()) };
+    /// nothing when nothing changed. The decision tasks it made for the
+    /// orchestrator, for the caller to start.
+    pub(crate) async fn outbox_pass(&self, gathered: Gathered, now: DateTime<Utc>) -> Result<Vec<String>> {
+        let Some(setup) = self.setup() else { return Ok(Vec::new()) };
         let _pass = self.state.outbox.pass.lock().await;
-        let open = self.bring_up_to_date(&setup, &gathered, now).await?;
+        let (open, turns) = self.bring_up_to_date(&setup, &gathered, now).await?;
+        let start = self.ask(turns).await;
         let by_id: BTreeMap<&str, &OwnerMessage> = open.iter().map(|m| (m.id.as_str(), m)).collect();
         for batch in route::batches(&open, &setup.config, now) {
             let members: Vec<&OwnerMessage> = batch.ids.iter().filter_map(|id| by_id.get(id.as_str()).copied()).collect();
@@ -177,11 +190,12 @@ impl L4Service<'_> {
             self.send_batch(&setup, &batch, &members, now).await?;
         }
         self.state.outbox.store.prune(now - Duration::days(sync::KEEP_DAYS)).await?;
-        Ok(())
+        Ok(start)
     }
 
-    /// The open messages after one look at the sources.
-    async fn bring_up_to_date(&self, setup: &Setup, gathered: &Gathered, now: DateTime<Utc>) -> Result<Vec<OwnerMessage>> {
+    /// The open messages after one look at the sources, and what there is to
+    /// do about the orchestrator's.
+    async fn bring_up_to_date(&self, setup: &Setup, gathered: &Gathered, now: DateTime<Utc>) -> Result<(Vec<OwnerMessage>, Turns)> {
         let _edit = self.state.outbox.edit.lock().await;
         let known = self.state.outbox.store.known(now - Duration::minutes(sync::FLAP_MINUTES)).await?;
         let mut changes = sync::sync(&known, gathered, &|item| setup.class_for(item), now);
@@ -193,9 +207,17 @@ impl L4Service<'_> {
                 }
             }
         }
+        // Only a new question can be one that was asked before, and then the
+        // look goes further back.
+        let mut taken = Vec::new();
+        if changes.iter().any(|c| matches!(c, Change::Queued(m) if m.item.is_answerable())) {
+            let earlier = self.state.outbox.store.known(now - Duration::days(sync::SAME_QUESTION_DAYS)).await?;
+            taken = sync::same_question(&mut changes, &earlier, now);
+        }
 
         let mut rows: BTreeMap<String, OwnerMessage> = known.iter().filter(|m| m.is_open()).map(|m| (m.id.clone(), m.clone())).collect();
         rows.extend(changes.iter().map(|c| (c.message().id.clone(), c.message().clone())));
+        let turns = self.turns(&changes, &taken, &mut rows, now).await?;
         for message in rows.values_mut() {
             message.due_at = route::next_due(message, &setup.config, now);
         }
@@ -212,7 +234,8 @@ impl L4Service<'_> {
                 Change::Refreshed(_) => {}
             }
         }
-        Ok(rows.into_values().filter(OwnerMessage::is_open).collect())
+        self.journal_turns(&turns, &rows).await;
+        Ok((rows.into_values().filter(OwnerMessage::is_open).collect(), turns))
     }
 
     async fn journal_queued(&self, message: &OwnerMessage, back: bool) {

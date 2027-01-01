@@ -267,6 +267,12 @@ impl L4Service<'_> {
         self.create_task(new, None, None, None, None, false).await
     }
 
+    /// [`Self::create`] with an id somebody has written down already, so that
+    /// what was to be made is known even if the daemon stops in between.
+    pub(crate) async fn create_named(&self, new: NewTask, id: String) -> Result<Task> {
+        self.create_task(new, None, None, Some(id), None, false).await
+    }
+
     /// A task born inside the intake gate (`#119`): `TaskStatus::Intake`
     /// from its first write, so there is no moment it could be dispatched.
     pub(crate) async fn create_intake_task(

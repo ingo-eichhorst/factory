@@ -14,6 +14,8 @@
 //! - [`config`]: the root config's `notifications:` block;
 //! - [`route`]: which class an item has, when it is due, what goes together;
 //! - [`sync`]: what one look at the sources changes;
+//! - [`manager`]: the orchestrator's turn at a message, before the owner's;
+//! - [`rules`]: the owner's standing rules, in the orchestrator's policy file;
 //! - [`render`]: the words;
 //! - [`store`]: the two tables.
 //!
@@ -21,8 +23,10 @@
 //! its `outbox.rs` runs the pass and hands the sends down to L3.
 
 pub mod config;
+pub mod manager;
 pub mod render;
 pub mod route;
+pub mod rules;
 pub mod store;
 pub mod sync;
 
@@ -31,6 +35,8 @@ use crate::operations::{Action, ExceptionKind, Severity};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+pub use manager::{Handover, ManagerTurn, Outcome, Undecided, Why};
 
 /// How soon, and how loudly, the owner hears of something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -82,14 +88,16 @@ impl std::str::FromStr for Class {
 pub enum State {
     /// Not sent yet: its time has not come, or a send is being tried again.
     Waiting,
-    /// The orchestrator has it first. Nothing enters this state yet.
+    /// The orchestrator has it first ([`manager`]), or has settled it while
+    /// its source still reports it. Nothing goes to the owner either way.
     WithManager,
     /// The channel took it.
     Sent,
     /// The channel says it arrived. Telegram never does.
     Delivered,
     Read,
-    /// Settled by the owner's answer.
+    /// The owner has answered it. It stays open while its source still
+    /// reports it, and nothing more is sent for it.
     Answered,
     /// Its source no longer reports it, or it needed nothing but to arrive.
     Settled,
@@ -219,6 +227,10 @@ pub struct OwnerItem {
     pub tried: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why_owner: Option<String>,
+    /// Other scopes whose words are in the text. Who may not read one of
+    /// them may not read this either.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_of: Vec<String>,
 }
 
 /// Sizes, never words: an item printed by accident must not put a question
@@ -270,14 +282,6 @@ impl OwnerItem {
     }
 }
 
-/// The orchestrator's turn at a message, before the owner's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManagerTurn {
-    /// The decision task it was given in.
-    pub task_id: String,
-    pub asked_at: DateTime<Utc>,
-}
-
 /// One row of the outbox.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OwnerMessage {
@@ -309,11 +313,14 @@ pub struct OwnerMessage {
     /// The channel the last send went out on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    /// The orchestrator's turn at it, when it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager: Option<ManagerTurn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_at: Option<DateTime<Utc>>,
-    /// `source`, `delivered`, `expired`, or who answered and where.
+    /// `source`, `manager`, `delivered`, `expired`, or who answered and
+    /// where -- which is known before it is settled, while its source still
+    /// reports what was answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_by: Option<String>,
     /// Why the last try failed, as the channel reported it.
@@ -358,6 +365,9 @@ impl OwnerMessage {
         self.settled_by = Some(by.to_string());
         self.due_at = None;
         self.item.blank();
+        if let Some(turn) = &mut self.manager {
+            turn.blank();
+        }
     }
 }
 
@@ -452,6 +462,7 @@ pub(crate) mod testing {
             recommendation: None,
             tried: None,
             why_owner: None,
+            also_of: Vec::new(),
         }
     }
 }

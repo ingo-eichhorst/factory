@@ -150,7 +150,7 @@ impl OwnerMessageStore {
             for message in settled.into_iter().chain(open) {
                 tx.execute(
                     "INSERT INTO owner_messages (id, key, class, state, created_at, due_at, settled_at, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
-                     ON CONFLICT(id) DO UPDATE SET class = excluded.class, state = excluded.state, created_at = excluded.created_at, \
+                     ON CONFLICT(id) DO UPDATE SET key = excluded.key, class = excluded.class, state = excluded.state, created_at = excluded.created_at, \
                      due_at = excluded.due_at, settled_at = excluded.settled_at, data = excluded.data",
                     params![
                         message.id,

@@ -839,8 +839,9 @@ fn refuse_orphaned_orchestrator(factory: &Factory, after: &Scope, name: &str, pa
     )))
 }
 
-/// Replace `path` without ever exposing a truncated or half-written config.
-fn atomic_write(path: &Path, contents: &str) -> Result<()> {
+/// Replace `path` -- a config, or the orchestrator's policy file -- without
+/// ever exposing a truncated or half-written one.
+pub(crate) fn atomic_write(path: &Path, contents: &str) -> Result<()> {
     let parent = path.parent().ok_or_else(|| {
         FactoryError::Other(anyhow::anyhow!(
             "scope config {} has no parent",

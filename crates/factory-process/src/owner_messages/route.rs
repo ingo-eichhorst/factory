@@ -129,7 +129,7 @@ impl Clock {
 /// -- a bundle time the daemon was not running for is made up once -- and
 /// never inside quiet hours its route respects, not even then.
 pub fn next_due(message: &OwnerMessage, config: &Notifications, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    if !message.is_open() || message.state == State::WithManager {
+    if !message.is_open() || message.state == State::WithManager || message.is_dealt_with() {
         return None;
     }
     let route = config.route(message.class);
