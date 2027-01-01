@@ -1272,9 +1272,11 @@ whether a file is there. No value is opened, held, logged, or returned --
 
 A run can hand the owner its result -- a message and files -- through a
 **channel** (`#337`): one Factory-owned send path, the same for every
-harness, through the callback binary and its `FACTORY_TOKEN`. Today the one
-kind is a Telegram bot writing to one chat. Channels are declared in the
-instance root's `.factory/config.yaml`, beside the secrets their tokens name:
+harness, through the callback binary and its `FACTORY_TOKEN`. There are two
+kinds: a Telegram bot writing to one chat, described here, and Messages on
+this Mac, which needs [a bridge](#imessage-through-a-bridge-463). Channels are
+declared in the instance root's `.factory/config.yaml`, beside the secrets
+their tokens name:
 
 ```yaml
 secrets:
@@ -1286,7 +1288,7 @@ secrets:
 
 channels:
   - name: owner-telegram
-    kind: telegram                   # the only kind today
+    kind: telegram                   # or imessage
     token: { secret: telegram-bot-token }
     chat: { from: env, name: FACTORY_OWNER_TELEGRAM_CHAT }
     # api: https://api.telegram.org  # optional: a self-hosted Bot API server
@@ -1666,14 +1668,17 @@ notifications:
   a route of its own goes out on `question`'s channel, and whatever a route
   leaves out is the default in the table. `send:` is `now`, `daily_report`,
   `{ at: ["12:00"] }` or `{ every: 4h }`; `quiet_hours:` is `respect` or
-  `ignore`; `repeat: { every: 1h, max: 0 }` switches reminders off.
+  `ignore`; `repeat: { every: 1h, max: 0 }` switches reminders off;
+  `fallback_after:` is how long a channel with a bridge has to send a message
+  before the `fallback` does, 10 minutes unless said otherwise.
   `urgent` and `question` cannot wait for the daily report.
 - **Rules** are the owner's exceptions: the first whose `kind`, `scope` (with
   the scopes nested below it) and `source` all match decides the class, up or
   down. A `kind` is one of the Inbox's (`blocked`, `failed_exhausted`,
   `schedule_missed`, ...) or `approval`, `deadline`, `date`, `server`,
-  `skill_proposal`, `backup`, `intake`, `notify`; a `source` is `operations`,
-  `clock`, `dates`, `environments`, `skills`, `backup`, `intake` or `notify`.
+  `skill_proposal`, `backup`, `intake`, `notify`, `bridge`; a `source` is
+  `operations`, `clock`, `dates`, `environments`, `skills`, `backup`, `intake`,
+  `notify` or `bridge`.
   A word it does not know is refused with the list.
 - **One thing is one message.** The outbox looks every 15 seconds (servers,
   dates, deadlines, backups and skill changes every minute) and recognises
@@ -1684,15 +1689,29 @@ notifications:
   with none left it is tried again after 1, 5 and 15 minutes and then kept as
   `failed`, with the reason in `factory notifications list`. A changed route
   gives it a new chance.
-- **Answers** work as they do for an escalated question above: on a channel
-  with `inbound:` the owner replies, in words or with the numbers of the
-  options, or presses and ticks the buttons. An answered question is never
-  reminded of, even while its agent has not gone on yet. A task that came in
-  on a channel still asks in its own conversation.
+- **Sent, delivered, read.** A channel with a bridge says later what became
+  of a message, and the list shows it. One that was read is not reminded of.
+  One that was not sent within `fallback_after:` is taken out of the bridge's
+  queue and goes to the fallback, once; so does one that Messages could not
+  deliver.
+- **Answers.** The owner replies to the message, on a channel with `inbound:`
+  or with a bridge. A question takes words or the numbers of its options, or
+  the buttons where the channel has any. An approval takes `1` to approve and
+  `2` to reject, a failed gate's rework `1` to accept it, and nothing else:
+  `yes, but tomorrow` approves nothing. Fixed rules read it, no model, and
+  what it does is what the same button in the Inbox does, journaled with the
+  reason `replied on <channel>`. One line comes back: what was taken, that it
+  is settled already, or what would fit. An approval whose message says
+  something else by now is not given by a reply to the old one. What has no
+  question in it, such as a failed run, cannot be answered on a channel yet,
+  and the line has the link. An answered question is never reminded of, even
+  while its agent has not gone on yet. A task that came in on a channel still
+  asks in its own conversation.
 - **What a channel may carry.** A channel has `sensitive: full` or `reduced`;
   `reduced` is the default for Telegram. Of a scope named in `sensitive:` (and
   those nested below it) a reduced channel carries only that something waits in it,
-  and the link: no title, no text, no options.
+  and the link: no title, no text, no options. A reply to such a message, or to a
+  list, is answered with the link; its words go to no agent.
 - **Kept and not kept.** Messages are in the instance database; a settled one
   loses its words at once, and its row goes after 90 days. The journal
   (`factory task log factory:outbox`) has ids, keys, classes, channels, sizes
@@ -1734,10 +1753,91 @@ the file stays as it is. Over HTTP: `GET` and `PUT /api/notifications` (`{"notif
 (`{"class": "urgent"}`). All of it is the owner's alone.
 
 **Not built yet** (#463 lists the steps): the daily report, so a `report`
-message is kept and listed but goes nowhere; asking the orchestrator about
-more than a blocked question (`manager_first:`); and channels that answer
-later than at once (`fallback_after:`). The three keys are read and checked,
-and `factory notifications` says that nothing acts on them.
+message is kept and listed but goes nowhere; and asking the orchestrator about
+more than a blocked question (`manager_first:`). Both keys are read and
+checked, and `factory notifications` says that nothing acts on them.
+
+### iMessage, through a bridge (#463)
+
+macOS lets only a program of the owner's own session use Messages, and only
+one with Full Disk Access read its database. The daemon, started by launchd,
+is neither. So a message on such a channel waits in a queue, and a small
+program in a terminal of that session, the **bridge**, fetches it, sends it,
+and brings back what became of it and what the owner answered:
+
+```yaml
+channels:
+  - name: owner-imessage
+    kind: imessage
+    to: { secret: owner-address }     # the phone number or address of the one recipient; or an inline source
+    # sensitive: full                 # the default here: Messages encrypts from end to end
+```
+
+```sh
+factory bridge imessage --channel owner-imessage
+```
+
+- **Once, by hand.** Give the terminal Full Disk Access (System Settings,
+  Privacy & Security), and say yes when macOS asks whether it may control
+  Messages. Then the bridge runs until it is stopped. It asks the daemon every
+  two seconds, over the same socket as every command, and waits for one that
+  is away. Each channel has one bridge; a second one is refused, and waits.
+- **What it carries** is text, at most 8000 characters a message: no files, no
+  buttons. `factory notify owner-imessage "<text>"` says `queued` and is
+  journaled as `notify_queued`. What nobody fetched for a day is given up.
+- **What the owner writes back** counts when it is a reply to one of the
+  messages (press and hold, then Reply), or on its own a number, several, or
+  `all` and `none`, while a question that offers them is open there. With
+  several open, one line asks which, by letter, and `B 1 3` answers it.
+  Everything else in that conversation is left alone, and so are groups, other
+  people and tapbacks. `1 3`, `1 und 3`, `alle` and `keine` are read as in the
+  [answers to pick from](#answers-to-pick-from).
+- **Nothing is sent twice.** The daemon hands a message to the bridge for two
+  minutes at a time. If the bridge ends before it has said that the message
+  went, the next one looks for it in the database before it sends it again,
+  and does not send it while it cannot look.
+- **When it does not work** there is an urgent message to the owner (`bridge:<channel>`),
+  on the fallback: no bridge for 5 minutes while something waits, or for 15
+  minutes at all; the database cannot be read; or Messages takes nothing. Only
+  a channel that a route names needs its bridge.
+- **What it shows** on its console is ids and states, never a word of a
+  message or the recipient. The queue drops a text once it was sent or given
+  up, and its rows after 30 days.
+
+| Option | For what |
+|---|---|
+| `--send-command <command>` | sends with this instead of Messages: it gets the recipient as the first line of its input and the text after it, and exits 0 when it went |
+| `--messages-db <file>` | the database; `~/Library/Messages/chat.db` unless said otherwise |
+| `--taken-file <file>` | what the bridge keeps; `~/.local/state/factory/bridge-<channel>.json` unless said otherwise |
+
+Without `--send-command` the bridge runs `osascript` with the recipient and
+the text as arguments, so while a message is being sent the other programs of
+this Mac can see them in the process list.
+
+**For whoever else answers in that conversation,** such as an assistant, the
+file says which of the owner's messages Factory took:
+
+```json
+{
+  "version": 1,
+  "channel": "owner-imessage",
+  "bridge": "5f0c...",
+  "looked_until": 48211,
+  "looked_at": "2026-11-02T09:00:04Z",
+  "taken": [{ "rowid": 48209, "guid": "6E1A...", "at": "2026-11-02T09:00:02Z" }]
+}
+```
+
+`rowid` and `guid` are the ones of the table `message`. Every message of the
+owner's up to `looked_until` has been looked at: one that is not in `taken` is
+not Factory's. While the bridge runs, `looked_at` is at most a minute old. An
+older one means that nobody decides, and a reader should not wait for it. The
+file holds the last 500, no text and no address, is replaced as a whole, and
+only its owner may read it. `unnamed`, when it is there, is the bridge's own.
+
+The bridge speaks three requests, all of them the owner's alone: `channel.claim`
+(it is there, and what is next), `channel.report` (what became of a message)
+and `channel.reply` (what the owner wrote).
 
 ## Dependencies
 
