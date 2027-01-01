@@ -191,6 +191,17 @@ impl OpenshellConfig {
         self.fast_forward && self.upload == Transfer::Workdir
     }
 
+    /// Why a run in a git worktree cannot go into this sandbox, as a phrase
+    /// that finishes "... is" -- or `None` when it can, because nothing is
+    /// uploaded. [`plan`] refuses such a run by this, and a bench start, whose
+    /// attempts all run in worktrees, asks it before it dispatches any.
+    pub fn worktree_refusal(&self) -> Option<&'static str> {
+        (self.upload == Transfer::Workdir).then_some(
+            "a git worktree (its .git is a pointer into another repository), which an OpenShell sandbox \
+             cannot carry -- it has no bind mounts, and the repository the pointer names is not uploaded",
+        )
+    }
+
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self
@@ -1268,10 +1279,9 @@ pub fn plan(input: &PlanInput<'_>) -> Result<Plan> {
             ));
         }
         let dot_git = input.cwd.join(".git");
-        if dot_git.is_file() {
+        if let Some(why) = cfg.worktree_refusal().filter(|_| dot_git.is_file()) {
             return Err(FactoryError::BadRequest(format!(
-                "{} is a git worktree (its .git is a pointer into another repository), which an OpenShell sandbox \
-                 cannot carry -- it has no bind mounts, and the repository the pointer names is not uploaded. \
+                "{} is {why}. \
                  Run this task in the scope itself (factory task create --no-worktree), or set openshell.upload: none",
                 input.cwd.display()
             )));
@@ -1956,6 +1966,24 @@ policy:
             e.contains("git worktree") && e.contains("--no-worktree"),
             "{e}"
         );
+    }
+
+    /// What a bench start asks beforehand is what a dispatch then does.
+    #[test]
+    fn a_worktree_is_refused_exactly_when_the_config_says_so() {
+        for upload in [Transfer::Workdir, Transfer::None] {
+            let f = fixture(Some("file"));
+            let cfg = OpenshellConfig { upload, ..config() };
+            let planned = plan_for(&f, &claude_launch(&f), "go", &cfg);
+            match cfg.worktree_refusal() {
+                Some(why) => assert!(planned.unwrap_err().to_string().contains(why), "{upload:?}"),
+                None => assert!(planned.is_ok(), "{upload:?}: {:?}", planned.err()),
+            }
+            assert_eq!(
+                cfg.worktree_refusal().is_some(),
+                upload == Transfer::Workdir
+            );
+        }
     }
 
     #[test]
