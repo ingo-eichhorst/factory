@@ -58,6 +58,9 @@ pub struct StandingAgentUsage {
     pub agent: String,
     /// The harness adapter it runs on.
     pub adapter: String,
+    /// The AI account it is on, as Factory binds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_account: Option<String>,
     /// When this session was started.
     pub started_at: DateTime<Utc>,
     /// The conversation it was brought back on. What that had used before is

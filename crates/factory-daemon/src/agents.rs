@@ -165,6 +165,9 @@ const RESTART_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(10
 /// How many sessions are asked what they used at the same time.
 const USAGE_AT_ONCE: usize = 4;
 
+/// How long a rename waits to hear what the sessions it ends have used.
+const RENAME_USAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// How long a harness may take to list its models before the picker is told
 /// there is no list. The installed ones answer in under a second.
 const MODELS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -404,6 +407,7 @@ impl L3Service<'_> {
         agent.error = None;
         agent.conversation = resume.as_ref().map(|r| r.conversation.clone());
         agent.resumed = agent.conversation.clone();
+        agent.provider_account = factory.config.infrastructure.provider_account(Some(&decl), &decl.harness);
         self.state.agents.put_agent(&agent).await?;
         self.wiring.bus().publish(Event::AgentUpdated {
             agent: agent.clone(),
@@ -608,6 +612,25 @@ impl L3Service<'_> {
         restarted
     }
 
+    async fn refuse_if_busy(&self, agent: &AgentSession, how: &RestartHow) -> Result<()> {
+        let kept = if how.force { None } else { self.kept_up_by(agent).await };
+        let Some(why) = kept else { return Ok(()) };
+        let detail = match why {
+            KeptUp::Attached => self
+                .state
+                .attention
+                .presence(&agent.id)
+                .map(|(how, ago)| how.words(ago))
+                .unwrap_or_else(|| why.words().to_string()),
+            _ => why.words().to_string(),
+        };
+        let next = match how.choice {
+            Some(_) => "switch it once it is idle, or with `--force`",
+            None => "restart it once it is idle",
+        };
+        Err(FactoryError::BadRequest(format!("{} is busy: {detail}. Nothing was stopped; {next}", agent.id)))
+    }
+
     async fn restart_held(&self, id: &str, how: RestartHow, asker: &Asker, stopped: &mut bool) -> Result<Restarted> {
         // Read again now that it is held: whatever was on file before the
         // wait is not what is on file now.
@@ -637,23 +660,7 @@ impl L3Service<'_> {
 
         // Worth something to somebody: left exactly as it is. The word
         // `busy` is what a caller retrying on its next tick looks for.
-        let kept = if how.force { None } else { self.kept_up_by(&agent).await };
-        if let Some(why) = kept {
-            let detail = match why {
-                KeptUp::Attached => self
-                    .state
-                    .attention
-                    .presence(&agent.id)
-                    .map(|(how, ago)| how.words(ago))
-                    .unwrap_or_else(|| why.words().to_string()),
-                _ => why.words().to_string(),
-            };
-            let next = match how.choice {
-                Some(_) => "switch it once it is idle, or with `--force`",
-                None => "restart it once it is idle",
-            };
-            return Err(FactoryError::BadRequest(format!("{} is busy: {detail}. Nothing was stopped; {next}", agent.id)));
-        }
+        self.refuse_if_busy(&agent, &how).await?;
         if !self.agent_alive(&agent).await {
             return Err(FactoryError::BadRequest(format!(
                 "{}'s session is already gone; there is nothing to restart. `factory agent start {quoted}` brings it up",
@@ -737,6 +744,8 @@ impl L3Service<'_> {
         };
 
         let used = self.read_usage(&agent).await;
+        // Asking took a moment, and somebody may have given it work in it.
+        self.refuse_if_busy(&agent, &how).await?;
         // Down, and confirmed down: two processes on one conversation is the
         // one thing a restart must never make, and a runtime that adopts a
         // session by name would hand a start the one still closing.
@@ -947,11 +956,11 @@ impl L3Service<'_> {
     /// (#467). `None` when there is nothing to ask: no session up, or a
     /// harness that starts no model.
     async fn read_usage(&self, agent: &AgentSession) -> Option<StandingAgentUsage> {
-        let session = agent.session.as_ref().filter(|_| agent.state.is_live())?;
-        let adapter = self.wiring.registry().agent(&agent.agent).ok();
-        if adapter.as_ref().is_some_and(|adapter| !adapter.uses_model()) {
+        let session = agent.session.as_ref()?;
+        if !self.uses_a_model(agent) {
             return None;
         }
+        let adapter = self.wiring.registry().agent(&agent.agent).ok();
         let at = Utc::now();
         let mut usage = match self.wiring.facts().get::<factory_kernel::SessionUsageFact>(session).await {
             Ok(factory_kernel::SessionUsageFact(told)) => told,
@@ -971,15 +980,23 @@ impl L3Service<'_> {
                 }
             };
         }
-        Some(Self::usage_reading(agent, at, usage))
+        Some(self.usage_reading(agent, at, usage))
     }
 
-    fn usage_reading(agent: &AgentSession, at: chrono::DateTime<Utc>, usage: Observed<SessionUsage>) -> StandingAgentUsage {
+    fn usage_reading(&self, agent: &AgentSession, at: chrono::DateTime<Utc>, usage: Observed<SessionUsage>) -> StandingAgentUsage {
+        // A session from before the account was written down at its start: by
+        // what its declaration says now.
+        let provider_account = agent.provider_account.clone().or_else(|| {
+            let declared = self.declared(&agent.scope, &agent.name).ok();
+            let running = declared.map(|declared| declared.running(agent.assigned_harness.as_ref()));
+            self.wiring.snapshot().config.infrastructure.provider_account(running.as_ref(), &agent.agent)
+        });
         StandingAgentUsage {
             subject: agent.id.clone(),
             scope: agent.scope.clone(),
             agent: agent.name.clone(),
             adapter: agent.agent.clone(),
+            provider_account,
             started_at: agent.started_at,
             resumed: agent.resumed.clone(),
             at,
@@ -1002,12 +1019,16 @@ impl L3Service<'_> {
         }
     }
 
+    /// Whether an instance is up on a harness that starts a model.
+    fn uses_a_model(&self, agent: &AgentSession) -> bool {
+        agent.state.is_live() && self.wiring.registry().agent(&agent.agent).map_or(true, |adapter| adapter.uses_model())
+    }
+
     /// The same for a session that was up and is gone before anybody asked.
     fn note_gone_unread(&self, agent: &AgentSession) {
-        let uses_model = self.wiring.registry().agent(&agent.agent).map_or(true, |adapter| adapter.uses_model());
-        if agent.state.is_live() && uses_model {
+        if self.uses_a_model(agent) {
             let gone = Observed::unknown("none", "its session was gone before its last use could be read");
-            self.note_last_usage(Some(Self::usage_reading(agent, Utc::now(), gone)));
+            self.note_last_usage(Some(self.usage_reading(agent, Utc::now(), gone)));
         }
     }
 
@@ -1018,11 +1039,12 @@ impl L3Service<'_> {
         let agents = self.state.agents.agents().await.unwrap_or_default();
         let asked = agents.into_iter().map(|agent| async move {
             let reading = self.read_usage(&agent).await?;
-            // No answer from a session that was ended meanwhile is not a gap:
-            // whoever ended it has read it.
+            // Whoever is ending this session has read it too, and theirs is
+            // the last word: wait for them, and keep this one only when the
+            // session is still up afterwards.
+            let _held = self.state.lifecycle.hold(&agent.id).await;
             let now = self.state.agents.get_agent(&agent.id).await.ok().flatten();
-            let same = now.is_some_and(|now| now.state.is_live() && now.started_at == agent.started_at);
-            (same || reading.usage.value.is_some()).then_some(reading)
+            now.is_some_and(|now| now.state.is_live() && now.started_at == agent.started_at).then_some(reading)
         });
         futures_util::stream::iter(asked).buffer_unordered(USAGE_AT_ONCE).filter_map(|r| async { r }).collect().await
     }
@@ -1367,7 +1389,15 @@ impl L3Service<'_> {
     /// `None` once it is gone.
     async fn drain(&self, mut agent: AgentSession) -> Option<KeptUp> {
         if agent.state.is_live() {
-            if let Some(why) = self.kept_up_by(&agent).await {
+            let mut kept = self.kept_up_by(&agent).await;
+            let mut used = None;
+            if kept.is_none() {
+                used = self.read_usage(&agent).await;
+                // Asking took a moment, and somebody may have given it work
+                // in it.
+                kept = self.kept_up_by(&agent).await;
+            }
+            if let Some(why) = kept {
                 if agent.declared {
                     agent.declared = false;
                     let _ = self.state.agents.put_agent(&agent).await;
@@ -1376,7 +1406,6 @@ impl L3Service<'_> {
                 }
                 return Some(why);
             }
-            let used = self.read_usage(&agent).await;
             if let Some(session) = &agent.session {
                 if let Ok(rt) = self.wiring.registry().runtime(&session.runtime) {
                     let _ = rt.stop(session).await;
@@ -1727,15 +1756,35 @@ impl L3Service<'_> {
             default_harness: planned.default_harness,
         };
         if check.changed {
-            if let Some(why) = self.rename_blocker(&check.scope, from).await? {
-                return Err(FactoryError::BadRequest(format!(
-                    "{from:?} in {:?} has a standing instance in flight ({why}); rename it once it is idle. \
-                     Nothing was changed",
-                    check.scope
-                )));
-            }
+            self.refuse_rename_in_flight(&check.scope, from).await?;
         }
         Ok(check)
+    }
+
+    async fn refuse_rename_in_flight(&self, scope: &str, from: &str) -> Result<()> {
+        match self.rename_blocker(scope, from).await? {
+            Some(why) => Err(FactoryError::BadRequest(format!(
+                "{from:?} in {scope:?} has a standing instance in flight ({why}); rename it once it is idle. \
+                 Nothing was changed"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// What each of `rows` has used, asked all at once and only briefly: no
+    /// run starts while a rename is under way.
+    async fn read_usage_before_rename(&self, rows: &[AgentSession]) -> Vec<Option<StandingAgentUsage>> {
+        let asked = futures_util::future::join_all(rows.iter().map(|row| self.read_usage(row)));
+        match tokio::time::timeout(RENAME_USAGE_WAIT, asked).await {
+            Ok(readings) => readings,
+            Err(_) => rows
+                .iter()
+                .map(|row| {
+                    let late = Observed::unknown("none", "a rename did not wait for its last use to be read");
+                    self.uses_a_model(row).then(|| self.usage_reading(row, Utc::now(), late))
+                })
+                .collect(),
+        }
     }
 
     /// Rename a declared agent (`#351`): its declaration first, so a refused
@@ -1753,14 +1802,18 @@ impl L3Service<'_> {
         }
         let (scope, to) = (check.scope, check.to);
         let rows = self.instances_of(&scope, from).await?;
+        // Nobody else starts, stops or reads one of them until they have all
+        // moved, as far as they are free.
+        let _held: Vec<_> = rows.iter().filter_map(|row| self.state.lifecycle.try_hold(&row.id)).collect();
+        let used = self.read_usage_before_rename(&rows).await;
+        self.refuse_rename_in_flight(&scope, from).await?;
         self.wiring.rename_declaration(&scope, from, &to, true)?;
         let decl = self.declared(&scope, &to)?;
 
         let mut sessions = RenameSessions::default();
         let mut to_start = Vec::new();
-        for old in rows {
+        for (old, used) in rows.into_iter().zip(used) {
             let was_live = old.state.is_live();
-            let used = self.read_usage(&old).await;
             if let Some(session) = &old.session {
                 if let Ok(runtime) = self.wiring.registry().runtime(&session.runtime) {
                     let _ = runtime.stop(session).await;
@@ -2235,6 +2288,11 @@ pub(crate) mod tests {
         statuses: std::sync::Mutex<std::collections::HashMap<String, RuntimeStatus>>,
         /// What `usage` answers per session handle; `None` otherwise.
         usages: std::sync::Mutex<std::collections::HashMap<String, factory_core::usage::SessionUsage>>,
+        /// While set, being asked for usage gives the session work, as if
+        /// somebody had sent it some in that moment.
+        pub(crate) work_when_asked: std::sync::atomic::AtomicBool,
+        /// While set, `usage` never answers.
+        pub(crate) usage_hanging: std::sync::atomic::AtomicBool,
         /// What `processes` answers per session handle; none otherwise.
         processes: std::sync::Mutex<std::collections::HashMap<String, Vec<factory_core::adapter::runtime::SessionProcess>>>,
         /// While set, `start` records its request and then waits here: a
@@ -2266,6 +2324,8 @@ pub(crate) mod tests {
                 gate: std::sync::Mutex::new(None),
                 failing: std::sync::atomic::AtomicBool::new(false),
                 stop_failing: std::sync::atomic::AtomicBool::new(false),
+                work_when_asked: Default::default(),
+                usage_hanging: Default::default(),
                 resume_failing: std::sync::atomic::AtomicBool::new(false),
                 cleared: std::sync::Mutex::new(Vec::new()),
                 said: std::sync::Mutex::new(Vec::new()),
@@ -2323,7 +2383,7 @@ pub(crate) mod tests {
         }
 
         /// The handle `start` gives the session it opens for `id`.
-        fn handle(id: &str) -> String {
+        pub(crate) fn handle(id: &str) -> String {
             format!("stub-{id}")
         }
 
@@ -2421,6 +2481,13 @@ pub(crate) mod tests {
             "stub"
         }
         async fn usage(&self, session: &SessionRef) -> Result<Option<factory_core::usage::SessionUsage>> {
+            use std::sync::atomic::Ordering;
+            if self.usage_hanging.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            if self.work_when_asked.load(Ordering::SeqCst) {
+                self.statuses.lock().unwrap().insert(session.handle.clone(), RuntimeStatus::Working);
+            }
             let usages = self.usages.lock().unwrap();
             Ok(usages.get(&session.handle).or_else(|| usages.get("")).cloned())
         }

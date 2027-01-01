@@ -231,7 +231,6 @@ pub fn book(
             // The run books it, up to its own end.
             continue;
         }
-        let known = marks.contains_key(&now.session_id);
         let mark = marks.entry(now.session_id.clone()).or_insert_with(|| Mark {
             conversation: now.session_id.clone(),
             agent: reading.subject.clone(),
@@ -249,19 +248,12 @@ pub fn book(
                 continue;
             }
             // What it grew by before the run had it is the agent's own.
-            if let Some((at, first)) = run.first.as_ref().filter(|(at, _)| known && *at > mark.at) {
-                mark.count(first, *at, &mut row);
+            if let Some((at, first)) = run.first.as_ref().filter(|(at, _)| *at > mark.at) {
+                mark.take(first, *at, reading, origin, &mut row);
             }
             mark.pass(&run.last.1, run.last.0);
         }
-        if mark.at == DateTime::UNIX_EPOCH && began_before(reading, now, origin) {
-            mark.pass(now, reading.at);
-            if counters_of(now).any(|(_, tokens, cost)| has_figures(tokens, cost)) {
-                row.lose(Gaps::BOTH, PAST);
-            }
-        } else {
-            mark.count(now, reading.at, &mut row);
-        }
+        mark.take(now, reading.at, reading, origin, &mut row);
         mark.agent = reading.subject.clone();
         mark.session = reading.started_at;
         mark.in_session = true;
@@ -293,16 +285,17 @@ fn grew(before: &StandingUsage, now: &StandingUsage) -> bool {
     sum(&now.tokens) > sum(&before.tokens) || now.cost_usd.unwrap_or(0.0) > before.cost_usd.unwrap_or(0.0)
 }
 
-/// Whether a conversation nobody has booked from yet had a life before this
-/// reading's session, or before booking began.
-fn began_before(reading: &StandingAgentUsage, now: &HarnessUsage, origin: DateTime<Utc>) -> bool {
+/// Whether a conversation nobody has booked from yet, and which looked like
+/// `now` at `at`, had a life before this reading's session, or before booking
+/// began.
+fn began_before(reading: &StandingAgentUsage, now: &HarnessUsage, at: DateTime<Utc>, origin: DateTime<Utc>) -> bool {
     if reading.resumed.as_ref() == Some(&now.session_id) {
         return true;
     }
     let since = reading.started_at.max(origin);
     match now.elapsed_seconds {
-        Some(elapsed) => elapsed > (reading.at - since).num_seconds() as f64 + BEGAN_SLACK_SECONDS,
-        None => reading.started_at < origin,
+        Some(elapsed) => elapsed > (at - since).num_seconds() as f64 + BEGAN_SLACK_SECONDS,
+        None => reading.started_at < origin || at < since,
     }
 }
 
@@ -351,6 +344,25 @@ where
 }
 
 impl Mark {
+    /// Take in what this conversation looked like at `at`: what it grew by,
+    /// or, seen for the first time with a past, only where it stands.
+    fn take(
+        &mut self,
+        now: &HarnessUsage,
+        at: DateTime<Utc>,
+        reading: &StandingAgentUsage,
+        origin: DateTime<Utc>,
+        row: &mut StandingUsage,
+    ) {
+        if self.at > DateTime::UNIX_EPOCH || !began_before(reading, now, at, origin) {
+            return self.count(now, at, row);
+        }
+        self.pass(now, at);
+        if counters_of(now).any(|(_, tokens, cost)| has_figures(tokens, cost)) {
+            row.lose(Gaps::BOTH, PAST);
+        }
+    }
+
     /// Count what this conversation grew by since its mark into `row`.
     fn count(&mut self, now: &HarnessUsage, at: DateTime<Utc>, row: &mut StandingUsage) {
         self.at = at;

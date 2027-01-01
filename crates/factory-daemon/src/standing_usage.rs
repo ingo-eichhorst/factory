@@ -38,19 +38,20 @@ const LAST_READING: TimeDelta = TimeDelta::minutes(10);
 pub(crate) async fn run(l4: L4Spawner, mut shutdown: tokio::sync::watch::Receiver<bool>) {
     let mut timer = tokio::time::interval(COLLECT_EVERY);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    for pass in 0u32.. {
-        tokio::select! {
-            _ = timer.tick() => l4.book_standing_usage(pass % ASK_LIVE_EVERY == 0).await,
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() {
-                    // The sessions live on and are asked again after the
-                    // restart; the readings of ended ones are only in memory.
-                    l4.book_standing_usage(false).await;
-                    return;
-                }
-            }
+    let passes = async {
+        for pass in 0u32.. {
+            timer.tick().await;
+            l4.book_standing_usage(pass % ASK_LIVE_EVERY == 0).await;
         }
+    };
+    tokio::select! {
+        _ = passes => {}
+        // Breaks off a pass that is still asking. The sessions live on and
+        // are asked again after the restart, but the readings of ended ones
+        // are only in memory.
+        _ = shutdown.wait_for(|down| *down) => {}
     }
+    l4.book_standing_usage(false).await;
 }
 
 impl crate::engine::Engine {
@@ -88,27 +89,19 @@ impl L4Service<'_> {
     }
 
     async fn book_reading(&self, reading: &StandingAgentUsage) -> Result<()> {
-        let provider = self.provider_account_of(reading);
+        let provider = reading.provider_account.as_deref();
         // The lock a run's snapshots are stored under: none may land between
         // looking what runs read and moving the mark past it.
         let _guard = self.state.usage_edit.lock().await;
-        let ledger = self.state.standing_usage.ledger(reading, provider.as_deref()).await?;
+        let ledger = self.state.standing_usage.ledger(reading, provider).await?;
         let mut runs = BTreeMap::new();
         let listed = reading.usage.value.iter().flat_map(|usage| &usage.sessions);
         for session in listed.filter(|session| !session.is_process_placeholder()) {
             let since = ledger.marks.get(&session.session_id).map(|mark| mark.at);
             runs.insert(session.session_id.clone(), self.runs_reading(&session.session_id, since).await?);
         }
-        let (row, marks) = standing_usage::book(reading, provider.as_deref(), &runs, ledger);
+        let (row, marks) = standing_usage::book(reading, provider, &runs, ledger);
         self.state.standing_usage.keep(row, marks).await
-    }
-
-    /// The account a standing agent's use is on: its declaration's, on the
-    /// harness this session was started with.
-    fn provider_account_of(&self, reading: &StandingAgentUsage) -> Option<String> {
-        let declared = self.wiring.resolve_agent(&reading.scope, &reading.agent).ok().and_then(|(_, _, declared)| declared);
-        let infrastructure = &self.wiring.snapshot().config.infrastructure;
-        infrastructure.provider_account(declared.as_ref(), &reading.adapter)
     }
 
     /// What runs read of `conversation` since it was last booked, oldest first.
@@ -135,7 +128,7 @@ impl L4Service<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::tests::{recording_engine, StubRuntime};
+    use crate::agents::tests::{config_file, recording_engine, scaled_engine, StubRuntime};
     use crate::engine::Engine;
     use factory_core::adapter::runtime::RuntimeStatus;
     use factory_core::protocol::{Payload, Request, Response};
@@ -312,6 +305,115 @@ mod tests {
         book(&engine).await;
         let total = costs(&engine, CostGroupBy::Scope).await.total;
         assert_eq!((total.cost_usd, total.standing.unknown, total.standing.partial), (1.0, 0, 1), "at least that");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    async fn rows(engine: &Arc<Engine>) -> Vec<standing_usage::StandingUsage> {
+        engine.l4.standing_usage.between(DateTime::UNIX_EPOCH, Utc::now()).await.unwrap()
+    }
+
+    async fn stop(engine: &Arc<Engine>, id: &str) {
+        let stopped = engine.handle_request(Request::AgentStop { id: id.into() }).await;
+        assert!(matches!(stopped, Response::Ok { .. }), "{stopped:?}");
+    }
+
+    #[tokio::test]
+    async fn a_session_somebody_is_ending_is_theirs_to_read_last() {
+        let (engine, stub, root) = up().await;
+        stub.set_session_usage(KEEPER, used("a", 100, 1.0));
+        let ending = engine.l3.lifecycle.hold(KEEPER).await;
+        let pass = tokio::spawn({
+            let engine = engine.clone();
+            async move { book(&engine).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!pass.is_finished(), "it waits for whoever is ending the session");
+        let mut agent = engine.l3.agents.get_agent(KEEPER).await.unwrap().unwrap();
+        agent.state = factory_core::agent::AgentState::Stopped;
+        engine.l3.agents.put_agent(&agent).await.unwrap();
+        drop(ending);
+        pass.await.unwrap();
+        assert!(rows(&engine).await.is_empty(), "and leaves the last word to them");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn its_use_is_on_the_account_its_session_was_started_on_whatever_becomes_of_its_declaration() {
+        let (engine, stub, root) = up().await;
+        {
+            let config = &mut engine.shared.factory.write().unwrap().config;
+            config.infrastructure = serde_yaml_ng::from_str(
+                "providers:\n  - {name: by-harness, vendor: v, kind: subscription, harnesses: [configured]}\n  - {name: its-own, vendor: v, kind: subscription, harnesses: []}\n  - {name: other, vendor: v, kind: subscription, harnesses: [bypid]}\n",
+            )
+            .unwrap();
+            config.scopes[0].agents[0].provider = Some("its-own".into());
+        }
+        // Up since before the account was written down: the declaration's.
+        stub.set_session_usage(KEEPER, used("a", 10, 0.1));
+        book(&engine).await;
+        stop(&engine, KEEPER).await;
+        // On another harness than its declaration's it is on that one's.
+        let mut agent = engine.l3.agents.get_agent(KEEPER).await.unwrap().unwrap();
+        let declared = agent.assigned_harness.replace(factory_agents::roster::HarnessChoice { harness: "bypid".into(), model: None });
+        engine.l3.agents.put_agent(&agent).await.unwrap();
+        let moved = engine.l3_service().start_instance("demo", "keeper", 1).await.unwrap();
+        assert_eq!(moved.provider_account.as_deref(), Some("other"));
+        stop(&engine, KEEPER).await;
+        agent.assigned_harness = declared;
+        engine.l3.agents.put_agent(&agent).await.unwrap();
+        engine.l3_service().start_instance("demo", "keeper", 1).await.unwrap();
+        // Gone from the configuration before its last reading is booked.
+        engine.shared.factory.write().unwrap().config.scopes[0].agents.clear();
+        stub.set_session_usage(KEEPER, used("b", 20, 0.2));
+        stop(&engine, KEEPER).await;
+        book(&engine).await;
+        let accounts: Vec<_> = rows(&engine).await.into_iter().map(|row| (row.provider_account.unwrap(), row.tokens.input)).collect();
+        assert_eq!(accounts, [("its-own".to_string(), Some(30))]);
+
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn an_agent_given_work_while_its_usage_is_read_is_not_stopped() {
+        let (engine, stub, root) = scaled_engine("- name: keeper\n  harness: configured\n  lifetime: permanent\n");
+        let marker = std::fs::read_to_string(config_file(&root)).unwrap();
+        engine.l3_service().reconcile_agents().await;
+        stub.set_status(KEEPER, RuntimeStatus::Idle);
+        stub.set_session_usage(KEEPER, used("a", 100, 1.0));
+        stub.work_when_asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        let refused = |response: Response| match response {
+            Response::Error { message, .. } => assert!(message.contains("othing was"), "{message}"),
+            other => panic!("{other:?}"),
+        };
+        refused(engine.handle_request(Request::AgentRestart { id: KEEPER.into(), fresh: true }).await);
+        stub.set_status(KEEPER, RuntimeStatus::Idle);
+        refused(engine.handle_request(Request::AgentRename { scope: "demo".into(), from: "keeper".into(), to: "warden".into() }).await);
+        stub.set_status(KEEPER, RuntimeStatus::Idle);
+        assert_eq!(std::fs::read_to_string(config_file(&root)).unwrap(), marker, "not even its name changed");
+        // Above its count, so it is to go as soon as it is idle.
+        engine.shared.factory.write().unwrap().config.scopes[0].agents[0].instances = Some(1);
+        let mut extra = engine.l3.agents.get_agent(KEEPER).await.unwrap().unwrap().as_instance(2);
+        extra.session.as_mut().unwrap().handle = StubRuntime::handle(&extra.id);
+        engine.l3.agents.put_agent(&extra).await.unwrap();
+        stub.set_status(&extra.id, RuntimeStatus::Idle);
+        engine.l3_service().supervise_agents().await;
+        assert!(stub.stopped_handles().is_empty(), "{:?}", stub.stopped_handles());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_breaks_off_a_pass_and_still_books_the_last_readings() {
+        let (engine, stub, root) = up().await;
+        stub.set_session_usage(KEEPER, used("a", 100, 1.0));
+        stop(&engine, KEEPER).await;
+        engine.l3_service().start_instance("demo", "keeper", 1).await.unwrap();
+        stub.usage_hanging.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (down, heard) = tokio::sync::watch::channel(false);
+        let booking = tokio::spawn(run(engine.l4_spawner(), heard));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        down.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), booking).await.expect("it does not wait for the observer").unwrap();
+        assert_eq!(rows(&engine).await[0].tokens.input, Some(100));
         std::fs::remove_dir_all(root).ok();
     }
 

@@ -45,6 +45,7 @@ fn reading(minute: i64, sessions: Vec<HarnessUsage>) -> StandingAgentUsage {
         scope: "demo".into(),
         agent: "keeper".into(),
         adapter: "claude-code".into(),
+        provider_account: Some("plan".into()),
         started_at: at(1),
         resumed: None,
         at: at(minute),
@@ -255,9 +256,21 @@ async fn what_a_run_read_of_the_same_conversation_is_the_runs_alone() {
     books.read_beside(reading(45, vec![used("shared", 430, 4.3)]), vec![run((30, 400, 4.0), false)]).await;
     assert_eq!(books.says().await, (1.8, 180, MEASURED));
 
-    // A conversation only runs had read so far is not new either.
+    // One the run read before anybody here did: what it had used by then is
+    // the agent's if it began in this session, and said to be missing if not.
+    let first = || reading(35, vec![used("shared", 420, 4.2)]);
+    for (reading, says) in [
+        (first(), (1.7, 170, MEASURED)),
+        (StandingAgentUsage { resumed: Some("shared".into()), ..first() }, (0.2, 20, AT_LEAST)),
+        (StandingAgentUsage { started_at: at(20), ..first() }, (0.2, 20, AT_LEAST)),
+    ] {
+        let books = Books::new();
+        books.read_beside(reading, vec![run((30, 400, 4.0), false)]).await;
+        assert_eq!(books.says().await, says);
+    }
+    // And one that began in the run is the run's whole.
     let books = Books::new();
-    books.read_beside(reading(35, vec![used("shared", 420, 4.2)]), vec![run((30, 400, 4.0), false)]).await;
+    books.read_beside(first(), vec![RunReading { first: None, ..run((30, 400, 4.0), false) }]).await;
     assert_eq!(books.says().await, (0.2, 20, MEASURED));
 }
 

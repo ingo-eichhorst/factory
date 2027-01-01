@@ -153,6 +153,9 @@ pub struct AgentSession {
     /// back on one. What that had used before is not this session's (#467).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resumed: Option<String>,
+    /// The AI account its harness was on when this session was started (#467).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_account: Option<String>,
     pub started_at: DateTime<Utc>,
     pub last_seen_at: DateTime<Utc>,
 }
@@ -296,6 +299,7 @@ impl AgentSession {
             stopped_at: None,
             conversation: None,
             resumed: None,
+            provider_account: None,
             declared: true,
             error: None,
             started_at: now,

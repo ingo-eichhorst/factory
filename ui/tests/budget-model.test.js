@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { GROUPS, budgetUrl, usd, uncertainty, spendRows, budgetCard, burnDown, budgetEvent } from "../js/budget-model.js";
+import { GROUPS, budgetUrl, usd, uncertainty, spendRows, budgetCard, isIdle, burnDown, budgetEvent } from "../js/budget-model.js";
 
 const month = { from: "2026-10-01T00:00:00Z", until: "2026-11-01T00:00:00Z", as_of: "2026-10-16T12:00:00Z" };
 const row = { key: "scope=work", runs: 1, runs_unknown: 0, runs_partial: 0, runs_cost_unknown: 0,
@@ -81,4 +81,8 @@ test("A standing agent's spend is known, unknown or a lower bound beside the run
   assert.match(silent.uncertainty, /1 standing unmeasured.*1 standing with incomplete tokens/);
   assert.equal(budgetCard({...card, spent: unread}).spentText, "unknown");
   assert.equal(budgetCard({...card, spent: {...row, standing: {agents: 1, partial: 1}}}).spentText, "$25.00 known");
+  const unlimited = {...card, monthly_usd: null};
+  assert.equal(isIdle({...unlimited, spent: own}), false, "spend without a run is spend");
+  assert.equal(isIdle({...unlimited, spent: {...row, runs: 0}}), true);
+  assert.equal(isIdle({...card, spent: {...row, runs: 0}}), false, "it has a limit");
 });

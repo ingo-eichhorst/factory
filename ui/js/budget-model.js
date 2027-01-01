@@ -47,6 +47,11 @@ export function spendRows(report) {
   });
 }
 
+/// A scope with no limit in which nobody ran and no standing agent was read.
+export function isIdle(raw) {
+  return raw.monthly_usd == null && !spendCounts(raw.spent).all;
+}
+
 export function budgetCard(card) {
   const a = card.assessment;
   const spent = card.spent || {};

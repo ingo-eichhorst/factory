@@ -1,6 +1,6 @@
 //! Read-only L6 authored limits plus the typed L4 spend port, via HTTP.
 import { $, api, esc, state } from "./core.js";
-import { GROUPS, budgetUrl, budgetCard, spendRows, usd, uncertainty, burnDown } from "./budget-model.js";
+import { GROUPS, budgetUrl, budgetCard, isIdle, spendRows, usd, uncertainty, burnDown } from "./budget-model.js";
 import { spendWho } from "./usage-model.js";
 import { pageHelp, timeText, pageTabs, scopeLink } from "./ui.js";
 
@@ -48,8 +48,8 @@ function rowHtml(raw, month) {
 
 function budgetTableHtml(budgets, month) {
   if (!budgets.length) return '<p class="empty">No configured scopes.</p>';
-  // A scope with neither a limit nor a run is said in one line (#415).
-  const idle = budgets.filter((c) => c.monthly_usd == null && !c.spent?.runs);
+  // A scope with neither a limit nor any spend is said in one line (#415).
+  const idle = budgets.filter(isIdle);
   const quiet = idle.length
     ? `<p class="sub budget-idle">No limit and no spend: ${idle.map((c) => scopeLink(c.scope)).join(", ")}</p>` : "";
   const busy = budgets.filter((c) => !idle.includes(c));
