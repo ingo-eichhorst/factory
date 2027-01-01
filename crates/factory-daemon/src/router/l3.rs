@@ -173,6 +173,13 @@ impl Engine {
                 self.l3_service().agent_input(&id, text.as_deref(), &keys).await?;
                 Ok(Payload::Ok)
             }
+            Request::AgentChat { id, known, limit } => Ok(Payload::Chat {
+                chat: self.l3_service().agent_chat(&id, known.as_deref(), limit.unwrap_or(40).clamp(1, 2000) as usize).await?,
+            }),
+            Request::AgentSay { id, text } => {
+                self.l3_service().agent_say(&id, &text).await?;
+                Ok(Payload::Ok)
+            }
             Request::AgentOutput { id, lines } => Ok(Payload::Text {
                 text: self.l3_service().agent_output(&id, lines.unwrap_or(200)).await?,
             }),

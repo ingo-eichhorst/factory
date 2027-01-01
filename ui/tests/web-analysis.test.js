@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
-  agreeing, columns, comparisonRows, connection, countryName, csv, hours, origins, percentText, problems,
+  agreeing, borrowed, columns, comparisonRows, connection, countryName, csv, hours, origins, percentText, problems,
   originOf, rangeOf, ranked, siteRows, snippet, sourceName, today, total, totals, trendText, weekdays,
 } from "../js/web-analysis-model.js";
 import { state } from "../js/core.js";
@@ -134,6 +134,24 @@ test("the page draws every part from one scoped read and escapes what visitors s
     "7 requests from bots, 2 requests from browsers that object", "nothing has been fetched", "Download CSV", "Tracking code"]) assert.ok(html.includes(words), words);
   assert.ok(html.includes("&lt;img src=x&gt;") && !html.includes("<img src=x>"));
   assert.match(html, /href="https:\/\/example\.org\/privacy\/" target="_blank" rel="noopener noreferrer"/);
+});
+
+test("days from an older service are said to be its own, and their visitors unknown, not zero", async () => {
+  const history = { source: "old.example", from: "2026-12-01", to: "2026-12-20" };
+  assert.equal(borrowed(null, "2026-12-01", "2026-12-26"), null);
+  assert.equal(borrowed(history, "2026-12-21", "2026-12-26"), null);
+  assert.equal(borrowed(history, "2026-11-01", "2026-11-30"), null);
+  assert.deepEqual(borrowed(history, "2026-12-10", "2026-12-26"), { source: "old.example", to: "2026-12-20", since: "2026-12-21" });
+  assert.equal(borrowed(history, "2026-12-10", "2026-12-20").since, null);
+
+  const days = { "2026-12-20": { visits: { all: 10 }, views: { all: 12 } }, "2026-12-26": day(1) };
+  const report = { scopes: [{ scope: "ai-cards", generated_at: "2026-12-26T09:30:00Z", zone: "Europe/Berlin", sites: { "example.org": { days, history } } }] };
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ status: "ok", data: { report } }) });
+  await loadWebAnalysis();
+  const html = webAnalysisHTML(NOW);
+  assert.match(html, /numbers of old\.example, which did not count visitors/);
+  assert.match(html, /<dd>1<\/dd>\s*<span class="sub">only since [^<]*21/);
+  assert.match(html, /10 visits, — visitors, 12 page views/);
 });
 
 test("a period is picked without asking again", async () => {

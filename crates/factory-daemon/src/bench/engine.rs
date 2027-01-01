@@ -19,10 +19,11 @@ use crate::l5_spawner::L5Spawner;
 use crate::worktree;
 use chrono::Utc;
 use factory_core::bench::{
-    agent_plans, changed_without_a_revision, derive_config, nothing_missing, plan_cells, tail_4kib, BenchAddition,
-    BenchAttempt, BenchOrigin, BenchPlan, BenchRun, BenchRunStatus, BenchStart, CellPlan, ConfigSnapshot, Verdict,
-    WantedCell,
+    agent_plans, changed_without_a_revision, derive_config, nothing_missing, plan_cells, tail_4kib,
+    worktree_not_carried, BenchAddition, BenchAttempt, BenchOrigin, BenchPlan, BenchRun, BenchRunStatus, BenchStart,
+    CellPlan, ConfigSnapshot, Verdict, WantedCell,
 };
+use factory_core::config::Sandbox;
 use factory_core::dataset::{Case, Dataset};
 use factory_core::error::{FactoryError, Result};
 use factory_core::event::Event;
@@ -294,24 +295,46 @@ impl L5Service<'_> {
         }
 
         // `#387`: a start that cannot finish is refused here, before anything
-        // is stored or dispatched. Every attempt that dispatches takes a new
-        // worktree of its own and keeps it until `bench clean`, so all of them
-        // need a slot at once, whatever `concurrency` says. One that will be
-        // skipped instead takes none, and neither does what the version holds
-        // already. The cap counts per scope directory, and the cases are all in
-        // one scope, however each spells it.
-        //
-        // This is a look, not a reservation: other work can take a slot later,
-        // and an attempt that then finds the scope full is judged `skipped`.
-        let needed: usize = planned
+        // is stored or dispatched. Only what it would really dispatch counts:
+        // not an attempt that will be skipped instead, and not what the
+        // version holds already. The cases are all in one scope, however each
+        // spells it.
+        let scope = &cases[0].scope;
+        let dispatched: Vec<&CellPlan> = planned
             .cells
             .iter()
             .filter(|cell| {
-                cell.unresolved.is_none() && !planned.unresolved_bases.contains_key(&cell.case_id)
+                cell.missing > 0
+                    && cell.unresolved.is_none()
+                    && !planned.unresolved_bases.contains_key(&cell.case_id)
             })
-            .map(|cell| cell.missing as usize)
-            .sum();
-        let scope = &cases[0].scope;
+            .collect();
+
+        // Every attempt runs in a worktree, so an agent whose sandbox takes
+        // none would fail each of its attempts at dispatch.
+        let mut uncarried: Vec<String> = Vec::new();
+        let mut why = "";
+        for cell in &dispatched {
+            if uncarried.contains(&cell.agent) {
+                continue;
+            }
+            if let Some(reason) = self.worktree_refusal(scope, &cell.agent) {
+                uncarried.push(cell.agent.clone());
+                why = reason;
+            }
+        }
+        if !uncarried.is_empty() {
+            planned.refusal = Some(worktree_not_carried(&uncarried, why));
+            return Ok(planned);
+        }
+
+        // Every attempt that dispatches takes a new worktree of its own and
+        // keeps it until `bench clean`, so all of them need a slot at once,
+        // whatever `concurrency` says. The cap counts per scope directory.
+        //
+        // This is a look, not a reservation: other work can take a slot later,
+        // and an attempt that then finds the scope full is judged `skipped`.
+        let needed: usize = dispatched.iter().map(|cell| cell.missing as usize).sum();
         if let (true, Ok(scope_path)) = (needed > 0, factory.scope_path(scope)) {
             let scope_path = scope_path.canonicalize().unwrap_or(scope_path);
             match self
@@ -343,6 +366,13 @@ impl L5Service<'_> {
             }
             Err(e) => Err(format!("agent {agent:?} does not resolve in scope {scope:?}: {e}")),
         }
+    }
+
+    /// Why `agent` cannot run in a git worktree in `scope`: its sandbox's own
+    /// answer, the one a dispatch would refuse the run with.
+    fn worktree_refusal(&self, scope: &str, agent: &str) -> Option<&'static str> {
+        let (_, _, declaration) = self.wiring.resolve_agent(scope, agent).ok()?;
+        declaration.filter(|d| d.sandbox == Sandbox::Openshell)?.openshell?.worktree_refusal()
     }
 
     /// The plan a person reads before they start anything.
@@ -2941,6 +2971,84 @@ mod tests {
             .start_bench_run(start_of(&["nonexistent-agent"], 1))
             .await
             .unwrap();
+        assert_eq!(run.attempts[0].verdict, Some(Verdict::Skipped), "{run:?}");
+    }
+
+    /// Declares `name` in `demo`, in an OpenShell sandbox whose CLI does not
+    /// exist, or changes the `upload` of the one that is there. The model is
+    /// its own, since agents of one configuration share their attempts.
+    fn declare_boxed(engine: &Arc<Engine>, name: &str, upload: &str) {
+        let mut factory = engine.shared.factory.write().unwrap();
+        let agents = &mut factory.config.scopes[0].agents;
+        agents.retain(|agent| agent.name() != name);
+        agents.push(
+            serde_yaml_ng::from_str(&format!(
+                "{{ harness: shell, name: {name}, args: [--model, {name}], lifetime: task, sandbox: openshell, \
+                 openshell: {{ image: img, cli: /nonexistent/openshell, upload: {upload}, policy: {{}} }} }}"
+            ))
+            .unwrap(),
+        );
+    }
+
+    async fn refusal_of(engine: &Arc<Engine>, start: BenchStart) -> Option<String> {
+        engine.l5_service().plan_bench_run(start).await.unwrap().refusal
+    }
+
+    #[tokio::test]
+    async fn an_agent_whose_sandbox_takes_no_worktree_is_refused_before_anything_happens() {
+        let (engine, _, _) = room_fixture(&["demo", "demo-by-directory"]).await;
+        declare_boxed(&engine, "boxed", "workdir");
+        declare_boxed(&engine, "crated", "workdir");
+        let mut bus = engine.shared.bus.subscribe();
+
+        let error = engine.start_bench_run(start_of(&["fast", "boxed"], 3)).await.unwrap_err();
+
+        assert_eq!(error.code(), "bad_request");
+        let message = error.to_string();
+        for part in ["agent \"boxed\"", "git worktree", "OpenShell sandbox", "upload: none"] {
+            assert!(message.contains(part), "missing {part:?}: {message}");
+        }
+        assert!(!message.contains("fast"), "only the agent it is about: {message}");
+        assert!(!message.contains("--no-worktree"), "a bench run has no such option: {message}");
+        assert_nothing_started(&engine, 0).await;
+        assert!(bus.try_recv().is_err(), "a refusal announces nothing");
+
+        let shown = refusal_of(&engine, start_of(&["fast", "boxed"], 3)).await.unwrap();
+        assert_eq!(message, format!("invalid request: {shown}"), "the dialog says the same before a start");
+        let both = refusal_of(&engine, start_of(&["boxed", "crated"], 1)).await.unwrap();
+        assert!(both.contains("agents \"boxed\", \"crated\""), "{both}");
+        assert_eq!(refusal_of(&engine, start_of(&["fast", "slow", "shell"], 3)).await, None, "no sandbox, no refusal");
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_that_uploads_nothing_is_not_refused_for_its_worktree() {
+        let (engine, _, _) = room_fixture(&["demo"]).await;
+        declare_boxed(&engine, "boxed", "none");
+
+        assert_eq!(refusal_of(&engine, start_of(&["boxed"], 2)).await, None);
+        let run = engine.start_bench_run(start_of(&["boxed"], 2)).await.unwrap();
+        assert_eq!(run.attempts.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_sandboxed_agent_that_dispatches_nothing_refuses_no_start() {
+        let (engine, _, _) = room_fixture(&["demo"]).await;
+        declare_boxed(&engine, "boxed", "none");
+        let run = engine.start_bench_run(start_of(&["boxed"], 1)).await.unwrap();
+        settle(&engine, &run.id, Verdict::Pass).await;
+        declare_boxed(&engine, "boxed", "workdir");
+
+        // Its one attempt is judged, so only the other agent's start.
+        let run = engine.start_bench_run(start_of(&["boxed", "fast"], 1)).await.unwrap();
+        assert_eq!(started_by(&run, 1).iter().map(|a| a.agent.as_str()).collect::<Vec<_>>(), ["fast"]);
+        let more = refusal_of(&engine, start_of(&["boxed", "fast"], 2)).await.unwrap();
+        assert!(more.contains("agent \"boxed\""), "{more}");
+
+        // A case without a commit to start from is skipped, never dispatched.
+        let nowhere = Case { base: Some("no-such-commit".into()), ..any_case("nowhere") };
+        engine.l5_service().dataset_add_cases("demo-set", vec![nowhere]).await.unwrap();
+        let only = BenchStart { cases: Some(vec!["nowhere".into()]), ..start_of(&["boxed"], 1) };
+        let run = engine.start_bench_run(only).await.unwrap();
         assert_eq!(run.attempts[0].verdict, Some(Verdict::Skipped), "{run:?}");
     }
 

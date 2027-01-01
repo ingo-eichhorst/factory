@@ -1065,7 +1065,9 @@ lifecycle follow-up, pending whether herdr can reattach `sandbox exec --tty`.
   that is not a repository, through `download: workdir`, which never copies
   `.git` back over a live repository. A run in a git worktree is refused --
   its `.git` is a pointer into a repository the sandbox never receives --
-  with the way out in the reason: run the task with `--no-worktree`.
+  with the way out in the reason: run the task with `--no-worktree`. A bench
+  attempt always has a worktree, so `factory bench run` refuses such an agent
+  before it starts anything. With `upload: none` neither refusal applies.
 
 **Keeping the checkout level (`fast_forward`).** The host checkout is
 fast-forwarded to its branch's upstream twice: before the upload, so a run
@@ -2161,6 +2163,10 @@ nothing is stored or dispatched. It is a check at that moment, not a
 reservation: other work, including an earlier start's pending attempts,
 can still take a slot afterwards, and the attempt that then finds none is
 `skipped` as above. Restart recovery is not checked.
+
+An agent in an OpenShell sandbox with `upload: workdir` is refused in the same
+way, by name: that sandbox cannot carry a git worktree, and every attempt runs
+in one. An agent with nothing missing in this start is not looked at.
 
 Cancelling settles every attempt that was going, of the whole run or of the
 one agent named, as `cancelled`, even one whose judgement was already queued
@@ -4861,10 +4867,13 @@ scope:
 
 Nothing calls the daemon from outside: its HTTP interface has no
 authentication. The document is the collector's export (`version: 1`,
-`generated_at`, `zone`, `sites`), plus two optional keys the fetch may add:
+`generated_at`, `zone`, `sites`), plus three optional keys the fetch may add:
 `collector`, its public address, which fills in the tracking code, and per site
 `comparison: { with, days: { "2026-12-26": { visits: [ours, theirs], views:
-[ours, theirs] } } }`, shown while an older service is being replaced. A file
+[ours, theirs] } } }`, shown while an older service is being replaced, and
+`history: { source, from, to }`, when the fetch put that service's own days
+before the collector's: the page says whose they are, and shows visitors as
+unknown rather than zero for days that have visits only. A file
 that is missing, over 16 MiB, outside the instance, in a `secrets` directory or
 not that document is a reason on the page, never a failed start or request.
 `GET /api/web-analysis?scope=` answers with the scope's and its descendants'
@@ -5994,8 +6003,9 @@ journal entry naming the one reason it fell back.
   Agent seam: declared, never run, `None` by default and for every
   out-of-process plugin (the plugin protocol does not change). `claude-code`
   answers `--resume <id>`, `codex` answers the subcommand `resume <id>`;
-  `pi` answers `--session <recorded-id-or-path>`; `opencode` and `shell`
-  declare none, which sends `--continue` straight
+  `pi` answers `--session <id-or-path>`, the id without the
+  `<timestamp>_` of the file name the runtime records a pi session under;
+  `opencode` and `shell` declare none, which sends `--continue` straight
   to the fresh-session fallback for them. `ResumeSpec::args` is prepended to
   the launch, ahead of anything `launch_spec` or a scope's own declared args
   add, so a subcommand like codex's stays first.
@@ -7178,6 +7188,20 @@ Esc, ↑, ↓ and Ctrl-C. That is enough to answer the prompt an agent is sittin
 on, which is usually a first-run trust dialog or a login. Every agent also
 offers **Start task…**, which opens the create form with that scope and agent
 already chosen. A task run's terminal takes the same input.
+
+Next to **Terminal** a standing agent has a **Chat**, which is the one to use
+on a phone: a terminal opens no keyboard there. It reads the conversation from
+the file the harness itself keeps (Claude Code, codex and pi), so it is the
+same conversation the terminal shows, whoever wrote in it: what was said is
+text, and what the agent did in between is one line that opens. What you send
+goes in with Enter; while the agent works it waits, marked *sent, not read
+yet*, until the agent takes it, and **Interrupt** presses Escape. A question
+on the agent's screen -- a permission prompt, a menu -- is in no conversation
+file, so then the chat shows that screen with keys to answer it, and sends
+nothing as a message: its Enter would be an answer. A harness whose
+conversations Factory cannot read has its screen there and the same box. The
+conversation is read for the owner alone (`agent.chat`), not for other agents:
+unlike a screen, it is everything that was ever said to that one.
 
 **Agent-runtime** shows the connection underneath those sessions. It groups
 scopes that use the same effective runtime and asks the adapter for a

@@ -72,6 +72,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("dispatch_port.rs", L3),
     ("l3_service.rs", L3),
     ("agents.rs", L3),
+    ("agent_chat.rs", L3), // a standing agent's conversation, read and spoken into
     ("roles.rs", L3),
     ("harness_health.rs", L3),
     ("memory.rs", L3), // a scope's memory and skills: the files, the Learning port, curation (#339)

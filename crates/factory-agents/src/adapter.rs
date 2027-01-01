@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub use crate::chat::Transcript;
 pub use factory_kernel::{LaunchKind, LaunchSpec};
 
 /// What ties a launch to one attempt at one task. Absent when the agent is
@@ -1265,7 +1266,9 @@ pub trait Agent: Send + Sync {
     /// a plugin gets (the out-of-process protocol has no wire for this), means
     /// this harness never resumes: `--continue` falls back to a fresh session
     /// and journals why. Only the built-in `HarnessAgent` overrides it, and
-    /// only for `claude-code` and `codex`.
+    /// only for `claude-code`, `codex` and `pi`. `session_id` is the name the
+    /// conversation was recorded under; turning that into what the harness's
+    /// own CLI takes is this method's job, so no caller has to.
     fn resume_spec(&self, session_id: &str) -> Option<ResumeSpec> {
         let _ = session_id;
         None
@@ -1281,6 +1284,14 @@ pub trait Agent: Send + Sync {
     /// restart says it found no conversation rather than guessing one.
     fn live_conversation(&self, pid: u32) -> Option<LiveConversation> {
         let _ = pid;
+        None
+    }
+
+    /// The file this harness writes `conversation` to and how it reads, for a
+    /// page that shows it as a chat. `None`, the default and what a plugin
+    /// gets, leaves that page with the agent's screen.
+    fn transcript(&self, conversation: &str) -> Option<Transcript> {
+        let _ = conversation;
         None
     }
 }

@@ -213,6 +213,24 @@ pub fn changed_without_a_revision(version: &str, changes: &[String]) -> String {
     )
 }
 
+/// Why a start is refused some of whose agents could never be dispatched:
+/// every attempt runs in a git worktree, and their sandbox takes none. `why`
+/// is the sandbox's own reason, which begins "a git worktree".
+pub fn worktree_not_carried(agents: &[String], why: &str) -> String {
+    let names: Vec<String> = agents.iter().map(|a| format!("{a:?}")).collect();
+    let (noun, them) = if agents.len() == 1 {
+        ("agent", "it")
+    } else {
+        ("agents", "them")
+    };
+    format!(
+        "{noun} {} cannot be benchmarked: every bench attempt runs in {why}. Start the run without {them}, or with an \
+         agent that has no OpenShell sandbox. openshell.upload: none lifts this too, but an attempt then starts in an \
+         empty directory, without the case's files",
+        names.join(", ")
+    )
+}
+
 impl BenchRun {
     /// The still empty run of `dataset` at the revision it has now.
     pub fn of_version(id: String, dataset: &Dataset, now: DateTime<Utc>) -> Self {
@@ -451,6 +469,24 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("new version"), "{message}");
+    }
+
+    #[test]
+    fn a_sandbox_that_takes_no_worktree_is_refused_by_name_with_advice_a_bench_run_can_follow() {
+        let one = worktree_not_carried(&["boxed".into()], "a git worktree, which it cannot carry");
+        assert!(
+            one.starts_with("agent \"boxed\" cannot be benchmarked: every bench attempt runs in a git worktree, which"),
+            "{one}"
+        );
+        assert!(
+            one.contains("without it") && !one.contains("--no-worktree"),
+            "{one}"
+        );
+        let two = worktree_not_carried(&["boxed".into(), "crated".into()], "a git worktree");
+        assert!(
+            two.starts_with("agents \"boxed\", \"crated\" cannot") && two.contains("without them"),
+            "{two}"
+        );
     }
 
     #[test]

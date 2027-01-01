@@ -24,7 +24,7 @@ export function terminalBlock(label) {
 /// What a terminal puts on the wire for a key. Anything printable is itself;
 /// the rest is the sequence a VT-style terminal sends, which is what the agent
 /// on the other end was written to read.
-const KEYS = {
+export const KEYS = {
   Enter: "\r", Tab: "\t", Backspace: "\x7f", Escape: "\x1b", Delete: "\x1b[3~",
   ArrowUp: "\x1b[A", ArrowDown: "\x1b[B", ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D",
   Home: "\x1b[H", End: "\x1b[F", PageUp: "\x1b[5~", PageDown: "\x1b[6~",

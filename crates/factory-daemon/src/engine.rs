@@ -285,6 +285,7 @@ impl Engine {
                 liveness: Default::default(),
                 attention: Default::default(),
                 lifecycle: Default::default(),
+                chats: Default::default(),
                 learning: Default::default(),
             },
             l4: crate::state::L4State {

@@ -1130,8 +1130,9 @@ enum BenchCmd {
     /// starts from are frozen when a case first runs, so an agent added weeks
     /// later still compares. Only what is missing is started: attempts that
     /// ended `error`, `skipped` or `cancelled` were not judged, and are run
-    /// again. Refused when nothing is missing, and when the dataset's cases
-    /// changed without a new revision.
+    /// again. Refused when nothing is missing, when the dataset's cases
+    /// changed without a new revision, and when an agent's OpenShell sandbox
+    /// cannot carry the git worktree every attempt runs in.
     Run {
         dataset: String,
         /// `[<scope>/]<agent>`, repeatable. Only the trailing name is used --
