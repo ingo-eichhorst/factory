@@ -4287,15 +4287,14 @@ impl Engine {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let factory = self.factory_snapshot();
+        let mut candidate = factory.clone();
+        candidate.config.notifications = notifications.clone();
+        candidate.config.validate()?;
         let path = factory.factory_dir().join(CONFIG_FILE);
         let text = fs::read_to_string(&path)
             .map_err(|error| FactoryError::Other(anyhow::anyhow!("reading {}: {error}", path.display())))?;
         let document: Value =
             serde_yaml_ng::from_str(&text).map_err(|error| bad(format!("parsing {}: {error}", path.display())))?;
-
-        let mut candidate = factory.clone();
-        candidate.config.notifications = notifications.clone();
-        candidate.config.validate()?;
 
         let encoding = |error: serde_yaml_ng::Error| FactoryError::Other(anyhow::anyhow!("encoding notifications: {error}"));
         let key = Value::String("notifications".into());

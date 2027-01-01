@@ -3678,7 +3678,7 @@ fn notifications_text(payload: &Payload) -> Option<String> {
         })
         .collect::<String>();
     let Some(block) = &view.notifications else {
-        return Some(format!("There is no notifications: block, so there is no outbox.\n\nCHANNELS\n{channels}"));
+        return Some(format!("There is no notifications: block, so there is no outbox.\n\nCHANNELS\n{}", channels.trim_end()));
     };
     let mut out = format!("{:<9} {:<16} {:<16} {:<24} {:<12} REPEATS\n", "CLASS", "CHANNEL", "FALLBACK", "SENDS", "QUIET HOURS");
     for row in &view.routes {
@@ -3714,13 +3714,13 @@ fn notifications_text(payload: &Payload) -> Option<String> {
     if !view.without_effect.is_empty() {
         out.push_str(&format!("\nRead, and nothing acts on it yet: {}\n", view.without_effect.join(", ")));
     }
-    Some(out)
+    Some(out.trim_end().to_string())
 }
 
 fn owner_messages_text(payload: &Payload) -> Option<String> {
     let Payload::OwnerMessages { messages } = payload else { return None };
     if messages.is_empty() {
-        return Some("Nothing is waiting for you.\n".into());
+        return Some("Nothing is waiting for you.".into());
     }
     let mut out = String::new();
     for m in messages {
@@ -3744,7 +3744,7 @@ fn owner_messages_text(payload: &Payload) -> Option<String> {
             out.push_str(&format!("{:<19} {}\n", "", told.join("; ")));
         }
     }
-    Some(out)
+    Some(out.trim_end().to_string())
 }
 
 fn notifications_preview_text(payload: &Payload) -> Option<String> {
@@ -3765,7 +3765,7 @@ fn notifications_preview_text(payload: &Payload) -> Option<String> {
         )),
         _ => out.push_str(&format!("Daily report: {}\n", report.note.as_deref().unwrap_or("nothing in it"))),
     }
-    Some(out)
+    Some(out.trim_end().to_string())
 }
 
 fn notifications_test_text(payload: &Payload) -> Option<String> {

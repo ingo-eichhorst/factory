@@ -502,10 +502,8 @@ fn item_for(sender: &Sender, text: String, class: Class, key: Option<String>, no
         source: om::SOURCE_NOTIFY.into(),
         class,
         severity: None,
-        href: match &task_id {
-            Some(id) => om::task_href(scope.as_deref(), id),
-            None => om::inbox_href(None),
-        },
+        // Without a task there is no page that shows it.
+        href: task_id.as_deref().map(|id| om::task_href(scope.as_deref(), id)).unwrap_or_default(),
         scope,
         task_id,
         run_id,

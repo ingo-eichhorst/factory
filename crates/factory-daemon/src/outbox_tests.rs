@@ -739,6 +739,7 @@ async fn the_same_text_again_is_not_sent_again() {
     let l4 = rig.engine.l4_service();
     let send = |now| l4.notify_owner(&owner, "The printer is out of paper\nTray 2.".into(), Some(Class::Question), None, now);
     assert_eq!(send(now).await.unwrap().outcome, NotifyOutcome::Queued);
+    assert_eq!(rig.message("notify:").await.item.href, "", "no page shows it, so nothing links to one");
     rig.pass(&[], "2026-11-02T09:00:00Z").await;
     assert_eq!(rig.phone().len(), 1);
     assert_eq!(send(now + Duration::hours(2)).await.unwrap().outcome, NotifyOutcome::Skipped);

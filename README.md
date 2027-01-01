@@ -1670,9 +1670,14 @@ notifications:
   `urgent` and `question` cannot wait for the daily report.
 - **Rules** are the owner's exceptions: the first whose `kind`, `scope` (with
   the scopes nested below it) and `source` all match decides the class, up or
-  down.
+  down. A `kind` is one of the Inbox's (`blocked`, `failed_exhausted`,
+  `schedule_missed`, ...) or `approval`, `deadline`, `date`, `server`,
+  `skill_proposal`, `backup`, `intake`, `notify`; a `source` is `operations`,
+  `clock`, `dates`, `environments`, `skills`, `backup`, `intake` or `notify`.
+  A word it does not know is refused with the list.
 - **One thing is one message.** The outbox looks every 15 seconds (servers,
-  dates, deadlines, backups and intake every minute) and recognises what it has seen.
+  dates, deadlines, backups and skill changes every minute) and recognises
+  what it has seen.
   What has settled before its bundle goes is not in it; settling also stops
   the reminders. A source that cannot be read settles nothing.
 - **When a send fails**, the `fallback` channel is tried in the same moment;
