@@ -73,7 +73,7 @@ impl Engine {
 
         let before: Option<Seen> = serde_json::from_value(job.seen.clone()).unwrap_or_default();
         let frame = Frame { language: job.language, tz: job.tz, link_base: job.link_base.clone(), reduced: job.reduced.clone() };
-        let day = Day { since: job.since, now: job.now, before: job.before, seen: before.as_ref(), frame: &frame, kinds: KINDS, records: &records };
+        let day = Day { since: job.since, now: job.now, before: job.before, seen: before.as_ref(), frame: &frame, kinds: KINDS, records: &records, limit: job.limit };
         (report::write(&day), seen(&records, before.as_ref()))
     }
 
@@ -91,11 +91,17 @@ impl Engine {
         let mut preview = l4.notifications_preview(now).await?;
         if let Some(Coming { at, last, job }) = l4.report_coming(now).await? {
             let (letter, _) = self.write_daily_report(&job).await;
-            let last = last.filter(|r| matches!(r.state, State::Waiting | State::Failed | State::Unconfirmed));
+            let last = last.filter(|r| matches!(r.state, State::Waiting | State::Failed | State::Unconfirmed | State::Queued));
             preview.report = ReportPreview {
                 built: true,
                 note: last.map(|r| {
-                    let said = if r.state == State::Unconfirmed { "was sent and not confirmed" } else { "was not sent" };
+                    let said = match r.state {
+                        State::Queued => {
+                            return format!("the last report, of {}, still waits for the bridge of {}", r.day, r.channel.unwrap_or_default());
+                        }
+                        State::Unconfirmed => "was sent and not confirmed",
+                        _ => "was not sent",
+                    };
                     format!("the last report, of {}, {said}: {}", r.day, r.error.as_deref().unwrap_or("the channel did not say why"))
                 }),
                 at: Some(at),

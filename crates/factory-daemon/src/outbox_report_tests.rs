@@ -5,11 +5,12 @@
 //! meet, once a day.
 
 use crate::access::Caller;
-use crate::mail_tests::{at, item, rig, Mode, Rig, FROM, TO};
+use crate::mail_tests::{at, item, rig, Mode, Rig, FROM, MAC, TO};
 use chrono::{DateTime, Duration, Utc};
 use factory_core::protocol::{NotificationsPreview, Payload, Request};
 use factory_core::run::{NewRun, RunPatch, RunStatus, Trigger};
 use factory_core::task::{NewTask, Task, TaskEntry};
+use factory_kernel::DeliveryState;
 use factory_process::owner_messages::{self as om, Class, State};
 use std::sync::{Arc, Mutex};
 
@@ -374,6 +375,209 @@ async fn the_outboxs_worker_sends_it() {
     assert_eq!(rig.reports().len(), 1);
     stop.send(true).unwrap();
     worker.await.unwrap();
+}
+
+// ================================================================= a bridge
+
+/// The report on a channel with a bridge, and a mail for what needs the owner.
+fn on_the_mac() -> String {
+    format!("{MAC}{}", BLOCK.replace("channel: mail, at", "channel: mac, at").replace("question: { channel: phone }", "question: { channel: mail }"))
+}
+
+impl Rig {
+    async fn said(&self, kind: &str) -> usize {
+        self.outbox_journal().await.iter().filter(|e| e.kind == kind).count()
+    }
+
+    async fn is_settled(&self, n: usize) -> bool {
+        self.messages().await.iter().filter(|m| m.state == State::Settled).count() == n
+    }
+}
+
+#[tokio::test]
+async fn one_that_a_bridge_carries_has_gone_when_the_bridge_says_so() {
+    let mut rig = running(&on_the_mac()).await;
+    rig.note("A fact", Class::Report, "2026-11-01T15:00:00Z").await;
+    rig.report("2026-11-02T06:30:00Z").await;
+    assert_eq!((rig.said("daily_report_handed").await, rig.said("daily_report_sent").await), (1, 0), "in a queue is not sent");
+    // It is in the one that waits, so the next will not have it.
+    let coming = rig.preview(at("2026-11-02T06:31:00Z")).await.report;
+    assert_eq!(coming.note.as_deref(), Some("the last report, of 2026-11-02, still waits for the bridge of mac"));
+    assert!(!coming.text.unwrap().contains("A fact"));
+    assert_eq!(coming.at, Some(at("2026-11-03T06:30:00Z")));
+
+    rig.restart();
+    rig.report("2026-11-02T06:40:00Z").await;
+    let message = rig.claim().await.unwrap();
+    assert!(message.text.starts_with("Since yesterday 13:00:") && message.text.contains("• A fact"), "{}", message.text);
+    for (now, state, sent, settled) in [
+        ("06:41:00", DeliveryState::Sent, 1, false),
+        ("06:42:00", DeliveryState::Delivered, 1, true),
+        ("06:43:00", DeliveryState::Read, 1, true),
+    ] {
+        rig.carried(&message, state).await;
+        rig.report(&format!("2026-11-02T{now}Z")).await;
+        assert_eq!(rig.said("daily_report_sent").await, sent, "{state:?}");
+        assert!(rig.is_settled(usize::from(settled)).await, "{state:?}: its words are kept until they have arrived");
+    }
+    assert_eq!(rig.said("daily_report_arrived").await, 1);
+    assert_eq!(rig.claim().await, None, "one a day");
+
+    rig.report("2026-11-03T06:30:00Z").await;
+    let next = rig.claim().await.unwrap().text;
+    assert!(next.starts_with("Since yesterday 07:30:") && !next.contains("A fact") && !next.contains("last report"), "{next}");
+}
+
+/// The bridge was not there all day.
+#[tokio::test]
+async fn one_the_bridge_never_took_is_taken_back_and_said_in_the_next() {
+    let rig = running(&on_the_mac()).await;
+    rig.note("A fact", Class::Report, "2026-11-01T15:00:00Z").await;
+    for now in ["2026-11-02T06:30:00Z", "2026-11-02T18:00:00Z", "2026-11-03T06:30:00Z", "2026-11-03T06:30:15Z"] {
+        rig.report(now).await;
+    }
+    assert!(rig.is_settled(0).await);
+    assert_eq!(rig.said("daily_report_failed").await, 1);
+    let message = rig.claim().await.unwrap();
+    assert!(message.text.contains("The last report, of 2 Nov, did not arrive. What it would have said is in this one."), "{}", message.text);
+    assert!(message.text.starts_with("Since Sun 1 Nov, 13:00:") && message.text.contains("• A fact"), "{}", message.text);
+    rig.carried(&message, DeliveryState::Delivered).await;
+    assert_eq!(rig.claim().await, None, "the first does not go as well");
+    rig.report("2026-11-03T06:31:00Z").await;
+    assert!(rig.is_settled(1).await);
+}
+
+#[tokio::test]
+async fn while_the_bridge_has_it_in_its_hands_there_is_no_second_one() {
+    let rig = running(&on_the_mac()).await;
+    rig.report("2026-11-02T06:30:00Z").await;
+    let message = rig.claim().await.unwrap();
+    rig.report("2026-11-03T06:30:00Z").await;
+    assert_eq!(rig.said("daily_report_handed").await, 1, "it may be going this moment");
+    rig.carried(&message, DeliveryState::Sent).await;
+    // Nothing more was heard of it: the next is not held up by that.
+    rig.report("2026-11-03T06:30:15Z").await;
+    let next = rig.claim().await.unwrap().text;
+    assert!(next.starts_with("Since yesterday 07:30:") && !next.contains("last report"), "{next}");
+}
+
+/// The bridge took it and was never heard of again.
+#[tokio::test]
+async fn one_the_bridge_may_have_sent_is_not_sent_again_and_the_next_says_that_nobody_knows() {
+    let rig = running(&on_the_mac()).await;
+    rig.report("2026-11-02T06:30:00Z").await;
+    let long_ago = Utc::now() - Duration::minutes(10);
+    rig.engine.l2.channels.bridged.queue.claim("mac", "b0", false, long_ago).await.unwrap().unwrap();
+    rig.report("2026-11-03T06:30:00Z").await;
+    let next = rig.claim().await.unwrap().text;
+    assert!(next.contains("Nobody knows whether the last report, of 2 Nov, arrived"), "{next}");
+    assert!(next.starts_with("Since yesterday 07:30:"), "{next}");
+    assert_eq!(rig.claim().await.unwrap().text, next, "and there is only this one");
+}
+
+#[tokio::test]
+async fn one_that_could_not_be_delivered_is_written_anew() {
+    let rig = running(&on_the_mac()).await;
+    rig.note("A fact", Class::Report, "2026-11-01T15:00:00Z").await;
+    rig.report("2026-11-02T06:30:00Z").await;
+    let first = rig.claim().await.unwrap();
+    rig.carried(&first, DeliveryState::Sent).await;
+    rig.report("2026-11-02T06:30:30Z").await;
+    rig.carried(&first, DeliveryState::Failed).await;
+    rig.report("2026-11-02T06:30:45Z").await;
+    assert!(rig.claim().await.is_none() && rig.is_settled(0).await);
+    let note = rig.preview(at("2026-11-02T06:30:50Z")).await.report.note.unwrap();
+    assert!(note.contains("was not sent: the send command ended with exit status 1"), "{note}");
+
+    rig.report("2026-11-02T06:31:00Z").await;
+    let second = rig.claim().await.unwrap();
+    assert!(second.id != first.id && second.text.contains("• A fact") && !second.text.contains("last report"), "{}", second.text);
+    rig.carried(&second, DeliveryState::Delivered).await;
+    rig.report("2026-11-02T06:32:00Z").await;
+    assert!(rig.is_settled(1).await && rig.claim().await.is_none());
+}
+
+#[tokio::test]
+async fn one_that_waits_for_a_bridge_goes_the_new_way_when_the_channel_is_changed() {
+    let rig = running(&on_the_mac()).await;
+    rig.report("2026-11-02T06:30:00Z").await;
+    let Payload::Notifications { notifications } = rig.owner(Request::Notifications).await else { panic!() };
+    let mut block = notifications.notifications.unwrap();
+    block.daily_report.as_mut().unwrap().channel = "mail".into();
+    rig.owner(Request::NotificationsSet { notifications: Some(block.clone()) }).await;
+    rig.report("2026-11-02T06:31:00Z").await;
+    rig.report("2026-11-02T06:31:15Z").await;
+    assert_eq!(rig.reports().len(), 1);
+    assert!(rig.claim().await.is_none());
+
+    // And switched off, nothing of it is left for the bridge.
+    block.daily_report.as_mut().unwrap().channel = "mac".into();
+    rig.owner(Request::NotificationsSet { notifications: Some(block.clone()) }).await;
+    rig.report("2026-11-03T06:30:00Z").await;
+    block.daily_report = None;
+    rig.owner(Request::NotificationsSet { notifications: Some(block) }).await;
+    rig.report("2026-11-03T06:30:15Z").await;
+    assert!(rig.claim().await.is_none());
+}
+
+/// A bridge takes 8,000 characters, and refuses more.
+#[tokio::test]
+async fn on_a_bridge_a_long_day_is_cut_to_what_goes_there() {
+    let rig = running(&on_the_mac()).await;
+    for n in 0..3 {
+        rig.note(&format!("Long note {n}\n{}", "word ".repeat(590)), Class::Report, &format!("2026-11-01T15:0{n}:00Z")).await;
+    }
+    let asks: Vec<_> = (0..12)
+        .map(|n| {
+            let mut asks = item(&format!("q{n}"), Class::Question, "demo");
+            (asks.title, asks.text, asks.recommendation) = ("A long title ".repeat(9), "text ".repeat(60), Some("do it ".repeat(40)));
+            asks
+        })
+        .collect();
+    rig.pass(&asks, "2026-11-01T20:30:00Z").await;
+    rig.report("2026-11-02T06:30:00Z").await;
+    let text = rig.claim().await.expect("it is taken").text;
+    assert!(text.chars().count() <= 8_000);
+    assert!(text.contains("12 things need you") && section(&text, "WHAT NEEDS YOU").contains("and 7 more"), "{text}");
+    assert!(text.contains("Long note 0") && text.contains("2 more will be in the next report."), "{text}");
+}
+
+/// Also when nothing but the report uses its channel.
+#[tokio::test]
+async fn a_bridge_that_is_silent_is_in_what_needs_the_owner() {
+    let rig = running(&on_the_mac()).await;
+    let started = at("2026-11-02T06:00:00Z");
+    for minutes in 0..=16 {
+        let now = started + Duration::minutes(minutes);
+        let gathered = rig.engine.owner_items(false, now).await;
+        rig.engine.l4_service().outbox_pass(gathered, now).await.unwrap();
+    }
+    assert_eq!(rig.message("bridge:").await.class, Class::Urgent);
+    rig.report("2026-11-02T06:30:00Z").await;
+    let text = rig.claim().await.unwrap().text;
+    let needs = section(&text, "WHAT NEEDS YOU");
+    assert!(needs.contains("• Urgent: The bridge of mac is silent") && needs.contains("factory bridge imessage --channel mac\n"), "{needs}");
+}
+
+/// The report was switched off while the server had it.
+#[tokio::test]
+async fn one_that_ends_after_it_was_switched_off_leaves_no_row() {
+    let rig = running(BLOCK).await;
+    rig.server.mode(Mode::Holds);
+    let engine = rig.engine.clone();
+    let sending = tokio::spawn(async move { engine.send_daily_report(at("2026-11-02T06:30:00Z")).await });
+    while rig.server.mails().is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    // As the settings do it, which do not wait for the server either.
+    let Payload::Notifications { notifications } = rig.owner(Request::Notifications).await else { panic!() };
+    let block = om::config::Notifications { daily_report: None, ..notifications.notifications.unwrap() };
+    rig.owner(Request::NotificationsSet { notifications: Some(block) }).await;
+    rig.report("2026-11-02T06:30:30Z").await;
+    assert!(!sending.is_finished());
+    rig.server.hang_up();
+    sending.await.unwrap().unwrap();
+    assert!(rig.engine.l4.outbox.store.reports(5).await.unwrap().is_empty(), "switched on again it starts over");
 }
 
 // =============================================================== acceptance 9

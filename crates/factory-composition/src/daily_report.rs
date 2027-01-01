@@ -15,6 +15,10 @@
 //!
 //! Of a scope in [`Frame::reduced`] no section says more than how many and
 //! where: the channel's provider reads along.
+//!
+//! A mail may be as long as it is. On a chat there is an end to it
+//! ([`Day::limit`]), and a longer one is written again with less in every
+//! section, each still counting the rest, before anything is left out.
 
 mod letter;
 
@@ -44,9 +48,15 @@ const CHANGES: usize = 10;
 const DATES: usize = 10;
 const COSTS: usize = 6;
 const LIMITS: usize = 8;
+const HIDDEN: usize = 12;
+/// What is left of those numbers, one after the other, until a report fits
+/// its channel: the last is one entry a section.
+const PARTS: [usize; 4] = [1, 2, 4, 12];
 
 const TITLE: usize = 110;
 const TEXT: usize = 180;
+/// What needs the owner says what to do about it at its end.
+const NEED_TEXT: usize = 240;
 /// How far ahead a deadline is worth a line.
 const AHEAD_DAYS: i64 = 14;
 
@@ -155,17 +165,38 @@ pub struct Day<'a> {
     pub frame: &'a Frame,
     pub kinds: DecisionKinds,
     pub records: &'a Records,
+    /// How many characters the text may have, on a channel with an end to it.
+    pub limit: Option<usize>,
 }
 
 /// The report. `Letter::text` is the whole of it, and `Letter::html` too.
 pub fn write(day: &Day<'_>) -> Letter {
-    let w = Writer { day, tasks: day.records.tasks.iter().flatten().map(|t| (t.id.as_str(), t)).collect() };
+    let fits = |letter: &Letter| day.limit.is_none_or(|limit| letter.text.chars().count() <= limit);
+    let [.., least] = PARTS;
+    // Still too long with one entry a section: whole sections go, the last
+    // ones first. What needs the owner stays, and so does what waited for
+    // this report, which nothing else may ever say.
+    let without = (1..SECTIONS).map(|left_out| (least, left_out));
+    let mut letters = PARTS.into_iter().map(|part| (part, 0)).chain(without).map(|(part, left_out)| draft(day, part, left_out));
+    letters.find(fits).unwrap_or_else(|| draft(day, least, SECTIONS - 1))
+}
+
+/// The sections every report has.
+const SECTIONS: usize = 6;
+
+/// One with a `part`th of the entries, and without what the last `left_out`
+/// of its [`SECTIONS`] say.
+fn draft(day: &Day<'_>, part: usize, left_out: usize) -> Letter {
+    let w = Writer { day, part, tasks: day.records.tasks.iter().flatten().map(|t| (t.id.as_str(), t)).collect() };
     let failures = w.failures();
     let needs = day.records.needs.as_ref().map(Vec::len);
-    let mut sections = vec![w.needs(), w.decided(), w.failed(failures.as_deref()), w.finished(), w.moved(), w.cost()];
-    if !day.records.noted.is_empty() {
-        sections.push(w.noted());
+    let mut sections: [Section; SECTIONS] = [w.needs(), w.decided(), w.failed(failures.as_deref()), w.finished(), w.moved(), w.cost()];
+    for section in sections.iter_mut().skip(SECTIONS - left_out) {
+        let said = w.pick("Left out: the report would be too long for this channel. Look in Factory.", "Weggelassen: Der Bericht würde für diesen Kanal zu lang. Schau in Factory nach.");
+        section.blocks = vec![Block::Line(said.into())];
     }
+    let mut sections = Vec::from(sections);
+    sections.extend(w.noted(failures.as_deref().unwrap_or_default()));
     let mut intro = vec![w.lead(needs, failures.as_deref())];
     intro.extend(w.before());
     let date = w.date(day.now);
@@ -202,6 +233,7 @@ fn is_below(path: &str, outer: &str) -> bool {
 
 struct Writer<'a> {
     day: &'a Day<'a>,
+    part: usize,
     tasks: BTreeMap<&'a str, &'a Task>,
 }
 
@@ -277,6 +309,7 @@ impl<'a> Writer<'a> {
             om::KIND_SKILL_PROPOSAL => self.pick("A proposed skill change", "Ein Vorschlag für einen Skill"),
             om::KIND_BACKUP => self.pick("A backup", "Ein Backup"),
             om::KIND_INTAKE => self.pick("New intake", "Ein neuer Eingang"),
+            om::KIND_BRIDGE => self.pick("A channel's bridge that did not work", "Die Brücke eines Kanals, die nicht arbeitete"),
             "harness_unhealthy" => self.pick("An agent program that did not work", "Ein Agentenprogramm, das nicht lief"),
             "sandbox_not_ready" | "sandbox_image_stale" => self.pick("A sandbox that was not ready", "Eine Sandbox, die nicht bereit war"),
             "credential_expiring" => self.pick("A credential about to expire", "Ein Zugang, der bald abläuft"),
@@ -298,6 +331,11 @@ impl<'a> Writer<'a> {
 
     fn page(&self, scope: Option<&str>, page: &str) -> Option<String> {
         self.link(&format!("#{}/{page}", scope.map_or_else(|| "all".into(), encode_segment)))
+    }
+
+    /// How many entries of a section that has `all` of them at most.
+    fn most(&self, all: usize) -> usize {
+        (all / self.part).max(1)
     }
 
     fn more(&self, left: usize, link: Option<String>) -> Option<Block> {
@@ -333,7 +371,8 @@ impl<'a> Writer<'a> {
             let title = format!("{scope}: {}", self.count(*n, en, de));
             Block::Entry(Entry { title, link: self.page(Some(scope), page), lines: Vec::new() })
         };
-        counts.iter().map(entry).collect()
+        let most = self.most(HIDDEN);
+        counts.iter().take(most).map(entry).chain(self.more(counts.len().saturating_sub(most), self.page(None, page))).collect()
     }
 
     /// Whether the words of `task`'s runs may be in it. One that is not there
@@ -429,16 +468,16 @@ impl<'a> Writer<'a> {
         let mut sorted: Vec<&OwnerMessage> = needs.iter().collect();
         sorted.sort_by(|a, b| (a.class, a.item.since, &a.id).cmp(&(b.class, b.item.since, &b.id)));
         let (open, hidden) = self.split(sorted, |m| m.item.scope.as_deref());
-        let left = open.len().saturating_sub(NEEDS);
+        let left = open.len().saturating_sub(self.most(NEEDS));
         let entry = |m: &OwnerMessage| {
             let urgent = if m.class == Class::Urgent { self.pick("Urgent: ", "Dringend: ") } else { "" };
-            let mut lines = vec![short(&m.item.text, TEXT)];
+            let mut lines = vec![short(&m.item.text, NEED_TEXT)];
             lines.extend(m.item.recommendation.as_ref().map(|r| format!("{}: {}", self.pick("Recommended", "Empfohlen"), short(r, TEXT))));
             lines.retain(|l| !l.is_empty());
             let title = format!("{urgent}{}", self.named(&m.item.title, m.item.scope.as_deref()));
             Block::Entry(Entry { title, link: self.link(&m.item.href), lines })
         };
-        let mut blocks: Vec<Block> = open.into_iter().take(NEEDS).map(entry).collect();
+        let mut blocks: Vec<Block> = open.into_iter().take(self.most(NEEDS)).map(entry).collect();
         blocks.extend(self.more(left, self.link(&inbox_href(None))));
         blocks.extend(self.hidden(&hidden, "dash/inbox", ("thing is waiting", "things are waiting"), ("Sache wartet", "Dinge warten")));
         Section { title, blocks }
@@ -502,7 +541,7 @@ impl<'a> Writer<'a> {
         }
         all.sort_by_key(|(at, _)| *at);
         let (open, hidden) = self.split(all, |(_, d)| d.scope.as_deref());
-        let left = open.len().saturating_sub(DECIDED);
+        let left = open.len().saturating_sub(self.most(DECIDED));
         let entry = |(_, d): (DateTime<Utc>, Decided)| {
             let why = d.why.filter(|w| !w.trim().is_empty()).map(|w| format!("{}: {}", self.pick("Why", "Warum"), short(&w, TEXT)));
             let link = match &d.task {
@@ -511,7 +550,7 @@ impl<'a> Writer<'a> {
             };
             Block::Entry(Entry { title: self.named(&d.what, d.scope.as_deref()), link, lines: d.how.into_iter().chain(why).collect() })
         };
-        let mut blocks: Vec<Block> = open.into_iter().take(DECIDED).map(entry).collect();
+        let mut blocks: Vec<Block> = open.into_iter().take(self.most(DECIDED)).map(entry).collect();
         blocks.extend(self.more(left, self.page(None, "proc/tasks")));
         blocks.extend(self.hidden(&hidden, "proc/tasks", ("decision", "decisions"), ("Entscheidung", "Entscheidungen")));
         Section { title, blocks }
@@ -578,7 +617,7 @@ impl<'a> Writer<'a> {
             return Section { title, blocks: vec![Block::Line(self.pick("Nothing.", "Nichts.").into())] };
         }
         let (open, hidden) = self.split(failures.iter().collect(), |f| f.task.map(|t| t.scope.as_str()));
-        let left = open.len().saturating_sub(FAILED);
+        let left = open.len().saturating_sub(self.most(FAILED));
         let entry = |f: &Failure<'_>| {
             let at = self.moment(f.run.ended_at.unwrap_or(f.run.started_at));
             let when = match (f.times, self.day.frame.language) {
@@ -597,7 +636,7 @@ impl<'a> Writer<'a> {
             let lines = vec![why.map_or_else(|| format!("{when}."), |why| format!("{when}: {why}")), now];
             Block::Entry(Entry { title, link: self.link(&task_href(scope, &f.run.task_id)), lines })
         };
-        let mut blocks: Vec<Block> = open.into_iter().take(FAILED).map(entry).collect();
+        let mut blocks: Vec<Block> = open.into_iter().take(self.most(FAILED)).map(entry).collect();
         blocks.extend(self.more(left, self.page(None, "proc/tasks")));
         blocks.extend(self.hidden(&hidden, "proc/tasks", ("task failed", "tasks failed"), ("Aufgabe schlug fehl", "Aufgaben schlugen fehl")));
         Section { title, blocks }
@@ -646,7 +685,7 @@ impl<'a> Writer<'a> {
         if scopes.is_empty() {
             blocks.push(Block::Line(self.pick("Nothing.", "Nichts.").into()));
         }
-        let left = scopes.len().saturating_sub(SCOPES);
+        let left = scopes.len().saturating_sub(self.most(SCOPES));
         // The scopes where the most was done first, and last the ones that
         // are one line: where only a schedule ran, or that may only be
         // counted.
@@ -654,7 +693,7 @@ impl<'a> Writer<'a> {
         let mut order: Vec<_> = scopes.into_iter().collect();
         order.sort_by_key(|(name, (once, routine))| (is_line(name, once.len()), std::cmp::Reverse(once.len()), std::cmp::Reverse(*routine), *name));
         let mut others = order.iter().any(|(name, (once, _))| !is_line(name, once.len()));
-        for (scope, (once, routine)) in order.into_iter().take(SCOPES) {
+        for (scope, (once, routine)) in order.into_iter().take(self.most(SCOPES)) {
             let name = if scope.is_empty() { self.pick("Without a scope", "Ohne Scope") } else { scope };
             let routine = (routine > 0).then(|| self.count(routine, ("scheduled run", "scheduled runs"), ("geplanter Lauf", "geplante Läufe")));
             if is_line(scope, once.len()) {
@@ -667,10 +706,10 @@ impl<'a> Writer<'a> {
                 continue;
             }
             blocks.push(Block::Head(format!("{name}: {}", self.count(once.len(), ("task", "tasks"), ("Aufgabe", "Aufgaben")))));
-            for (run, title) in once.iter().take(FINISHED_PER_SCOPE) {
+            for (run, title) in once.iter().take(self.most(FINISHED_PER_SCOPE)) {
                 blocks.push(Block::Entry(Entry { title: short(title, TITLE), link: self.link(&task_href(Some(scope), &run.task_id)), lines: Vec::new() }));
             }
-            blocks.extend(self.more(once.len().saturating_sub(FINISHED_PER_SCOPE), self.page(Some(scope), "proc/tasks")));
+            blocks.extend(self.more(once.len().saturating_sub(self.most(FINISHED_PER_SCOPE)), self.page(Some(scope), "proc/tasks")));
             blocks.extend(routine.map(|r| Block::Line(format!("{} {r}.", self.pick("Also", "Dazu")))));
         }
         blocks.extend(self.more(left, self.page(None, "proc/tasks")));
@@ -687,7 +726,7 @@ impl<'a> Writer<'a> {
             return Vec::new();
         }
         let (open, hidden) = self.split(pulls, |p| Some(p.scope.as_str()));
-        let left = open.len().saturating_sub(PULLS);
+        let left = open.len().saturating_sub(self.most(PULLS));
         let mut blocks = vec![Block::Head(
             self.pick(
                 "Pull requests these runs named. Factory does not know which are merged already:",
@@ -695,7 +734,7 @@ impl<'a> Writer<'a> {
             )
             .into(),
         )];
-        blocks.extend(open.into_iter().take(PULLS).map(|p| {
+        blocks.extend(open.into_iter().take(self.most(PULLS)).map(|p| {
             let title = format!("{}: {}", pull_name(&p.url), short(&p.title, TITLE));
             Block::Entry(Entry { title, link: Some(p.url), lines: Vec::new() })
         }));
@@ -752,7 +791,7 @@ impl<'a> Writer<'a> {
             }
         }
         let (open, hidden) = self.split(changes, |(scope, _)| scope.as_deref());
-        let left = open.len().saturating_sub(CHANGES);
+        let left = open.len().saturating_sub(self.most(CHANGES));
         if policies.is_none() {
             blocks.push(Block::Line(self.pick("The policies could not be read just now.", "Die Policies ließen sich gerade nicht lesen.").into()));
         } else if self.day.seen.is_none() {
@@ -760,32 +799,37 @@ impl<'a> Writer<'a> {
         } else if open.is_empty() && hidden.is_empty() {
             blocks.push(Block::Line(self.pick("No policy and no goal changed its state.", "Keine Policy und kein Ziel hat den Stand gewechselt.").into()));
         }
-        blocks.extend(open.into_iter().take(CHANGES).map(|(_, e)| Block::Entry(e)));
+        blocks.extend(open.into_iter().take(self.most(CHANGES)).map(|(_, e)| Block::Entry(e)));
         blocks.extend(self.more(left, self.page(None, "dir/policy")));
         blocks.extend(self.hidden(&hidden, "dir/policy", ("change", "changes"), ("Änderung", "Änderungen")));
         blocks.extend(self.dates());
         Section { title, blocks }
     }
 
-    fn dates(&self) -> Vec<Block> {
+    /// The deadlines that are near, the nearest first: those to tell of, and
+    /// those to count. `None` when they could not be read.
+    fn due(&self) -> Option<(Vec<(DateTime<Utc>, &'a ImportantDateEntry)>, BTreeMap<String, usize>)> {
         let until = self.day.now + Duration::days(AHEAD_DAYS);
-        let Some(dates) = &self.day.records.dates else {
-            return vec![Block::Line(self.pick("The deadlines could not be read just now.", "Die Termine ließen sich gerade nicht lesen.").into())];
-        };
-        let mut due: Vec<(DateTime<Utc>, &ImportantDateEntry)> =
-            dates.iter().filter(|d| !d.resolved).filter_map(|d| Some((d.observation.expires_at.filter(|at| *at <= until)?, d))).collect();
-        if due.is_empty() {
-            return vec![Block::Line(self.pick("No deadline in the next 14 days.", "Kein Termin in den nächsten 14 Tagen.").into())];
-        }
+        let near = |d: &'a ImportantDateEntry| Some((d.observation.expires_at.filter(|at| *at <= until)?, d));
+        let mut due: Vec<_> = self.day.records.dates.as_ref()?.iter().filter(|d| !d.resolved).filter_map(near).collect();
         due.sort_by(|a, b| (a.0, &a.1.observation.id).cmp(&(b.0, &b.1.observation.id)));
         // A date of no scope is of those it is for.
-        let (open, hidden) = self.split(due, |(_, d)| {
+        Some(self.split(due, |(_, d)| {
             let o = &d.observation;
             o.scope.as_deref().or_else(|| o.affects.iter().filter_map(|a| a.scope.as_deref()).find(|s| self.is_reduced(Some(s))))
-        });
-        let left = open.len().saturating_sub(DATES);
+        }))
+    }
+
+    fn dates(&self) -> Vec<Block> {
+        let Some((open, hidden)) = self.due() else {
+            return vec![Block::Line(self.pick("The deadlines could not be read just now.", "Die Termine ließen sich gerade nicht lesen.").into())];
+        };
+        if open.is_empty() && hidden.is_empty() {
+            return vec![Block::Line(self.pick("No deadline in the next 14 days.", "Kein Termin in den nächsten 14 Tagen.").into())];
+        }
+        let left = open.len().saturating_sub(self.most(DATES));
         let mut blocks = vec![Block::Head(self.pick("Deadlines in the next 14 days", "Termine in den nächsten 14 Tagen").into())];
-        blocks.extend(open.into_iter().take(DATES).map(|(at, d)| {
+        blocks.extend(open.into_iter().take(self.most(DATES)).map(|(at, d)| {
             let o = &d.observation;
             // What is reported to the authorities is not named in a mail.
             let name = if o.source == DateSource::CraDeadline { self.pick("A CRA report", "Eine CRA-Meldung") } else { o.name.as_str() };
@@ -850,8 +894,8 @@ impl<'a> Writer<'a> {
                 }
                 let mut paid: Vec<_> = open.into_iter().filter(|r| r.cost_usd >= 0.005).collect();
                 paid.sort_by(|a, b| b.cost_usd.total_cmp(&a.cost_usd).then_with(|| a.key.cmp(&b.key)));
-                let left = paid.len().saturating_sub(COSTS);
-                blocks.extend(paid.into_iter().take(COSTS).map(|r| {
+                let left = paid.len().saturating_sub(self.most(COSTS));
+                blocks.extend(paid.into_iter().take(self.most(COSTS)).map(|r| {
                     let runs = self.count(r.runs as usize, ("run", "runs"), ("Lauf", "Läufe"));
                     let title = format!("{}: {}, {runs}", clean(r.label.as_deref().unwrap_or(&r.key)), self.money(r.cost_usd));
                     Block::Entry(Entry { title, link: self.page(Some(&r.key), "dir/budget"), lines: Vec::new() })
@@ -867,8 +911,8 @@ impl<'a> Writer<'a> {
             let is_over = |b: &budget::ScopeBudget| b.assessment.state == budget::State::Over;
             let mut limits: Vec<_> = report.budgets.iter().filter(|b| !self.is_reduced(Some(&b.scope))).filter_map(|b| Some((b, b.monthly_usd?))).collect();
             limits.sort_by_key(|(b, _)| !is_over(b));
-            let left = limits.len().saturating_sub(LIMITS);
-            for (b, limit) in limits.into_iter().take(LIMITS) {
+            let left = limits.len().saturating_sub(self.most(LIMITS));
+            for (b, limit) in limits.into_iter().take(self.most(LIMITS)) {
                 let over = is_over(b);
                 let title = if counted.iter().any(|path| is_below(path, &b.path)) {
                     let state = if over { self.pick("over its monthly limit", "über dem Monatslimit") } else { self.pick("within its monthly limit", "im Monatslimit") };
@@ -887,8 +931,28 @@ impl<'a> Writer<'a> {
 
     // ------------------------------------------------- what waited for this
 
-    fn noted(&self) -> Section {
-        let (open, hidden) = self.split(self.day.records.noted.iter().collect(), |m| m.item.scope.as_deref());
+    /// Whether a section above tells of `message` already: a run that failed,
+    /// or a date that is near.
+    fn is_told(&self, message: &OwnerMessage, failures: &[Failure<'_>]) -> bool {
+        let (item, runs) = (&message.item, self.day.records.runs.iter().flatten());
+        match item.source.as_str() {
+            om::SOURCE_OPERATIONS => {
+                let failed = runs.filter(|r| r.status == RunStatus::Failed).find(|r| item.run_id.as_ref() == Some(&r.id));
+                let told = failures.iter().filter(|f| !self.is_reduced(f.task.map(|t| t.scope.as_str()))).take(self.most(FAILED));
+                failed.is_some_and(|run| told.into_iter().any(|f| f.run.task_id == run.task_id))
+            }
+            om::SOURCE_DATES => {
+                let told = self.due().into_iter().flat_map(|(open, _)| open).take(self.most(DATES));
+                let is_of = |id: &str| item.key.strip_prefix("date:").and_then(|k| k.strip_prefix(id)).is_some_and(|k| k.starts_with(':'));
+                told.into_iter().any(|(_, d)| is_of(&d.observation.id))
+            }
+            _ => false,
+        }
+    }
+
+    fn noted(&self, failures: &[Failure<'_>]) -> Option<Section> {
+        let noted = self.day.records.noted.iter().filter(|m| !self.is_told(m, failures)).collect();
+        let (open, hidden) = self.split(noted, |m| m.item.scope.as_deref());
         let mut blocks: Vec<Block> = open
             .into_iter()
             .map(|m| {
@@ -906,7 +970,7 @@ impl<'a> Writer<'a> {
                 Language::De => format!("{later} weitere stehen im nächsten Bericht."),
             })
         }));
-        Section { title: self.pick("For the record", "Zur Kenntnis").into(), blocks }
+        (!blocks.is_empty()).then(|| Section { title: self.pick("For the record", "Zur Kenntnis").into(), blocks })
     }
 }
 

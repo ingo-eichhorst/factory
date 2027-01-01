@@ -1807,7 +1807,8 @@ records, without a model and without asking anybody outside, in `language:`:
 Each section is short and counts the rest; every entry has its link. The
 `report` messages are at the end, and a text from `factory notify` is settled
 with that; one of the Inbox stays there until its cause is gone, and is not
-in the next report again.
+in the next report again. One that a section above tells of already, such as
+a failed run, is not repeated there.
 
 - **Once a day.** When the daemon was down at the time, the report goes as
   soon as it is up, or when the quiet hours end; after several days there is
@@ -1818,6 +1819,18 @@ in the next report again.
   that the last did not arrive and covers its time too. One that was under
   way when the daemon went down is not sent again; the next says that nobody
   knows whether it arrived.
+- **Through a bridge** (`kind: imessage`) it counts as sent when the bridge
+  says that it went, and its `report` messages are settled when it arrived.
+  One that the bridge could not send is tried again like any other. One that
+  no bridge took until the next is due is taken back, and that next one says
+  so; if a bridge had it in its hands before it fell silent, it says that
+  nobody knows.
+- **On a chat it is shorter.** There it has at most 8000 characters, which is
+  all a bridge takes at once and two messages on Telegram. On a day with more
+  than that every section shows fewer entries and counts the rest; what still
+  does not fit is left out, from the end, with a line in its place. What needs
+  the owner stays, and so do the `report` messages; those beyond 3000
+  characters wait for the next report. A mail has all of it.
 - **Of a sensitive scope** every section has how many and the link on a
   reduced channel, no title and no amount; its cost is in no total either.
 - The first one comes at the next `at:` after the block got its
@@ -1876,7 +1889,7 @@ factory bridge imessage --channel owner-imessage
 - **When it does not work** there is an urgent message to the owner (`bridge:<channel>`),
   on the fallback: no bridge for 5 minutes while something waits, or for 15
   minutes at all; the database cannot be read; or Messages takes nothing. Only
-  a channel that a route names needs its bridge.
+  a channel that a route or the daily report names needs its bridge.
 - **What it shows** on its console is ids and states, never a word of a
   message or the recipient. The queue drops a text once it was sent or given
   up, and its rows after 30 days.

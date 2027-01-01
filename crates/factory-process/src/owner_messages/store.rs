@@ -350,13 +350,8 @@ mod tests {
         use super::super::report::State::{Failed, Sending, Sent};
         let store = OwnerMessageStore::in_memory().unwrap();
         let row = |day: &str, state| Row {
-            day: day.parse().unwrap(),
-            state,
-            until: at("2026-11-02T06:30:00Z"),
-            attempts: 0,
             channel: Some("mail".into()),
-            seen: serde_json::json!({ "controls": {} }),
-            error: None,
+            ..Row::new(day.parse().unwrap(), state, at("2026-11-02T06:30:00Z"), serde_json::json!({ "controls": {} }))
         };
         for (day, state) in [("2026-07-01", Sent), ("2026-11-02", Sending), ("2026-11-01", Failed), ("2026-11-02", Sent)] {
             store.write_report(row(day, state)).await.unwrap();

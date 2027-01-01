@@ -9,29 +9,42 @@
 //! The day's row is written before the send and again after it. Whatever
 //! happens in between, a day that has a row of a send gets no second one: a
 //! report that may not have arrived is said in the next, and two that did
-//! would teach the owner to read neither.
+//! would teach the owner to read neither. So it is with one that a channel's
+//! bridge has in its queue, too: each look at whether a report is due first
+//! asks what became of that one ([`L4Service::follow_report`]).
+//!
+//! The send itself holds nothing up. A mail server may take minutes to say
+//! no, and the outbox's pass goes on beside it: one report is under way at a
+//! time, because one worker sends them.
 
 use crate::l4_service::L4Service;
 use crate::outbox::{facts, Setup};
 use chrono::{DateTime, NaiveDate, Utc};
 use chrono_tz::Tz;
+use factory_agents::dispatch::Channels;
 use factory_core::error::{FactoryError, Result};
 use factory_core::run::Run;
 use factory_core::task::{Task, TaskEntry, TaskFilter};
 use factory_core::workflow::WorkflowRun;
+use factory_environment::channel_queue;
 use factory_environment::channels::{self as ch, Receipt};
+use factory_kernel::ChannelDeliveriesFact;
 use factory_process::owner_messages::config::{DailyReport, Language};
-use factory_process::owner_messages::report::{self, Before, Letter, Row, Step};
+use factory_process::owner_messages::report::{self, Before, Heard, Letter, Row, Step};
 use factory_process::owner_messages::{route, sha256_hex, Class, OwnerMessage, State};
 use std::collections::BTreeSet;
 
 /// How many of the last days' rows are looked at.
 const ROWS: u32 = 30;
 /// How much of what waits for the report one report takes along: as many
-/// messages, and as much of their text. The rest waits for the next; a
-/// channel has a longest message.
+/// messages, and as many characters of them. The rest waits for the next.
 const NOTED: usize = 40;
 const NOTED_CHARS: usize = 8_000;
+/// The longest report on a chat, and how much of it is for those messages.
+/// It is all that a bridge takes at once, and two messages on Telegram:
+/// more than that nobody reads there. A mail has no such end.
+const CHAT_LIMIT: usize = channel_queue::TEXT_LIMIT;
+const CHAT_NOTED_CHARS: usize = 3_000;
 /// How many workflow runs are looked at for the pull requests they opened.
 const WORKFLOWS: u32 = 200;
 
@@ -61,6 +74,8 @@ pub(crate) struct Job {
     /// What waits for this report, and how much more for the next.
     pub(crate) noted: Vec<OwnerMessage>,
     pub(crate) noted_later: usize,
+    /// How many characters it may have on this channel.
+    pub(crate) limit: Option<usize>,
 }
 
 /// The next report, for somebody who wants to see it before it goes.
@@ -85,14 +100,24 @@ impl L4Service<'_> {
     pub(crate) async fn report_due(&self, now: DateTime<Utc>) -> Result<Option<Due>> {
         let (setup, daily) = match self.setup().map(|s| (s.config.daily_report.clone(), s)) {
             Some((Some(daily), setup)) => (setup, daily),
-            _ => return self.report_off().await.map(|()| None),
+            _ => return self.report_off(now).await.map(|()| None),
         };
-        let _pass = self.state.outbox.pass.lock().await;
+        let _edit = self.state.outbox.report.lock().await;
         let mut rows = self.state.outbox.store.reports(ROWS).await?;
         if let Some(last) = rows.first_mut() {
-            if report::put_right(last, &daily, &setup.config, now) {
+            let was = last.clone();
+            let heard = self.follow_report(&setup, &daily, last, now).await?;
+            report::put_right(last, &daily, &setup.config, now);
+            if *last != was {
                 self.state.outbox.store.write_report(last.clone()).await?;
+            }
+            if last.state != was.state {
                 self.journal_report(last, serde_json::json!({})).await;
+            }
+            if heard == Heard::Arrived {
+                let channel = last.channel.as_deref().unwrap_or_default();
+                let data = serde_json::json!({ "day": last.day, "channel": channel });
+                self.outbox_entry("daily_report_arrived", format!("the report of {} arrived on {channel}", last.day), data).await;
             }
         }
         Ok(match report::step(&daily, &setup.config, &rows, now) {
@@ -102,12 +127,54 @@ impl L4Service<'_> {
         })
     }
 
+    /// What the bridge that has the last report says of it, in `last` and on
+    /// the messages in it. One that still waits when the next is due, or when
+    /// the report goes to another channel now, is taken back first.
+    async fn follow_report(&self, setup: &Setup, daily: &DailyReport, last: &mut Row, now: DateTime<Utc>) -> Result<Heard> {
+        let Some((channel, delivery)) = last.channel.clone().zip(last.delivery.clone()) else { return Ok(Heard::Nothing) };
+        let is_over = report::is_over(last, daily, &setup.config, now);
+        if last.state == report::State::Queued && (is_over || channel != daily.channel) {
+            // Not while the bridge has it in its hands. Then it is asked
+            // again in a moment, and the next one waits for the answer.
+            self.wiring.l3().port().withdraw(&channel, &delivery).await?;
+        }
+        let deliveries = self.wiring.facts().get::<ChannelDeliveriesFact>(&now).await?.deliveries;
+        let heard = report::follow(last, deliveries.iter().find(|d| d.id == delivery));
+        // One that went and of which nothing more was heard by now: the phone
+        // is off, or says nothing. It is as good as there.
+        if heard == Heard::Arrived || is_over && last.state == report::State::Sent {
+            // The messages before the row: a daemon that goes down in between
+            // finds the same answer again.
+            self.report_arrived(setup, last, now).await?;
+            last.settle();
+        }
+        Ok(heard)
+    }
+
+    /// The owner has the report in `row`, and with it the messages in it.
+    async fn report_arrived(&self, setup: &Setup, row: &Row, now: DateTime<Utc>) -> Result<()> {
+        let ids: Vec<String> = row.carries.keys().cloned().collect();
+        let members = self.state.outbox.store.get(&ids).await?;
+        let members: Vec<&OwnerMessage> = members.iter().filter(|m| row.has(m)).collect();
+        self.report_has(setup, row.channel.as_deref().unwrap_or_default(), &members, now).await
+    }
+
+    /// `members` went to the owner with the report on `channel`.
+    async fn report_has(&self, setup: &Setup, channel: &str, members: &[&OwnerMessage], now: DateTime<Utc>) -> Result<()> {
+        let told = |m: &OwnerMessage| !setup.reduced(m, ch::find(&setup.channels, channel));
+        self.after_send(setup, members, now, |m| route::went(m, channel, told(m), now)).await
+    }
+
     async fn report_job(&self, setup: &Setup, daily: &DailyReport, rows: &[Row], day: NaiveDate, now: DateTime<Utc>) -> Result<Job> {
         let channel = ch::find(&setup.channels, &daily.channel);
         let reduced = setup.scopes.scopes.iter().map(|s| s.name.clone()).chain(setup.sensitive.clone());
+        // What is in a report that is still under way is not in this one, too.
+        let under_way = |m: &OwnerMessage| rows.first().is_some_and(|last| last.has(m));
         let open = self.state.outbox.store.known(now).await?;
         let (waiting, others): (Vec<_>, Vec<_>) =
-            open.into_iter().filter(OwnerMessage::is_open).partition(|m| report::waits_for_it(m, &setup.config));
+            open.into_iter().filter(|m| m.is_open() && !under_way(m)).partition(|m| report::waits_for_it(m, &setup.config));
+        let limit = channel.filter(|c| c.kind != ch::ChannelKind::Email).map(|_| CHAT_LIMIT);
+        let room = if limit.is_some() { CHAT_NOTED_CHARS } else { NOTED_CHARS };
         let mut chars = 0;
         let mut noted = waiting.clone();
         noted.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
@@ -115,8 +182,9 @@ impl L4Service<'_> {
             .iter()
             .take_while(|m| {
                 let first = chars == 0;
-                chars += m.item.title.chars().count() + m.item.text.chars().count();
-                first || chars <= NOTED_CHARS
+                let link = setup.link(&m.item.href).unwrap_or_default();
+                chars += [&m.item.title, &m.item.text, &link].iter().map(|s| s.chars().count()).sum::<usize>();
+                first || chars <= room
             })
             .count();
         noted.truncate(fits.min(NOTED));
@@ -136,44 +204,50 @@ impl L4Service<'_> {
             needs: others.into_iter().filter(|m| matches!(m.class, Class::Urgent | Class::Question) && m.state != State::WithManager).collect(),
             noted_later: waiting.len() - noted.len(),
             noted,
+            limit,
         })
     }
 
     /// The report was switched on: `seen` is what the first one is compared
     /// with.
     pub(crate) async fn report_started(&self, day: NaiveDate, seen: serde_json::Value, now: DateTime<Utc>) -> Result<()> {
-        let _pass = self.state.outbox.pass.lock().await;
+        let _edit = self.state.outbox.report.lock().await;
         if self.state.outbox.store.reports(1).await?.is_empty() {
-            let row = Row { day, state: report::State::Started, until: now, attempts: 0, channel: None, seen, error: None };
-            self.state.outbox.store.write_report(row).await?;
+            self.state.outbox.store.write_report(Row::new(day, report::State::Started, now, seen)).await?;
         }
         Ok(())
     }
 
     /// There is no report any more. Once it is switched on again it starts
     /// over, and does not make up for the days between.
-    pub(crate) async fn report_off(&self) -> Result<()> {
-        let _pass = self.state.outbox.pass.lock().await;
-        if !self.state.outbox.store.reports(1).await?.is_empty() {
-            self.state.outbox.store.forget_reports().await?;
+    pub(crate) async fn report_off(&self, now: DateTime<Utc>) -> Result<()> {
+        let _edit = self.state.outbox.report.lock().await;
+        let Some(last) = self.state.outbox.store.reports(1).await?.pop() else { return Ok(()) };
+        if let Some((channel, delivery)) = last.channel.as_ref().zip(last.delivery.as_ref()) {
+            match (last.state, self.setup()) {
+                (report::State::Sent, Some(setup)) => self.report_arrived(&setup, &last, now).await?,
+                // What a bridge has in its hands this moment still goes.
+                _ => drop(self.wiring.l3().port().withdraw(channel, delivery).await?),
+            }
         }
-        Ok(())
+        self.state.outbox.store.forget_reports().await
     }
 
     /// Send what was written for `job`; `seen` is what the next one is
-    /// compared with.
+    /// compared with. Nothing is held while the channel takes its time.
     pub(crate) async fn report_send(&self, job: Job, letter: Letter, seen: serde_json::Value) -> Result<()> {
         let Some(setup) = self.setup() else { return Ok(()) };
         let Some(daily) = setup.config.daily_report.clone() else { return Ok(()) };
-        let _pass = self.state.outbox.pass.lock().await;
+        let edit = self.state.outbox.report.lock().await;
         let rows = self.state.outbox.store.reports(ROWS).await?;
         // While it was being written the block may have changed.
         if daily.channel != job.channel || report::step(&daily, &setup.config, &rows, job.now) != Step::Write(job.day) {
             return Ok(());
         }
         let attempts = rows.first().filter(|r| r.day == job.day).map_or(0, |r| r.attempts);
-        let mut row = Row { day: job.day, state: report::State::Sending, until: job.now, attempts, channel: Some(job.channel.clone()), seen, error: None };
+        let mut row = Row { attempts, channel: Some(job.channel.clone()), ..Row::new(job.day, report::State::Sending, job.now, seen) };
         self.state.outbox.store.write_report(row.clone()).await?;
+        drop(edit);
 
         let sizes = serde_json::json!({
             "text": { "bytes": letter.text.len(), "sha256": sha256_hex(letter.text.as_bytes()) },
@@ -186,20 +260,28 @@ impl L4Service<'_> {
             ..crate::outbox::plain(&job.channel, letter.text, format!("report:{}", job.day))
         };
         let receipt = self.hand_down(outgoing).await;
+        let _edit = self.state.outbox.report.lock().await;
         match &receipt {
-            Ok(Receipt::Unconfirmed { .. }) => row.state = report::State::Unconfirmed,
-            Ok(_) => row.state = report::State::Sent,
-            Err(e) => {
-                report::did_not_go(&mut row, &e.to_string());
-                tracing::warn!(channel = job.channel, "the daily report was not sent; `factory notifications preview` says why");
+            // Nothing of it went yet, and the messages in it wait on.
+            Ok(Receipt::Queued { id }) => {
+                row.state = report::State::Queued;
+                row.delivery = Some(id.clone());
+                row.carries = job.noted.iter().map(|m| (m.id.clone(), m.digest.clone())).collect();
             }
+            Ok(Receipt::Unconfirmed { .. }) => row.state = report::State::Unconfirmed,
+            Ok(Receipt::Sent { .. } | Receipt::Repeat { .. }) => row.state = report::State::Sent,
+            Err(e) => report::did_not_go(&mut row, &e.to_string()),
         }
-        self.state.outbox.store.write_report(row.clone()).await?;
+        let is_there = |r: &Row| r.day == row.day && r.state == report::State::Sending;
+        if self.state.outbox.store.reports(1).await?.first().is_some_and(is_there) {
+            self.state.outbox.store.write_report(row.clone()).await?;
+        } else if let Some(delivery) = &row.delivery {
+            // Switched off in the meantime: nobody would follow it.
+            self.wiring.l3().port().withdraw(&job.channel, delivery).await?;
+        }
         self.journal_report(&row, sizes).await;
-        if receipt.is_ok() {
-            let members: Vec<&OwnerMessage> = job.noted.iter().collect();
-            let told = |m: &OwnerMessage| !setup.reduced(m, ch::find(&setup.channels, &job.channel));
-            self.after_send(&setup, &members, job.now, |m| route::went(m, &job.channel, told(m), job.now)).await?;
+        if receipt.is_ok() && row.delivery.is_none() {
+            self.report_has(&setup, &job.channel, &job.noted.iter().collect::<Vec<_>>(), job.now).await?;
         }
         Ok(())
     }
@@ -213,17 +295,21 @@ impl L4Service<'_> {
         }
         let channel = row.channel.as_deref().unwrap_or_default();
         let (kind, said) = match row.state {
+            report::State::Queued => ("daily_report_handed", format!("the report of {} was handed to the bridge of {channel}", row.day)),
             report::State::Sent => ("daily_report_sent", format!("the report of {} went to {channel}", row.day)),
             report::State::Unconfirmed => ("daily_report_sent", format!("the report of {} went to {channel}, which did not confirm it", row.day)),
             report::State::Failed => ("daily_report_failed", format!("{channel} did not take the report of {}; it is given up", row.day)),
             _ => ("daily_report_failed", format!("{channel} did not take the report of {}; it is tried again", row.day)),
         };
         self.outbox_entry(kind, said, data).await;
+        if kind == "daily_report_failed" {
+            tracing::warn!(channel, "the daily report was not sent; `factory notifications preview` says why");
+        }
     }
 
     /// The block was written anew: one that was given up is tried again.
     pub(crate) async fn report_again(&self) -> Result<()> {
-        let _pass = self.state.outbox.pass.lock().await;
+        let _edit = self.state.outbox.report.lock().await;
         if let Some(mut last) = self.state.outbox.store.reports(1).await?.pop() {
             if report::try_again(&mut last) {
                 self.state.outbox.store.write_report(last).await?;

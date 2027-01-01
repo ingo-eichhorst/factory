@@ -710,3 +710,31 @@ async fn neither_the_journal_nor_the_log_says_what_went_over_the_bridge_or_came_
 fn the_rig_writes_to_nobody_real() {
     assert!(OWNER.ends_with("@example.com") && om::OWNER == "owner");
 }
+
+/// The line that says what an answer did is a send of its own and nobody's
+/// message: the report has neither it nor the question it settled, and what
+/// was put in for the report once.
+#[tokio::test]
+async fn the_daily_report_says_nothing_of_the_lines_that_went_back_and_a_note_once() {
+    let rig = calm(&format!("{ROUTES}  daily_report: {{ channel: mac, at: \"07:30\" }}\n"));
+    let now = Utc::now();
+    rig.engine.send_daily_report(now - Duration::days(2)).await.unwrap();
+    let task = rig.task("demo", "Tidy up", |_| {}).await;
+    rig.asks_with(&task, "Which of these?", Some(&several())).await;
+    rig.look_and_carry(1).await;
+    assert_eq!(rig.write("in-1", "1 3", None).await, ReplyOutcome::Taken);
+    let line = rig.line("guid-2").await;
+    assert!(line.contains("1 and 3 taken"));
+    rig.notify(None, "A fact for the morning", Some(Class::Report), None).await.unwrap();
+    assert!(rig.look_and_carry(3).await.is_empty(), "it waits for the report");
+
+    rig.engine.send_daily_report(now + Duration::days(1)).await.unwrap();
+    let report = rig.claim().await.message.unwrap();
+    assert!(report.text.contains("nothing needs you"), "{}", report.text);
+    assert_eq!(report.text.matches("A fact for the morning").count(), 1, "{}", report.text);
+    assert!(!report.text.contains("taken") && !report.text.contains("Which of these?"), "{}", report.text);
+    rig.report(&report, DeliveryState::Delivered, Some("guid-4")).await;
+    rig.engine.send_daily_report(now + Duration::days(1) + Duration::minutes(1)).await.unwrap();
+    assert!(!rig.message("notify:").await.is_open(), "and it is over with the report");
+    assert!(rig.look_and_carry(5).await.is_empty());
+}

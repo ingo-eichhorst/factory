@@ -240,7 +240,7 @@ fn earlier(scope: &str) -> Seen {
 }
 
 fn day<'a>(records: &'a Records, seen: Option<&'a Seen>, frame: &'a Frame) -> Day<'a> {
-    Day { since: ago(1440), now: now(), before: Before::Fine, seen, frame, kinds: KINDS, records }
+    Day { since: ago(1440), now: now(), before: Before::Fine, seen, frame, kinds: KINDS, records, limit: None }
 }
 
 fn written(records: &Records, seen: Option<&Seen>, frame: &Frame) -> Letter {
@@ -668,4 +668,122 @@ fn a_pull_request_is_read_from_its_address_alone() {
                 https://github.com/pull/9, https://github.com/acme/site/pull/new or http://github.com/acme/site/pull/5.";
     assert_eq!(pull_requests(text), ["https://github.com/acme/site/pull/12", "https://gitlab.example/group/sub/app/-/merge_requests/7"]);
     assert_eq!(pull_name("https://github.com/acme/site/pull/12"), "acme/site#12");
+}
+
+/// More of everything than any section shows, in scopes that may be told of
+/// and in some that may not.
+fn too_much() -> Records {
+    let of = |n: i64| format!("scope-{n}");
+    let name = |what: &str, n: i64| format!("{what} {n} {}", "with a long name ".repeat(8));
+    let words = "somebody's own words, and many of them, ".repeat(10);
+    let needs = (0..30).map(|n| {
+        let mut asks = message(&format!("ask-{n}"), Class::Question, &of(n), &name("Question", n));
+        (asks.item.text, asks.item.recommendation) = (words.clone(), Some(words.clone()));
+        asks
+    });
+    let mut note = message("note", Class::Report, "scope-1", "The note");
+    (note.item.source, note.item.text) = (SOURCE_NOTIFY.into(), format!("{}the end of the note", "a line of it\n".repeat(200)));
+    let tasks = (0..90).map(|n| task(&format!("t{n}"), &of(n % 30), &name("Task", n)));
+    let said = |n: i64| format!("https://github.com/acme/a-repository-with-a-long-name/pull/{n}");
+    let runs = (0..90).map(|n| match n % 3 {
+        0 => because(run(&format!("r{n}"), &format!("t{n}"), RunStatus::Failed, n), &words),
+        _ => says(run(&format!("r{n}"), &format!("t{n}"), RunStatus::Done, n), &said(n)),
+    });
+    let decided = |n: i64| journal(&format!("t{n}"), KINDS.decided, json!({ "decision_task": format!("d{n}"), "answer": words, "reason": words }));
+    let rows = || (0..30).map(|n| row(&of(n), 2, 7.77)).collect::<Vec<_>>();
+    let limits: Vec<String> = (0..30).map(of).collect();
+    Records {
+        needs: Some(needs.collect()),
+        noted: vec![note],
+        tasks: Some(tasks.collect()),
+        runs: Some(runs.collect()),
+        decisions: Some((0..30).map(decided).collect()),
+        dates: Some((0..30).map(|n| date(&format!("d{n}"), Some(&of(n)), now() + Duration::days(3))).collect()),
+        spend: Some(spend(rows())),
+        budgets: Some(budgets(rows(), &limits.iter().map(|s| (s.as_str(), s.as_str(), 5.0, 7.77)).collect::<Vec<_>>())),
+        ..quiet()
+    }
+}
+
+#[test]
+fn a_chat_gets_less_of_every_section_and_a_mail_all_of_it() {
+    let records = too_much();
+    let frame = Frame { reduced: (20..30).map(|n| format!("scope-{n}")).collect(), ..frame() };
+    let whole = written(&records, None, &frame);
+    let long = whole.text.chars().count();
+    assert!(long > 16_000, "{long}");
+    let on_a_chat = |limit| write(&Day { limit: Some(limit), ..day(&records, None, &frame) });
+    assert_eq!(on_a_chat(long).text, whole.text, "what fits is left as it is");
+
+    // Half the entries, a quarter, and then one: every section is there, says
+    // how much more there is, and the note is whole.
+    for (limit, more) in [(long - 1, "and 15 more"), (long / 2, "and 18 more"), (8_000, "and 19 more")] {
+        let letter = on_a_chat(limit);
+        let n = letter.text.chars().count();
+        assert!(n <= limit, "{n} of {limit}");
+        assert!(!letter.text.contains("Left out"), "{}", letter.text);
+        for title in ["What needs you", "What the manager decided for you", "What failed", "What was finished", "Policies, goals and deadlines", "Cost and usage"] {
+            assert!(section(&letter, title).contains("more"), "{title}: {}", letter.text);
+        }
+        assert!(section(&letter, "What needs you").contains(more), "{more}: {}", letter.text);
+        assert!(section(&letter, "For the record").contains("the end of the note"));
+        assert_eq!(letter.subject, whole.subject);
+    }
+
+    // No room for one of each either: what goes says so, what needs the
+    // owner and what is said nowhere else stays.
+    let least = on_a_chat(4_600);
+    assert!(least.text.chars().count() <= 4_600);
+    assert!(section(&least, "Cost and usage").trim_end().ends_with("Left out: the report would be too long for this channel. Look in Factory."), "{}", least.text);
+    assert!(section(&least, "What needs you").contains("• Question ") && least.text.contains("the end of the note"));
+    assert!(!on_a_chat(10).text.is_empty(), "the channel says that it is too long");
+}
+
+/// A rule can send a source's messages to the report, which has a section of
+/// its own for some of them.
+#[test]
+fn what_a_section_tells_is_not_noted_a_second_time() {
+    let failed = |id: &str, run: &str| {
+        let mut m = message(id, Class::Report, "site", &format!("note of {id}"));
+        m.item.run_id = Some(run.into());
+        m
+    };
+    let mut due = message("near", Class::Report, "site", "note of near");
+    (due.item.source, due.item.key, due.item.task_id) = (om::SOURCE_DATES.into(), "date:near:seven_days".into(), None);
+    let mut far = due.clone();
+    (far.item.key, far.item.title) = ("date:nearer:lead".into(), "note of far".into());
+    let records = Records {
+        noted: vec![failed("t1", "r1"), due, far, failed("t2", "r2")],
+        tasks: Some(vec![task("t1", "site", "Import"), task("t2", "site", "Export")]),
+        // Of the second it is a question that waits, not the failure.
+        runs: Some(vec![because(run("r1", "t1", RunStatus::Failed, 90), "no room"), run("r2", "t2", RunStatus::Blocked, 10)]),
+        dates: Some(vec![date("near", Some("site"), now() + Duration::days(3)), date("nearer", Some("site"), now() + Duration::days(60))]),
+        ..quiet()
+    };
+    let letter = written(&records, None, &frame());
+    let noted = section(&letter, "For the record");
+    assert!(noted.contains("note of t2") && noted.contains("note of far"), "{noted}");
+    assert!(!letter.text.contains("note of t1") && !letter.text.contains("note of near"), "{}", letter.text);
+    assert!(section(&letter, "What failed").contains("Import") && letter.text.contains("name of near"));
+
+    // With nothing else for it there is no such section.
+    let one = Records { noted: records.noted[..1].to_vec(), ..records };
+    assert!(!written(&one, None, &frame()).text.to_lowercase().contains("for the record"));
+}
+
+#[test]
+fn a_bridge_that_is_silent_says_what_to_do_and_has_words_of_its_own_afterwards() {
+    let mut silent = message("bridge", Class::Urgent, "site", "The bridge of mac is silent");
+    (silent.item.source, silent.item.kind, silent.item.scope, silent.item.task_id) = (om::SOURCE_BRIDGE.into(), om::KIND_BRIDGE.into(), None, None);
+    silent.item.text = "Nothing has been heard of it since Mon 2 Nov, 05:10, so nothing is sent on mac and no reply arrives. \
+                        Start it in a terminal of your own session: factory bridge imessage --channel mac"
+        .into();
+    let settled = journal("d1", KINDS.decision, json!({ "decision": "settle", "reason": "It runs again.", "items": [{ "kind": om::KIND_BRIDGE }] }));
+    let records = Records { needs: Some(vec![silent]), decisions: Some(vec![settled]), ..quiet() };
+    let letter = written(&records, None, &frame());
+    let needs = section(&letter, "What needs you");
+    assert!(needs.contains("Urgent: The bridge of mac is silent") && needs.contains("factory bridge imessage --channel mac\n"), "whole, with what to do at its end: {needs}");
+    assert!(section(&letter, "What the manager decided for you").contains("A channel's bridge that did not work\n  Dealt with."), "{}", letter.text);
+    let german = written(&records, None, &Frame { language: Language::De, ..frame() });
+    assert!(german.text.contains("Die Brücke eines Kanals, die nicht arbeitete"), "{}", german.text);
 }

@@ -50,7 +50,7 @@ const LISTED: u32 = 100;
 pub(crate) struct Outbox {
     pub(crate) store: OwnerMessageStore,
     /// One pass at a time, sends included.
-    pub(crate) pass: tokio::sync::Mutex<()>,
+    pass: tokio::sync::Mutex<()>,
     /// Held while rows are read, changed and written back, and never while
     /// something is being sent: `factory notify owner` does not wait for a
     /// channel that hangs.
@@ -60,13 +60,16 @@ pub(crate) struct Outbox {
     follow: tokio::sync::Mutex<()>,
     /// One reply at a time, so that the same one is not taken twice.
     replies: tokio::sync::Mutex<()>,
+    /// Held while the daily report's row is read, changed and written back,
+    /// and like `edit` never while the report is being sent.
+    pub(crate) report: tokio::sync::Mutex<()>,
     /// Something was put in, or the routes were changed: look now.
     wake: tokio::sync::Notify,
 }
 
 impl Outbox {
     pub(crate) fn new(store: OwnerMessageStore) -> Self {
-        Self { store, pass: Default::default(), edit: Default::default(), follow: Default::default(), replies: Default::default(), wake: Default::default() }
+        Self { store, pass: Default::default(), edit: Default::default(), follow: Default::default(), replies: Default::default(), report: Default::default(), wake: Default::default() }
     }
 }
 
@@ -758,7 +761,7 @@ impl L4Service<'_> {
     /// an earlier one left open is settled; with nothing left, nothing is
     /// written.
     pub(crate) async fn outbox_off(&self, now: DateTime<Utc>) -> Result<()> {
-        self.report_off().await?;
+        self.report_off(now).await?;
         let _edit = self.state.outbox.edit.lock().await;
         let mut open = self.state.outbox.store.known(now).await?;
         open.retain(OwnerMessage::is_open);

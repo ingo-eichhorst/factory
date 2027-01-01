@@ -10,12 +10,19 @@
 //!
 //! What a report said is not kept. A failed one is written anew for its next
 //! try, from the records as they are then.
+//!
+//! A channel with a bridge only takes a report into its queue, and says
+//! later what became of it ([`State::Queued`], [`follow`]). Until then it has
+//! not gone, and no second one is written: it goes, or it is taken back, and
+//! the next one says that it did not arrive.
 
 use super::config::{DailyReport, Notifications, SendTiming};
 use super::route::{Clock, RETRY_MINUTES};
 use super::{OwnerMessage, State as MessageState};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
+use factory_kernel::{ChannelDelivery, DeliveryState};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// A report that missed its time by more than this goes when the quiet hours
 /// are over. Before that it is on time, and its time is the owner's choice.
@@ -33,6 +40,8 @@ pub enum State {
     Waiting,
     /// Handed to its channel, and no answer yet.
     Sending,
+    /// In the queue of its channel's bridge, which has not said that it went.
+    Queued,
     Sent,
     /// It went, and nobody said whether it arrived.
     Unconfirmed,
@@ -57,6 +66,31 @@ pub struct Row {
     /// Why the last try failed, as the channel reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What its channel's queue calls it, for as long as the bridge may say
+    /// more about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
+    /// The messages in it while that is so: their digests by their ids. They
+    /// wait until it has arrived.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub carries: BTreeMap<String, String>,
+}
+
+impl Row {
+    pub fn new(day: NaiveDate, state: State, until: DateTime<Utc>, seen: serde_json::Value) -> Self {
+        Self { day, state, until, attempts: 0, channel: None, seen, error: None, delivery: None, carries: BTreeMap::new() }
+    }
+
+    /// Whether `message`, as it is now, is in a report that is under way.
+    pub fn has(&self, message: &OwnerMessage) -> bool {
+        self.carries.get(&message.id) == Some(&message.digest)
+    }
+
+    /// It arrived, or its bridge has nothing more to say about it.
+    pub fn settle(&mut self) {
+        self.delivery = None;
+        self.carries.clear();
+    }
 }
 
 /// A report as it goes out.
@@ -97,15 +131,21 @@ pub enum Step {
 pub fn step(daily: &DailyReport, config: &Notifications, rows: &[Row], now: DateTime<Utc>) -> Step {
     let clock = Clock::new(config);
     let (day, due) = clock.latest(daily.at.time(), now);
+    let by_night = due + Duration::minutes(LATE_MINUTES) < now && clock.is_quiet(now);
     match rows.first() {
         None => Step::Start(day),
-        Some(last) if last.day < day => {
-            let late = due + Duration::minutes(LATE_MINUTES) < now;
-            if late && clock.is_quiet(now) { Step::Nothing } else { Step::Write(day) }
-        }
-        Some(last) if last.day == day && last.state == State::Waiting && again_at(last) <= now => Step::Write(day),
+        // One that may still go: two could arrive.
+        Some(last) if matches!(last.state, State::Sending | State::Queued) => Step::Nothing,
+        Some(last) if last.day < day && !by_night => Step::Write(day),
+        // An hour after it went a bridge may say that it did not arrive.
+        Some(last) if last.day == day && last.state == State::Waiting && again_at(last) <= now && !by_night => Step::Write(day),
         Some(_) => Step::Nothing,
     }
+}
+
+/// Whether the day of `last` is over: the next report is due.
+pub fn is_over(last: &Row, daily: &DailyReport, config: &Notifications, now: DateTime<Utc>) -> bool {
+    last.day < Clock::new(config).latest(daily.at.time(), now).0
 }
 
 fn again_at(row: &Row) -> DateTime<Utc> {
@@ -127,23 +167,70 @@ pub fn next_at(daily: &DailyReport, config: &Notifications, rows: &[Row], now: D
 /// Put right what a daemon that went down left in the newest row; whether
 /// there was anything. `now` is between two sends, so nothing is under way.
 pub fn put_right(last: &mut Row, daily: &DailyReport, config: &Notifications, now: DateTime<Utc>) -> bool {
-    let (day, _) = Clock::new(config).latest(daily.at.time(), now);
     match last.state {
         State::Sending => {
             last.state = State::Unconfirmed;
             last.error = Some("Factory was stopped while it was being sent".into());
         }
         // Its day is over, and the next one is due.
-        State::Waiting if last.day < day => last.state = State::Failed,
+        State::Waiting if is_over(last, daily, config, now) => last.state = State::Failed,
         _ => return false,
     }
     true
 }
 
+/// What a bridge said of a report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard {
+    Nothing,
+    /// The app took it.
+    Went,
+    /// It is on the owner's device.
+    Arrived,
+    /// It did not go or did not arrive, or nobody knows.
+    Lost,
+}
+
+/// Write down in `row` what its channel's queue says of it. `None` is a queue
+/// that has forgotten it, after weeks.
+pub fn follow(row: &mut Row, delivery: Option<&ChannelDelivery>) -> Heard {
+    let Some(delivery) = delivery else {
+        if row.state != State::Queued {
+            return Heard::Nothing;
+        }
+        (row.state, row.error) = (State::Unconfirmed, Some("nothing is known of it any more".into()));
+        row.settle();
+        return Heard::Lost;
+    };
+    match delivery.state {
+        DeliveryState::Queued => Heard::Nothing,
+        DeliveryState::Sent if row.state == State::Sent => Heard::Nothing,
+        DeliveryState::Sent => {
+            row.state = State::Sent;
+            Heard::Went
+        }
+        DeliveryState::Delivered | DeliveryState::Read => {
+            row.state = State::Sent;
+            Heard::Arrived
+        }
+        DeliveryState::Failed => {
+            let why = delivery.error.as_deref().unwrap_or("the bridge did not say why");
+            match delivery.may_have_gone {
+                // Sent again it could arrive twice.
+                true => (row.state, row.error) = (State::Unconfirmed, Some(format!("{why}, and the bridge had had it in its hands"))),
+                false => did_not_go(row, why),
+            }
+            row.settle();
+            Heard::Lost
+        }
+    }
+}
+
 /// Whether the owner has it, as far as anybody knows: what comes after it is
-/// news, and what was in it is not.
+/// news, and what was in it is not. One in a bridge's queue will have gone
+/// when the next one is written, or it will have been taken back.
 fn went(row: &Row) -> bool {
-    matches!(row.state, State::Started | State::Sent | State::Unconfirmed)
+    matches!(row.state, State::Started | State::Queued | State::Sent | State::Unconfirmed)
 }
 
 /// What the report of `day` has to say of the ones before it, and where it
@@ -204,7 +291,7 @@ mod tests {
     }
 
     fn row(on: &str, state: State, until: &str) -> Row {
-        Row { day: day(on), state, until: at(until), attempts: 0, channel: None, seen: on.into(), error: None }
+        Row::new(day(on), state, at(until), on.into())
     }
 
     fn what(config: &Notifications, rows: &[Row], now: &str) -> Step {
@@ -322,5 +409,75 @@ mod tests {
         assert_eq!(since(&[], day("2026-11-20"), now), (now - Duration::days(1), Before::Fine));
         let long_ago = [row("2026-11-02", State::Sent, "2026-11-02T06:30:00Z")];
         assert_eq!(since(&long_ago, day("2026-11-20"), now).0, now - Duration::days(7));
+    }
+    fn says(state: DeliveryState) -> ChannelDelivery {
+        let failed = state == DeliveryState::Failed;
+        ChannelDelivery {
+            id: "d1".into(),
+            channel: "mac".into(),
+            state,
+            queued_at: at("2026-11-03T06:30:00Z"),
+            at: at("2026-11-03T06:31:00Z"),
+            channel_id: None,
+            error: failed.then(|| "exit status 1".into()),
+            may_have_gone: false,
+        }
+    }
+
+    fn queued(on: &str) -> Row {
+        let carries = BTreeMap::from([("m1".to_string(), "digest".to_string())]);
+        Row { delivery: Some("d1".into()), carries, channel: Some("mac".into()), ..row(on, State::Queued, &format!("{on}T06:30:00Z")) }
+    }
+
+    #[test]
+    fn one_in_a_bridges_queue_has_not_gone_and_no_other_is_written_beside_it() {
+        let c = config("");
+        let mut today = queued("2026-11-03");
+        for now in ["2026-11-03T06:31:00Z", "2026-11-04T06:30:00Z", "2026-11-09T12:00:00Z"] {
+            assert_eq!(what(&c, &[today.clone()], now), Step::Nothing, "{now}");
+        }
+        let daily = c.daily_report.as_ref().unwrap();
+        assert!(!is_over(&today, daily, &c, at("2026-11-04T06:29:00Z")) && is_over(&today, daily, &c, at("2026-11-04T06:30:00Z")));
+        assert_eq!(next_at(daily, &c, &[today.clone()], at("2026-11-03T06:31:00Z")), at("2026-11-04T06:30:00Z"));
+
+        assert_eq!((follow(&mut today, Some(&says(DeliveryState::Queued))), today.state), (Heard::Nothing, State::Queued));
+        assert_eq!((follow(&mut today, Some(&says(DeliveryState::Sent))), today.state), (Heard::Went, State::Sent));
+        assert_eq!(follow(&mut today, Some(&says(DeliveryState::Sent))), Heard::Nothing);
+        assert!(today.delivery.is_some() && !today.carries.is_empty(), "the phone may still say that it has it, or not");
+        assert_eq!((follow(&mut today, Some(&says(DeliveryState::Read))), today.state), (Heard::Arrived, State::Sent));
+        assert_eq!(what(&c, &[today], "2026-11-04T06:30:00Z"), Step::Write(day("2026-11-04")));
+    }
+
+    #[test]
+    fn one_a_bridge_lost_is_tried_again_and_one_it_may_have_sent_is_not() {
+        let c = config("quiet_hours: { from: \"21:00\", until: \"07:00\" }");
+        for mut today in [queued("2026-11-03"), Row { state: State::Sent, ..queued("2026-11-03") }] {
+            assert_eq!(follow(&mut today, Some(&says(DeliveryState::Failed))), Heard::Lost);
+            assert_eq!((today.state, today.attempts, today.delivery.as_ref(), today.carries.len()), (State::Waiting, 1, None, 0));
+            assert_eq!(what(&c, &[today.clone()], "2026-11-03T06:31:00Z"), Step::Write(day("2026-11-03")));
+            // It took the app until the night to say so.
+            assert_eq!(what(&c, &[today], "2026-11-03T22:00:00Z"), Step::Nothing);
+        }
+        let mut today = queued("2026-11-03");
+        assert_eq!(follow(&mut today, Some(&ChannelDelivery { may_have_gone: true, ..says(DeliveryState::Failed) })), Heard::Lost);
+        assert_eq!((today.state, what(&c, &[today.clone()], "2026-11-03T12:00:00Z")), (State::Unconfirmed, Step::Nothing));
+        assert_eq!(since(&[today], day("2026-11-04"), at("2026-11-04T06:30:00Z")).1, Before::Unconfirmed(day("2026-11-03")));
+
+        // Weeks later the queue has no trace of it, and the next one goes.
+        let mut forgotten = queued("2026-11-03");
+        assert_eq!((follow(&mut forgotten, None), forgotten.state), (Heard::Lost, State::Unconfirmed));
+        assert_eq!(what(&c, &[forgotten], "2026-12-24T06:30:00Z"), Step::Write(day("2026-12-24")));
+        let mut went = Row { state: State::Sent, ..queued("2026-11-03") };
+        assert_eq!((follow(&mut went, None), went.state), (Heard::Nothing, State::Sent));
+    }
+
+    /// A row that an earlier version wrote, and what one says of its messages.
+    #[test]
+    fn a_row_keeps_no_words_and_an_older_one_is_read() {
+        let old: Row = serde_json::from_str(r#"{"day":"2026-11-03","state":"sent","until":"2026-11-03T06:30:00Z","seen":{}}"#).unwrap();
+        assert_eq!(old.delivery, None);
+        let text = serde_json::to_string(&queued("2026-11-03")).unwrap();
+        assert!(text.contains(r#""carries":{"m1":"digest"}"#), "{text}");
+        assert_eq!(serde_json::from_str::<Row>(&text).unwrap(), queued("2026-11-03"));
     }
 }

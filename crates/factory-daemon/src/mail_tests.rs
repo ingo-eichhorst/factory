@@ -10,7 +10,9 @@ use chrono::{DateTime, Utc};
 use factory_core::config::{Config, Factory, Scope};
 use factory_core::protocol::{Envelope, NotifyOutcome, Payload, Request, Response};
 use factory_core::task::TaskEntry;
+use factory_environment::channel_queue::ClaimedMessage;
 use factory_environment::mail::reading::{header, part};
+use factory_kernel::DeliveryState;
 use factory_plugins::{Registry, SqliteStore};
 use factory_process::owner_messages::sync::Gathered;
 use factory_process::owner_messages::{self as om, Class, OwnerItem, OwnerMessage, State, OUTBOX_JOURNAL};
@@ -68,12 +70,14 @@ pub(crate) struct FakeMailServer {
     port: u16,
     mode: Arc<Mutex<Mode>>,
     mails: Arc<Mutex<Vec<Mail>>>,
+    /// The connections a mail is held on.
+    held: Arc<Mutex<Vec<TcpStream>>>,
 }
 
 impl FakeMailServer {
     pub(crate) fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let server = Self { port: listener.local_addr().unwrap().port(), mode: Arc::new(Mutex::new(Mode::Takes)), mails: Default::default() };
+        let server = Self { port: listener.local_addr().unwrap().port(), mode: Arc::new(Mutex::new(Mode::Takes)), mails: Default::default(), held: Default::default() };
         let here = server.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -89,6 +93,13 @@ impl FakeMailServer {
 
     pub(crate) fn mode(&self, mode: Mode) {
         *self.mode.lock().unwrap() = mode;
+    }
+
+    /// End the connections that [`Mode::Holds`] holds.
+    pub(crate) fn hang_up(&self) {
+        for stream in self.held.lock().unwrap().drain(..) {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
     }
 
     pub(crate) fn mails(&self) -> Vec<Mail> {
@@ -129,6 +140,9 @@ impl FakeMailServer {
                             Some(line) if line == ".\r\n" => break,
                             Some(line) => mail.message.push_str(line.strip_prefix('.').unwrap_or(&line)),
                         }
+                    }
+                    if mode == Mode::Holds {
+                        self.held.lock().unwrap().push(stream.try_clone()?);
                     }
                     self.mails.lock().unwrap().push(mail.clone());
                     match mode {
@@ -215,7 +229,8 @@ fn engine(root: &std::path::Path) -> Arc<Engine> {
     registry.add_runtime(Arc::new(QuietRuntime::default()), "test");
     let engine = Engine::new(Factory { root: root.to_path_buf(), config }, registry, store, PathBuf::from("/bin/factory"), Vec::new())
         .with_channel_ledger(factory_environment::channel_ledger::ChannelLedger::open(&database).unwrap())
-        .with_owner_message_store(om::store::OwnerMessageStore::open(&database).unwrap());
+        .with_owner_message_store(om::store::OwnerMessageStore::open(&database).unwrap())
+        .with_channel_queue(factory_environment::channel_queue::ChannelQueue::open(&database).unwrap());
     Arc::new(engine)
 }
 
@@ -258,6 +273,26 @@ impl Rig {
         let mut query = conn.prepare("SELECT task_id || ' ' || data FROM task_entries").unwrap();
         let rows: Vec<String> = query.query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
         rows.join("\n")
+    }
+}
+
+/// The channel `mac`, which a bridge carries: in front of a block, where the
+/// channels are.
+pub(crate) const MAC: &str = "- { name: mac, kind: imessage, to: { from: command, run: 'printf owner@example.com' } }\n";
+
+/// That bridge.
+impl Rig {
+    /// The next message for it.
+    pub(crate) async fn claim(&self) -> Option<ClaimedMessage> {
+        match self.owner(Request::ChannelClaim { channel: "mac".into(), bridge: "b1".into(), problem: None }).await {
+            Payload::ChannelClaimed { claim } => claim.message,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub(crate) async fn carried(&self, message: &ClaimedMessage, state: DeliveryState) {
+        let error = (state == DeliveryState::Failed).then(|| "the send command ended with exit status 1".to_string());
+        self.owner(Request::ChannelReport { channel: "mac".into(), id: message.id.clone(), state, channel_id: Some("guid-1".into()), error }).await;
     }
 }
 
@@ -327,6 +362,40 @@ async fn as_the_fallback_it_says_what_the_other_channel_would_have() {
     assert_eq!(mails.len(), 1);
     assert_eq!(mails[0].subject(), "Dringend: Größe of u (demo)");
     assert!(mails[0].text().contains("text of u") && mails[0].text().contains("phone"), "it says what it stands in for: {}", mails[0].text());
+}
+
+/// A channel with a bridge takes everything and says later that it did not
+/// go: the mail comes after that, and not with the send.
+#[tokio::test]
+async fn as_the_fallback_of_a_bridge_it_comes_when_the_bridge_is_silent_or_could_not_send() {
+    let routes = ROUTES.replace("question: { channel: mail }", "question: { channel: mac, fallback: mail, fallback_after: 10m }");
+    for bounced in [false, true] {
+        let rig = rig("", &format!("{MAC}{routes}"));
+        let asks = [item("q", Class::Question, "demo"), item("secret", Class::Question, "private")];
+        rig.pass(&asks, "2026-11-02T09:00:00Z").await;
+        if bounced {
+            while let Some(message) = rig.claim().await {
+                rig.carried(&message, DeliveryState::Failed).await;
+            }
+        } else {
+            rig.pass(&asks, "2026-11-02T09:09:00Z").await;
+            assert!(rig.server.mails().is_empty());
+        }
+        for now in ["2026-11-02T09:10:00Z", "2026-11-02T09:11:00Z"] {
+            rig.pass(&asks, now).await;
+        }
+        let mut mails = rig.server.mails();
+        mails.sort_by_key(|m| m.text().contains("private"));
+        assert_eq!(mails.len(), 2, "each of them once");
+        assert_eq!(mails[0].subject(), "Braucht dich: Größe of q (demo)");
+        let text = mails[0].text();
+        assert!(text.contains("text of q\n.\n..and dots") && text.contains("Der Kanal mac hat nicht funktioniert"), "{text}");
+        // The Mac may have its words, a mail only its number.
+        assert!(!mails[1].message.contains("secret") && !mails[1].subject().contains("secret"), "{}", mails[1].text());
+        assert_eq!(rig.claim().await, None, "the bridge does not send it as well");
+        let message = rig.message("q").await;
+        assert_eq!((message.state, message.channel.as_deref(), message.sends), (State::Sent, Some("mail"), 1));
+    }
 }
 
 #[tokio::test]
