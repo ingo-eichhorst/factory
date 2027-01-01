@@ -50,8 +50,11 @@ A field keeps at most 200 different values a day; the rest is `Other`.
   reach the disk or a log. The privacy notice of a measured site has to say this.
 - **An objection is honoured:** a browser that sends `DNT: 1` or `Sec-GPC: 1` is
   not counted (Art. 21(5) GDPR).
-- The reverse proxy must not log these requests either. Caddy does not unless a
-  site has a `log` directive.
+- **The reverse proxy must not log these requests either.** Caddy keeps no access
+  log unless a site has a `log` directive, but it logs an error for every request
+  the collector does not answer, for example while it restarts (502), and that
+  entry names the address, the User-Agent and the Referer. Step 2 below takes
+  them out.
 
 Device classes come from the request headers. The snippet never queries the
 screen. For sharing, use the CSV download within your own network. The
@@ -65,7 +68,26 @@ are excluded.
 
        umask 077; openssl rand -hex 32 > token; printf %s "$(cat token)" | shasum -a 256
 
-2. On the server: `collector.mjs` to `/opt/web-analysis/`, the unit to
+2. Before the collector runs: keep visitors out of Caddy's log. In the global
+   options, the block without a name at the top of the Caddyfile:
+
+       {
+           log {
+               format filter {
+                   wrap json
+                   fields {
+                       request>remote_ip delete
+                       request>remote_port delete
+                       request>client_ip delete
+                       request>headers delete
+                   }
+               }
+           }
+       }
+
+   It applies to every site of that server. Only a site whose own `log` directive
+   has an `output` or a `format` needs the same filter there.
+3. On the server: `collector.mjs` to `/opt/web-analysis/`, the unit to
    `/etc/systemd/system/`, `apt install geoip-database` for the countries, and
    `/etc/web-analysis.env`:
 
@@ -74,7 +96,8 @@ are excluded.
        WEB_ANALYSIS_DB=/var/lib/web-analysis/totals.sqlite
        WEB_ANALYSIS_STEPS=click,shop          # optional, the steps that may be reported
 
-3. In the site block of the reverse proxy. The service trusts the last entry of
+   Then `systemctl daemon-reload && systemctl enable --now web-analysis`.
+4. In the site block of the reverse proxy. The service trusts the last entry of
    `X-Forwarded-For`, which Caddy sets to the address it sees:
 
        handle /stats/* {
@@ -83,9 +106,9 @@ are excluded.
            }
        }
 
-4. On the measured page: `snippet.html` with the server's name, and that name in
+5. On the measured page: `snippet.html` with the server's name, and that name in
    `connect-src` if the page has a Content-Security-Policy.
-5. Fetch: `curl -H "Authorization: Bearer $(cat token)" https://<server>/stats/export?from=2027-01-01`,
+6. Fetch: `curl -H "Authorization: Bearer $(cat token)" https://<server>/stats/export?from=2027-01-01`,
    on a schedule, into the file the scope names under `web_analysis:` (README,
    "Operations"). Write it under another name first and rename it, so that nobody
    reads half a document.
