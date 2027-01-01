@@ -521,6 +521,10 @@ async fn an_approval_says_its_numbers_and_takes_them() {
     assert_eq!(rig.write("in-4", "2", Some("guid-6")).await, ReplyOutcome::Taken);
     assert_eq!(rig.line("guid-7").await, "✓ Release 4: rejected.");
     assert!(rig.kinds(&other.id).await.contains(&"rejected".to_string()));
+    // Rejected, it is still held, and a number under that line is no second thought.
+    assert_eq!(rig.write_after("in-5", "1", "guid-7").await, ReplyOutcome::AskedBack);
+    assert!(rig.line("guid-8").await.starts_with("Did you mean this?\nA  Release 4 (demo)\n"));
+    assert!(!rig.kinds(&other.id).await.contains(&"approved".to_string()));
 }
 
 /// The owner's assistant writes in the same conversation and may have asked

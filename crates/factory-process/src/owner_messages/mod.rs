@@ -455,7 +455,9 @@ pub struct Send {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Line {
-    /// It says what was done, or why nothing was.
+    /// It says what was done.
+    Done,
+    /// It says why nothing was done, and what would be an answer.
     Said,
     /// It asks which of its messages was meant: A is the first, B the second.
     Which,

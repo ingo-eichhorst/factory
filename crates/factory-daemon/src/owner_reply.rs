@@ -54,8 +54,11 @@ pub(crate) struct Written<'a> {
 /// What became of something the owner wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OwnerReply {
-    /// It was for Factory: what was done with it, or why nothing was, in one
-    /// line, and the message it was about.
+    /// It was for Factory and was done: what, in one line, and the message it
+    /// was about.
+    Done { line: String, about: Vec<String> },
+    /// It was for Factory, and nothing was done with it: why, and the message
+    /// it was about.
     Taken { line: String, about: Vec<String> },
     /// Which of these it is about is to be said first. In the order of their
     /// letters.
@@ -133,8 +136,11 @@ impl L4Service<'_> {
             [] => Ok(Read::Said(OwnerReply::NotAnAnswer)),
             [one] => {
                 let told = |sends: &[Send]| sends.iter().find(|s| s.line.is_none() && s.message_ids.contains(&one.id)).cloned();
+                // A rejected approval stays open, and a number under "rejected"
+                // is no answer to what was asked before it.
+                let asked = |b: &Send| b.message_ids == [one.id.clone()] && b.line != Some(Line::Done);
                 let said = match Asks::of(&one.item) {
-                    Asks::Approval | Asks::Rework if before.is_some_and(|b| b.message_ids == [one.id.clone()]) => told(&seen),
+                    Asks::Approval | Asks::Rework if before.is_some_and(asked) => told(&seen),
                     Asks::Approval | Asks::Rework => return Ok(self.which(setup, &[one])),
                     Asks::Question(_) | Asks::Nothing => told(&sends),
                 };
@@ -350,13 +356,14 @@ impl Engine {
             Answer::Unclear => Ok(()),
         };
         let language = setup.config.language;
-        let line = match done {
-            Ok(()) => replies::done(language, &item.title, &answer),
-            Err(e) => replies::refused(language, &e.to_string()),
+        let about = vec![message.id.clone()];
+        let reply = match done {
+            Ok(()) => OwnerReply::Done { line: replies::done(language, &item.title, &answer), about },
+            Err(e) => OwnerReply::Taken { line: replies::refused(language, &e.to_string()), about },
         };
         // The message it answered is over: look, before a reminder of it goes.
         l4.wake_outbox();
-        Ok(OwnerReply::Taken { line, about: vec![message.id.clone()] })
+        Ok(reply)
     }
 
     /// `Request::ChannelReply`: [`Self::owner_reply`] for a channel with a
@@ -375,6 +382,7 @@ impl Engine {
         }
         let (line, about, kind, outcome) = match self.owner_reply(channel, written).await? {
             OwnerReply::NotAnAnswer => return Ok(ReplyOutcome::NotAnAnswer),
+            OwnerReply::Done { line, about } => (line, about, Line::Done, ReplyOutcome::Taken),
             OwnerReply::Taken { line, about } => (line, about, Line::Said, ReplyOutcome::Taken),
             OwnerReply::AskBack { line, about } => (line, about, Line::Which, ReplyOutcome::AskedBack),
         };
