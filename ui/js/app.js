@@ -17,7 +17,7 @@ import { loadRoles, rolesTabs, wireRoles } from "./roles.js";
 import { openCreate } from "./task-form.js";
 import { acceptWorkflowEvent, loadWorkflows, readWorkflowTail, renderWorkflows, wireWorkflows, workflowTail } from "./workflows.js";
 import { dashboardTabs, inboxTabs, loadDashboard, renderDashboard, loadInbox, renderInbox, wireDashboard, isDashboardEditorOpen } from "./dashboard.js";
-import { loadOperations, showOperations, hideOperations, wireOperations, operationsTail, readOperationsTail } from "./operations.js";
+import { loadOperations, loadRules, showOperations, hideOperations, wireOperations, operationsTail, readOperationsTail } from "./operations.js";
 import { loadIntake, showIntake, hideIntake, refreshIntake, wireIntake } from "./intake.js";
 import { touchesIntake } from "./intake-model.js";
 import { taskUsageMoved } from "./usage-model.js";
@@ -599,6 +599,7 @@ function startDates() {
 
 function startInbox() {
   stopAgentPoll();
+  loadRules();
   loadInbox();
   state.agentPoll = setInterval(loadInbox, 30000);
 }
@@ -671,6 +672,7 @@ async function boot() {
   wireDashboard();
   wireWorkflows();
   wireOperations();
+  loadRules(); // the dashboard and the Line page answer questions too
   wireIntake();
   // A page in a background browser tab skips its refetches; coming back is
   // when it catches up, once.
