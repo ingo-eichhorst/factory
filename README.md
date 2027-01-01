@@ -1489,11 +1489,11 @@ Inbox. The message names the task, its scope, the question, and which task
 and attempt asked. **A Telegram reply to it answers it**, the same way the
 Inbox's Answer does (`task.answer`): typed into the session while it is
 open, or resumed into a new attempt once the session is gone. A question
-sent with options -- what an escalation from the orchestrator carries --
-has one button per option, and pressing one answers with that option's
-text. The gateway confirms what happened ("typed into attempt 1's
-session") or says why not; a reply to a question already answered, from
-anywhere, is told so.
+that offers answers to pick from ([below](#answers-to-pick-from)) lists
+them with their numbers and has buttons for them. The gateway confirms what
+happened ("1 and 3 taken: typed into attempt 1's session") or says why not;
+a reply to a question already answered, from anywhere, is told so, and so is
+one under an earlier question of a run that has asked another since.
 
 - **Sent once per question.** An agent repeating its block sends nothing
   new, a different question is sent.
@@ -1503,9 +1503,62 @@ anywhere, is told so.
 - **Chat tasks:** a question from a task that came in on the same channel
   goes into that message's thread, and the gateway's own "Waiting for you"
   notice steps aside.
-- **The owner's alone:** `escalation.reply` and `escalation.choose` are
-  requests only the owner's gateway makes. A reply that answers nothing is
-  an ordinary message, as before.
+- **The owner's alone:** `escalation.reply`, `escalation.choose` and
+  `escalation.pick` are requests only the owner's gateway makes. A reply that
+  answers nothing is an ordinary message, as before.
+
+### Answers to pick from
+
+A question can carry the answers it expects, and then it is answered with a
+tap or a number instead of a sentence:
+
+```sh
+# one of 2 to 4
+factory task report "$FACTORY_TASK_ID" --status blocked \
+  --message "Merge while CodeScene is red?" --option "Merge as-is" --option "Wait"
+# any of up to 12; --min and --max are optional, without --min "none of them" is an answer too
+factory task report "$FACTORY_TASK_ID" --status blocked \
+  --message "Which of these first?" --multi --max 2 \
+  --option "Update the docs" --option "Add a test" --option "Bump the version"
+```
+
+Agents learn the flags from their reporting contract. An option is one line
+of at most 120 characters, no two are the same, and none reads as a number.
+A report that breaks a rule is refused with the reason, in front of the agent
+that can still change it. `factory decision escalate` takes the same flags.
+
+| Where | One answer | Several |
+| --- | --- | --- |
+| Inbox | a button per option | tick them, Send |
+| Telegram button | a button per option | each press ticks or unticks one in place, Send answers |
+| Telegram reply | `2` | `1 3`, `1,3`, `1 und 3`, `all`/`alle`, `none`/`keine`/`nichts` |
+| CLI | `factory task answer <id> --pick 2` | `--pick 1,3`, `--pick none` |
+| Orchestrator | `factory decision answer --pick 2 --reason ...` | `--pick 1,3` |
+
+Your own words always answer too, and on the CLI and in the Inbox's Answer
+dialog they go with a pick as a note.
+
+- **A reply is read by fixed rules, without a model.** A number that is not in
+  the list, two numbers for a question with one answer, or too few or too many
+  are refused with the reason and the question stays open. Anything with other
+  words in it is an answer in words.
+- **A pick counts for the question waiting when it arrives.** It is refused
+  when that question was answered meanwhile, and when the agent has asked
+  another one since the Inbox or the message was drawn.
+- **The agent reads** the option's text for one answer, and for several a line
+  that names them: `Picked 2 of the 3 options: 1. "Update the docs"; 3. "Bump
+  the version"`, then `-- note: ...` if there was one.
+- **The journal keeps** what was offered (`choice` on the `blocked` and
+  `orchestrator_escalated` entries) and which were picked (`picked`, counted
+  from 0, and `offered_at`, the time of the entry that lists them, on the
+  `answer` entry). What somebody typed is still never recorded. The task's page
+  shows both.
+- **Ticks in Telegram** are remembered by the gateway, so two quick presses
+  both count. Each button also carries the ticks it was drawn with, and those
+  count after a daemon restart: nothing you see ticked is lost. A tick that
+  could not be drawn is not counted.
+- **Until the agent goes on** the run is still `blocked`, and the Inbox says
+  "answered, waiting for the agent" in place of the options.
 
 ### An orchestrator decides first
 
@@ -1534,21 +1587,25 @@ The orchestrator then does exactly one of:
 
 ```sh
 factory decision answer "<the answer>" --reason "<why, with evidence>"
+factory decision answer --pick 1,3 --reason "<why, with evidence>"   # from the options the agent offered
 factory decision escalate --reason "<why the owner must decide>" --option "<choice>" --option "<choice>"
 ```
+
+The prompt lists the options the agent offered, and how many may be picked.
 
 - **An answer** goes to the blocked agent through `task.answer`: typed into
   its session, or resumed into a new attempt. It is recorded as
   `orchestrator_decided`, with the text *and* the reason. A person's answer
   text is never recorded; a decision made on the owner's behalf is.
 - **An escalation** is recorded as `orchestrator_escalated` and becomes the
-  owner's question: in the Inbox with the orchestrator's reason and its
-  options as one-press answers, and on the escalation channel with the
-  options as buttons.
+  owner's question, in the Inbox and on the escalation channel, with the
+  orchestrator's reason and its options to pick from
+  ([above](#answers-to-pick-from)). Without options of its own, the agent's
+  still stand.
 - **A decision run that ends without deciding** (failed, timed out, done
   with neither) leaves the question with the owner (`orchestrator_silent`).
-  A decision that arrives after the question was answered some other way is
-  dropped (`decision_stale`).
+  A decision that arrives after the question was answered some other way, or
+  after the agent asked another one, is dropped (`decision_stale`).
 
 **What never reaches it:**
 
@@ -4373,6 +4430,7 @@ factory task close <id> --reason not_planned --note "..."   # task.close; journa
 factory task edit <id> --pause-schedule --reason "stop the line"
 factory task skip-next <id> --reason "..."    # task.skip_next; journals slot_skipped
 factory task answer <id> "text" [--reason "..."]   # task.answer: typed, or resumed
+factory task answer <id> --pick 1,3 ["a note"]     # from the options the question offers
 factory run answer <run-id> "text" --reason "..."   # run.answer
 ```
 
@@ -4423,7 +4481,7 @@ and the typing gets the answer in whatever it is doing next. Over HTTP: `POST /a
 `.../skip-next` take an optional `{"reason": ...}` body (skip-next also
 `slot`), `PATCH
 /api/tasks/{id}` a `reason` beside the patch's fields, `POST
-/api/tasks/{id}/answer` `{text, reason?}`, and `POST /api/runs/{id}/answer`
+/api/tasks/{id}/answer` `{text, reason?}` or `{picked: [0, 2], asked?, text?, reason?}`, and `POST /api/runs/{id}/answer`
 `{text, reason}`. Skipping is `task.edit`, like pausing; answering, either
 way, is `run.input`, with the same reach -- no new grants.
 
