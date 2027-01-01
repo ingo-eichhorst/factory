@@ -892,12 +892,62 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
 .d-facts dd { margin: 0; overflow-wrap: anywhere; }
 .d-facts select.rolepick { width: auto; }
 .d-facts .scaler { margin-left: 0; }
+.runs-on { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
+.runs-on + .runs-on { margin-top: var(--sp-2); }
 .d-list { list-style: none; margin: 0; padding: 0; font-size: var(--fs-3); }
 .d-list li { display: flex; align-items: baseline; gap: var(--sp-2); padding: 6px 0; border-bottom: 1px solid var(--line-soft); }
 .d-list li:last-child { border-bottom: 0; }
 .d-list li > .d-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .d-list li > .sub { flex: 0 0 auto; margin-left: auto; }
 .d-pane .term { max-height: 52vh; }
+/* A standing agent as a chat: the talk scrolls, the box stays at the foot. */
+.d-pane:has(> .c-chat):not([hidden]) { display: flex; flex-direction: column; overflow: hidden; padding: var(--sp-2) 0 0; }
+.d-pane > #a-chat-instances:not(:empty) { flex: 0 0 auto; padding: 0 18px var(--sp-2); }
+.c-chat { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.c-log { flex: 1 1 0; min-height: 60px; overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-2) 18px var(--sp-3); }
+.c-log:focus { outline: none; }
+.c-msg { margin: var(--sp-3) 0; }
+.c-said { font-size: var(--fs-3); line-height: 1.5; overflow-wrap: anywhere; }
+.c-me { display: flex; flex-direction: column; align-items: flex-end; }
+.c-me .c-said { max-width: 88%; padding: 8px 12px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line); white-space: pre-wrap; }
+.c-at { margin-top: 2px; color: var(--faint); font-size: var(--fs-1); }
+.c-wait .c-said { opacity: .65; border-style: dashed; }
+.c-said > :first-child { margin-top: 0; }
+.c-said > :last-child { margin-bottom: 0; }
+.c-said p, .c-said ul, .c-said ol, .c-said pre, .c-said blockquote, .c-table { margin: 0 0 var(--sp-2); }
+.c-said ul, .c-said ol { padding-left: 22px; }
+.c-said li { margin: 2px 0; }
+.c-said h4 { margin: var(--sp-3) 0 var(--sp-1); font: 600 var(--fs-3)/1.35 var(--sans); color: var(--ink); }
+.c-said hr { border: 0; border-top: 1px solid var(--line); margin: var(--sp-3) 0; }
+.c-said code { font: 400 .92em/1.45 var(--mono); background: var(--sunk); border-radius: 4px; padding: 1px 4px; }
+.c-said pre { overflow-x: auto; background: var(--sunk); border: 1px solid var(--line-soft); border-radius: var(--r-1); padding: 8px 10px; }
+.c-said pre code { background: none; padding: 0; white-space: pre; overflow-wrap: normal; }
+.c-said blockquote { border-left: 3px solid var(--line); padding-left: 10px; color: var(--ink-2); }
+.c-said a { color: var(--signal-ink); }
+.c-table { overflow-x: auto; }
+.c-table table { border-collapse: collapse; font-size: var(--fs-2); }
+.c-table table th, .c-table table tr td, .c-table table tr:last-child td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; overflow-wrap: normal; }
+.c-steps { margin: var(--sp-2) 0; color: var(--muted); font-size: var(--fs-2); }
+.c-steps summary { cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-steps b { font-weight: 600; }
+.c-steps ul { margin: 4px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
+.c-busy { color: var(--wait); font-size: var(--fs-2); animation: c-busy 1.6s ease-in-out infinite; }
+@keyframes c-busy { 50% { opacity: .4; } }
+@media (prefers-reduced-motion: reduce) { .c-busy { animation: none; } }
+.c-more { display: block; margin: 0 auto var(--sp-3); }
+.c-ask { flex: 0 0 auto; display: flex; flex-direction: column; border-top: 1px solid var(--line); padding: var(--sp-2) 18px; }
+.c-ask[hidden] { display: none; }
+.c-ask .term { min-height: 80px; max-height: 38vh; }
+.typing .c-ask .term { max-height: 130px; }
+.c-keys { flex: 0 0 auto; display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--sp-2); }
+.c-keys .btn { flex: 1 1 auto; min-width: 44px; min-height: 40px; justify-content: center; }
+.c-form { flex: 0 0 auto; border-top: 1px solid var(--line); padding: var(--sp-2) 18px max(var(--sp-3), env(safe-area-inset-bottom)); }
+.c-note { color: var(--muted); font-size: var(--fs-1); margin-bottom: 4px; }
+.c-note:empty { display: none; }
+.c-row { display: flex; align-items: flex-end; gap: var(--sp-2); }
+/* 16px: below that an iPhone zooms the page in on the box. */
+.c-row textarea { flex: 1 1 auto; min-width: 0; min-height: 42px; height: 42px; max-height: 30vh; resize: none; padding: 9px 12px; font: 400 16px/1.4 var(--sans); }
+.c-row .btn { flex: 0 0 auto; min-height: 42px; }
 .a-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); }
 @media (max-width: 600px) {
   .detail-scrim { padding: 0; }
@@ -908,6 +958,12 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
   .d-acts { order: 2; flex: 1 1 100%; justify-content: flex-start; }
   .d-acts:empty { display: none; }
   .d-pane { padding-inline: var(--sp-3); }
+  .d-pane:has(> .c-chat) { padding-inline: 0; }
+  .c-log, .c-ask, .c-form, .d-pane > #a-chat-instances:not(:empty) { padding-inline: var(--sp-3); }
+  /* Dynamic: without the browser's own bars, which `100%` counts in. */
+  .modal.detail:has(.c-chat) { height: min(100%, 100dvh); }
+  /* While the keyboard is up there is room for the talk or the head. */
+  .typing .d-head, .typing .d-tabs, .typing .d-top { display: none; }
   .d-top { padding-inline: var(--sp-3); }
 }
 

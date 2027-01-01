@@ -260,7 +260,10 @@ impl Engine {
             Request::AgentConfigure { .. }
             | Request::AgentDelete { .. }
             | Request::AgentScale { .. }
-            | Request::AgentRename { .. } => Grant::AgentConfigure,
+            | Request::AgentRename { .. }
+            // One instance's own harness and model: what a declaration's
+            // `harness:` and `args:` say, for that instance.
+            | Request::AgentHarness { .. } => Grant::AgentConfigure,
             // Saving or resetting a scope's own dashboard layout (`#160`).
             // An ordinary grant, unlike the role-layer writes it otherwise
             // resembles: a layout cannot widen what an agent may do.
@@ -278,7 +281,7 @@ impl Engine {
             // restart never leaves one down and never brings up one somebody
             // stopped, so a nightly job may hold it without holding either.
             Request::AgentRestart { .. } => Grant::AgentRestart,
-            Request::AgentInput { .. } => Grant::AgentInput,
+            Request::AgentInput { .. } | Request::AgentSay { .. } => Grant::AgentInput,
             Request::RunInput { .. } => Grant::RunInput,
             // Typing into a run's session, however narrowed (`#106`) -- or
             // resuming its conversation with the answer, which reaches the
@@ -336,6 +339,7 @@ impl Engine {
 
             Request::Status
             | Request::Adapters
+            | Request::HarnessModels { .. }
             | Request::RuntimeConnections
             | Request::Agents
             | Request::Occupancy { .. }
@@ -453,6 +457,9 @@ impl Engine {
             // Giving an agent a role is the owner's alone. An agent that could
             // hand itself one is not bounded by the one it has.
             Request::AgentRole { .. } => return Needs::Owner,
+            // Everything ever said to an agent, which may be private to its
+            // scope: for the owner's own page, not for other agents.
+            Request::AgentChat { .. } => return Needs::Owner,
             // For the same reason, and not `agent.configure`: an agent that can
             // rewrite what a role allows can widen the one it holds.
             Request::RoleDefine { .. } | Request::RoleDelete { .. } => return Needs::Owner,
@@ -820,7 +827,9 @@ impl Engine {
             // and those below it), as for a stop.
             Request::AgentStop { id }
             | Request::AgentInput { id, .. }
+            | Request::AgentSay { id, .. }
             | Request::AgentStopCheck { id }
+            | Request::AgentHarness { id, .. }
             | Request::AgentRestart { id, .. } => match def.reach {
                 Reach::Scope | Reach::Subtree => match self.l4.store.get_agent(&AgentSession::canonical_id(id)).await? {
                     Some(agent) => match request {
@@ -831,6 +840,9 @@ impl Engine {
                     },
                     None => Ok(()),
                 },
+                // What an agent runs on is no more its own to choose than its
+                // declaration is.
+                Reach::Own if matches!(request, Request::AgentHarness { .. }) => Err(deny("choose what an agent runs on")),
                 Reach::Own if AgentSession::declaration_id(&AgentSession::canonical_id(id)) == AgentSession::id_for(scope, name) => {
                     Ok(())
                 }
@@ -2663,6 +2675,19 @@ mod tests {
         assert!(allowed(&e, &wearing("scope-editor"), rename("demo")).await);
         assert!(!allowed(&e, &wearing("scope-editor"), rename("other")).await);
         assert!(!allowed(&e, &wearing("self-editor"), rename("demo")).await);
+        // What one instance runs on stands in for its declaration's harness and
+        // args: the same grant, by the scope its row is in.
+        for scope in ["demo", "other"] {
+            let row =
+                AgentSession::new(scope, "w", "claude-code", "herdr", factory_core::agent::Lifetime::Permanent, Role::worker());
+            e.l4.store.put_agent(&row.as_instance(2)).await.unwrap();
+        }
+        let harness = |id: &str| Request::AgentHarness { id: id.into(), choice: None, force: false };
+        assert!(allowed(&e, &wearing("scope-editor"), harness("demo/w#2")).await);
+        assert!(!allowed(&e, &wearing("scope-editor"), harness("other/w#2")).await);
+        assert!(!allowed(&e, &wearing("self-editor"), harness("demo/w#2")).await);
+        assert!(!allowed(&e, &worker("w"), harness("demo/w#2")).await);
+        assert!(allowed(&e, &worker("w"), Request::HarnessModels { harness: "pi".into() }).await, "reading is open");
     }
 
     #[tokio::test]
@@ -2680,10 +2705,14 @@ mod tests {
                 allowed(&e, &me, Request::AgentInput { id: id.into(), text: Some("hi".into()), keys: vec![] }).await,
                 "{id}"
             );
+            assert!(allowed(&e, &me, Request::AgentSay { id: id.into(), text: "hi".into() }).await, "{id}");
+            // Its own included: what was said to it is the owner's to read.
+            assert!(!allowed(&e, &me, Request::AgentChat { id: id.into(), known: None, limit: None }).await, "{id}");
         }
         for id in ["demo/w2", "demo/w2#2", "other/w#2", "demo/ww"] {
             assert!(!allowed(&e, &me, Request::AgentStop { id: id.into() }).await, "{id}");
             assert!(!allowed(&e, &me, Request::AgentStopCheck { id: id.into() }).await, "{id}");
+            assert!(!allowed(&e, &me, Request::AgentSay { id: id.into(), text: "hi".into() }).await, "{id}");
         }
         // Resolving an attach command needs no grant: `factory agents` prints
         // the same line to anyone.

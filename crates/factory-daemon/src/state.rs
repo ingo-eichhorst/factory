@@ -35,6 +35,8 @@ pub struct Shared {
     pub(crate) interfaces: Vec<String>,
     /// The web interface's password and logins -- see `crate::login`.
     pub(crate) login: crate::login::Login,
+    /// Repeated refusals not journaled yet -- see `crate::refusals`.
+    pub(crate) refusals: crate::refusals::Refusals,
     /// The last walk of each scope's directory, with when it was taken. The
     /// site view asks for a scope's size on every run and agent event now, and
     /// a repository does not change size between two of them -- see
@@ -121,6 +123,8 @@ pub struct L3State {
     /// One start, stop, restart or supervision of each standing instance at a
     /// time, so nothing starts one twice.
     pub(crate) lifecycle: crate::l3_service::Lifecycle,
+    /// Which conversation each open chat is of, for a few seconds.
+    pub(crate) chats: crate::agent_chat::Chats,
     /// One memory or skill write at a time (`#339`): each is a read, a
     /// decision and a write of the same files, which two runs of one scope
     /// would otherwise interleave.

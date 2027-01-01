@@ -28,14 +28,14 @@ scope:
       tier: production
       url: https://factory.example.ts.net:8790
       checks:
-        - { kind: http, path: /api/status, expect: 200, every: 60s, timeout: 5s }
+        - { kind: http, path: /, expect: 200, every: 60s, timeout: 5s }
       slo: { availability: 99.5%, window: 28d }
     - name: staging
       tier: staging
       promotes_to: production
       url: https://factory.example.ts.net:8791
       checks:
-        - { kind: http, path: /api/status, expect: 200, every: 60s }
+        - { kind: http, path: /, expect: 200, every: 60s }
       slo: { availability: 99%, window: 28d }`;
 
 /// The three-colour scale the page draws with, plus `none` for "nothing to

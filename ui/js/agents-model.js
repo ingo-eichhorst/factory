@@ -147,6 +147,69 @@ export function scalePayload(scope, name, by, wanted) {
   return { scope: target, name: agent, by: step };
 }
 
+/// What one instance runs on, in words: `codex · gpt-6-sol`. An older daemon
+/// says nothing per instance, and then it is the declaration's.
+export function runsOn(instance, agent) {
+  const own = Boolean(instance?.harness);
+  const harness = own ? instance.harness : String(agent?.adapter || "");
+  const model = (own ? instance.model : agent?.model) || "";
+  return { harness, model, chosen: Boolean(instance?.harness_chosen), text: `${harness} · ${model || "its default model"}` };
+}
+
+/// Every harness an agent is on: its instances', or what it declares.
+export function harnessesOf(agent) {
+  const names = instancesOf(agent).map((i) => i.harness).filter(Boolean);
+  return [...new Set(names.length ? names : [agent?.adapter].filter(Boolean))];
+}
+
+/// The harnesses a standing instance can be put on. `shell` runs commands and
+/// talks to no model, which the daemon refuses as well.
+export function harnessChoices(adapters, current) {
+  const names = (adapters || []).filter((name) => name !== "shell");
+  return current && !names.includes(current) ? [current, ...names] : names;
+}
+
+/// Picking this in the list of models opens a field to type one. No model is
+/// called that: a name that starts with a dash is refused.
+export const OTHER_MODEL = "-other";
+
+/// The model `<select>`: the harness's default, what it listed, and a name to
+/// type. The one in use is offered even when the harness does not list it.
+export function modelChoices(models, current) {
+  const listed = models || [];
+  const names = current && !listed.includes(current) ? [current, ...listed] : listed;
+  return [
+    { value: "", label: "Default of the harness" },
+    ...names.map((name) => ({ value: name, label: name })),
+    { value: OTHER_MODEL, label: "Other…" },
+  ];
+}
+
+/// The body of `POST /api/agents/harness`. `force` says the person has read
+/// what it would interrupt.
+export function harnessPayload(id, { harness, model, typed }, force = false) {
+  const name = String(harness ?? "").trim();
+  if (!id || !name) throw new Error("Choose a harness.");
+  const chosen = (model === OTHER_MODEL ? String(typed ?? "") : String(model ?? "")).trim();
+  if (model === OTHER_MODEL && !chosen) throw new Error("Type the model's name.");
+  if (chosen.startsWith("-")) throw new Error("A model's name does not start with a dash.");
+  return { id, harness: name, ...(chosen ? { model: chosen } : {}), ...(force ? { force: true } : {}) };
+}
+
+/// What the page says before it switches an instance: that its session is lost,
+/// and what it is in the middle of (from `/api/agents/stop-check`). One that is
+/// not up loses nothing. `busy` is what `force` has to stand for.
+export function harnessWarning(instance, check) {
+  if (!isLive(instance)) return { lines: ["It is not up: it starts on these the next time it is started."], busy: false };
+  const reasons = check?.live && Array.isArray(check.reasons) ? check.reasons.map((r) => r.detail) : [];
+  return {
+    title: "Its session data is lost.",
+    lines: ["It starts a new session and knows nothing of the conversation so far.",
+      ...(reasons.length ? [`Right now: ${reasons.join("; ")}.`] : [])],
+    busy: reasons.length > 0,
+  };
+}
+
 /// Whether a roster row offers Rename (#351): exactly when it offers Delete --
 /// a declaration in this scope's own config, with that scope selected. An
 /// inherited or foreman agent is renamed where it is declared, or not at all.
@@ -249,7 +312,7 @@ export function rosterRows(scopes, tab, text = "") {
   const q = text.trim().toLowerCase();
   return (scopes || []).flatMap((s) => (s.agents || []).map((a) => ({ ...a, scope: s.name })))
     .filter((a) => tab === "all" || (tab === "demand" ? a.lifetime === "task" : rosterRank(a) < 3 && (a.lifetime !== "task" || a.active?.length)))
-    .filter((a) => !q || [a.name, a.scope, a.adapter, a.role].some((v) => String(v || "").toLowerCase().includes(q)))
+    .filter((a) => !q || [a.name, a.scope, a.adapter, a.role, ...harnessesOf(a)].some((v) => String(v || "").toLowerCase().includes(q)))
     .map((a, i) => ({ a, i, rank: rosterRank(a) }))
     .sort((x, y) => x.rank - y.rank || x.i - y.i)
     .map(({ a }) => a);

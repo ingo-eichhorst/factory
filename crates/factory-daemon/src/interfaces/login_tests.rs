@@ -514,6 +514,79 @@ async fn an_agents_token_on_rpc_is_that_agent_and_never_the_owner() {
 }
 
 #[tokio::test]
+async fn what_an_agent_is_refused_is_on_record_once_and_counted_after() {
+    let rig = rig_with_password().await;
+    rig.run_with("run-token").await;
+    let refused = || async {
+        let entries = rig.engine.l4.store.entries("factory:access", 100).await;
+        entries.unwrap()
+    };
+    let rpc = |ask: Ask, token: &'static str| {
+        let body = envelope(ask, Some(token));
+        async move { send(rig.addr, "POST", "/api/rpc", &[], &body).await.status }
+    };
+
+    // Allowed, and refused for another reason than a right: nothing to record.
+    assert_eq!(rpc(Ask::Status, "run-token").await, 200);
+    let missing = Ask::TaskGet { id: "nothing-here".into() };
+    assert_eq!(rpc(missing, "run-token").await, 404);
+    assert_eq!(refused().await.len(), 0);
+
+    // Over HTTP a made-up token stops at the door, over the socket in the engine.
+    for id in ["one", "two", "three"] {
+        let path = format!("/api/tasks/{id}/report");
+        let report = r#"{"status":"done","token":"made-up-token"}"#;
+        assert_eq!(send(rig.addr, "POST", &path, &[], report).await.status, 403);
+        assert_eq!(rpc(Ask::Status, "made-up-token").await, 403);
+        assert_eq!(rpc(Ask::LogoutEverywhere, "run-token").await, 403);
+        let envelope = serde_json::from_str(&envelope(Ask::BackupRun, Some("made-up-token"))).unwrap();
+        let answer = rig.engine.handle(envelope).await;
+        assert!(matches!(answer, Response::Error { ref code, .. } if code == "denied"), "{answer:?}");
+    }
+    let first = refused().await;
+    let of = |entries: &[factory_core::task::TaskEntry]| -> Vec<(String, String, Option<u64>)> {
+        let mut found: Vec<_> = entries
+            .iter()
+            .map(|e| (e.kind.as_str(), e.data.as_ref().unwrap()))
+            .inspect(|(kind, _)| assert_eq!(*kind, "refused"))
+            .map(|(_, d)| {
+                let text = |key: &str| d[key].as_str().unwrap().to_string();
+                (text("who"), text("request"), d["count"].as_u64())
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let line = |who: &str, request: &str, count| (who.to_string(), request.to_string(), count);
+    let agent = "shell (worker) in demo";
+    assert_eq!(
+        of(&first),
+        [
+            line("an unknown token", "/api/rpc", None),
+            line("an unknown token", "/api/tasks/*/report", None),
+            line("an unknown token", "backup.run", None),
+            line(agent, "login.logout_everywhere", None),
+        ]
+    );
+
+    rig.engine.flush_refusals().await;
+    let counted: Vec<_> = of(&refused().await).into_iter().filter(|l| l.2.is_some()).collect();
+    assert_eq!(
+        counted,
+        [
+            line("an unknown token", "/api/rpc", Some(2)),
+            line("an unknown token", "/api/tasks/*/report", Some(2)),
+            line("an unknown token", "backup.run", Some(2)),
+            line(agent, "login.logout_everywhere", Some(2)),
+        ]
+    );
+    let everything = serde_json::to_string(&refused().await).unwrap();
+    for token in ["made-up-token", "run-token"] {
+        assert!(!everything.contains(token), "{everything}");
+    }
+}
+
+#[tokio::test]
 async fn an_expired_token_is_refused_not_treated_as_absent() {
     let rig = rig_with_password().await;
     let task = rig.run_with("run-token").await;

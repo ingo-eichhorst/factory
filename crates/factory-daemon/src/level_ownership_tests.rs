@@ -72,6 +72,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("dispatch_port.rs", L3),
     ("l3_service.rs", L3),
     ("agents.rs", L3),
+    ("agent_chat.rs", L3), // a standing agent's conversation, read and spoken into
     ("roles.rs", L3),
     ("harness_health.rs", L3),
     ("memory.rs", L3), // a scope's memory and skills: the files, the Learning port, curation (#339)
@@ -154,6 +155,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("discovery.rs", Wiring), // instance discovery
     ("ui.rs", Wiring), // the embedded UI
     ("login.rs", Wiring), // the web interface's password and logins, which no level owns, journaled in L4's store
+    ("refusals.rs", Wiring), // requests refused at the door, journaled in L4's store
 ];
 
 /// (file, group, count): today's cross-level reach. May only shrink.
@@ -228,6 +230,7 @@ const PAGE_BASELINE: &[(&str, &str, usize)] = &[
     ("l2_pages.rs", "reach", 5),
     ("l2_pages.rs", "services", 2),
     ("login.rs", "reach", 1),
+    ("refusals.rs", "reach", 1),
     ("main.rs", "services", 5),
     ("metrics.rs", "services", 2),
     ("metrics_page.rs", "services", 1),

@@ -312,6 +312,27 @@ port_is_free() {
   ! lsof -nP -iTCP@"$1":"$2" -sTCP:LISTEN >/dev/null 2>&1
 }
 
+# What the environment shows to a browser that has not logged in. Everything
+# under /api needs a login; the start page answers 200 either way.
+start_page() { curl --noproxy '*' -fsS --max-time 2 "$1/" 2>/dev/null; }
+
+# Any web server answers on `/`, so the page has to be Factory's own.
+factory_answers() {
+  case "$(start_page "$1" || true)" in
+    *'<title>Factory'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# The login page says when there is no password to log in with yet: until there
+# is one, no browser gets past it.
+lacks_password() {
+  case "$(start_page "$1" || true)" in
+    *'data-login="unset"'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Poll rather than sleep a fixed amount: a daemon that is up in 200ms should
 # not cost two seconds, and one that is wedged should be reported as wedged
 # rather than waited on forever.
@@ -319,7 +340,7 @@ wait_for_http() {
   local url="$1" tries="${2:-100}"
   local i=0
   while [ "$i" -lt "$tries" ]; do
-    if curl --noproxy '*' -fsS -o /dev/null --max-time 2 "$url/api/status" 2>/dev/null; then return 0; fi
+    if factory_answers "$url"; then return 0; fi
     i=$((i + 1))
     sleep 0.1 2>/dev/null || sleep 1
   done

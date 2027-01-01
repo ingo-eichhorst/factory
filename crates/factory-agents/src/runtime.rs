@@ -367,6 +367,13 @@ pub trait AgentRuntime: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// The conversation the agent in this session told the runtime it is in:
+    /// an id, or the path of its file. `None`, the default, when nothing did.
+    /// Cheap, unlike `usage`: an open chat page asks every few seconds.
+    async fn conversation(&self, _session: &SessionRef) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     async fn stop(&self, session: &SessionRef) -> Result<()>;
 
     /// Take away what a session that went `Gone` on its own left behind --

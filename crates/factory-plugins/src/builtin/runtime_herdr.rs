@@ -1434,6 +1434,12 @@ impl AgentRuntime for HerdrRuntime {
     /// in a schema this Factory does not read -- is an error whose message
     /// becomes the reason the run's usage is unknown. A sandboxed run is the
     /// exception: it is asked for its own account (`sandbox_usage`).
+    /// What the harness's herdr integration reported for the pane (pi's does).
+    async fn conversation(&self, session: &SessionRef) -> Result<Option<String>> {
+        let got = self.run(&[s("pane"), s("get"), s(Self::pane_of(session))]).await?;
+        Ok(got.pointer("/pane/agent_session/value").and_then(Value::as_str).filter(|name| !name.is_empty()).map(String::from))
+    }
+
     async fn usage(&self, session: &SessionRef) -> Result<Option<SessionUsage>> {
         if session.meta.contains_key(SANDBOX_META_KEY) {
             return self.sandbox_usage(session).await;
@@ -1851,6 +1857,22 @@ fi
         shell.kill().unwrap();
         shell.wait().unwrap();
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_conversation_is_the_one_the_harness_reported_to_herdr() {
+        for (session, expected) in [
+            (r#","agent_session":{"agent":"pi","kind":"path","value":"/a/b.jsonl"}"#, Some("/a/b.jsonl")),
+            (r#","agent_session":{"agent":"pi"}"#, None),
+            (r#","agent_session":{"agent":"pi","value":""}"#, None),
+            ("", None),
+        ] {
+            let (bin, dir) = fake_herdr_pane_get(&format!(r#"printf '%s\n' '{{"id":"x","result":{{"pane":{{"pane_id":"pane1"{session}}}}}}}'"#));
+            let runtime = HerdrRuntime::with_bin(bin.to_string_lossy());
+            assert_eq!(runtime.conversation(&agent_mode_session()).await.unwrap().as_deref(), expected, "{session}");
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 
     #[cfg(unix)]

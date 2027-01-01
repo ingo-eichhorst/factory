@@ -160,6 +160,37 @@ fn status_rows(conn: &Connection, sql: &str, at: &str) -> Result<Vec<StatusChang
     Ok(out)
 }
 
+/// The database holds every instruction, result and agent token, so no other
+/// account on the machine may read it. SQLite would create it by the umask,
+/// which on most systems lets everyone read. It gives its `-wal` and `-shm` the
+/// database's own mode, but only as it creates them, so ones left open by an
+/// older daemon are tightened here too.
+///
+/// An existing database is never opened here: closing it again would drop the
+/// locks SQLite holds on it in this process.
+#[cfg(unix)]
+fn keep_private(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+    {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        done => drop(done?),
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        match std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            done => done?,
+        }
+    }
+    Ok(())
+}
+
 impl SqliteStore {
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_named(path, "sqlite")
@@ -175,6 +206,8 @@ impl SqliteStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(adapter_err)?;
         }
+        #[cfg(unix)]
+        keep_private(path).map_err(adapter_err)?;
         let conn = Connection::open(path).map_err(adapter_err)?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")
             .map_err(adapter_err)?;
@@ -1171,6 +1204,38 @@ mod tests {
     use super::*;
     use factory_core::run::{BlockSource, Trigger};
     use factory_core::task::TaskStatus;
+
+    #[cfg(unix)]
+    #[test]
+    fn no_other_account_can_read_the_database() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("factory-store-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("factory.sqlite");
+        let modes = || -> Vec<(String, u32)> {
+            let mut files: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|f| f.unwrap())
+                .map(|f| (f.file_name().into_string().unwrap(), f.metadata().unwrap().permissions().mode() & 0o777))
+                .collect();
+            files.sort();
+            files
+        };
+        let private: Vec<_> = ["factory.sqlite", "factory.sqlite-shm", "factory.sqlite-wal"]
+            .map(|f| (f.to_string(), 0o600))
+            .into();
+
+        let new = SqliteStore::open(&path).unwrap();
+        assert_eq!(modes(), private, "a new database");
+
+        // What an older daemon left behind, `-wal` and `-shm` still there.
+        for (file, _) in modes() {
+            std::fs::set_permissions(dir.join(file), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let again = SqliteStore::open(&path).unwrap();
+        assert_eq!(modes(), private, "an older daemon's database");
+        drop((new, again));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn sample_task(id: &str) -> Task {
         let now = Utc::now();

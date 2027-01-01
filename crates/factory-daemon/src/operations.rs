@@ -1041,6 +1041,7 @@ mod tests {
             lifetime,
             role: Role::worker(),
             assigned_role: None,
+            assigned_harness: None,
             state,
             token: None,
             session: None,

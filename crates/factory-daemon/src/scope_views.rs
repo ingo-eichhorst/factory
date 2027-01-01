@@ -156,9 +156,13 @@ impl Engine {
                 let wanted = decl.lifetime.is_standing().then(|| decl.instance_count());
                 let instances = rows
                     .iter()
-                    .map(|a| AgentInstanceView {
+                    .map(|a| (a, decl.running(a.assigned_harness.as_ref())))
+                    .map(|(a, running)| AgentInstanceView {
                         id: a.id.clone(),
                         instance: a.instance,
+                        model: running.model(),
+                        harness: running.harness,
+                        harness_chosen: a.assigned_harness.is_some(),
                         state: a.state.as_str().to_string(),
                         surplus: a.instance > decl.instance_count(),
                         attach: a.attach.clone(),
@@ -184,6 +188,7 @@ impl Engine {
                     id: live.map(|a| a.id.clone()),
                     name: name.clone(),
                     adapter: decl.harness.clone(),
+                    model: decl.model(),
                     description,
                     source,
                     lifetime: decl.lifetime.as_str().to_string(),
@@ -248,6 +253,7 @@ impl Engine {
                         id: None,
                         name: default_agent.clone(),
                         adapter: default_agent.clone(),
+                        model: None,
                         description,
                         source,
                         lifetime: "task".into(),
@@ -292,6 +298,7 @@ impl Engine {
                     id: None,
                     name: adapter.clone(),
                     adapter: adapter.clone(),
+                    model: None,
                     description,
                     source,
                     lifetime: "task".into(),

@@ -101,7 +101,7 @@ COMMIT;
 ```
 
 Remove the site's snippet and scheduled fetch, its scope declaration, and its
-local exports including any `-counterdev.json` archive. For a shared export,
+local exports including days saved from an older service. For a shared export,
 remove only that site's entry. Restart the service with the remaining sites.
 
 The country file is Ubuntu's `geoip-database`: this product includes GeoLite data

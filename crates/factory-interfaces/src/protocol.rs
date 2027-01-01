@@ -3,7 +3,9 @@
 //! third interface means translating to this, not inventing a new API.
 
 use crate::event::Event;
-use factory_agents::agent::{AgentSession, AttachTarget, Restarted, ScaleReport, StopCheck};
+use factory_agents::agent::{AgentSession, AttachTarget, HarnessChoice, HarnessChosen, Restarted, ScaleReport, StopCheck};
+use factory_agents::chat::AgentChat;
+use factory_agents::harness::HarnessModels;
 use factory_agents::role::{RoleOrigin, RoleSpec};
 use factory_agents::runtime::{RuntimeConnectionDiagnostic, Screen};
 use factory_assurance::benchmark::Configuration;
@@ -107,6 +109,22 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fresh: bool,
     },
+    /// Put one standing instance on a harness and model of its own, or --
+    /// with no `choice` -- back on its declaration's. One that is up is
+    /// replaced by a new session: a conversation does not move from one
+    /// harness to another. Refused, with nothing stopped, while stopping it
+    /// would cost somebody something, unless `force`.
+    #[serde(rename = "agent.harness")]
+    AgentHarness {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choice: Option<HarnessChoice>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
+    },
+    /// The models one harness can be started with, asked of the harness now.
+    #[serde(rename = "harness.models")]
+    HarnessModels { harness: String },
     /// Keep `instances` standing sessions of one standing agent up, or move
     /// its count `by` that many (`#329`). Written into the scope's own config,
     /// then lined up live: missing instances start, surplus ones stop once
@@ -172,6 +190,25 @@ pub enum Request {
         keys: Vec<String>,
         id: String,
     },
+    /// A standing agent's own conversation, as a chat: what was said in it and
+    /// what the agent did in between. The owner's alone, unlike its screen:
+    /// this is all of a conversation, not the part that happens to be shown.
+    #[serde(rename = "agent.chat")]
+    AgentChat {
+        id: String,
+        /// The `version` the caller has; the messages come back only when
+        /// there is a newer one.
+        #[serde(default)]
+        known: Option<String>,
+        /// How many things said to go back, 40 unless given.
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    /// Say one thing to a standing agent: the text and Enter, the way its
+    /// runtime hands over a task. Refused while it is asking something on its
+    /// screen, where Enter would be an answer.
+    #[serde(rename = "agent.say")]
+    AgentSay { id: String, text: String },
     #[serde(rename = "agent.output")]
     AgentOutput {
         id: String,
@@ -1607,12 +1644,16 @@ impl Request {
             Request::AgentStopCheck { .. } |
             Request::AgentAttach { .. } |
             Request::AgentRestart { .. } |
+            Request::AgentHarness { .. } |
+            Request::HarnessModels { .. } |
             Request::AgentScale { .. } |
             Request::RoleList { .. } |
             Request::RoleDefine { .. } |
             Request::RoleDelete { .. } |
             Request::AgentRole { .. } |
             Request::AgentInput { .. } |
+            Request::AgentChat { .. } |
+            Request::AgentSay { .. } |
             Request::AgentOutput { .. } |
             Request::AgentScreen { .. } |
             Request::MemoryShow { .. } |
@@ -1870,6 +1911,13 @@ pub enum Payload {
     Restarted {
         restart: Restarted,
     },
+    /// What `factory agent harness` did.
+    HarnessChosen {
+        chosen: HarnessChosen,
+    },
+    HarnessModels {
+        models: HarnessModels,
+    },
     Scopes {
         scopes: Vec<ScopeView>,
         /// Every registered agent adapter, once -- not copied onto each
@@ -1914,6 +1962,9 @@ pub enum Payload {
     },
     Screen {
         screen: Screen,
+    },
+    Chat {
+        chat: AgentChat,
     },
     SiteFootprint {
         footprint: SiteFootprint,
@@ -2437,6 +2488,10 @@ pub struct AgentView {
     pub name: String,
     /// The adapter behind it.
     pub adapter: String,
+    /// The model its declaration asks for. Absent when it leaves that to the
+    /// harness, and from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub description: String,
     /// `builtin` or `plugin:<manifest path>`.
     pub source: String,
@@ -2505,6 +2560,16 @@ pub struct AgentInstanceView {
     pub instance: u32,
     /// `starting`, `ready`, `gone`, `stopped`.
     pub state: String,
+    /// What this instance runs on: its declaration's harness and model,
+    /// unless a person chose others for it.
+    #[serde(default)]
+    pub harness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// True when a person chose them, so the roster can say that the config
+    /// says something else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub harness_chosen: bool,
     /// Above the count its declaration now wants: left up by a scale-down
     /// because stopping it would have cost somebody something, and stopped
     /// once it is idle.

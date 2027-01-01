@@ -31,6 +31,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/js/app.js               the wiring: which page shows, what an event means
     ui/js/refresh.js           the guard between events and refetches: one read per interval, never two at once, none unseen
     ui/js/{tasks,task-form,agents,occupancy,terminal,modal}.js   one per view (modal: the overlay box itself)
+    ui/js/{chat,chat-model}.js  a standing agent as a chat, for a phone: its conversation, one box, the keys a question takes; the pure half
     ui/js/agents-model.js      the roster's standing-instance count, − / + and Start/Stop rules (#329) and Rename (#351), pure
     ui/js/schedule.js          a task's schedule between the wire and the form, pure
     ui/js/occupancy-model.js   the occupancy chart's window: live or fixed, zoom, pan, ticks, pure

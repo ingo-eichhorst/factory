@@ -14,6 +14,7 @@ import {
   CONFIG_SNIPPET,
   RANGES,
   agreeing,
+  borrowed,
   columns,
   comparisonRows,
   connection,
@@ -83,9 +84,12 @@ function head({ rows, row }, day, now) {
     <div class="wa-range"><span class="seg" role="group" aria-label="Period">${RANGES.map(([id, label]) => `<button type="button" data-range="${id}" aria-pressed="${id === range}" class="${id === range ? "on" : ""}">${label}</button>`).join("")}</span>${own}</div>`;
 }
 
-function figures(sums, before) {
+function figures(sums, before, old) {
   const one = (field, label, hint) => {
     const n = total(sums, field);
+    // Visits of days without visitors: their sum would read as next to nobody.
+    if (old && field === "visitors") return `<div class="wa-fig"><dt title="${esc(hint)}">${label}</dt><dd>${old.since ? num(n) : "—"}</dd>
+      <span class="sub">${old.since ? `only since ${esc(keyText(old.since))}` : "not known"}</span></div>`;
     const trend = trendText(n, before && total(before, field));
     return `<div class="wa-fig"><dt title="${esc(hint)}">${label}</dt><dd>${num(n)}</dd>${trend ? `<span class="sub">${esc(trend)} against the period before</span>` : ""}</div>`;
   };
@@ -110,13 +114,15 @@ export function plot(cols, title, labels) {
 export const asTable = (headings, rows) => `<details class="ops-table"><summary>As a table</summary><div class="ops-tscroll"><table><thead><tr>${headings.map((h) => `<th>${h}</th>`).join("")}</tr></thead>
       <tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details>`;
 
-/// Visits per day, or per month over a long range.
+/// Visits per day, or per month over a long range. Visits without a visitor
+/// come from a service that did not count visitors.
 function chart(cols) {
+  const visitors = (c) => (c.visits && !c.visitors ? "—" : num(c.visitors));
   const unit = cols[0]?.key.length === 7 ? "Month" : "Day";
   const title = `Visits per ${unit.toLowerCase()}`;
   return `<h4>${title}</h4>${plot(cols.map((c) => ({ n: c.visits, label: keyText(c.key),
-    words: `${keyText(c.key)}: ${c.visits} visits, ${c.visitors} visitors, ${c.views} page views` })), title, 8)}
-    ${asTable([unit, "Visits", "Visitors", "Page views"], [...cols].reverse().map((c) => [keyText(c.key), num(c.visits), num(c.visitors), num(c.views)]))}`;
+    words: `${keyText(c.key)}: ${c.visits} visits, ${visitors(c)} visitors, ${c.views} page views` })), title, 8)}
+    ${asTable([unit, "Visits", "Visitors", "Page views"], [...cols].reverse().map((c) => [keyText(c.key), num(c.visits), visitors(c), num(c.views)]))}`;
 }
 
 function hourChart(rows) {
@@ -142,22 +148,6 @@ function latest(row) {
     <div class="ops-tscroll"><table><thead><tr><th>Date</th><th>Time</th><th>From</th><th>Country</th><th>Device</th><th>Platform</th></tr></thead><tbody>${rows.map((v) => `<tr>
       <td class="bk-nowrap">${esc(formatDay(`${v.day}T12:00:00Z`))}</td><td class="mono">${esc(v.time)}</td><td>${v.ref ? esc(sourceName(v.ref)) : "direct"}</td>
       <td>${v.country ? esc(countryName(v.country)) : "—"}</td><td>${esc(v.device || "—")}</td><td>${esc(v.platform || "—")}</td></tr>`).join("")}</tbody></table></div>${more}</div>`;
-}
-
-function historyRange(row, cut) {
-  if (range !== "all") return cut;
-  return { ...cut, from: [cut.from, ...Object.keys(row.history)].sort()[0] };
-}
-
-function history(row, range) {
-  if (row.historyError) return `<p class="err">${esc(row.historyError)}</p>`;
-  const days = Object.keys(row.history).filter(d => d >= range.from && d <= range.to).sort().reverse();
-  if (!days.length) return "";
-  const count = days.reduce((sum, day) => sum + row.history[day], 0);
-  const { rows, more } = paged("wa-history", days, 14);
-  return `<div class="wa-wide"><h4>counter.dev history · ${num(count)} visits</h4>
-    <p class="sub">Imported days in this period, separate from the current count. Dates use UTC+1.</p>
-    ${asTable(["Day", "Visits"], rows.map(day => [day, num(row.history[day])]))}${more}</div>`;
 }
 
 function comparison(row) {
@@ -196,10 +186,12 @@ export function webAnalysisHTML(now = new Date()) {
   const cut = rangeOf(range, day, row.days, custom);
   const sums = totals(row.days, cut.from, cut.to);
   const before = cut.previous && totals(row.days, cut.previous.from, cut.previous.to);
+  const old = borrowed(row.history, cut.from, cut.to);
   const page = (r) => `<a class="ref" href="${esc(`https://${row.site}${r.value.startsWith("/") ? r.value : "/"}`)}" target="_blank" rel="noopener noreferrer">${esc(r.label)}</a>`;
   const skipped = skippedText(sums);
   return `${failed}<section class="bk-section wa">${head(found, day, now)}
-    ${figures(sums, before)}
+    ${figures(sums, before, old)}
+    ${old ? `<p class="sub">Up to ${esc(keyText(old.to))} these are the numbers of ${esc(old.source)}, which did not count visitors.</p>` : ""}
     ${chart(columns(row.days, cut.from, cut.to))}
     <div class="wa-grid">
       ${list("origins", "How visitors arrived", origins(sums), { all: true })}
@@ -214,7 +206,7 @@ export function webAnalysisHTML(now = new Date()) {
       ${list("weekday", "Visits by weekday", weekdays(row.days, cut.from, cut.to), { all: true })}
       ${hourChart(hours(sums))}
     </div>
-    ${latest(row)}${history(row, historyRange(row, cut))}${comparison(row)}${skipped ? `<p class="sub">${esc(skipped)}</p>` : ""}</section>`;
+    ${latest(row)}${comparison(row)}${skipped ? `<p class="sub">${esc(skipped)}</p>` : ""}</section>`;
 }
 
 export function renderWebAnalysis(options) {
@@ -223,8 +215,8 @@ export function renderWebAnalysis(options) {
 }
 
 function download(row) {
-  const cut = historyRange(row, rangeOf(range, today(row.zone), row.days, custom));
-  const url = URL.createObjectURL(new Blob([csv(row.days, cut.from, cut.to, row.history)], { type: "text/csv;charset=utf-8" }));
+  const cut = rangeOf(range, today(row.zone), row.days, custom);
+  const url = URL.createObjectURL(new Blob([csv(row.days, cut.from, cut.to)], { type: "text/csv;charset=utf-8" }));
   const a = document.createElement("a");
   a.href = url;
   a.download = `${row.site}_${cut.from}_${cut.to}.csv`;

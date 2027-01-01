@@ -2762,19 +2762,8 @@ pub struct WorkflowStep {
     pub agent: Option<String>,
 }
 
-/// The model an agent's args choose: `--model X`, `--model=X` or `-m X`.
-pub fn model_of(args: &[String]) -> Option<String> {
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if let Some(v) = a.strip_prefix("--model=") {
-            return Some(v.to_string());
-        }
-        if a == "--model" || a == "-m" {
-            return it.next().cloned();
-        }
-    }
-    None
-}
+/// The model an agent's args choose, as L3 reads them.
+pub use factory_agents::roster::model_of;
 
 impl WorkflowOption {
     pub fn from_definition(d: &crate::workflow::WorkflowDefinition) -> Self {

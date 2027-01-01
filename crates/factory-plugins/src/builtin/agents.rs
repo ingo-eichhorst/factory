@@ -3,13 +3,13 @@
 
 use async_trait::async_trait;
 use factory_core::adapter::agent::{
-    memory_section, truncate_tail, Agent, AgentContext, LaunchKind, LaunchSpec, LiveConversation,
+    memory_section, truncate_tail, Agent, AgentContext, LaunchKind, LaunchSpec, LiveConversation, Transcript,
     ResumeSpec, UpstreamOutput, UPSTREAM_RESULT_BYTE_CAP,
 };
 use std::path::{Path, PathBuf};
 use factory_core::adapter::KnowledgeHints;
 use factory_core::error::{FactoryError, Result};
-use factory_core::harness::HealthProbe;
+use factory_core::harness::{HealthProbe, ModelSource};
 use factory_core::openshell::SANDBOX_USAGE_FILE;
 
 /// An interactive coding agent the runtime can start by name.
@@ -55,6 +55,25 @@ impl HarnessAgent {
 
     pub fn opencode() -> Self {
         Self::new("opencode", "opencode", "opencode")
+    }
+}
+
+impl HarnessAgent {
+    /// Where the harness keeps its own files: what its variable names, else
+    /// its folder in the home directory.
+    fn home(&self) -> Option<PathBuf> {
+        let (var, dir) = match self.harness.as_str() {
+            "claude" => ("CLAUDE_CONFIG_DIR", ".claude"),
+            "codex" => ("CODEX_HOME", ".codex"),
+            "pi" => ("", ".pi"),
+            _ => return None,
+        };
+        (!var.is_empty())
+            .then(|| std::env::var_os(var))
+            .flatten()
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(dir)))
     }
 }
 
@@ -154,6 +173,22 @@ impl Agent for HarnessAgent {
         })
     }
 
+    /// Claude Code has no listing, only aliases that follow its newest
+    /// models; the others print theirs without a model call.
+    fn model_source(&self) -> ModelSource {
+        let listed = |args: &[&str], read| ModelSource::Command {
+            command: std::iter::once(self.harness.as_str()).chain(args.iter().copied()).map(String::from).collect(),
+            read,
+        };
+        match self.harness.as_str() {
+            "claude" => ModelSource::Named(&["fable", "opus", "sonnet", "haiku"]),
+            "codex" => listed(&["debug", "models"], codex_models),
+            "pi" => listed(&["--list-models"], pi_models),
+            "opencode" => listed(&["models"], opencode_models),
+            _ => ModelSource::Unknown,
+        }
+    }
+
     /// Recorded identities only; never an interactive picker or "latest".
     fn resume_spec(&self, session_id: &str) -> Option<ResumeSpec> {
         if session_id.is_empty() || session_id.starts_with('-') || session_id.chars().any(char::is_control) {
@@ -178,19 +213,18 @@ impl Agent for HarnessAgent {
     /// read from the files the process has open. pi and OpenCode keep no
     /// record by process.
     fn live_conversation(&self, pid: u32) -> Option<LiveConversation> {
-        let home = |var: &str, dir: &str| {
-            std::env::var_os(var)
-                .filter(|dir| !dir.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(dir)))
-        };
         let found = match self.harness.as_str() {
-            "claude" => claude_conversation_of(&home("CLAUDE_CONFIG_DIR", ".claude")?, pid),
-            "codex" => codex_conversation_of(&home("CODEX_HOME", ".codex")?, &open_files(pid)?),
+            "claude" => claude_conversation_of(&self.home()?, pid),
+            "codex" => codex_conversation_of(&self.home()?, &open_files(pid)?),
             _ => None,
         }?;
         let (LiveConversation::In(id) | LiveConversation::Empty(id)) = &found;
         self.resume_spec(id).is_some().then_some(found)
+    }
+
+    /// OpenCode keeps its conversations in a database of its own.
+    fn transcript(&self, conversation: &str) -> Option<Transcript> {
+        super::chat::transcript(&self.harness, &self.home()?, conversation)
     }
 
     async fn prompt(&self, ctx: &AgentContext) -> Result<String> {
@@ -327,6 +361,38 @@ impl Agent for HarnessAgent {
         ));
         Ok(prompt)
     }
+}
+
+/// `codex debug models`: its catalogue as JSON, less what it hides from its
+/// own picker.
+fn codex_models(printed: &str) -> Vec<String> {
+    let catalogue: serde_json::Value = serde_json::from_str(printed).unwrap_or_default();
+    let models = catalogue["models"].as_array().map(Vec::as_slice).unwrap_or_default();
+    models
+        .iter()
+        .filter(|model| model["visibility"] != "hide")
+        .filter_map(|model| model["slug"].as_str().map(String::from))
+        .collect()
+}
+
+/// `pi --list-models`: a table whose first two columns are the provider and
+/// the model, under one header line. `provider/model` names both at once.
+fn pi_models(printed: &str) -> Vec<String> {
+    printed
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace();
+            Some((columns.next()?, columns.next()?))
+        })
+        .skip_while(|row| *row != ("provider", "model"))
+        .skip(1)
+        .map(|(provider, model)| format!("{provider}/{model}"))
+        .collect()
+}
+
+/// `opencode models`: one `provider/model` a line.
+fn opencode_models(printed: &str) -> Vec<String> {
+    printed.lines().map(str::trim).filter(|line| line.contains('/') && !line.contains(' ')).map(String::from).collect()
 }
 
 /// The tools a Claude Code task run may not use: each stops the turn to wait
@@ -711,6 +777,22 @@ mod tests {
     use factory_core::adapter::agent::TaskBinding;
     use factory_core::task::{Task, TaskStatus};
     use std::path::PathBuf;
+
+    #[test]
+    fn each_harness_listing_is_read_as_what_its_model_flag_takes() {
+        let codex = r#"{"models":[{"slug":"gpt-6-sol","visibility":"list"},{"slug":"gpt-reserve","visibility":"hide"}]}"#;
+        assert_eq!(codex_models(codex), ["gpt-6-sol"]);
+        assert!(codex_models("error: unknown command").is_empty());
+        let pi = "a notice first\nprovider  model  context  max-out  thinking  images\n\
+                  ionos     Qwen/Qwen3.8-27B  262.1K  32.8K  yes  no\nopenai-codex  gpt-6-sol  272K  128K  yes  yes\n";
+        assert_eq!(pi_models(pi), ["ionos/Qwen/Qwen3.8-27B", "openai-codex/gpt-6-sol"]);
+        assert!(pi_models("No models available").is_empty());
+        assert_eq!(opencode_models("opencode/big-pickle\nsplash/muse-30b\n\nsome notice\n"), ["opencode/big-pickle", "splash/muse-30b"]);
+        let listing = |harness: &str| HarnessAgent::new("x", harness, "test").model_source();
+        assert!(matches!(listing("codex"), ModelSource::Command { command, .. } if command == ["codex", "debug", "models"]));
+        assert!(matches!(listing("claude"), ModelSource::Named(names) if names.contains(&"opus")));
+        assert!(matches!(listing("mystery"), ModelSource::Unknown));
+    }
 
     #[test]
     fn codex_alone_is_probed_with_the_programs_it_starts_beside_itself() {

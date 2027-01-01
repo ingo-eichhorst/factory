@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub use crate::chat::Transcript;
 pub use factory_kernel::{LaunchKind, LaunchSpec};
 
 /// What ties a launch to one attempt at one task. Absent when the agent is
@@ -903,7 +904,7 @@ impl AgentContext {
                 ),
                 Grant::AgentStart => format!("agent.start -> {bin} agent start {scope} <name> [--instance <n>]"),
                 Grant::AgentConfigure => format!(
-                    "agent.configure -> {bin} agent scale {scope} <name> <n|+n|-n> keeps that many standing instances of an agent up; {bin} agent rename {scope} <from> <to> renames one, and the tasks waiting for it move with it; adding or deleting a declaration is the web UI's Roster, not this CLI"
+                    "agent.configure -> {bin} agent scale {scope} <name> <n|+n|-n> keeps that many standing instances of an agent up; {bin} agent rename {scope} <from> <to> renames one, and the tasks waiting for it move with it; {bin} agent harness <id> <harness> [--model <model>] puts one standing instance on another harness or model, on a new session (its conversation is left behind; --config goes back to the declaration); adding or deleting a declaration is the web UI's Roster, not this CLI"
                 ),
                 Grant::AgentStop => format!("agent.stop -> {bin} agent stop <id> (one instance: <scope>/<name> is the first, '<scope>/<name>#2' the second)"),
                 Grant::AgentRestart => format!(
@@ -1253,6 +1254,12 @@ pub trait Agent: Send + Sync {
         None
     }
 
+    /// Where the models this harness can be started with are known from, so
+    /// that a person can choose one. Declared the same way as `health_probe`.
+    fn model_source(&self) -> crate::harness::ModelSource {
+        crate::harness::ModelSource::Unknown
+    }
+
     /// How to pick a harness's own conversation back up by its session id
     /// (`#178`, `factory task run --continue`), declared the same way as
     /// `health_probe` -- never run, only asked. `None`, the default and what
@@ -1275,6 +1282,14 @@ pub trait Agent: Send + Sync {
     /// restart says it found no conversation rather than guessing one.
     fn live_conversation(&self, pid: u32) -> Option<LiveConversation> {
         let _ = pid;
+        None
+    }
+
+    /// The file this harness writes `conversation` to and how it reads, for a
+    /// page that shows it as a chat. `None`, the default and what a plugin
+    /// gets, leaves that page with the agent's screen.
+    fn transcript(&self, conversation: &str) -> Option<Transcript> {
+        let _ = conversation;
         None
     }
 }

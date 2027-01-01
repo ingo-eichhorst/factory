@@ -17,6 +17,7 @@ mod l5_service;
 mod l5_spawner;
 mod l4_spawner;
 mod admission;
+mod agent_chat;
 mod agent_rename;
 mod agent_rows;
 mod state;
@@ -84,6 +85,7 @@ mod stores;
 mod suggestions;
 mod learning;
 mod login;
+mod refusals;
 mod memory;
 #[cfg(test)]
 mod storage_owner_tests;
@@ -570,6 +572,7 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
             tracing::warn!("{kind} interface did not stop in time");
         }
     }
+    engine.flush_refusals().await;
     sched.abort();
     benchmarks.abort();
     github_intake.abort();

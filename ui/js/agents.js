@@ -1,6 +1,6 @@
 //! The roster and the agent: one line per agent with what it is doing and one
 //! button, and behind its name the agent itself in the detail overlay (#415)
-//! -- now, its tasks, its setup and, for a standing one, its terminal. All the
+//! -- now, its tasks, its setup and, for a standing one, its chat and its terminal. All the
 //! actions live there, per standing instance (#330): its own Terminal, Connect
 //! and Stop / Start, and a word before stopping one that somebody would lose
 //! something by.
@@ -11,13 +11,15 @@ import { readinessTag } from "./sandboxes.js";
 import { dateBadges } from "./dates.js";
 import { scrim, closeModal, dropModal } from "./modal.js";
 import { terminalBlock, wireTerminal, setTerminal } from "./terminal.js";
+import { showChat, stopChat } from "./chat.js";
 import { openDetail, registerDetail, showLayer } from "./detail.js";
 import { openCreate } from "./task-form.js";
 import { agentConfigurePayload, agentDeletePayload } from "./agent-config.js";
 import {
-  canRename, canStart, isSpare, connectLines, findInstance, instanceActions, instanceDetail, instanceSummary, instancesOf,
-  isLive, liveIds, primaryAction, renameNotice, renamePayload, rosterRows, rosterTab, ROSTER_TABS, rowState, scalePayload,
-  startInstancePayload, stopPrompt,
+  canRename, canStart, isSpare, connectLines, findInstance, harnessChoices, harnessesOf, harnessPayload, harnessWarning,
+  instanceActions, instanceDetail, instanceSummary, instancesOf, isLive, liveIds, modelChoices, OTHER_MODEL, primaryAction,
+  renameNotice, renamePayload, rosterRows, rosterTab, ROSTER_TABS, rowState, runsOn, scalePayload, startInstancePayload,
+  stopPrompt,
 } from "./agents-model.js";
 import { agentLayer, readAgentLayer, tabsHtml } from "./ui-model.js";
 // The roster and the wiring open each other: the wiring builds the rail at
@@ -209,21 +211,20 @@ let spareOpen = false;
 
 /// The overlay while an agent is in it: whose, and what is looked at.
 let open = null;
-/// The harness model by `scope/agent`, from the benchmark configurations --
-/// the one answer that names it. `null` until read.
-let models = null;
 
-const PANE = { now: "Now", tasks: "Tasks", setup: "Setup", terminal: "Terminal" };
+const PANE = { now: "Now", tasks: "Tasks", setup: "Setup", chat: "Chat", terminal: "Terminal" };
+/// The ones that are about one instance, which their address then names.
+const OF_ONE = ["chat", "terminal"];
 
 function openAgentLayer(args) {
   const at = readAgentLayer(args);
   const a = findDeclared(at.scope, at.name);
-  const panes = (a ? (a.lifetime === "task" ? ["now", "tasks", "setup"] : ["now", "tasks", "setup", "terminal"]) : ["now"])
+  const panes = (a ? (a.lifetime === "task" ? ["now", "tasks", "setup"] : ["now", "tasks", "setup", "chat", "terminal"]) : ["now"])
     .map((id) => ({ id, label: PANE[id] }));
   const view = openDetail({
     init: () => { open = { ...at, view: null, pointed: "", timer: null }; },
     kind: "agent", what: "Agent", panes, tab: at.tab,
-    args: () => agentLayer(open.scope, open.name, open.view?.tab || open.tab, open.view?.tab === "terminal" ? open.instance : null).slice(1),
+    args: () => agentLayer(open.scope, open.name, open.view?.tab || open.tab, OF_ONE.includes(open.view?.tab) ? open.instance : null).slice(1),
     onTab: () => renderAgent(),
   });
   open.view = view;
@@ -243,15 +244,6 @@ function openAgentLayer(args) {
     if (open !== here || !here.view.el.isConnected) return clearInterval(here.timer);
     loadAgents();
   }, 10000);
-  if (!models) loadModels();
-}
-
-async function loadModels() {
-  try {
-    const answer = await api("/api/benchmarks");
-    models = new Map((answer.configurations || []).flatMap((c) => c.agents.map((a) => [`${a.scope}/${a.agent}`, c.model || null])));
-    renderAgent();
-  } catch { /* the row says unknown */ }
 }
 
 registerDetail("agent", {
@@ -287,7 +279,7 @@ export function renderAgent() {
   // Several instances are said as the roster says them: how many are up.
   const many = instanceSummary(a);
   view.head(`${esc(a.name)} ${many?.several ? stat(many.up ? "ok" : "none", `${many.up} up`) : stat(status.tone, status.word)}`,
-    `${scopeLink(scope)} · ${esc(a.adapter)} · ${standing ? esc(a.lifetime) : "starts with its tasks"}`);
+    `${scopeLink(scope)} · ${esc(harnessesOf(a).join(", "))} · ${standing ? esc(a.lifetime) : "starts with its tasks"}`);
 
   const primary = primaryAction(a);
   const items = [];
@@ -306,7 +298,7 @@ export function renderAgent() {
 
   const tasks = [...state.tasks.values()].filter((t) => t.scope === scope && t.agent === name)
     .sort((x, y) => String(y.last_run_at || y.updated_at).localeCompare(String(x.last_run_at || x.updated_at)));
-  const tabs = view.pane("terminal") ? ["now", "tasks", "setup", "terminal"] : ["now", "tasks", "setup"];
+  const tabs = view.pane("terminal") ? ["now", "tasks", "setup", "chat", "terminal"] : ["now", "tasks", "setup"];
   view.tabs(tabs.map((id) => ({
     id, label: PANE[id], count: id === "tasks" ? tasks.length : undefined,
     dot: id === "now" && (a.error || a.active.some((w) => w.status === "blocked")) ? (a.error ? "bad" : "warn") : false,
@@ -316,6 +308,8 @@ export function renderAgent() {
   setHtml(view.pane("tasks"), tasksHtml(tasks));
   setHtml(view.pane("setup"), setupHtml(scope, a, standing, instances));
   if (view.tab === "terminal") renderAgentTerminal(scope, a, instances);
+  if (view.tab === "chat") renderAgentChat(a, instances);
+  else stopChat();
 }
 
 const facts = (rows) => `<dl class="d-facts">${rows.filter((r) => r && r[1] !== "").map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>`;
@@ -374,8 +368,19 @@ function scalerHtml(scope, a, labelled = true) {
   </span>`;
 }
 
+/// What each standing instance runs on, and the way to change it.
+function runsOnHtml(a, instances) {
+  const several = instances.length > 1;
+  return instances.map((i) => {
+    const on = runsOn(i, a);
+    return `<div class="runs-on">${several ? `<span class="sub">#${esc(String(i.instance))}</span>` : ""}
+      <span>${esc(on.text)}</span>
+      ${on.chosen ? `<span class="tag" title="Chosen for this instance. The config says ${esc(runsOn(null, a).text)}">chosen here</span>` : ""}
+      ${i.surplus ? "" : `<button class="btn" data-act="harness" data-id="${esc(i.id)}" aria-label="Change harness and model of ${esc(i.id)}">Change…</button>`}</div>`;
+  }).join("");
+}
+
 function setupHtml(scope, a, standing, instances) {
-  const model = models?.get(`${scope}/${a.name}`);
   const role = standing && a.id
     ? `<select class="rolepick" data-act="role" data-id="${esc(a.id)}" title="What this agent is allowed to do" aria-label="Role of ${esc(a.name)}">
         ${rolesFor(scope).map((r) => `<option value="${esc(r.name)}" ${r.name === a.role ? "selected" : ""} title="${esc(r.describe)}">${esc(r.name)}</option>`).join("")}
@@ -388,8 +393,7 @@ function setupHtml(scope, a, standing, instances) {
   const badges = dateBadges({ scope, agent: a.name });
   return `${facts([
     ["Scope", scopeLink(scope)],
-    ["Harness", esc(a.adapter)],
-    ["Model", !models ? `<span class="sub">unknown</span>` : model ? esc(model) : `<span class="sub">not set in the declaration</span>`],
+    instances.length ? ["Runs on", runsOnHtml(a, instances)] : ["Runs on", esc(runsOn(null, a).text)],
     ["Role", role],
     ["Lifetime", standing ? `${esc(a.lifetime)}${a.autostart ? " · starts with the daemon" : ""}` : "task"],
     ["Instances", standing ? scalerHtml(scope, a, false) : ""],
@@ -412,11 +416,34 @@ function agentNotes(a) {
   return notes.join(" · ");
 }
 
+/// The instance the chat or the terminal is of: the one asked for, else one
+/// that is up.
+function shownInstance(instances) {
+  return instances.find((i) => i.instance === open.instance) || instances.find(isLive) || instances[0];
+}
+
+/// `act` is what a press on another instance does.
+function instancePicker(instances, id, act) {
+  return instances.length > 1 ? `<div class="seg" role="group" aria-label="Instance">${instances.map((i) =>
+    `<button type="button" data-act="${act}" data-id="${esc(i.id)}" class="${i.id === id ? "on" : ""}" aria-pressed="${i.id === id}">#${esc(String(i.instance))}</button>`).join("")}</div>` : "";
+}
+
+/// Its chat, likewise: `showChat` leaves one that is already up alone.
+function renderAgentChat(a, instances) {
+  const pane = open.view.pane("chat");
+  const instance = shownInstance(instances);
+  if (!$("a-chat")) pane.innerHTML = `<div id="a-chat-instances"></div><div class="c-chat" id="a-chat"></div>`;
+  if (instance) open.instance = instance.instance;
+  const id = instance?.id || a.id;
+  setHtml($("a-chat-instances"), instancePicker(instances, id, "chat"));
+  showChat($("a-chat"), id, instance ? isLive(instance) : isLive(a));
+}
+
 /// The terminal of one instance, built once so that an update leaves the
 /// stream and what is on it alone.
 function renderAgentTerminal(scope, a, instances) {
   const pane = open.view.pane("terminal");
-  const instance = instances.find((i) => i.instance === open.instance) || instances.find(isLive) || instances[0];
+  const instance = shownInstance(instances);
   const id = instance?.id || a.id;
   if (!$("t-term")) {
     pane.innerHTML = `<div class="a-bar"><div id="a-instances"></div>
@@ -427,8 +454,7 @@ function renderAgentTerminal(scope, a, instances) {
     wireTerminalButtons();
   }
   if (instance) open.instance = instance.instance;
-  setHtml($("a-instances"), instances.length > 1 ? `<div class="seg" role="group" aria-label="Instance">${instances.map((i) =>
-    `<button type="button" data-act="term" data-id="${esc(i.id)}" class="${i.id === id ? "on" : ""}" aria-pressed="${i.id === id}">#${esc(String(i.instance))}</button>`).join("")}</div>` : "");
+  setHtml($("a-instances"), instancePicker(instances, id, "term"));
   const live = instance ? isLive(instance) : isLive(a);
   $("a-stop").disabled = !live;
   const at = `${id}:${live}`;
@@ -544,10 +570,14 @@ export async function agentAction(el) {
       await api("/api/agents/role", { method: "POST", body: JSON.stringify({ id: el.dataset.id, role: el.value }) });
     } else if (act === "term") {
       return openAgent(el.dataset.id);
+    } else if (act === "chat") {
+      return openAgent(el.dataset.id, "chat");
     } else if (act === "task") {
       return openCreate({ scope: el.dataset.scope, agent: el.dataset.agent });
     } else if (act === "configure") {
       return openAgentCreate(el.dataset.scope);
+    } else if (act === "harness") {
+      return openHarness(el.dataset.id);
     } else if (act === "rename") {
       return openRename(el.dataset.scope, el.dataset.name);
     } else if (act === "rename-dismiss") {
@@ -723,6 +753,110 @@ async function renameAgent(scope, name, reopen) {
   }
 }
 
+/// Put one instance on another harness or model: the two pickers, what it
+/// costs, and the daemon's answer in place if it refuses. The models are asked
+/// of the harness when it is picked.
+export function openHarness(id) {
+  const found = findInstance(state.scopes, id);
+  if (!found) return;
+  const { scope, agent, instance } = found;
+  const now = runsOn(instance, agent), config = runsOn(null, agent);
+  // The refused button's second meaning: said what it interrupts, go ahead.
+  let warning = harnessWarning(instance, null);
+  dropModal();
+  scrim(`
+    <header><div><h2>Harness and model</h2><code class="id">${esc(id)}</code></div>
+      <button class="x" id="hm-close">&times;</button></header>
+    <div class="body">
+      <label for="hm-harness">Harness</label>
+      <select id="hm-harness">${harnessChoices(state.adapters, now.harness).map((name) =>
+        `<option value="${esc(name)}" ${name === now.harness ? "selected" : ""}>${esc(name)}</option>`).join("")}</select>
+      <label for="hm-model">Model</label>
+      <select id="hm-model"></select>
+      <input id="hm-typed" style="margin-top:8px" aria-label="Model name" placeholder="as its --model takes it" hidden>
+      <div class="sub" id="hm-note"></div>
+      <div class="confirm-stop" id="hm-warn"></div>
+      <p class="m-note">Only this instance changes. Tasks started for ${esc(agent.name)} keep running on the config's
+        ${esc(config.text)}. On another harness than the config's, the config's other arguments are left out.</p>
+      <div class="err" id="hm-err"></div>
+      <div class="row-btns" style="margin-top:16px">
+        <button class="btn primary" id="hm-save"></button>
+        ${now.chosen ? `<button class="btn" id="hm-config" title="${esc(config.text)}">Back to the config's</button>` : ""}
+        <button class="btn" id="hm-cancel">Cancel</button>
+      </div>
+    </div>`);
+  const back = () => showLayer(agentLayer(scope, agent.name, "setup"));
+  const here = $("hm-save");
+  const gone = () => $("hm-save") !== here;
+
+  const warn = () => {
+    $("hm-warn").innerHTML = `${warning.title ? `<b>${esc(warning.title)}</b>` : ""}${warning.lines.map((l) => `<div>${esc(l)}</div>`).join("")}`;
+    here.textContent = !isLive(instance) ? "Save" : warning.busy ? "Switch anyway" : "Switch and restart";
+    here.classList.toggle("danger", warning.busy);
+  };
+  const check = async () => {
+    if (!isLive(instance)) return;
+    const answer = await api("/api/agents/stop-check", { method: "POST", body: JSON.stringify({ id }) });
+    if (gone()) return;
+    warning = harnessWarning(instance, answer?.check);
+    warn();
+  };
+  const typed = () => { $("hm-typed").hidden = $("hm-model").value !== OTHER_MODEL; };
+  const fill = (models, current) => {
+    $("hm-model").innerHTML = modelChoices(models, current).map((m) =>
+      `<option value="${esc(m.value)}" ${m.value === current ? "selected" : ""}>${esc(m.label)}</option>`).join("");
+    typed();
+  };
+  const list = async () => {
+    const harness = $("hm-harness").value;
+    const current = harness === now.harness ? now.model : harness === config.harness ? config.model : "";
+    fill([], current);
+    $("hm-note").textContent = "Asking it for its models…";
+    let models = [], note = "";
+    try {
+      const answer = await api(`/api/harness-models?harness=${encodeURIComponent(harness)}`);
+      models = answer.models.models;
+      note = answer.models.note || "";
+    } catch (e) { note = e.message; }
+    // Another one was picked meanwhile: its own answer fills the list.
+    if (gone() || $("hm-harness").value !== harness) return;
+    const picked = $("hm-model").value;
+    fill(models, current);
+    if (picked !== current) { $("hm-model").value = picked; typed(); }
+    $("hm-note").textContent = note;
+  };
+  const send = async (payload) => {
+    $("hm-err").textContent = "";
+    const buttons = [here, $("hm-config")].filter(Boolean);
+    buttons.forEach((b) => { b.disabled = true; });
+    try {
+      const { chosen } = await api("/api/agents/harness", { method: "POST", body: JSON.stringify(payload) });
+      if (!chosen.changed) toast("It already runs on that. Nothing was changed.");
+      await loadAgents();
+      if (!gone()) { closeModal(); back(); }
+    } catch (e) {
+      if (gone()) return toast(e.message, "bad");
+      buttons.forEach((b) => { b.disabled = false; });
+      $("hm-err").textContent = e.message;
+      // It may have become busy since: say so, and offer to go ahead.
+      check().catch(() => {});
+    }
+  };
+
+  $("hm-close").onclick = $("hm-cancel").onclick = () => { closeModal(); back(); };
+  $("hm-harness").onchange = list;
+  $("hm-model").onchange = () => { typed(); if (!$("hm-typed").hidden) $("hm-typed").focus(); };
+  here.onclick = () => {
+    try {
+      send(harnessPayload(id, { harness: $("hm-harness").value, model: $("hm-model").value, typed: $("hm-typed").value }, warning.busy));
+    } catch (e) { $("hm-err").textContent = e.message; }
+  };
+  if ($("hm-config")) $("hm-config").onclick = () => send({ id, ...(warning.busy ? { force: true } : {}) });
+  warn();
+  check().catch(() => {});
+  list();
+}
+
 function keptWords(why) {
   return { working: "it is working", blocked: "it is waiting on an answer", attached: "a person is attached to it" }[why] || why;
 }
@@ -818,8 +952,8 @@ async function createAgent(scope) {
   }
 }
 
-/// One instance's terminal (#330): the agent's overlay, on that instance.
-export function openAgent(id) {
+/// One instance's terminal (#330) or chat: the agent's overlay, on that instance.
+export function openAgent(id, tab = "terminal") {
   const found = findInstance(state.scopes, id);
-  if (found) showLayer(agentLayer(found.scope, found.agent.name, "terminal", found.instance.instance));
+  if (found) showLayer(agentLayer(found.scope, found.agent.name, tab, found.instance.instance));
 }

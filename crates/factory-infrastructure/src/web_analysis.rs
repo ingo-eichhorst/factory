@@ -1,8 +1,8 @@
 //! Web analysis (#431): visits to the public sites, as totals a scope's own
 //! tooling fetched from the collector (`examples/web-analysis`) and wrote to a
 //! file. Factory only reads that file. Nothing visits the daemon: its HTTP
-//! interface must stay off the internet, which is
-//! why the collector runs elsewhere and is fetched from.
+//! interface must stay off the internet, which is why the collector runs
+//! elsewhere and is fetched from.
 //!
 //! Read fresh on every call, like every other view. A file that is missing,
 //! too large, outside the instance or not the expected document is a reason on
@@ -44,11 +44,6 @@ pub struct WebAnalysisScope {
     pub collector: Option<String>,
     #[serde(default)]
     pub sites: Map<String, Value>,
-    /// Historical visits stay separate from the collector's own counts.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub counterdev: BTreeMap<NaiveDate, u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history_error: Option<String>,
     /// Why there is nothing to show.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -95,11 +90,28 @@ impl Provider {
     }
 }
 
+/// The collector's own days. Days up to `history.to` are an older service's,
+/// put in front by the fetch: it knew no visitors, so they are missing here
+/// rather than zero.
 fn counts(data: &Value) -> Result<BTreeMap<NaiveDate, WebTrafficDay>, String> {
     let days = data["days"].as_object().ok_or("missing daily totals")?;
+    let borrowed: Option<NaiveDate> = match data.get("history").filter(|h| !h.is_null()) {
+        None => None,
+        Some(history) => Some(
+            history["to"]
+                .as_str()
+                .and_then(|to| to.parse().ok())
+                .ok_or("history names no last day")?,
+        ),
+    };
     days.iter()
-        .map(|(day, fields)| {
-            let date = day.parse().map_err(|_| format!("invalid date {day}"))?;
+        .filter_map(|(day, fields)| match day.parse::<NaiveDate>() {
+            Ok(date) if borrowed.is_some_and(|to| date <= to) => None,
+            Ok(date) => Some(Ok((day, date, fields))),
+            Err(_) => Some(Err(format!("invalid date {day}"))),
+        })
+        .map(|entry| {
+            let (day, date, fields) = entry?;
             let fields = fields
                 .as_object()
                 .ok_or_else(|| format!("invalid totals for {day}"))?;
@@ -161,67 +173,21 @@ impl factory_kernel::Provide<WebTrafficFact> for Provider {
 
 /// One declaration's document. `scope_dir` is relative to the instance root.
 pub fn read(root: &Path, scope: &str, scope_dir: &Path, decl: &WebAnalysisDecl) -> WebAnalysisScope {
-    let mut row = WebAnalysisScope {
-        scope: scope.to_string(),
-        generated_at: None,
-        zone: None,
-        collector: None,
-        sites: Map::new(),
-        counterdev: BTreeMap::new(),
-        history_error: None,
-        reason: None,
-    };
+    let mut row = WebAnalysisScope { scope: scope.to_string(), generated_at: None, zone: None, collector: None, sites: Map::new(), reason: None };
     match document(root, scope_dir, decl) {
         Ok(found) => {
             row.generated_at = Some(found.generated_at);
             row.zone = found.zone;
             row.collector = found.collector;
             row.sites = found.sites;
-            if let Some(file) = decl.file.as_deref().and_then(|f| f.strip_suffix(".json")) {
-                let archive = format!("{file}-counterdev.json");
-                match history(root, scope_dir, &archive, row.sites.len()) {
-                    Ok(days) => row.counterdev = days,
-                    Err(reason) => row.history_error = Some(reason),
-                }
-            }
         }
         Err(reason) => row.reason = Some(reason),
     }
     row
 }
 
-fn history(
-    root: &Path,
-    scope_dir: &Path,
-    file: &str,
-    sites: usize,
-) -> Result<BTreeMap<NaiveDate, u64>, String> {
-    let path = root.join(scope_dir).join(file);
-    if !path.try_exists().map_err(|e| format!("{file}: {e}"))? {
-        return Ok(BTreeMap::new());
-    }
-    if sites != 1 {
-        return Err(format!("{file}: the archive requires one site per export"));
-    }
-    #[derive(Deserialize)]
-    struct Archive {
-        visits: Year,
-    }
-    #[derive(Deserialize)]
-    struct Year {
-        year: Days,
-    }
-    #[derive(Deserialize)]
-    struct Days {
-        date: BTreeMap<NaiveDate, u64>,
-    }
-    let text = read_file(root, scope_dir, file)?;
-    let archive: Archive = serde_json::from_str(&text)
-        .map_err(|e| format!("{file}: invalid counter.dev history: {e}"))?;
-    Ok(archive.visits.year.date)
-}
-
-fn read_file(root: &Path, scope_dir: &Path, file: &str) -> Result<String, String> {
+fn document(root: &Path, scope_dir: &Path, decl: &WebAnalysisDecl) -> Result<Document, String> {
+    let file = decl.file.as_deref().filter(|f| !f.trim().is_empty()).ok_or("web_analysis names no file")?;
     if Path::new(file).is_absolute() {
         return Err("the web_analysis file must be a path inside the scope".into());
     }
@@ -245,16 +211,6 @@ fn read_file(root: &Path, scope_dir: &Path, file: &str) -> Result<String, String
     if text.len() as u64 > MAX_BYTES {
         return Err(format!("{file} is larger than {MAX_BYTES} bytes"));
     }
-    Ok(text)
-}
-
-fn document(root: &Path, scope_dir: &Path, decl: &WebAnalysisDecl) -> Result<Document, String> {
-    let file = decl
-        .file
-        .as_deref()
-        .filter(|f| !f.trim().is_empty())
-        .ok_or("web_analysis names no file")?;
-    let text = read_file(root, scope_dir, file)?;
     let found: Document = serde_json::from_str(&text).map_err(|e| format!("{file} is not a web analysis document: {e}"))?;
     if found.version != 1 {
         return Err(format!("{file} has version {}, this daemon reads version 1", found.version));
@@ -311,33 +267,26 @@ mod tests {
         assert_eq!(row.sites["example.org"]["days"]["2026-12-26"]["visits"]["all"], 3);
     }
 
+    /// An older service's days hold visits but no visitors (`history`), so in
+    /// the fact they are missing, never zero.
     #[test]
-    fn history_stays_separate_and_a_broken_archive_does_not_hide_the_live_counts() {
-        let root = instance(GOOD);
-        let path = root.path().join("projects/site/web-counterdev.json");
-        let load = || {
-            read(
-                root.path(),
-                "site",
-                Path::new("projects/site"),
-                &decl("web.json"),
-            )
-        };
-        std::fs::write(
-            &path,
-            r#"{"visits":{"year":{"date":{"2026-12-01":5,"2026-12-26":6}}}}"#,
-        )
-        .unwrap();
-        let row = load();
-        assert_eq!(row.counterdev.values().copied().collect::<Vec<_>>(), [5, 6]);
-        assert_eq!(
-            row.sites["example.org"]["days"]["2026-12-26"]["visits"]["all"],
-            3
-        );
-        std::fs::write(&path, r#"{"visits":{"year":{"date":{"2026-12-01":-1}}}}"#).unwrap();
-        let row = load();
-        assert!(row.history_error.is_some() && row.counterdev.is_empty());
-        assert!(row.reason.is_none());
+    fn days_taken_over_from_an_older_service_are_not_the_collectors_own() {
+        let day = |n: u64| serde_json::json!({ "visitors": { "all": n }, "views": { "all": n } });
+        let mut data = serde_json::json!({ "days": {
+            "2026-12-24": { "visits": { "all": 9 }, "views": { "all": 12 } },
+            "2026-12-25": { "visits": { "all": 8 } },
+            "2026-12-26": day(3),
+            "2026-12-27": day(4),
+        } });
+        assert_eq!(counts(&data).unwrap().len(), 4, "without a history every day is the collector's");
+
+        data["history"] = serde_json::json!({ "source": "old.example", "from": "2026-12-24", "to": "2026-12-25" });
+        let own = counts(&data).unwrap();
+        assert_eq!(own.keys().map(ToString::to_string).collect::<Vec<_>>(), ["2026-12-26", "2026-12-27"]);
+        assert_eq!(own.values().map(|d| d.visitors).sum::<u64>(), 7);
+
+        data["history"] = serde_json::json!({ "source": "old.example" });
+        assert_eq!(counts(&data).unwrap_err(), "history names no last day");
     }
 
     #[test]
