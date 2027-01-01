@@ -346,6 +346,12 @@ impl<'a> Writer<'a> {
         (left > 0).then(|| Block::More(said, link))
     }
 
+    /// The same where what is left is scopes, and not more of one of them.
+    fn more_scopes(&self, left: usize, link: Option<String>) -> Option<Block> {
+        let said = self.count(left, ("more scope", "more scopes"), ("weiterer Scope", "weitere Scopes"));
+        (left > 0).then(|| Block::More(format!("{} {said}", self.pick("and", "und")), link))
+    }
+
     // ------------------------------------------------- what may be said
 
     fn is_reduced(&self, scope: Option<&str>) -> bool {
@@ -372,7 +378,7 @@ impl<'a> Writer<'a> {
             Block::Entry(Entry { title, link: self.page(Some(scope), page), lines: Vec::new() })
         };
         let most = self.most(HIDDEN);
-        counts.iter().take(most).map(entry).chain(self.more(counts.len().saturating_sub(most), self.page(None, page))).collect()
+        counts.iter().take(most).map(entry).chain(self.more_scopes(counts.len().saturating_sub(most), self.page(None, page))).collect()
     }
 
     /// Whether the words of `task`'s runs may be in it. One that is not there
@@ -712,7 +718,7 @@ impl<'a> Writer<'a> {
             blocks.extend(self.more(once.len().saturating_sub(self.most(FINISHED_PER_SCOPE)), self.page(Some(scope), "proc/tasks")));
             blocks.extend(routine.map(|r| Block::Line(format!("{} {r}.", self.pick("Also", "Dazu")))));
         }
-        blocks.extend(self.more(left, self.page(None, "proc/tasks")));
+        blocks.extend(self.more_scopes(left, self.page(None, "proc/tasks")));
         blocks.extend(self.pulls(pulls));
         Section { title, blocks }
     }
@@ -900,8 +906,7 @@ impl<'a> Writer<'a> {
                     let title = format!("{}: {}, {runs}", clean(r.label.as_deref().unwrap_or(&r.key)), self.money(r.cost_usd));
                     Block::Entry(Entry { title, link: self.page(Some(&r.key), "dir/budget"), lines: Vec::new() })
                 }));
-                let said = self.count(left, ("more scope", "more scopes"), ("weiterer Scope", "weitere Scopes"));
-                blocks.extend((left > 0).then(|| Block::More(format!("{} {said}", self.pick("and", "und")), self.page(None, "dir/budget"))));
+                blocks.extend(self.more_scopes(left, self.page(None, "dir/budget")));
                 blocks.extend(self.hidden(&hidden, "dir/budget", ("run", "runs"), ("Lauf", "Läufe")));
             }
         }

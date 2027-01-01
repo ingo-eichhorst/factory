@@ -728,6 +728,7 @@ fn a_chat_gets_less_of_every_section_and_a_mail_all_of_it() {
         assert!(section(&letter, "What needs you").contains(more), "{more}: {}", letter.text);
         assert!(section(&letter, "For the record").contains("the end of the note"));
         assert_eq!(letter.subject, whole.subject);
+        assert!(section(&letter, "What was finished").contains("more scopes\n"), "{}", letter.text);
     }
 
     // No room for one of each either: what goes says so, what needs the
