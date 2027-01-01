@@ -104,6 +104,25 @@ enum Command {
         /// must be inside its working directory.
         #[arg(long = "file", value_name = "PATH")]
         files: Vec<PathBuf>,
+        /// Only to `owner`, the outbox (`#463`): how soon the owner should
+        /// hear of it. `question` when work waits for the owner, `update`
+        /// (the default) when there is nothing to do, `report` for the
+        /// record, `urgent` from the owner alone. It goes where and when the
+        /// root's `notifications:` says for that class, without files and
+        /// with at most 3000 characters.
+        #[arg(long)]
+        class: Option<factory_core::owner_messages::Class>,
+        /// Only to `owner`: what it is about, in a word. A message that has
+        /// not gone yet is replaced by the next one with the same key.
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Every message to the owner (`#463`): where each class of them goes
+    /// and when, what is waiting, and what the next bundle will say. With no
+    /// subcommand, the routes.
+    Notifications {
+        #[command(subcommand)]
+        command: Option<NotificationsCmd>,
     },
     /// L1 Mac (`#260`): the host's macOS power mode for AC and battery, and
     /// whether Factory may change it. With a mode -- automatic,
@@ -1267,6 +1286,37 @@ enum CaseCmd {
 }
 
 #[derive(Subcommand)]
+enum NotificationsCmd {
+    /// The routes in effect, with every default filled in.
+    Show,
+    /// Write the whole `notifications:` block of the instance root's config,
+    /// from a file that holds it -- with or without the `notifications:`
+    /// line -- or `-` for standard input. Checked first, and used from the
+    /// next send on, without a restart.
+    Set {
+        #[arg(long, value_name = "YAML", required_unless_present = "off")]
+        file: Option<PathBuf>,
+        /// Take the block out: no outbox, and what it still held is dropped.
+        #[arg(long, conflicts_with = "file")]
+        off: bool,
+    },
+    /// The messages that are open: what waits, what was sent and still
+    /// stands, and what could not be sent, with the reason.
+    List {
+        /// The settled ones as well. Their words are gone.
+        #[arg(long)]
+        all: bool,
+    },
+    /// What the next bundle of each class would say if it went now.
+    Preview,
+    /// Send a test to the channel of a class, now.
+    Test {
+        #[arg(long, default_value = "question")]
+        class: factory_core::owner_messages::Class,
+    },
+}
+
+#[derive(Subcommand)]
 enum LoginCmd {
     /// Set the web interface's password, or replace it, which logs every
     /// browser out. Asks for it twice, without showing it. Works over the
@@ -2235,11 +2285,47 @@ async fn main() -> Result<()> {
             print(&payload, cli.json, infrastructure_text)
         }
 
-        Command::Notify { channel, text, files } => {
+        Command::Notify { channel, text, files, class, key } => {
             let files = notify_files(&files)?;
-            let payload = client.send(Request::Notify { channel, text, files, reply_to: None, buttons: Vec::new() }).await?;
+            let request = if class.is_some() || key.is_some() {
+                if channel != factory_core::owner_messages::OWNER || !files.is_empty() {
+                    return Err(anyhow!("--class and --key are for `factory notify owner \"<text>\"`, which takes no file"));
+                }
+                Request::NotifyOwner { text, class, key }
+            } else {
+                Request::Notify { channel, text, files, reply_to: None, buttons: Vec::new() }
+            };
+            let payload = client.send(request).await?;
             print(&payload, cli.json, notified_text)
         }
+
+        Command::Notifications { command } => match command.unwrap_or(NotificationsCmd::Show) {
+            NotificationsCmd::Show => {
+                let payload = client.send(Request::Notifications).await?;
+                print(&payload, cli.json, notifications_text)
+            }
+            NotificationsCmd::Set { file, off: _ } => {
+                let notifications = file.map(|file| notifications_from(&file)).transpose()?;
+                let payload = client.send(Request::NotificationsSet { notifications }).await?;
+                print(&payload, cli.json, notifications_text)
+            }
+            NotificationsCmd::List { all } => {
+                let payload = client.send(Request::OwnerMessages { open_only: !all, limit: None }).await?;
+                print(&payload, cli.json, owner_messages_text)
+            }
+            NotificationsCmd::Preview => {
+                let payload = client.send(Request::NotificationsPreview).await?;
+                print(&payload, cli.json, notifications_preview_text)
+            }
+            NotificationsCmd::Test { class } => {
+                let payload = client.send(Request::NotificationsTest { class }).await?;
+                print(&payload, cli.json, notifications_test_text)?;
+                match payload {
+                    Payload::NotificationsTest { test } if !test.sent => Err(anyhow!("the test did not reach {}", test.channel)),
+                    _ => Ok(()),
+                }
+            }
+        },
 
         Command::PowerMode { mode } => {
             let request = match mode {
@@ -3478,6 +3564,153 @@ fn notified_text(payload: &Payload) -> Option<String> {
                 .unwrap_or_default();
             format!("skipped: the same message went to {}{ago}", notified.channel)
         }
+        factory_core::protocol::NotifyOutcome::Queued => {
+            let class = notified.class.map(|c| format!(" as {c}")).unwrap_or_default();
+            let when = match notified.due_at {
+                Some(at) if at <= chrono::Utc::now() => "goes now".to_string(),
+                Some(at) => format!("goes at {}", utc_minute(at)),
+                None => "is kept for the daily report".to_string(),
+            };
+            format!("in the outbox{class}; it {when}")
+        }
+    })
+}
+
+fn utc_minute(at: chrono::DateTime<chrono::Utc>) -> String {
+    format!("{} UTC", at.format("%Y-%m-%d %H:%M"))
+}
+
+/// The block in `file`: the whole of it, or under its own key as it stands
+/// in the config.
+fn notifications_from(file: &Path) -> Result<factory_core::owner_messages::config::Notifications> {
+    let text = if file == Path::new("-") {
+        std::io::read_to_string(std::io::stdin())?
+    } else {
+        std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?
+    };
+    notifications_block(&text).with_context(|| format!("{}", file.display()))
+}
+
+fn notifications_block(text: &str) -> Result<factory_core::owner_messages::config::Notifications> {
+    let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(text)?;
+    match value.get("notifications") {
+        Some(block) => Ok(serde_yaml_ng::from_value(block.clone())?),
+        None => Ok(serde_yaml_ng::from_str(text)?),
+    }
+}
+
+fn notifications_text(payload: &Payload) -> Option<String> {
+    use factory_core::owner_messages::config::{Quiet, SendTiming};
+    let Payload::Notifications { notifications: view } = payload else { return None };
+    let channels = view
+        .channels
+        .iter()
+        .map(|c| {
+            let back = if c.inbound { ", takes answers" } else { "" };
+            let reduced = match c.sensitive {
+                factory_core::channels::Sensitive::Reduced if !view.sensitive.is_empty() => format!(", told nothing of {}", view.sensitive.join(", ")),
+                factory_core::channels::Sensitive::Reduced => ", reduced".into(),
+                factory_core::channels::Sensitive::Full => String::new(),
+            };
+            format!("  {:<16} {}{back}{reduced}\n", c.name, c.kind)
+        })
+        .collect::<String>();
+    let Some(block) = &view.notifications else {
+        return Some(format!("There is no notifications: block, so there is no outbox.\n\nCHANNELS\n{channels}"));
+    };
+    let mut out = format!("{:<9} {:<16} {:<16} {:<24} {:<12} REPEATS\n", "CLASS", "CHANNEL", "FALLBACK", "SENDS", "QUIET HOURS");
+    for row in &view.routes {
+        let sends = match &row.route.send {
+            SendTiming::Now => "at once".to_string(),
+            SendTiming::DailyReport => "with the daily report".into(),
+            SendTiming::At(times) => format!("at {}", times.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")),
+            SendTiming::Every(every) => format!("every {}", String::from(every.clone())),
+        };
+        let repeats = match &row.route.repeat {
+            Some(r) if r.max > 0 => format!("every {}, {} time(s)", String::from(r.every.clone()), r.max),
+            _ => "never".into(),
+        };
+        out.push_str(&format!(
+            "{:<9} {:<16} {:<16} {sends:<24} {:<12} {repeats}\n",
+            row.class.as_str(),
+            row.route.channel,
+            row.route.fallback.as_deref().unwrap_or("--"),
+            if row.route.quiet_hours == Quiet::Ignore { "ignored" } else { "respected" },
+        ));
+    }
+    let quiet = block.quiet_hours.map_or_else(|| "none".to_string(), |q| format!("{} to {}", q.from, q.until));
+    out.push_str(&format!("\nQuiet hours: {quiet} ({})\n", block.timezone()));
+    if !block.rules.is_empty() {
+        out.push_str("\nRULES, the first that matches\n");
+        for rule in &block.rules {
+            let parts = [("kind", &rule.matches.kind), ("scope", &rule.matches.scope), ("source", &rule.matches.source)];
+            let what = parts.iter().filter_map(|(k, v)| v.as_ref().map(|v| format!("{k} {v}"))).collect::<Vec<_>>().join(", ");
+            out.push_str(&format!("  {what} -> {}\n", rule.class));
+        }
+    }
+    out.push_str(&format!("\nCHANNELS\n{channels}"));
+    if !view.without_effect.is_empty() {
+        out.push_str(&format!("\nRead, and nothing acts on it yet: {}\n", view.without_effect.join(", ")));
+    }
+    Some(out)
+}
+
+fn owner_messages_text(payload: &Payload) -> Option<String> {
+    let Payload::OwnerMessages { messages } = payload else { return None };
+    if messages.is_empty() {
+        return Some("Nothing is waiting for you.\n".into());
+    }
+    let mut out = String::new();
+    for m in messages {
+        // A settled one has no words left; its key says what it was.
+        let title = if m.item.title.is_empty() { m.item.key.as_str() } else { m.item.title.as_str() };
+        let scope = m.item.scope.as_ref().map(|s| format!(" ({s})")).unwrap_or_default();
+        out.push_str(&format!("{:<9} {:<9} {title}{scope}\n", m.class.as_str(), m.state.as_str()));
+        let mut told = Vec::new();
+        if let (Some(at), Some(channel)) = (m.last_sent_at, &m.channel) {
+            told.push(format!("sent {} time(s), last on {channel} at {}", m.sends, utc_minute(at)));
+        }
+        if let (Some(at), Some(by)) = (m.settled_at, &m.settled_by) {
+            told.push(format!("settled at {} ({by})", utc_minute(at)));
+        } else if let Some(at) = m.due_at {
+            told.push(format!("goes {}at {}", if m.sends > 0 { "again " } else { "" }, utc_minute(at)));
+        }
+        if let Some(error) = m.error.as_deref().filter(|_| m.settled_at.is_none()) {
+            told.push(format!("last try failed: {}", error.lines().next().unwrap_or_default()));
+        }
+        if !told.is_empty() {
+            out.push_str(&format!("{:<19} {}\n", "", told.join("; ")));
+        }
+    }
+    Some(out)
+}
+
+fn notifications_preview_text(payload: &Payload) -> Option<String> {
+    let Payload::NotificationsPreview { preview } = payload else { return None };
+    let mut out = String::new();
+    for bundle in &preview.bundles {
+        out.push_str(&format!("{} on {}, {}: {} message(s)\n", bundle.class, bundle.channel, utc_minute(bundle.at), bundle.messages));
+        for text in &bundle.texts {
+            out.push_str(&format!("\n{}\n\n", text.lines().map(|l| format!("  | {l}")).collect::<Vec<_>>().join("\n")));
+        }
+    }
+    let report = &preview.report;
+    match (&report.text, report.at) {
+        (Some(text), at) => out.push_str(&format!(
+            "Daily report{}{}:\n\n{text}\n",
+            report.channel.as_ref().map(|c| format!(" on {c}")).unwrap_or_default(),
+            at.map(|at| format!(", {}", utc_minute(at))).unwrap_or_default()
+        )),
+        _ => out.push_str(&format!("Daily report: {}\n", report.note.as_deref().unwrap_or("nothing in it"))),
+    }
+    Some(out)
+}
+
+fn notifications_test_text(payload: &Payload) -> Option<String> {
+    let Payload::NotificationsTest { test } = payload else { return None };
+    Some(match &test.error {
+        None => format!("a test of class {} went to {}", test.class, test.channel),
+        Some(why) => format!("{} did not take it: {why}", test.channel),
     })
 }
 
@@ -8880,13 +9113,83 @@ mod tests {
     #[test]
     fn notify_takes_a_channel_a_text_and_files_and_never_a_recipient() {
         let cli = Cli::try_parse_from(["factory", "notify", "owner-telegram", "Radar: 2 neue CFPs", "--file", "out/a.html", "--file", "b.pdf"]).unwrap();
-        let Command::Notify { channel, text, files } = cli.command else { panic!("notify") };
+        let Command::Notify { channel, text, files, .. } = cli.command else { panic!("notify") };
         assert_eq!((channel.as_str(), text.as_str()), ("owner-telegram", "Radar: 2 neue CFPs"));
         assert_eq!(files, vec![PathBuf::from("out/a.html"), PathBuf::from("b.pdf")]);
         for extra in ["--chat", "--to", "--recipient"] {
             assert!(Cli::try_parse_from(["factory", "notify", "owner-telegram", "hi", extra, "42"]).is_err(), "{extra}");
         }
         assert!(Cli::try_parse_from(["factory", "notify", "owner-telegram"]).is_err(), "a text is required");
+    }
+
+    #[test]
+    fn notify_owner_takes_a_class_and_a_key() {
+        let cli = Cli::try_parse_from(["factory", "notify", "owner", "2 new", "--class", "question", "--key", "radar"]).unwrap();
+        let Command::Notify { class, key, .. } = cli.command else { panic!("notify") };
+        assert_eq!((class, key.as_deref()), (Some(factory_core::owner_messages::Class::Question), Some("radar")));
+        assert!(Cli::try_parse_from(["factory", "notify", "owner", "2 new", "--class", "loud"]).is_err());
+    }
+
+    const NOTIFICATIONS: &str = "quiet_hours: { from: \"21:00\", until: \"08:00\" }\nrules:\n- match: { kind: server, scope: demo }\n  class: urgent\n\
+                                 routes:\n  question: { channel: phone }\n  update: { channel: desk, send: { every: 4h } }\n";
+
+    #[test]
+    fn notifications_set_reads_the_block_with_or_without_its_own_line() {
+        let bare = notifications_block(NOTIFICATIONS).unwrap();
+        let indented: String = NOTIFICATIONS.lines().map(|l| format!("  {l}\n")).collect();
+        assert_eq!(notifications_block(&format!("notifications:\n{indented}")).unwrap(), bare);
+        assert!(notifications_block("routes: { question: { chanel: phone } }").unwrap_err().to_string().contains("chanel"));
+
+        assert!(Cli::try_parse_from(["factory", "notifications", "set"]).is_err(), "nothing said is not `off`");
+        assert!(Cli::try_parse_from(["factory", "notifications", "set", "--off"]).is_ok());
+    }
+
+    #[test]
+    fn notifications_shows_every_class_with_its_defaults_and_what_has_no_effect_yet() {
+        use factory_core::owner_messages::Class;
+        use factory_core::protocol::{ChannelView, NotificationsView, RouteView};
+        let block = notifications_block(NOTIFICATIONS).unwrap();
+        let view = NotificationsView {
+            routes: Class::ALL.map(|class| RouteView { class, route: block.route(class) }).to_vec(),
+            channels: vec![ChannelView {
+                name: "desk".into(),
+                kind: "telegram".into(),
+                inbound: false,
+                sensitive: factory_core::channels::Sensitive::Reduced,
+            }],
+            sensitive: vec!["private".into()],
+            without_effect: vec!["manager_first".into()],
+            notifications: Some(block),
+        };
+        let text = notifications_text(&Payload::Notifications { notifications: view }).unwrap();
+        let row = |class: &str| text.lines().find(|l| l.starts_with(class)).unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(row("urgent"), "urgent phone -- at once ignored every 1h, 3 time(s)");
+        assert_eq!(row("update"), "update desk -- every 4h respected never");
+        for part in ["Quiet hours: 21:00 to 08:00 (UTC)", "kind server, scope demo -> urgent", "told nothing of private", "nothing acts on it yet: manager_first"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_list_names_a_settled_message_by_its_key_and_says_why_one_did_not_go() {
+        let message = |title: &str, more: serde_json::Value| {
+            let mut value = serde_json::json!({
+                "id": "m", "class": "question", "state": "waiting", "created_at": "2026-11-02T09:00:00Z", "digest": "d",
+                "item": { "key": "server:shop", "kind": "server", "source": "environments", "class": "urgent", "title": title, "text": "",
+                          "href": "", "since": "2026-11-02T09:00:00Z" } });
+            value.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(value).unwrap()
+        };
+        let text = owner_messages_text(&Payload::OwnerMessages {
+            messages: vec![
+                message("shop is down", serde_json::json!({ "due_at": "2026-11-02T09:05:00Z", "error": "chat not found\nand more" })),
+                message("", serde_json::json!({ "state": "settled", "settled_at": "2026-11-02T10:00:00Z", "settled_by": "source" })),
+            ],
+        })
+        .unwrap();
+        for part in ["shop is down", "goes at 2026-11-02 09:05 UTC; last try failed: chat not found\n", "server:shop", "settled at 2026-11-02 10:00 UTC (source)"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
     }
 
     #[test]
