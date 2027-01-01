@@ -1529,7 +1529,7 @@ that can still change it. `factory decision escalate` takes the same flags.
 
 | Where | One answer | Several |
 | --- | --- | --- |
-| Inbox | a button per option | tick them, Send |
+| Inbox | one press: the first option is the button, the others (on a phone all) are in the `…` menu | tick them, Send |
 | Telegram button | a button per option | each press ticks or unticks one in place, Send answers |
 | Telegram reply | `2` | `1 3`, `1,3`, `1 und 3`, `all`/`alle`, `none`/`keine`/`nichts` |
 | CLI | `factory task answer <id> --pick 2` | `--pick 1,3`, `--pick none` |

@@ -616,9 +616,9 @@ fn notice(title: &str, scope: &str, task_id: &str, attempt: u32, question: &str,
     let short: String = task_id.chars().take(8).collect();
     let how = match choice {
         None => "Reply to this message to answer it.".to_string(),
-        Some(choice) if !choice.multi => "Press a button to answer it. Reply to this message with a number does too, or with your own words.".into(),
+        Some(choice) if !choice.multi => "Press a button, or reply to this message with a number or in your own words.".into(),
         Some(choice) => format!(
-            "Tick {} of them and press Send. Reply to this message with their numbers does too, such as 1 3, or with your own words.",
+            "Tick {} of them and press Send, or reply to this message with their numbers, such as 1 3, or in your own words.",
             choice.rule()
         ),
     };
@@ -706,8 +706,8 @@ mod tests {
         let one = said(&Choice::one_of(vec!["Merge as-is".into(), "Wait".into()]).unwrap());
         assert!(one.contains("which?\n\n1. Merge as-is\n2. Wait\n\nPress a button"), "{one}");
         let some = said(&several(3, Some(1)));
-        assert!(some.contains("3. option number 3\n\nTick at least 1 of them and press Send."), "{some}");
-        assert!(one.contains("Reply to this message") && some.contains("Reply to this message"));
+        assert!(some.contains("3. option number 3\n\nTick at least 1 of them and press Send"), "{some}");
+        assert!(one.contains("reply to this message") && some.contains("reply to this message"));
     }
 }
 

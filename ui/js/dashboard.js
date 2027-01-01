@@ -1323,7 +1323,8 @@ async function inboxAct(row, action, option, button) {
     const item = items().find(it => it.run_id === row?.dataset.run);
     if (!item) return false;
     if (action === "answer" || action === "run_again") {
-      openActionDialog(action, item, reload);
+      // With what is ticked in the row: the dialog is where a note goes with it.
+      openActionDialog(action, item, reload, picks.get(pickKey(item)));
       return false;
     }
     const reason = ["approve", "reject"].includes(action)

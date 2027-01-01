@@ -706,8 +706,9 @@ function wire(host, rows) {
 /// daemon journals it with who asked. A refusal -- a run that is no longer
 /// blocked, a skip while a retry is pending, a task already running --
 /// comes back as the daemon's own sentence and stays in the dialog, so the
-/// person sees why rather than a dialog that simply closed.
-export function openActionDialog(action, row, onDone = loadOperations) {
+/// person sees why rather than a dialog that simply closed. `ticked`: what a
+/// question's row had picked already.
+export function openActionDialog(action, row, onDone = loadOperations, ticked = []) {
   dropModal();
   const needsText = action === "answer";
   // What the question offers (#463): picked here, with the text as a note;
@@ -722,7 +723,7 @@ export function openActionDialog(action, row, onDone = loadOperations) {
     <div class="body">
       <p class="env-note">${esc(actionConsequence(action, row))}</p>
       ${row.reason && needsText ? `<label>What it said</label><pre>${esc(row.reason)}</pre>` : ""}
-      ${choice ? `<fieldset class="picks" id="oa-picks"><legend>${esc(pickHint(choice))}</legend>${pickRows(choice, [], "oa-pick")}</fieldset>` : ""}
+      ${choice ? `<fieldset class="picks" id="oa-picks"><legend>${esc(pickHint(choice))}</legend>${pickRows(choice, ticked, "oa-pick")}</fieldset>` : ""}
       ${needsText ? `<label for="oa-text">${choice ? "Note, or an answer in your own words" : "Answer"} <span class="sub" style="text-transform:none">goes to the agent, never into the record</span></label>
         <textarea id="oa-text" rows="3"></textarea>` : ""}
       <label for="oa-reason">Reason <span class="sub" style="text-transform:none">${esc(reasonNote)}</span></label>

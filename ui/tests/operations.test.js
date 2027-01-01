@@ -418,3 +418,26 @@ test("an answer cannot be sent twice while the first is still on its way", async
   assert.equal(el["oa-err"].textContent, "run r1 has no session to answer into", "the daemon's refusal, in the dialog");
   assert.equal(go.disabled, false, "a refusal gives the button back");
 });
+
+test("the dialog starts from what the row had ticked, and sends it with a note (#463)", async () => {
+  const el = stubDialogPage();
+  let html = "";
+  globalThis.document.createElement = () => ({ set innerHTML(drawn) { html += drawn; }, onclick: null });
+  let checked = [];
+  el["oa-picks"] = { querySelector: () => ({ focus() {} }), querySelectorAll: () => checked.map((value) => ({ value: String(value) })) };
+  const requested = [];
+  globalThis.fetch = async (path, options) => { requested.push([path, JSON.parse(options.body)]); throw new Error("the question is not waiting any more"); };
+  openActionDialog("answer", PICKING.attention[0], () => {}, [0, 2]);
+  assert.deepEqual([...html.matchAll(/value="(\d)" checked>/g)].map((m) => m[1]), ["0", "2"]);
+
+  checked = [0, 1, 2];
+  el["oa-picks"].onchange();
+  assert.deepEqual([el["oa-confirm"].disabled, el["oa-err"].textContent], [true, "Pick at most 2."]);
+  checked = [0, 2];
+  el["oa-picks"].onchange();
+  el["oa-text"].value = "the docs first";
+  el["oa-text"].oninput();
+  await el["oa-confirm"].onclick();
+  assert.deepEqual(requested, [[`/api/tasks/${PICKING.attention[0].task_id}/answer`, { text: "the docs first", picked: [0, 2], asked: "0a1b2c3d" }]]);
+  assert.equal(el["oa-err"].textContent, "the question is not waiting any more");
+});
