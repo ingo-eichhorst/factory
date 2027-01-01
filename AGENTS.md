@@ -8,7 +8,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     crates/factory-infrastructure L1: backup, running environments, renewal behaviour and their SQLite stores
     crates/factory-environment    L2: sandbox planning, secrets, dependencies and credential expiry store
     crates/factory-agents         L3: standing agents, roles, harness health, agent/runtime seams, dispatch context, session usage, scope memory and skills
-    crates/factory-process        L4: tasks, runs, workflows, intake/ready, generic gates, usage, occupancy, TaskStore, run evidence/provenance store and the scope page store (#343)
+    crates/factory-process        L4: tasks, runs, workflows, intake/ready, generic gates, usage, occupancy, TaskStore, run evidence/provenance store, the scope page store (#343) and owner messages (#463)
     crates/factory-assurance      L5: plan/check/Quality, metrics, benchmarks/datasets, benchmark store/timer and knowledge/provider seam 
     crates/factory-direction      L6: authored policy, goals/scenarios/budgets, reporting clock, policy export/report data, GoalsStore and policy receipt store
     crates/factory-composition    outside stack: instance config/scope loading and dashboard/site/Line page projections
@@ -16,6 +16,8 @@ A daemon that gives tasks to coding agents and watches what happens.
     crates/factory-core      compatibility re-export paths
     crates/factory-plugins   built-in adapters, the plugin host, the registry
     crates/factory-daemon    engine, scheduler, interfaces, the binary
+    crates/factory-daemon/src/outbox.rs       L4: every message to the owner (#463); the rules, times and words are pure in factory-process/src/owner_messages/
+    crates/factory-daemon/src/owner_items.rs  the page that gathers what the outbox reports, and its timer; a new source of messages is added here
     crates/factory-cli       the `factory` binary
     ui/                      the web UI, compiled into the daemon
     ui/index.html              the page skeleton and the two view containers

@@ -1570,6 +1570,111 @@ It does not stop an agent that ignores its instructions.
 session) and needs `task.report`, with the same reach as a report: the
 orchestrator answers only the question its own task was made for.
 
+### Messages to the owner: the outbox (#463)
+
+Without more configuration, an agent's question reaches the owner's phone
+(`daemon.escalation`) and everything else waits in the Inbox until someone
+looks. With a `notifications:` block in the instance root's config, all of
+it goes through one **outbox**: what the Inbox shows, what a deadline, a
+server or a backup needs, and what a run is approved to tell the owner. Each
+is one message with a class, and the class says where it goes and when.
+**Without the block nothing changes**: no outbox, and every path above works
+as it did.
+
+```yaml
+notifications:
+  language: de                               # the outbox's own words; en by default
+  timezone: Europe/Berlin                    # every time of day below; UTC by default
+  quiet_hours: { from: "21:00", until: "08:00" }
+  link_base: https://factory.example.net     # in front of every link; without it no link is written
+  # sensitive: [finance]                     # default: daemon.orchestrator.exclude
+  # burst: 3                                 # more than this many at once become one list
+  routes:
+    urgent:   { channel: owner-telegram, fallback: second-telegram, repeat: { every: 1h, max: 3 } }
+    question: { channel: owner-telegram, repeat: { every: 24h, max: 3 } }
+    update:   { channel: owner-telegram, send: { at: ["12:00", "18:00"] } }
+  rules:
+    - match: { kind: failed_exhausted, scope: shop }
+      class: urgent
+```
+
+| Class | For what | Goes by default |
+|---|---|---|
+| `urgent` | a CRA deadline that is near or past, a production server that is down | at once, at night too, again every hour up to three times |
+| `question` | an agent's question, an approval, a run that failed for good, a harness or sandbox that does not work, a credential about to expire, a date in its last day, a backup that failed or is overdue, a possible security report | at once, or when the quiet hours end |
+| `update` | a schedule that was late or missed, an agent that went silent, a date further off, a server outside production, a proposed skill change, new intake | bundled at 12:00 and 18:00 |
+| `report` | what only has to be on record, such as a run that is getting old | with the daily report |
+
+- **Routes.** `question` is the one route that must be there. A class without
+  a route of its own goes out on `question`'s channel, and whatever a route
+  leaves out is the default in the table. `send:` is `now`, `daily_report`,
+  `{ at: ["12:00"] }` or `{ every: 4h }`; `quiet_hours:` is `respect` or
+  `ignore`; `repeat: { every: 1h, max: 0 }` switches reminders off.
+  `urgent` and `question` cannot wait for the daily report.
+- **Rules** are the owner's exceptions: the first whose `kind`, `scope` (with
+  the scopes nested below it) and `source` all match decides the class, up or
+  down.
+- **One thing is one message.** The outbox looks every 15 seconds (servers,
+  dates, deadlines, backups and intake every minute) and recognises what it has seen.
+  What has settled before its bundle goes is not in it; settling also stops
+  the reminders. A source that cannot be read settles nothing.
+- **When a send fails**, the `fallback` channel is tried in the same moment;
+  with none left it is tried again after 1, 5 and 15 minutes and then kept as
+  `failed`, with the reason in `factory notifications list`. A changed route
+  gives it a new chance.
+- **Answers** work as before: a reply to a question on a channel with
+  `inbound:`, or a press on one of its options, answers it. A task that came
+  in on a channel still asks in its own conversation.
+- **What a channel may carry.** A channel has `sensitive: full` or `reduced`;
+  `reduced` is the default for Telegram. Of a scope named in `sensitive:` (and
+  those nested below it) a reduced channel carries only that something waits in it,
+  and the link: no title, no text, no options.
+- **Kept and not kept.** Messages are in the instance database; a settled one
+  loses its words at once, and its row goes after 90 days. The journal
+  (`factory task log factory:outbox`) has ids, keys, classes, channels, sizes
+  and digests. A title, a text, an option, an answer or a recipient is in
+  neither the journal nor the log.
+- `daemon.escalation` beside the block is refused at load: `routes.question`
+  says the same. `renewals_notify` keeps working, and is no longer needed:
+  the outbox reports the same dates.
+
+**From a run or a script:** `factory notify owner "<text>"` puts a text into
+the outbox instead of sending it. A run needs its task's approval,
+`--deliver owner`, like for any channel, and its reporting contract tells it
+the command.
+
+```sh
+factory notify owner "Radar: 2 new calls for papers" --class update --key radar
+```
+
+`--class` is `update` unless said otherwise; `urgent` is the owner's alone.
+A second text with the same `--key` replaces one that has not gone yet. At
+most 3000 characters and no file: a file goes through a channel by its name.
+The name `owner` is the outbox's while the block is there, so no channel may
+have it then.
+
+**Changing it** takes effect with the next send, without a restart:
+
+```sh
+factory notifications                       # the routes, with every default filled in
+factory notifications set --file new.yaml   # replaces the block; --off removes it
+factory notifications list [--all]          # what waits, what was sent, what failed
+factory notifications preview               # the next bundles, as they would read
+factory notifications test --class urgent   # a marked test, now
+```
+
+`set` checks the whole instance first and writes only this block; the rest of
+the file stays as it is. Over HTTP: `GET` and `PUT /api/notifications` (`{"notifications":
+{...}}`, or `null` to remove it), `GET /api/owner-messages?open=true&limit=`,
+`GET /api/notifications/preview` and `POST /api/notifications/test`
+(`{"class": "urgent"}`). All of it is the owner's alone.
+
+**Not built yet** (#463 lists the steps): the daily report, so a `report`
+message is kept and listed but goes nowhere; asking the orchestrator about
+more than a blocked question (`manager_first:`); and channels that answer
+later than at once (`fallback_after:`). The three keys are read and checked,
+and `factory notifications` says that nothing acts on them.
+
 ## Dependencies
 
 The L2 Environment page's **Dependencies** tab keeps two different facts
@@ -4255,6 +4360,9 @@ milestone before the attempt: restart or timeout does not duplicate it;
 failed/unknown delivery is not retried automatically or called delivered.
 The Inbox remains the visible warning. Hook configuration uses the daemon's
 normal startup configuration lifecycle.
+
+With the outbox (`notifications:`, see "Messages to the owner"), the hook is
+not needed: every milestone is a message there.
 
 Discovery is bounded and refreshes about every five minutes, or after a
 configuration change; page/API reads use the current metadata cache and never
@@ -6948,6 +7056,9 @@ above), `POST /api/agents/harness` (`{id, harness, model, force}`, or `{id}`
 alone for the config's), `GET /api/harness-models?harness=`,
 `GET /api/agent-runtime`, `GET /api/environment`, `GET /api/infrastructure`,
 `GET /api/backup`, `POST /api/backup/run`, `POST /api/backup/verify?snapshot=`,
+`GET`/`PUT /api/notifications`, `GET /api/owner-messages?open=&limit=`,
+`GET /api/notifications/preview` and `POST /api/notifications/test` (see
+"Messages to the owner" above),
 `GET /api/knowledge?scope=&own=`,
 `GET /api/knowledge/search?q=&tags=&scope=&limit=`,
 `PUT /api/knowledge/files?path=&scope=&overwrite=` (raw bytes, its own 50 MiB body
