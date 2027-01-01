@@ -34,7 +34,8 @@ impl L2Service<'_> {
             return Err(refused(format!("the channel {} is a mail address: it takes a text, no file, no reply and no buttons", channel.name)));
         }
         let digest = outgoing.digest(&[]);
-        let _one = self.state.channels.sending.lock().await;
+        let mailing = self.state.channels.mailing(&channel.name);
+        let _one = mailing.lock().await;
         if let Some(before) = self.went_before(&channel.name, &digest).await? {
             return Ok(before);
         }

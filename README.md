@@ -1819,6 +1819,11 @@ a failed run, is not repeated there.
   that the last did not arrive and covers its time too. One that was under
   way when the daemon went down is not sent again; the next says that nobody
   knows whether it arrived.
+- **Nothing waits for it.** It goes after whatever else was due, and beside
+  what comes then: a mail server that does not answer holds up the report for
+  some minutes, and no other message. Any other message that goes by mail does
+  hold up what comes after it for that long, four and a half minutes at most;
+  of what is due at once the urgent ones go first, and chats before mails.
 - **Through a bridge** (`kind: imessage`) it counts as sent when the bridge
   says that it went, and its `report` messages are settled when it arrived.
   One that the bridge could not send is tried again like any other. One that

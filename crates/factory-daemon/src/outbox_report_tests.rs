@@ -559,6 +559,39 @@ async fn a_bridge_that_is_silent_is_in_what_needs_the_owner() {
     assert!(needs.contains("• Urgent: The bridge of mac is silent") && needs.contains("factory bridge imessage --channel mac\n"), "{needs}");
 }
 
+// ======================================================= beside everything else
+
+/// The worker itself, with a mail server that has the report and says
+/// nothing: what is urgent arrives meanwhile.
+#[tokio::test]
+async fn a_mail_server_that_hangs_holds_up_nothing_but_the_report() {
+    let block = BLOCK.replace("  quiet_hours: { from: \"21:00\", until: \"07:00\" }\n", "");
+    let rig = rig("", &block);
+    rig.engine.send_daily_report(Utc::now() - Duration::days(2)).await.unwrap();
+    rig.server.mode(Mode::Holds);
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(crate::owner_items::run(rig.engine.clone(), stopped));
+    let soon = || tokio::time::sleep(std::time::Duration::from_millis(25));
+    for _ in 0..400 {
+        if !rig.server.mails().is_empty() {
+            break;
+        }
+        soon().await;
+    }
+    assert_eq!(rig.server.mails().len(), 1, "the report is under way");
+    rig.engine.l4_service().notify_owner(&Caller::Owner, "The disk is full".into(), Some(Class::Urgent), None, Utc::now()).await.unwrap();
+    for _ in 0..400 {
+        if !rig.bot.sent().is_empty() {
+            break;
+        }
+        soon().await;
+    }
+    assert!(rig.bot.sent()[0].text().contains("The disk is full"));
+    assert_eq!((rig.server.mails().len(), rig.said("daily_report_sent").await), (1, 0), "and no second one was begun");
+    stop.send(true).unwrap();
+    worker.await.unwrap();
+}
+
 /// The report was switched off while the server had it.
 #[tokio::test]
 async fn one_that_ends_after_it_was_switched_off_leaves_no_row() {

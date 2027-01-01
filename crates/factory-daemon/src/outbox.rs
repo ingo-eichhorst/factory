@@ -236,7 +236,15 @@ impl L4Service<'_> {
         self.follow_deliveries(&setup, now).await?;
         let open = self.bring_up_to_date(&setup, &gathered, now).await?;
         let by_id: BTreeMap<&str, &OwnerMessage> = open.iter().map(|m| (m.id.as_str(), m)).collect();
-        for batch in route::batches(&open, &setup.config, now) {
+        // A mail server may take minutes to say no, and whatever is behind it
+        // waits: what is urgent goes first, and of that what goes by chat.
+        let mut batches = route::batches(&open, &setup.config, now);
+        batches.sort_by_key(|batch| {
+            let is_urgent = batch.ids.iter().filter_map(|id| by_id.get(id.as_str())).any(|m| m.class == Class::Urgent);
+            let is_mail = ch::find(&setup.channels, &batch.channel).is_some_and(|c| c.kind == ch::ChannelKind::Email);
+            (!is_urgent, is_mail)
+        });
+        for batch in batches {
             let members: Vec<&OwnerMessage> = batch.ids.iter().filter_map(|id| by_id.get(id.as_str()).copied()).collect();
             // What cannot be written down may be sent again: the next pass
             // finds it due, and the channel's own repeat check drops it.

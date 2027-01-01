@@ -56,6 +56,9 @@ pub(crate) struct ChannelState {
     /// The repeat check, the send and its record are one step: two identical
     /// messages at once go once.
     pub(crate) sending: tokio::sync::Mutex<()>,
+    /// The same for mail, one for each channel: its server may take minutes
+    /// to answer, and no other channel waits for that.
+    mailing: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The one consumer of each bot token (`#338`), by the token's digest.
     consumers: std::sync::Mutex<HashMap<String, Consumer>>,
     /// The channels whose messages a bridge fetches (`#463`).
@@ -65,7 +68,11 @@ pub(crate) struct ChannelState {
 impl ChannelState {
     pub(crate) fn new(ledger: ChannelLedger) -> Self {
         let bridged = crate::channel_bridge::Bridged::in_memory();
-        Self { ledger, sending: tokio::sync::Mutex::new(()), consumers: std::sync::Mutex::new(HashMap::new()), bridged }
+        Self { ledger, sending: tokio::sync::Mutex::new(()), mailing: Default::default(), consumers: std::sync::Mutex::new(HashMap::new()), bridged }
+    }
+
+    pub(crate) fn mailing(&self, channel: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.mailing.lock().unwrap().entry(channel.to_string()).or_default().clone()
     }
 }
 

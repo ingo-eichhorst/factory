@@ -398,6 +398,23 @@ async fn as_the_fallback_of_a_bridge_it_comes_when_the_bridge_is_silent_or_could
     }
 }
 
+/// The server has the mail and says nothing: until it does, whatever is
+/// behind it in the same pass waits.
+#[tokio::test]
+async fn what_is_urgent_does_not_wait_behind_a_mail() {
+    let rig = rig("", &ROUTES.replace("channel: phone, fallback: mail", "channel: phone"));
+    rig.server.mode(Mode::Holds);
+    let (engine, now) = (rig.engine.clone(), at("2026-11-02T09:00:00Z"));
+    let items = vec![item("q", Class::Question, "demo"), item("u", Class::Urgent, "demo")];
+    let pass = tokio::spawn(async move { engine.l4_service().outbox_pass(Gathered { items, ..Default::default() }, now).await });
+    while rig.server.mails().is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(!pass.is_finished());
+    assert_eq!(rig.bot.sent().len(), 1, "the urgent one went before it");
+    pass.abort();
+}
+
 #[tokio::test]
 async fn of_a_sensitive_scope_a_mail_says_only_that_something_waits() {
     let question = item("q", Class::Question, "private");

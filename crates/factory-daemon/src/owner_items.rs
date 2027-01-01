@@ -476,6 +476,9 @@ pub(crate) async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::R
     let mut bus = engine.shared.bus.subscribe();
     let mut looked: Option<Instant> = None;
     let mut off = false;
+    // The daily report, one at a time and beside everything else: its mail
+    // server may take minutes to answer. It ends with this.
+    let mut report = tokio::task::JoinSet::new();
     loop {
         let now = Utc::now();
         let done = if engine.factory_snapshot().config.notifications.is_some() {
@@ -486,9 +489,20 @@ pub(crate) async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::R
             }
             let gathered = engine.owner_items(slow, now).await;
             let passed = engine.l4_service().outbox_pass(gathered, now).await;
-            // After the pass: what was just settled does not need the owner.
-            let reported = engine.send_daily_report(now).await;
-            passed.and(reported)
+            while let Some(ended) = report.try_join_next() {
+                match ended {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => tracing::warn!("the daily report: {e}"),
+                    Err(e) => tracing::warn!("the daily report: {e}"),
+                }
+            }
+            // After the pass: what was just settled does not need the owner,
+            // and what is urgent is on its way already.
+            if report.is_empty() {
+                let engine = engine.clone();
+                report.spawn(async move { engine.send_daily_report(Utc::now()).await });
+            }
+            passed
         } else if !off {
             // Once: what a block that was taken out of the file left behind.
             off = true;
