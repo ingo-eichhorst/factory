@@ -96,6 +96,13 @@ pub struct Config {
     /// them (`refuse_misplaced_scope_channels`). See `channels`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<factory_environment::channels::ChannelDecl>,
+    /// What reaches the owner, where and when (`#463`): the outbox every
+    /// attention item goes through. Without the block there is no outbox,
+    /// and a question goes where `daemon.escalation` says. Only the instance
+    /// root declares it (`refuse_misplaced_scope_notifications`). See
+    /// `factory_process::owner_messages`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notifications: Option<factory_process::owner_messages::config::Notifications>,
     /// Where the daemon looks for out-of-process adapters, relative to
     /// `.factory/`. Defaults to `plugins`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,6 +134,7 @@ impl Default for Config {
             infrastructure: Infrastructure::default(),
             secrets: Vec::new(),
             channels: Vec::new(),
+            notifications: None,
             plugins_dir: None,
             renewals: Vec::new(),
             renewals_notify: None,
@@ -443,6 +451,7 @@ impl Config {
                 Some(_) => {}
             }
         }
+        self.validate_notifications()?;
         self.refuse_undeclared_orchestrator(self.scope.as_ref())?;
         self.validate_environments()?;
         self.validate_memory(self.scope.iter().chain(&self.scopes))?;
@@ -633,6 +642,28 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    /// The `notifications:` block against the channels and scopes there are.
+    /// After discovery only: its rules name scopes.
+    fn validate_notifications(&self) -> Result<()> {
+        use factory_process::owner_messages::OWNER;
+        let Some(notifications) = &self.notifications else { return Ok(()) };
+        if let Some(channel) = &self.daemon.escalation.channel {
+            return Err(FactoryError::BadRequest(format!(
+                "daemon.escalation.channel and notifications: both say where a question goes. \
+                 Remove daemon.escalation: and write notifications: {{ routes: {{ question: {{ channel: {channel} }} }} }}"
+            )));
+        }
+        let channels: Vec<&str> = self.channels.iter().map(|c| c.name.as_str()).collect();
+        // `factory notify owner` and `--deliver owner` mean the outbox.
+        if channels.contains(&OWNER) {
+            return Err(FactoryError::BadRequest(format!(
+                "channels: declares {OWNER:?}, which with notifications: is the name of the outbox itself; give the channel another name"
+            )));
+        }
+        let scopes: Vec<&str> = self.scope.iter().chain(&self.scopes).map(|s| s.name.as_str()).collect();
+        notifications.check(&channels, &scopes).map_err(|what| FactoryError::BadRequest(format!("notifications: {what}")))
     }
 
     /// The instance root already has a role layer, its top-level `roles:`.
@@ -844,6 +875,23 @@ pub fn refuse_misplaced_scope_channels(document: &serde_yaml_ng::Value, path: &P
         return Err(FactoryError::BadRequest(format!(
             "scope config {} has a `channels:` block, which only the instance root's config reads. \
              Move its entries into the root .factory/config.yaml",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+/// A `notifications:` block in a nested scope's file (`#463`): what reaches
+/// the owner is the instance's to say, once.
+pub fn refuse_misplaced_scope_notifications(document: &serde_yaml_ng::Value, path: &Path) -> Result<()> {
+    let misplaced = document
+        .as_mapping()
+        .is_some_and(|root| root.contains_key(serde_yaml_ng::Value::String("notifications".into())));
+    if misplaced {
+        return Err(FactoryError::BadRequest(format!(
+            "scope config {} has a `notifications:` block, which only the instance root's config reads. \
+             Write a rule for this scope in the root .factory/config.yaml instead: \
+             rules: [{{ match: {{ scope: <this scope> }}, class: <class> }}]",
             path.display()
         )));
     }
@@ -3713,6 +3761,50 @@ mod tests {
         assert!(e.contains("`channels:`") && e.contains("only the instance root"), "{e}");
         let fine: serde_yaml_ng::Value = serde_yaml_ng::from_str("scope:\n  id: s\n  name: demo\n").unwrap();
         refuse_misplaced_scope_channels(&fine, Path::new("x")).unwrap();
+    }
+
+    #[test]
+    fn the_notifications_block_is_checked_against_the_channels_and_scopes_there_are() {
+        const CHANNELS: &str = "secrets:\n  - { name: bot, kind: token, source: { from: env, name: B }, expires: never }\n\
+             channels:\n  - { name: phone, kind: telegram, token: { secret: bot }, chat: { from: env, name: C } }\n";
+        const ROUTE: &str = "notifications:\n  routes: { question: { channel: phone } }\n";
+        let with = |yaml: &str| {
+            let mut config = config_with(&format!("{CHANNELS}{yaml}"));
+            config.scopes = vec![serde_yaml_ng::from_str("{ id: d, name: demo, path: projects/demo }").unwrap()];
+            config.validate().map_err(|e| e.to_string()).map(|()| config)
+        };
+        let good = with(&format!("{ROUTE}  sensitive: [demo]\n  rules: [{{ match: {{ scope: demo }}, class: urgent }}]\n")).unwrap();
+        assert_eq!(good.notifications.as_ref().unwrap().routes.question.channel, "phone");
+        // Additive: a config without the block reads and writes as before.
+        let without = with("").unwrap();
+        assert!(without.notifications.is_none());
+        assert!(!serde_yaml_ng::to_string(&without).unwrap().contains("notifications"));
+
+        let pager = with("notifications:\n  routes: { question: { channel: pager } }\n").unwrap_err();
+        assert!(pager.contains("notifications: routes.question names the channel \"pager\""), "{pager}");
+        let elsewhere = with(&format!("{ROUTE}  sensitive: [nowhere]\n")).unwrap_err();
+        assert!(elsewhere.contains("\"nowhere\"") && elsewhere.contains("demo"), "{elsewhere}");
+
+        // Two blocks that both say where a question goes: which one to
+        // remove, and what the other one needs.
+        let mut both = config_with(&format!("{CHANNELS}{ROUTE}"));
+        both.channels[0].inbound = Some(serde_yaml_ng::from_str("{ users: [1], scope: demo, agent: shell }").unwrap());
+        both.daemon.escalation.channel = Some("phone".into());
+        let both = both.validate().unwrap_err().to_string();
+        assert!(both.contains("Remove daemon.escalation:") && both.contains("question: { channel: phone }"), "{both}");
+
+        // `owner` is the outbox once there is one, and a name like any other
+        // before that.
+        let named = |yaml: &str| config_with(&format!("{}{yaml}", CHANNELS.replace("name: phone", "name: owner"))).validate();
+        named("").unwrap();
+        let reserved = named("notifications:\n  routes: { question: { channel: owner } }\n").unwrap_err().to_string();
+        assert!(reserved.contains("the name of the outbox itself"), "{reserved}");
+
+        let document: serde_yaml_ng::Value = serde_yaml_ng::from_str("scope: { id: s, name: demo }\nnotifications: {}\n").unwrap();
+        let nested = refuse_misplaced_scope_notifications(&document, Path::new("/x/projects/demo/.factory/config.yaml")).unwrap_err().to_string();
+        assert!(nested.contains("only the instance root") && nested.contains("rules:"), "{nested}");
+        let fine: serde_yaml_ng::Value = serde_yaml_ng::from_str("scope: { id: s, name: demo }\n").unwrap();
+        refuse_misplaced_scope_notifications(&fine, Path::new("x")).unwrap();
     }
 
     #[test]

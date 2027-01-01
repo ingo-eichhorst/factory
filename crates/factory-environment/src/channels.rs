@@ -91,6 +91,17 @@ impl ChannelKind {
     }
 }
 
+/// What a channel may carry of a scope the owner marked sensitive
+/// (`notifications.sensitive`, `#463`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sensitive {
+    /// Everything, like any other scope's.
+    Full,
+    /// Only that something is waiting in that scope, and the link to it.
+    Reduced,
+}
+
 /// One `channels:` entry. Strict: a misspelt key is refused by name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,9 +127,21 @@ pub struct ChannelDecl {
     /// nothing ever polls its token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbound: Option<InboundDecl>,
+    /// Absent, the kind's own default: see [`ChannelDecl::sensitive`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitive: Option<Sensitive>,
 }
 
 impl ChannelDecl {
+    /// What this channel carries of a sensitive scope. A chat with a
+    /// Telegram bot is not end-to-end encrypted, so unless the owner says
+    /// otherwise only the reduced form goes through it.
+    pub fn sensitive(&self) -> Sensitive {
+        self.sensitive.unwrap_or(match self.kind {
+            ChannelKind::Telegram => Sensitive::Reduced,
+        })
+    }
+
     /// The Bot API base, without a trailing slash.
     pub fn api_base(&self) -> &str {
         self.api.as_deref().unwrap_or(TELEGRAM_API).trim_end_matches('/')
@@ -587,6 +610,9 @@ pub struct Outgoing {
     pub reply_to: Option<i64>,
     /// Buttons under the last message of the text (`#338`).
     pub buttons: Vec<Button>,
+    /// Which send this is (`#463`): a reminder that reads like the message
+    /// it reminds of is not its repeat, and the same send tried again is.
+    pub nonce: Option<String>,
 }
 
 impl std::fmt::Debug for Outgoing {
@@ -612,6 +638,7 @@ impl Outgoing {
             parts.push(format!("reply:{id}"));
         }
         parts.extend(self.buttons.iter().map(|b| format!("button:{}\u{0}{}", b.text, b.data)));
+        parts.extend(self.nonce.iter().map(|n| format!("nonce:{n}")));
         message_digest(&self.channel, &self.text, &parts)
     }
 }
@@ -1197,6 +1224,16 @@ mod tests {
     }
 
     #[test]
+    fn a_telegram_channel_carries_a_sensitive_scope_only_reduced_unless_told_otherwise() {
+        let channel = |extra: &str| -> ChannelDecl {
+            serde_yaml_ng::from_str(&format!("{{ name: c, kind: telegram, token: {{ secret: t }}, chat: {{ from: env, name: C }}{extra} }}")).unwrap()
+        };
+        assert_eq!(channel("").sensitive(), Sensitive::Reduced);
+        assert_eq!(channel(", sensitive: full").sensitive(), Sensitive::Full);
+        assert!(!serde_yaml_ng::to_string(&channel("")).unwrap().contains("sensitive"), "a declaration without it is written back without it");
+    }
+
+    #[test]
     fn a_reply_and_its_buttons_make_it_a_different_message() {
         let base = Outgoing {
             channel: "c".into(),
@@ -1206,6 +1243,7 @@ mod tests {
             task: None,
             reply_to: None,
             buttons: Vec::new(),
+            nonce: None,
         };
         let plain = base.digest(&[]);
         assert_eq!(plain, message_digest("c", "ok", &[]), "without a reply it is the #337 digest");
@@ -1215,6 +1253,10 @@ mod tests {
         assert_ne!(to_one.digest(&[]), to_two.digest(&[]));
         let asked = Outgoing { buttons: vec![Button { text: "Ja".into(), data: "ok:1".into() }], ..base.clone() };
         assert_ne!(asked.digest(&[]), plain);
+        // A reminder reads like what it reminds of, and has to arrive.
+        let (first, again) = (Outgoing { nonce: Some("s1".into()), ..base.clone() }, Outgoing { nonce: Some("s2".into()), ..base.clone() });
+        assert_ne!(first.digest(&[]), again.digest(&[]));
+        assert_eq!(first.digest(&[]), first.clone().digest(&[]));
 
         // Compared as JSON, not as text: the daemon builds serde_json with
         // `preserve_order`, so a workspace build keeps the keys as written and

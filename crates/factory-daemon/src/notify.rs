@@ -320,6 +320,7 @@ impl L4Service<'_> {
             task,
             reply_to,
             buttons,
+            nonce: None,
         };
 
         let with = |mut data: serde_json::Value, extra: serde_json::Value| {

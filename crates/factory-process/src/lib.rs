@@ -18,6 +18,7 @@ pub mod occupancy;
 pub mod occupancy_history;
 pub mod operations;
 pub mod origin;
+pub mod owner_messages;
 pub mod pages;
 pub mod production;
 mod process_metrics;
