@@ -2935,10 +2935,16 @@ async fn run_answer(
 }
 
 /// `POST /api/tasks/{id}/answer`'s body: `{"text": "...", "reason": "..."}`,
-/// the reason optional.
+/// the reason optional -- or `{"picked": [0, 2], "asked": "..."}`, options of
+/// the question named `asked`, with any text as a note.
 #[derive(serde::Deserialize)]
 struct TaskAnswerBody {
+    #[serde(default)]
     text: String,
+    #[serde(default)]
+    picked: Vec<usize>,
+    #[serde(default)]
+    asked: Option<String>,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -2951,7 +2957,7 @@ async fn answer_task(
     Path(id): Path<String>,
     Json(body): Json<TaskAnswerBody>,
 ) -> AxumResponse {
-    run(&engine, Request::TaskAnswer { id, text: body.text, reason: body.reason }).await
+    run(&engine, Request::TaskAnswer { id, text: body.text, picked: body.picked, asked: body.asked, reason: body.reason }).await
 }
 
 /// Why a socket was closed: its login ended. The page shows the login rather

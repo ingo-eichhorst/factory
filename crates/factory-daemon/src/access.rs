@@ -488,7 +488,9 @@ impl Engine {
             Request::ChannelPoll { .. } | Request::ChannelRecord { .. } => return Needs::Owner,
             // A reply on the owner's channel answers in the owner's name;
             // only the owner's gateway relays one.
-            Request::EscalationReply { .. } | Request::EscalationChoose { .. } => return Needs::Owner,
+            Request::EscalationReply { .. } | Request::EscalationChoose { .. } | Request::EscalationPick { .. } => {
+                return Needs::Owner
+            }
             // `#339`: whether a run's change to a skill is accepted is a
             // person's decision -- the point of `learn: propose` -- and so is
             // what curation archives and brings back.
@@ -2102,6 +2104,7 @@ mod tests {
             result: None,
             send_to: None,
             error: None,
+            choice: None,
             token: None,
         }
     }

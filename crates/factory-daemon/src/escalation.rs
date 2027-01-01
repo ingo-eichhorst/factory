@@ -11,16 +11,22 @@
 //! What was sent is kept in the journal rather than a table of its own: an
 //! `escalation_sent` entry on the run names the channel, the question, its
 //! options and the message ids a reply can name. Whether the question is
-//! still waiting is the journal's to say as well (`pending_question`), so an
+//! still waiting is the journal's to say as well (`choice::waiting`), so an
 //! answer from anywhere -- the Inbox, the CLI, a second reply -- settles it
 //! for every other way of answering.
+//!
+//! A question may offer answers to pick from (`#463`): the agent's own, or
+//! the orchestrator's when it escalates with some. One to pick is a button
+//! each. Several are ticked: every press draws the buttons again with the
+//! tick it made, and Send answers with them (`Tick`).
 
 use crate::access::Caller;
 use crate::l4_service::L4Service;
 use chrono::{Duration, Utc};
+use factory_agents::dispatch::Channels;
+use factory_core::choice::{self, Choice, Reply, Waiting};
 use factory_core::config::OrchestratorConfig;
 use factory_core::error::{FactoryError, Result};
-use factory_core::operations;
 use factory_core::protocol::Decision;
 use factory_core::run::{BlockSource, Run, RunStatus};
 use factory_core::task::{NewTask, Task, TaskEntry};
@@ -44,8 +50,8 @@ pub(crate) const DECIDES_RUN: &str = "decides.run";
 /// On the blocked task: the orchestrator was asked, it answered, it
 /// escalated, it gave no decision, or its decision came too late.
 pub(crate) const ORCHESTRATOR_ASKED_KIND: &str = "orchestrator_asked";
-pub(crate) const ORCHESTRATOR_DECIDED_KIND: &str = "orchestrator_decided";
-pub(crate) const ORCHESTRATOR_ESCALATED_KIND: &str = "orchestrator_escalated";
+pub(crate) const ORCHESTRATOR_DECIDED_KIND: &str = choice::DECIDED_KIND;
+pub(crate) const ORCHESTRATOR_ESCALATED_KIND: &str = choice::ESCALATED_KIND;
 const ORCHESTRATOR_SILENT_KIND: &str = "orchestrator_silent";
 const DECISION_STALE_KIND: &str = "decision_stale";
 /// On the decision task: what it decided, once. A second is refused.
@@ -58,18 +64,77 @@ const SHOWN_INSTRUCTION_CHARS: usize = 6000;
 const SHOWN_ENTRY_CHARS: usize = 400;
 
 /// What the orchestrator decided, for its caller to carry out: an answer
-/// goes through `task.answer`, which the router starts.
+/// goes through `task.answer`, which the router starts -- `picked` from what
+/// the question named `asked` offers, or `text`.
 pub(crate) enum Decided {
-    Answer { task: String, text: String },
+    Answer { task: String, text: String, picked: Vec<usize>, asked: String },
     Escalated,
     /// The question was answered some other way first.
     Stale,
 }
 
 /// A question's buttons carry `ans:<run id>:<option>` -- under Telegram's
-/// 64-byte limit for a uuid -- and at most this many fit a phone's row.
+/// 64-byte limit for a uuid.
 pub(crate) const ANSWER_BUTTON: &str = "ans";
-const MAX_OPTIONS: usize = 4;
+
+/// A question that went out to the owner and is still waiting.
+pub(crate) struct Sent {
+    pub task: String,
+    pub run: String,
+    pub waiting: Waiting,
+}
+
+impl Sent {
+    /// What a typed reply answers it with: words, or the options its numbers
+    /// pick. Numbers that pick nothing for certain are refused with why, and
+    /// the question stays open.
+    pub(crate) fn read(&self, text: &str) -> Result<(String, Vec<usize>)> {
+        match self.waiting.choice.as_ref().map(|choice| choice::parse_reply(text, choice)) {
+            Some(Reply::Picked(picked)) => Ok((String::new(), picked)),
+            Some(Reply::Unclear(why)) => Err(FactoryError::BadRequest(format!("{why} -- nothing was answered, the question is still open"))),
+            Some(Reply::Text(_)) | None => Ok((text.to_string(), Vec::new())),
+        }
+    }
+}
+
+/// A press under a question that takes several answers (`#463`), as its
+/// button carries it: `tick:<run id>:<option or "send">:<ticks>`, 48 bytes
+/// for a uuid and twelve options.
+///
+/// `ticks`, a hex mask, is what was ticked when the button was drawn. The
+/// gateway remembers the ticks of a message itself, because a second quick
+/// press comes from a keyboard drawn before the first one's tick. After a
+/// daemon restart it remembers nothing, and then the button's own ticks
+/// count: what the person last saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Tick {
+    pub run: String,
+    /// The option pressed, or `None` for Send.
+    pub option: Option<usize>,
+    pub ticked: Vec<usize>,
+}
+
+pub(crate) const TICK_BUTTON: &str = "tick";
+
+impl Tick {
+    fn data(run: &str, option: Option<usize>, ticked: &[usize]) -> String {
+        let mask = ticked.iter().fold(0u32, |mask, i| mask | 1 << i);
+        let option = option.map_or("send".to_string(), |i| i.to_string());
+        format!("{TICK_BUTTON}:{run}:{option}:{mask:x}")
+    }
+
+    /// Read what follows `tick:`.
+    pub(crate) fn read(data: &str) -> Option<Self> {
+        let mut parts = data.split(':');
+        let (run, option, mask) = (parts.next()?, parts.next()?, u32::from_str_radix(parts.next()?, 16).ok()?);
+        let option = match option {
+            "send" => None,
+            n => Some(n.parse().ok()?),
+        };
+        let ticked = (0..choice::MAX_OPTIONS_MULTI).filter(|i| mask & 1 << i != 0).collect();
+        (!run.is_empty() && parts.next().is_none()).then(|| Self { run: run.to_string(), option, ticked })
+    }
+}
 
 impl L4Service<'_> {
     /// The agent of `run_id` reported `blocked`. Its question goes to the
@@ -105,21 +170,16 @@ impl L4Service<'_> {
             return Ok(None);
         }
         let entries = self.state.store.run_entries(&run.id, QUESTION_ENTRIES).await?;
-        let Some(question) = operations::pending_question(&entries).map(str::to_string) else {
+        let Some(waiting) = choice::waiting(&entries) else {
             return Ok(None);
         };
-        let asked_before = entries
-            .iter()
-            .rev()
-            .find(|e| e.kind == ORCHESTRATOR_ASKED_KIND)
-            .and_then(|e| e.data.as_ref()?.get("question")?.as_str().map(str::to_string));
-        if asked_before.as_deref() == Some(question.as_str()) {
+        if entries.iter().rev().find(|e| e.kind == ORCHESTRATOR_ASKED_KIND).is_some_and(|e| waiting.is_about(e)) {
             return Ok(None);
         }
         match self.orchestrator_for(&task).await? {
-            Ok(orchestrator) => Ok(Some(self.ask_orchestrator(&task, &run, &question, &orchestrator, &entries).await?)),
+            Ok(orchestrator) => Ok(Some(self.ask_orchestrator(&task, &run, &waiting, &orchestrator, &entries).await?)),
             Err(why) => {
-                self.escalate_to_owner(&run, &question, why.as_deref(), &[]).await?;
+                self.escalate_to_owner(&run, &waiting.question, why.as_deref(), waiting.choice.as_ref()).await?;
                 Ok(None)
             }
         }
@@ -156,13 +216,13 @@ impl L4Service<'_> {
         Ok(Ok(orchestrator))
     }
 
-    /// Make the decision task for `run`'s `question`, in the instance root's
+    /// Make the decision task for `run`'s question, in the instance root's
     /// scope, for the orchestrator. The caller starts it.
     async fn ask_orchestrator(
         &self,
         task: &Task,
         run: &Run,
-        question: &str,
+        waiting: &Waiting,
         orchestrator: &OrchestratorConfig,
         entries: &[TaskEntry],
     ) -> Result<String> {
@@ -184,7 +244,7 @@ impl L4Service<'_> {
             None => snapshot.scope_path(&task.scope)?.display().to_string(),
         };
         let policy = orchestrator.policy.as_ref().map(|p| snapshot.root.join(p).display().to_string());
-        let shown = Shown { task, run, question, entries, screen: screen.as_deref(), workdir: &workdir, policy: policy.as_deref() };
+        let shown = Shown { task, run, waiting, entries, screen: screen.as_deref(), workdir: &workdir, policy: policy.as_deref() };
         let mut labels = BTreeMap::new();
         labels.insert(DECIDES_TASK.to_string(), task.id.clone());
         labels.insert(DECIDES_RUN.to_string(), run.id.clone());
@@ -203,7 +263,12 @@ impl L4Service<'_> {
             &task.id,
             TaskEntry::new("daemon", ORCHESTRATOR_ASKED_KIND, format!("the orchestrator was asked to decide (task {})", decision.id))
                 .in_run(&run.id)
-                .with_data(serde_json::json!({ "question": question, "decision_task": decision.id, "agent": orchestrator.agent })),
+                .with_data(serde_json::json!({
+                    "question": waiting.question,
+                    "choice": waiting.choice,
+                    "decision_task": decision.id,
+                    "agent": orchestrator.agent,
+                })),
         )
         .await;
         Ok(decision.id)
@@ -224,22 +289,29 @@ impl L4Service<'_> {
         }
         // Checked before anything is recorded: a malformed decision must not
         // use up the one a decision task gets.
-        match &decision {
-            Decision::Answer { text, reason } if text.trim().is_empty() || reason.trim().is_empty() => {
-                return Err(FactoryError::BadRequest("a decision needs its answer and its reason".into()));
-            }
-            Decision::Escalate { reason, .. } if reason.trim().is_empty() => {
-                return Err(FactoryError::BadRequest("an escalation needs its reason".into()));
-            }
-            _ => {}
-        }
+        let waiting = self.question_decided(&task_id, &run_id, id).await;
+        let bad = |why: &str| Err(FactoryError::BadRequest(why.into()));
         let (kind, said) = match &decision {
-            Decision::Answer { text, reason } => ("answer", format!("answered: {text} -- {reason}")),
-            Decision::Escalate { reason, .. } => ("escalate", format!("escalated: {reason}")),
+            Decision::Answer { text, reason, picked } => {
+                let none = waiting.as_ref().is_some_and(Waiting::takes_none);
+                if reason.trim().is_empty() || (text.trim().is_empty() && picked.is_empty() && !none) {
+                    return bad("a decision needs its answer and its reason");
+                }
+                ("answer", format!("answered: {} -- {reason}", answered(waiting.as_ref(), text, picked)?))
+            }
+            Decision::Escalate { reason, choice, .. } => {
+                if reason.trim().is_empty() {
+                    return bad("an escalation needs its reason");
+                }
+                if let Some(choice) = choice {
+                    choice.validate().map_err(FactoryError::BadRequest)?;
+                }
+                ("escalate", format!("escalated: {reason}"))
+            }
         };
         self.entry(id, TaskEntry::new("agent", DECISION_KIND, said).with_data(serde_json::json!({ "decision": kind }))).await;
 
-        if self.still_asking(&task_id, &run_id).await.is_err() {
+        let Some(waiting) = waiting else {
             self.entry(
                 &task_id,
                 TaskEntry::new("daemon", DECISION_STALE_KIND, format!("the orchestrator's decision (task {id}) came after the question was answered; dropped"))
@@ -247,37 +319,56 @@ impl L4Service<'_> {
             )
             .await;
             return Ok(Decided::Stale);
-        }
+        };
         match decision {
-            Decision::Answer { text, reason } => {
+            Decision::Answer { text, reason, picked } => {
                 // The text is recorded: unlike a person's answer, it is a
                 // decision made on the owner's behalf, and the owner reads
                 // what was decided and why.
+                let answer = answered(Some(&waiting), &text, &picked)?;
                 self.entry(
                     &task_id,
-                    TaskEntry::new("agent", ORCHESTRATOR_DECIDED_KIND, format!("the orchestrator answered: {text}"))
+                    TaskEntry::new("agent", ORCHESTRATOR_DECIDED_KIND, format!("the orchestrator answered: {answer}"))
                         .in_run(&run_id)
-                        .with_data(serde_json::json!({ "decision_task": id, "answer": text, "reason": reason })),
+                        .with_data(serde_json::json!({ "decision_task": id, "answer": answer, "reason": reason })),
                 )
                 .await;
-                Ok(Decided::Answer { task: task_id, text })
+                Ok(Decided::Answer { task: task_id, text, picked, asked: waiting.key() })
             }
-            Decision::Escalate { reason, options } => {
-                let options: Vec<String> = options.into_iter().filter(|o| !o.trim().is_empty()).take(MAX_OPTIONS).collect();
+            Decision::Escalate { reason, options, choice } => {
+                // The plain list an older CLI sends is taken as it always
+                // was: what does not fit a phone's row is left out.
+                let choice = choice
+                    .or_else(|| Choice::one_of(options.into_iter().filter(|o| !o.trim().is_empty()).take(choice::MAX_OPTIONS).collect()));
+                let options = choice.as_ref().map(|c| c.options.clone()).unwrap_or_default();
                 self.entry(
                     &task_id,
                     TaskEntry::new("agent", ORCHESTRATOR_ESCALATED_KIND, format!("the orchestrator escalated to the owner: {reason}"))
                         .in_run(&run_id)
-                        .with_data(serde_json::json!({ "decision_task": id, "reason": reason, "options": options })),
+                        .with_data(serde_json::json!({ "decision_task": id, "reason": reason, "options": options, "choice": choice })),
                 )
                 .await;
                 let run = self.require_run(&run_id).await?;
-                let entries = self.state.store.run_entries(&run_id, QUESTION_ENTRIES).await?;
-                let question = operations::pending_question(&entries).unwrap_or_default().to_string();
-                self.escalate_to_owner(&run, &question, Some(&format!("The orchestrator escalated it: {reason}")), &options).await?;
+                // Without options of its own, the owner gets the agent's.
+                let offered = choice.or(waiting.choice);
+                self.escalate_to_owner(&run, &waiting.question, Some(&format!("The orchestrator escalated it: {reason}")), offered.as_ref())
+                    .await?;
                 Ok(Decided::Escalated)
             }
         }
+    }
+
+    /// The question decision task `decider` was made for, while it is still
+    /// waiting: `None` once it was answered, or once the agent has asked
+    /// another one -- a decision, and the numbers it picks by, are about the
+    /// question it was shown.
+    async fn question_decided(&self, task_id: &str, run_id: &str, decider: &str) -> Option<Waiting> {
+        let waiting = self.still_asking(task_id, run_id).await.ok()?;
+        let entries = self.state.store.run_entries(run_id, QUESTION_ENTRIES).await.ok()?;
+        let asked = entries.iter().find(|e| {
+            e.kind == ORCHESTRATOR_ASKED_KIND && e.data.as_ref().and_then(|d| d.get("decision_task")?.as_str()) == Some(decider)
+        });
+        asked.is_none_or(|e| waiting.is_about(e)).then_some(waiting)
     }
 
     /// Called for every run that ends: a decision task that ended without a
@@ -292,9 +383,10 @@ impl L4Service<'_> {
             Ok(entries) => entries.iter().any(|e| e.kind == DECISION_KIND),
             Err(_) => return,
         };
-        if decided || self.still_asking(task_id, run_id).await.is_err() {
+        if decided {
             return;
         }
+        let Some(waiting) = self.question_decided(task_id, run_id, &decider.id).await else { return };
         let why = run.error.clone().unwrap_or_else(|| format!("its run ended {} without a decision", run.status.as_str()));
         self.entry(
             task_id,
@@ -304,27 +396,26 @@ impl L4Service<'_> {
         )
         .await;
         let Ok(blocked) = self.require_run(run_id).await else { return };
-        let Ok(entries) = self.state.store.run_entries(run_id, QUESTION_ENTRIES).await else { return };
-        let question = operations::pending_question(&entries).unwrap_or_default().to_string();
-        if let Err(e) = self.escalate_to_owner(&blocked, &question, Some(&format!("The orchestrator gave no decision: {why}")), &[]).await {
+        let why = format!("The orchestrator gave no decision: {why}");
+        if let Err(e) = self.escalate_to_owner(&blocked, &waiting.question, Some(&why), waiting.choice.as_ref()).await {
             tracing::warn!(run = run_id.as_str(), "could not send a question on to the owner: {e}");
         }
     }
 
     /// Send `question` to the owner's channel, with `why` a person is being
-    /// asked and up to four `options` as buttons. Nothing to do without a
-    /// channel; the Inbox already has it. Sent once per question per run.
-    pub(crate) async fn escalate_to_owner(&self, run: &Run, question: &str, why: Option<&str>, options: &[String]) -> Result<()> {
+    /// asked and what it offers to pick from as buttons. Nothing to do
+    /// without a channel; the Inbox already has it. Sent once per question
+    /// per run -- the same words with other options are another question.
+    pub(crate) async fn escalate_to_owner(&self, run: &Run, question: &str, why: Option<&str>, choice: Option<&Choice>) -> Result<()> {
         let Some(channel) = self.wiring.snapshot().config.daemon.escalation.channel.clone() else {
             return Ok(());
         };
         let entries = self.state.store.run_entries(&run.id, QUESTION_ENTRIES).await?;
-        let sent_before = entries
-            .iter()
-            .rev()
-            .find(|e| e.kind == ESCALATION_SENT_KIND)
-            .and_then(|e| e.data.as_ref()?.get("question")?.as_str().map(str::to_string));
-        if sent_before.as_deref() == Some(question) {
+        let sent_before = entries.iter().rev().find(|e| e.kind == ESCALATION_SENT_KIND).is_some_and(|e| {
+            let data = e.data.as_ref();
+            data.and_then(|d| d.get("question")?.as_str()) == Some(question) && Choice::of(data).as_ref() == choice
+        });
+        if sent_before {
             return Ok(());
         }
         let task = self.require(&run.task_id).await?;
@@ -334,10 +425,9 @@ impl L4Service<'_> {
             Some(came_in) if *came_in == channel => task.labels.get(ch::LABEL_MESSAGE).and_then(|m| m.parse().ok()),
             _ => None,
         };
-        let options: Vec<String> = options.iter().take(MAX_OPTIONS).cloned().collect();
-        let notified = self
-            .notify(&Caller::Owner, &channel, notice(&task.title, &task.scope, &task.id, run.attempt, question, why), Vec::new(), reply_to, buttons(&run.id, &options))
-            .await?;
+        let text = notice(&task.title, &task.scope, &task.id, run.attempt, question, why, choice);
+        let buttons = choice.map(|c| buttons(&run.id, c, &[])).unwrap_or_default();
+        let notified = self.notify(&Caller::Owner, &channel, text, Vec::new(), reply_to, buttons).await?;
         self.entry(
             &task.id,
             TaskEntry::new("daemon", ESCALATION_SENT_KIND, format!("the question went to the owner on {channel}"))
@@ -345,7 +435,8 @@ impl L4Service<'_> {
                 .with_data(serde_json::json!({
                     "channel": channel,
                     "question": question,
-                    "options": options,
+                    "options": choice.map(|c| c.options.as_slice()).unwrap_or_default(),
+                    "choice": choice,
                     "message_ids": notified.message_ids,
                 })),
         )
@@ -353,57 +444,80 @@ impl L4Service<'_> {
         Ok(())
     }
 
-    /// The task and run whose question a reply on `channel` to `message`
-    /// answers. `TaskNotFound` when that message carried none -- the
-    /// gateway then takes the reply as any other message.
-    pub(crate) async fn escalation_for_reply(&self, channel: &str, message: i64) -> Result<(String, String)> {
+    /// The question a reply to `message` on `channel` answers, or a press of
+    /// one of `run`'s buttons -- by the message it was sent as, and a press
+    /// also by the newest one sent for its run. `TaskNotFound` when there is
+    /// none: the gateway then takes a reply as any other message. Refused
+    /// when that question is not the one waiting any more: what was typed or
+    /// pressed under it says nothing about another.
+    pub(crate) async fn escalated_question(&self, channel: &str, message: Option<i64>, run: Option<&str>) -> Result<Sent> {
         let since = Utc::now() - Duration::days(ANSWER_WINDOW_DAYS);
-        let sent = self.state.store.entries_of_kinds(&[ESCALATION_SENT_KIND], since).await?;
-        sent.into_iter()
-            .rev()
-            .find(|(_, entry)| {
-                let data = entry.data.as_ref();
-                data.and_then(|d| d.get("channel")?.as_str()) == Some(channel)
-                    && data
-                        .and_then(|d| d.get("message_ids")?.as_array().cloned())
-                        .is_some_and(|ids| ids.iter().any(|id| id.as_i64() == Some(message)))
+        let mut sent = self.state.store.entries_of_kinds(&[ESCALATION_SENT_KIND], since).await?;
+        sent.retain(|(_, entry)| {
+            entry.data.as_ref().and_then(|d| d.get("channel")?.as_str()) == Some(channel)
+                && run.is_none_or(|run| entry.run_id.as_deref() == Some(run))
+        });
+        let as_message = |entry: &TaskEntry| {
+            let ids = entry.data.as_ref().and_then(|d| d.get("message_ids")?.as_array());
+            message.is_some() && ids.is_some_and(|ids| ids.iter().any(|id| id.as_i64() == message))
+        };
+        let at = sent.iter().rposition(|(_, entry)| as_message(entry)).or(run.and(sent.len().checked_sub(1)));
+        let (task, entry) = at.map(|at| sent.swap_remove(at)).ok_or_else(|| {
+            FactoryError::TaskNotFound(match run {
+                Some(run) => format!("a question sent for run {run} on {channel}"),
+                None => format!("a question sent as message {} on {channel}", message.unwrap_or_default()),
             })
-            .and_then(|(task_id, entry)| Some((task_id, entry.run_id?)))
-            .ok_or_else(|| FactoryError::TaskNotFound(format!("a question sent as message {message} on {channel}")))
-    }
-
-    /// The task of `run_id`, and the text of the `option` its question was
-    /// sent on `channel` with.
-    pub(crate) async fn escalation_option(&self, channel: &str, run_id: &str, option: usize) -> Result<(String, String)> {
-        let since = Utc::now() - Duration::days(ANSWER_WINDOW_DAYS);
-        let sent = self.state.store.entries_of_kinds(&[ESCALATION_SENT_KIND], since).await?;
-        let (task_id, entry) = sent
-            .into_iter()
-            .rev()
-            .find(|(_, entry)| {
-                entry.run_id.as_deref() == Some(run_id)
-                    && entry.data.as_ref().and_then(|d| d.get("channel")?.as_str()) == Some(channel)
-            })
-            .ok_or_else(|| FactoryError::TaskNotFound(format!("a question sent for run {run_id} on {channel}")))?;
-        let text = entry
-            .data
-            .as_ref()
-            .and_then(|d| d.get("options")?.get(option)?.as_str().map(str::to_string))
-            .ok_or_else(|| FactoryError::BadRequest(format!("that question has no option {}", option + 1)))?;
-        Ok((task_id, text))
-    }
-
-    /// Refused unless `run_id`'s question is still the one its task waits
-    /// on: its newest attempt, nothing answered or said since. A reply to a
-    /// question that was answered elsewhere is told so, rather than typed
-    /// into whatever the agent is doing now.
-    pub(crate) async fn still_asking(&self, task_id: &str, run_id: &str) -> Result<()> {
-        let newest = self.state.store.runs(task_id, 1).await?.into_iter().next();
-        let entries = self.state.store.run_entries(run_id, QUESTION_ENTRIES).await?;
-        if newest.as_ref().map(|r| r.id.as_str()) != Some(run_id) || operations::pending_question(&entries).is_none() {
-            return Err(FactoryError::BadRequest("that question has been answered already".into()));
+        })?;
+        let run = entry.run_id.clone().ok_or_else(|| FactoryError::TaskNotFound("the run that question is from".into()))?;
+        let waiting = self.still_asking(&task, &run).await?;
+        if !waiting.is_about(&entry) {
+            return Err(FactoryError::BadRequest("that question has been answered already; its agent has asked another one since".into()));
         }
-        Ok(())
+        Ok(Sent { task, run, waiting })
+    }
+
+    /// Draw the buttons under `message` again, with `picked` ticked.
+    pub(crate) async fn redraw_ticks(&self, channel: &str, sent: &Sent, message: i64, picked: &[usize]) -> Result<()> {
+        let choice = sent
+            .waiting
+            .choice
+            .as_ref()
+            .filter(|c| c.multi)
+            .ok_or_else(|| FactoryError::BadRequest("this question takes one answer, not several".into()))?;
+        // Too few is not wrong yet; more than may be picked never becomes
+        // right by ticking on.
+        if picked.len() > choice.most() {
+            return Err(FactoryError::BadRequest(format!("pick at most {} of them: untick one first", choice.most())));
+        }
+        if picked.iter().any(|i| *i >= choice.options.len()) {
+            return Err(FactoryError::BadRequest("that question has no such option".into()));
+        }
+        self.wiring.l3().port().redraw_buttons(channel, message, buttons(&sent.run, choice, picked)).await
+    }
+
+    /// `run_id`'s question, while it is still the one its task waits on: its
+    /// newest attempt, nothing answered or said since. A reply to a question
+    /// that was answered elsewhere is told so, rather than typed into
+    /// whatever the agent is doing now.
+    pub(crate) async fn still_asking(&self, task_id: &str, run_id: &str) -> Result<Waiting> {
+        let newest = self.state.store.runs(task_id, 1).await?.into_iter().next();
+        let waiting = self.waiting_question(run_id).await?.filter(|_| newest.is_some_and(|r| r.id == run_id));
+        waiting.ok_or_else(|| FactoryError::BadRequest("that question has been answered already".into()))
+    }
+}
+
+/// A decision's answer as the blocked agent will read it, and as the journal
+/// keeps it. Refused when it picks what the question does not offer.
+fn answered(waiting: Option<&Waiting>, text: &str, picked: &[usize]) -> Result<String> {
+    match waiting {
+        Some(waiting) if !picked.is_empty() || text.trim().is_empty() => {
+            let (choice, picked) = waiting.pick(picked).map_err(FactoryError::BadRequest)?;
+            Ok(choice::answer_text(choice, &picked, Some(text)))
+        }
+        // Answered meanwhile: the decision is dropped, its numbers mean
+        // nothing any more.
+        None if !picked.is_empty() => Ok(choice::taken(picked)),
+        _ => Ok(text.to_string()),
     }
 }
 
@@ -411,7 +525,7 @@ impl L4Service<'_> {
 struct Shown<'a> {
     task: &'a Task,
     run: &'a Run,
-    question: &'a str,
+    waiting: &'a Waiting,
     entries: &'a [TaskEntry],
     screen: Option<&'a str>,
     workdir: &'a str,
@@ -421,7 +535,8 @@ struct Shown<'a> {
 /// A decision task's instructions: the question and everything the
 /// orchestrator needs to decide it, and the two ways it may.
 fn decision_prompt(shown: &Shown<'_>) -> String {
-    let Shown { task, run, question, entries, screen, workdir, policy } = shown;
+    let Shown { task, run, waiting, entries, screen, workdir, policy } = shown;
+    let question = &waiting.question;
     let mut out = String::from(
         "A Factory run is blocked on a question. Decide it on the owner's behalf, or escalate it to the owner. \
          You do not do the run's work, and you change nothing in its working directory.\n\n",
@@ -433,6 +548,9 @@ fn decision_prompt(shown: &Shown<'_>) -> String {
         "The question, from attempt {} of task {} \"{}\" (scope {}, agent {}):\n\n{question}\n\n",
         run.attempt, task.id, task.title, task.scope, task.agent
     ));
+    if let Some(choice) = &waiting.choice {
+        out.push_str(&format!("It offers these answers, to pick {} of:\n\n{}\n\n", choice.rule(), choice.numbered()));
+    }
     out.push_str(&format!("The task's instructions -- its mandate:\n\n{}\n\n", truncate(&task.instructions, SHOWN_INSTRUCTION_CHARS)));
     out.push_str("What the run has recorded, newest last:\n\n");
     let skip = entries.len().saturating_sub(SHOWN_ENTRIES);
@@ -448,14 +566,27 @@ fn decision_prompt(shown: &Shown<'_>) -> String {
     if let Some(screen) = screen.filter(|s| !s.trim().is_empty()) {
         out.push_str(&format!("\nThe end of its screen:\n\n{screen}\n"));
     }
+    let (pick, or_theirs) = match &waiting.choice {
+        Some(choice) => (
+            format!(
+                "\x20 factory decision answer --pick {} --reason \"<why, with the evidence>\"{}\n",
+                if choice.multi { "1,3" } else { "1" },
+                if choice.multi { "   # the numbers you pick" } else { "   # the number you pick" }
+            ),
+            " Without options of yours the owner picks from the agent's.",
+        ),
+        None => (String::new(), ""),
+    };
     out.push_str(&format!(
         "\nIts working directory, to read: {workdir}\n\n\
          Decide with exactly one of these, then report done:\n\n\
+         {pick}\
          \x20 factory decision answer \"<the answer, as the blocked agent should read it>\" --reason \"<why, with the evidence>\"\n\
          \x20 factory decision escalate --reason \"<why the owner must decide>\" --option \"<choice>\" --option \"<choice>\"\n\n\
          Escalate anything that would widen what the task is allowed to do -- merging outside its stated rule, \
          releasing, publishing, sending, spending, deleting -- and anything where reasonable owners could choose \
-         differently and a wrong guess is costly. Give the owner two to four short options.\n"
+         differently and a wrong guess is costly. Give the owner two to four short options; when several of them may \
+         be picked, add --multi, with --min and --max if it matters (up to twelve options).{or_theirs}\n"
     ));
     out
 }
@@ -471,23 +602,51 @@ fn truncate(text: &str, chars: usize) -> String {
 /// The message a question goes out as. Says which task and attempt, so two
 /// questions that read the same are still two messages -- the channel skips
 /// an identical one sent within 12 hours.
-fn notice(title: &str, scope: &str, task_id: &str, attempt: u32, question: &str, why: Option<&str>) -> String {
+///
+/// What it offers is listed in the text too: a phone cuts a long button short,
+/// and a reply names an option by its number.
+fn notice(title: &str, scope: &str, task_id: &str, attempt: u32, question: &str, why: Option<&str>, choice: Option<&Choice>) -> String {
     let mut text = format!("❓ {title} ({scope}) is waiting for your answer:\n\n{question}");
+    if let Some(choice) = choice {
+        text.push_str(&format!("\n\n{}", choice.numbered()));
+    }
     if let Some(why) = why {
         text.push_str(&format!("\n\n{why}"));
     }
     let short: String = task_id.chars().take(8).collect();
-    text.push_str(&format!("\n\nReply to this message to answer it. · task {short}, attempt {attempt}"));
+    let how = match choice {
+        None => "Reply to this message to answer it.".to_string(),
+        Some(choice) if !choice.multi => "Press a button, or reply to this message with a number or in your own words.".into(),
+        Some(choice) => format!(
+            "Tick {} of them and press Send, or reply to this message with their numbers, such as 1 3, or in your own words.",
+            choice.rule()
+        ),
+    };
+    text.push_str(&format!("\n\n{how} · task {short}, attempt {attempt}"));
     text
 }
 
-/// One button per option, each answering with its own text.
-fn buttons(run_id: &str, options: &[String]) -> Vec<Button> {
-    options
-        .iter()
-        .enumerate()
-        .map(|(i, text)| Button { text: text.clone(), data: format!("{ANSWER_BUTTON}:{run_id}:{i}") })
-        .collect()
+/// The buttons under a question: one per option, each answering with it --
+/// or, where several may be picked, a row per option to tick, with `picked`
+/// ticked, and Send below them.
+fn buttons(run_id: &str, choice: &Choice, picked: &[usize]) -> Vec<Button> {
+    let options = choice.options.iter().enumerate();
+    if !choice.multi {
+        return options.map(|(i, text)| Button { text: text.clone(), data: format!("{ANSWER_BUTTON}:{run_id}:{i}"), row: false }).collect();
+    }
+    let mut out: Vec<Button> = options
+        .map(|(i, text)| {
+            let mark = if picked.contains(&i) { "☑" } else { "☐" };
+            Button { text: format!("{mark} {}. {text}", i + 1), data: Tick::data(run_id, Some(i), picked), row: true }
+        })
+        .collect();
+    let send = match picked.len() {
+        0 if choice.least() == 0 => "Send: none of them".to_string(),
+        0 => "Send".to_string(),
+        n => format!("Send ({n})"),
+    };
+    out.push(Button { text: send, data: Tick::data(run_id, None, picked), row: true });
+    out
 }
 
 #[cfg(test)]
@@ -496,8 +655,8 @@ mod tests {
 
     #[test]
     fn a_notice_names_its_task_and_attempt_so_a_repeated_question_is_still_sent() {
-        let first = notice("Irrlicht #2095", "irrlicht", "8d67bbf6-43d6", 1, "merge as-is?", None);
-        let second = notice("Irrlicht #2095", "irrlicht", "8d67bbf6-43d6", 2, "merge as-is?", Some("the orchestrator escalated it"));
+        let first = notice("Irrlicht #2095", "irrlicht", "8d67bbf6-43d6", 1, "merge as-is?", None, None);
+        let second = notice("Irrlicht #2095", "irrlicht", "8d67bbf6-43d6", 2, "merge as-is?", Some("the orchestrator escalated it"), None);
         assert!(first.contains("merge as-is?") && first.contains("task 8d67bbf6, attempt 1"), "{first}");
         assert!(second.contains("the orchestrator escalated it"), "{second}");
         assert_ne!(first, second);
@@ -506,9 +665,49 @@ mod tests {
     #[test]
     fn a_button_fits_telegrams_callback_data() {
         let run = "5731d80a-1f5f-486a-b3f5-3f54d3588b3d";
-        let made = buttons(run, &["Merge as-is".into(), "Suppress, then merge".into()]);
+        let made = buttons(run, &Choice::one_of(vec!["Merge as-is".into(), "Suppress, then merge".into()]).unwrap(), &[]);
         assert_eq!(made[1].data, format!("ans:{run}:1"));
         assert!(made.iter().all(|b| b.data.len() <= 64));
+    }
+
+    fn several(count: usize, min: Option<u32>) -> Choice {
+        Choice { options: (1..=count).map(|i| format!("option number {i}")).collect(), multi: true, min, max: None }
+    }
+
+    #[test]
+    fn a_question_with_several_answers_is_a_list_to_tick_with_send_below() {
+        let run = "5731d80a-1f5f-486a-b3f5-3f54d3588b3d";
+        let made = buttons(run, &several(3, None), &[0, 2]);
+        let labels: Vec<&str> = made.iter().map(|b| b.text.as_str()).collect();
+        assert_eq!(labels, ["☑ 1. option number 1", "☐ 2. option number 2", "☑ 3. option number 3", "Send (2)"]);
+        assert!(made.iter().all(|b| b.row), "a row each");
+        assert_eq!(made[1].data, format!("tick:{run}:1:5"));
+        assert_eq!(made[3].data, format!("tick:{run}:send:5"));
+        let all: Vec<usize> = (0..12).collect();
+        assert!(buttons(run, &several(12, None), &all).iter().all(|b| b.data.len() <= 64), "Telegram's limit");
+        let send = |choice: &Choice| buttons(run, choice, &[]).last().unwrap().text.clone();
+        assert_eq!((send(&several(3, None)), send(&several(3, Some(1)))), ("Send: none of them".into(), "Send".into()));
+    }
+
+    #[test]
+    fn a_press_reads_back_what_its_button_was_drawn_with() {
+        let read = |data: &str| Tick::read(data.strip_prefix("tick:").unwrap());
+        let tick = Tick { run: "r1".into(), option: Some(11), ticked: vec![0, 11] };
+        assert_eq!(read(&Tick::data("r1", Some(11), &[0, 11])), Some(tick.clone()));
+        assert_eq!(read(&Tick::data("r1", None, &[0, 11])), Some(Tick { option: None, ..tick }));
+        for broken in ["", "r1", "r1:1", "r1:x:0", "r1:1:zz", ":1:0", "r1:1:0:more"] {
+            assert_eq!(Tick::read(broken), None, "{broken}");
+        }
+    }
+
+    #[test]
+    fn a_notice_lists_what_may_be_picked_and_how_to_answer() {
+        let said = |choice: &Choice| notice("PR 2097", "demo", "8d67bbf6-43d6", 1, "which?", None, Some(choice));
+        let one = said(&Choice::one_of(vec!["Merge as-is".into(), "Wait".into()]).unwrap());
+        assert!(one.contains("which?\n\n1. Merge as-is\n2. Wait\n\nPress a button"), "{one}");
+        let some = said(&several(3, Some(1)));
+        assert!(some.contains("3. option number 3\n\nTick at least 1 of them and press Send"), "{some}");
+        assert!(one.contains("reply to this message") && some.contains("reply to this message"));
     }
 }
 
@@ -688,7 +887,7 @@ mod orchestrator_tests {
         let (task, run) = blocked(&engine, "demo", "use postgres or sqlite?", BlockSource::Agent).await;
         let decision = engine.l4_service().on_blocked(&run.id).await.unwrap();
 
-        let answer = factory_core::protocol::Decision::Answer { text: "postgres".into(), reason: "the repo already runs it".into() };
+        let answer = factory_core::protocol::Decision::Answer { text: "postgres".into(), reason: "the repo already runs it".into(), picked: Vec::new() };
         match engine.handle_request(Request::DecisionResolve { id: decision.clone(), decision: answer.clone() }).await {
             Response::Ok { data: Payload::Text { text } } => assert!(text.contains("typed into attempt 1"), "{text}"),
             other => panic!("{other:?}"),
@@ -704,9 +903,9 @@ mod orchestrator_tests {
         // A malformed decision is refused without using up the one it gets.
         let (_, other) = blocked(&engine, "demo", "which port?", BlockSource::Agent).await;
         let second = engine.l4_service().on_blocked(&other.id).await.unwrap();
-        let empty = factory_core::protocol::Decision::Answer { text: "8080".into(), reason: " ".into() };
+        let empty = factory_core::protocol::Decision::Answer { text: "8080".into(), reason: " ".into(), picked: Vec::new() };
         assert!(engine.l4_service().resolve_decision(&second, empty).await.is_err());
-        let proper = factory_core::protocol::Decision::Answer { text: "8080".into(), reason: "the service's default".into() };
+        let proper = factory_core::protocol::Decision::Answer { text: "8080".into(), reason: "the service's default".into(), picked: Vec::new() };
         assert!(matches!(engine.l4_service().resolve_decision(&second, proper).await.unwrap(), Decided::Answer { .. }));
         std::fs::remove_dir_all(root).ok();
     }
@@ -719,6 +918,7 @@ mod orchestrator_tests {
         let escalate = factory_core::protocol::Decision::Escalate {
             reason: "merging outside the task's CLEAN rule widens its mandate".into(),
             options: vec!["Merge as-is".into(), "Suppress, then merge".into()],
+            choice: None,
         };
         assert!(matches!(engine.l4_service().resolve_decision(&decision, escalate).await.unwrap(), Decided::Escalated));
         assert!(runtime.typed.lock().unwrap().is_empty(), "nothing is answered");
@@ -728,6 +928,100 @@ mod orchestrator_tests {
         assert_eq!(item.options, vec!["Merge as-is".to_string(), "Suppress, then merge".to_string()]);
         assert!(item.reason.contains("merge while CodeScene is red?"), "{}", item.reason);
         assert!(item.reason.contains("the orchestrator escalated it: merging outside"), "{}", item.reason);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// What `run`'s agent asks next, with answers to pick from.
+    async fn asks(engine: &Engine, task: &Task, run: &Run, question: &str, choice: &Choice) {
+        let entry = TaskEntry::new("agent", "blocked", question).in_run(&run.id).with_data(serde_json::json!({ "choice": choice }));
+        engine.l4_service().entry(&task.id, entry).await;
+    }
+
+    fn three(multi: bool) -> Choice {
+        Choice { options: vec!["Docs".into(), "Tests".into(), "Version".into()], multi, min: None, max: None }
+    }
+
+    fn picks(picked: &[usize], reason: &str) -> Decision {
+        Decision::Answer { text: String::new(), reason: reason.into(), picked: picked.to_vec() }
+    }
+
+    async fn inbox_item(engine: &Arc<Engine>, task: &Task) -> factory_core::operations::Exception {
+        let report = engine.operations_report(None, factory_core::operations::HealthWindow::Week, false).await.unwrap();
+        report.attention.into_iter().find(|e| e.task_id.as_deref() == Some(task.id.as_str())).unwrap()
+    }
+
+    /// `#463`: the orchestrator sees what the agent offered and may pick.
+    #[tokio::test]
+    async fn the_orchestrator_is_shown_the_options_and_may_pick_from_them() {
+        let (engine, runtime, root) = engine(3);
+        let (task, run) = blocked(&engine, "demo", "", BlockSource::Agent).await;
+        asks(&engine, &task, &run, "which ones first?", &Choice { min: Some(1), max: Some(2), ..three(true) }).await;
+        let decision = engine.l4_service().on_blocked(&run.id).await.unwrap();
+        let prompt = engine.l4_service().require(&decision).await.unwrap().instructions;
+        for shown in ["to pick 1 to 2 of:\n\n1. Docs\n2. Tests\n3. Version", "factory decision answer --pick 1,3", "--multi"] {
+            assert!(prompt.contains(shown), "{shown:?}:\n{prompt}");
+        }
+
+        // What the question does not take is refused without using up the one
+        // decision there is.
+        for wrong in [picks(&[0, 1, 2], "all"), picks(&[3], "the fourth"), picks(&[], "nothing")] {
+            assert!(engine.l4_service().resolve_decision(&decision, wrong).await.is_err());
+        }
+        let resolve = Request::DecisionResolve { id: decision, decision: picks(&[1, 0], "no code depends on them") };
+        match engine.handle_request(resolve).await {
+            Response::Ok { data: Payload::Text { text } } => assert_eq!(text, "1 and 2 taken: typed into attempt 1's session"),
+            other => panic!("{other:?}"),
+        }
+        let read = "Picked 2 of the 3 options: 1. \"Docs\"; 2. \"Tests\"";
+        assert_eq!(runtime.typed.lock().unwrap()[0], read);
+        let decided = engine.l4.store.entries(&task.id, 200).await.unwrap().into_iter().find(|e| e.kind == ORCHESTRATOR_DECIDED_KIND).unwrap();
+        assert_eq!(decided.data.as_ref().unwrap()["answer"], read, "on the record in words");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// An escalation without options leaves the owner the agent's own; one
+    /// with options replaces them. Either way the question is still open: what
+    /// the orchestrator wrote into the run's journal does not answer it.
+    #[tokio::test]
+    async fn an_escalated_question_offers_the_orchestrators_options_or_the_agents_and_can_be_answered() {
+        let own = Choice { options: vec!["Both".into(), "Wait".into()], ..three(false) };
+        for (offered, expected, answer) in [(None, three(true), "Picked 1 of the 3 options: 2. \"Tests\""), (Some(own.clone()), own, "Wait")] {
+            let (engine, runtime, root) = engine(3);
+            let (task, run) = blocked(&engine, "demo", "", BlockSource::Agent).await;
+            asks(&engine, &task, &run, "which ones first?", &three(true)).await;
+            let decision = engine.l4_service().on_blocked(&run.id).await.unwrap();
+
+            let bad = Choice { options: vec!["only one".into()], ..three(false) };
+            let escalate = |choice| Decision::Escalate { reason: "yours to weigh".into(), options: Vec::new(), choice };
+            assert!(engine.l4_service().resolve_decision(&decision, escalate(Some(bad))).await.is_err(), "refused, and not used up");
+            assert!(matches!(engine.l4_service().resolve_decision(&decision, escalate(offered)).await.unwrap(), Decided::Escalated));
+
+            let item = inbox_item(&engine, &task).await;
+            assert_eq!(item.choice(), Some(expected));
+            assert!(item.reason.contains("the orchestrator escalated it: yours to weigh"), "{}", item.reason);
+            let pick = Request::TaskAnswer { id: task.id.clone(), text: String::new(), picked: vec![1], asked: item.asked, reason: None };
+            assert!(matches!(engine.handle_request(pick).await, Response::Ok { .. }));
+            assert_eq!(runtime.typed.lock().unwrap()[0], answer);
+            std::fs::remove_dir_all(root).ok();
+        }
+    }
+
+    /// A decision is about the question it was shown. Once the agent asks
+    /// another one, its numbers mean nothing there.
+    #[tokio::test]
+    async fn a_decision_on_a_question_the_agent_replaced_is_dropped() {
+        let (engine, runtime, root) = engine(3);
+        let (task, run) = blocked(&engine, "demo", "", BlockSource::Agent).await;
+        asks(&engine, &task, &run, "which ones first?", &three(true)).await;
+        let first = engine.l4_service().on_blocked(&run.id).await.unwrap();
+        asks(&engine, &task, &run, "which ones first?", &three(true)).await;
+        assert!(engine.l4_service().on_blocked(&run.id).await.is_none(), "said twice, asked once");
+        asks(&engine, &task, &run, "which ones first?", &three(false)).await;
+        let second = engine.l4_service().on_blocked(&run.id).await.expect("one answer instead of several is another question");
+
+        assert!(matches!(engine.l4_service().resolve_decision(&first, picks(&[0], "docs")).await.unwrap(), Decided::Stale));
+        assert!(runtime.typed.lock().unwrap().is_empty());
+        assert!(matches!(engine.l4_service().resolve_decision(&second, picks(&[0], "docs")).await.unwrap(), Decided::Answer { .. }));
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -811,7 +1105,7 @@ mod orchestrator_tests {
         let (task, run) = blocked(&engine, "demo", "which region?", BlockSource::Agent).await;
         let decision = engine.l4_service().on_blocked(&run.id).await.unwrap();
         engine.l4_service().entry(&task.id, TaskEntry::new("owner", "answer", "answered").in_run(&run.id)).await;
-        let answer = factory_core::protocol::Decision::Answer { text: "eu".into(), reason: "closest".into() };
+        let answer = factory_core::protocol::Decision::Answer { text: "eu".into(), reason: "closest".into(), picked: Vec::new() };
         assert!(matches!(engine.l4_service().resolve_decision(&decision, answer).await.unwrap(), Decided::Stale));
         assert!(runtime.typed.lock().unwrap().is_empty());
         assert!(kinds(&engine, &task.id).await.contains(&"decision_stale".to_string()));

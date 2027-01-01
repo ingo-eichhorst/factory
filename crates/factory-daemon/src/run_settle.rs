@@ -371,6 +371,17 @@ impl L4Service<'_> {
         if !report.artifacts.is_empty() && report.status != Some(RunStatus::Done) {
             return Err(FactoryError::BadRequest("artifacts may only be attached to a done report".into()));
         }
+        // `#463`: refused here, in front of the agent, while it can still ask
+        // better -- not once a person is looking at the question.
+        if let Some(choice) = &report.choice {
+            if report.status != Some(RunStatus::Blocked) {
+                return Err(FactoryError::BadRequest("options go with a question: --status blocked".into()));
+            }
+            if report.message.as_deref().is_none_or(|m| m.trim().is_empty()) {
+                return Err(FactoryError::BadRequest("options need the question they answer: pass --message".into()));
+            }
+            choice.validate().map_err(FactoryError::BadRequest)?;
+        }
         let review_report = reporting_task
             .labels
             .contains_key(crate::verification::REVIEW_RUN_LABEL);
@@ -414,19 +425,19 @@ impl L4Service<'_> {
                 .unwrap_or_else(|| "(no message)".into())
         });
 
-        self.entry(
-            task_id,
-            TaskEntry::new(
-                "agent",
-                report
-                    .status
-                    .map(|s| s.as_str().to_string())
-                    .unwrap_or_else(|| "note".into()),
-                message,
-            )
-            .in_run(&run.id),
+        let mut said = TaskEntry::new(
+            "agent",
+            report
+                .status
+                .map(|s| s.as_str().to_string())
+                .unwrap_or_else(|| "note".into()),
+            message,
         )
-        .await;
+        .in_run(&run.id);
+        if let Some(choice) = &report.choice {
+            said = said.with_data(serde_json::json!({ "choice": choice }));
+        }
+        self.entry(task_id, said).await;
 
         let mut patch = RunPatch {
             artifacts,

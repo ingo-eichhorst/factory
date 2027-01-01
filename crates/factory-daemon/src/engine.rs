@@ -1759,6 +1759,7 @@ mod tests {
                         result: Some("ok".into()),
                         send_to: None,
                         error: None,
+                        choice: None,
                         token: run.token.clone(),
                     },
                 )
@@ -3676,6 +3677,7 @@ mod tests {
                     result: None,
                     send_to: None,
                     error: None,
+                    choice: None,
                     token: Some("tok".into()),
                 },
             )
@@ -3731,6 +3733,7 @@ mod tests {
                     status: Some(RunStatus::Done),
                     result: Some("did it".into()),
                     send_to: None,
+                    choice: None,
                     token: Some("tok".into()),
                     message: None,
                     error: None,
@@ -4650,6 +4653,7 @@ mod tests {
                     result: None,
                     send_to: None,
                     error: Some("the tests do not pass".into()),
+                    choice: None,
                     token: Some("tok".into()),
                 },
             )
@@ -4681,6 +4685,7 @@ mod tests {
                     result: Some("fine".into()),
                     send_to: None,
                     error: None,
+                    choice: None,
                     token: Some("tok".into()),
                 },
             )
@@ -5950,6 +5955,7 @@ mod tests {
                     result: Some("it needed a different grant".into()),
                     send_to: None,
                     error: None,
+                    choice: None,
                     token: ask_run.token.clone(),
                 })
                 .await
@@ -6097,7 +6103,7 @@ edges: []
             let first_path = PathBuf::from(first.worktree_path.clone().unwrap());
             let sibling_path = PathBuf::from(sibling.worktree_path.clone().unwrap());
             engine.l4_service().report(&b.id, TaskReport {
-                status: Some(RunStatus::Blocked), result: None, token: sibling.token.clone(),
+                status: Some(RunStatus::Blocked), result: None, choice: None, token: sibling.token.clone(),
                 artifacts: Vec::new(), message: Some("need a person".into()), send_to: None, error: None,
             }).await.unwrap();
             engine.l4_service().fail_run(&first.id, FailKind::AckTimeout, "upstream outage").await;
@@ -6147,7 +6153,7 @@ edges: [{id: next, from: implement, to: review}]
             let old_token = first.token.clone().unwrap();
             seed_session_id(&engine, &first, "implement-session").await;
             engine.l4_service().report(&implement.id, TaskReport {
-                status: Some(RunStatus::Done), result: Some("first work".into()), token: first.token,
+                status: Some(RunStatus::Done), result: Some("first work".into()), choice: None, token: first.token,
                 artifacts: Vec::new(), message: None, send_to: None, error: None,
             }).await.unwrap();
             engine.sync_workflow_for_task(&implement.id).await;
@@ -6155,7 +6161,7 @@ edges: [{id: next, from: implement, to: review}]
             seed_session_id(&engine, &review_first, "review-session").await;
             engine.l4_service().report(&review.id, TaskReport {
                 status: Some(RunStatus::Done), result: Some("fix the parser".into()),
-                send_to: Some("implement".into()), token: review_first.token,
+                send_to: Some("implement".into()), choice: None, token: review_first.token,
                 artifacts: Vec::new(), message: None, error: None,
             }).await.unwrap();
             engine.sync_workflow_for_task(&review.id).await;
@@ -6171,7 +6177,7 @@ edges: [{id: next, from: implement, to: review}]
             engine.recover_workflows().await;
             assert_eq!(engine.l4.store.runs(&implement.id, 50).await.unwrap().len(), 2, "recovery cannot replay feedback");
             engine.l4_service().report(&implement.id, TaskReport {
-                status: Some(RunStatus::Done), result: Some("fixed".into()), token: second.token,
+                status: Some(RunStatus::Done), result: Some("fixed".into()), choice: None, token: second.token,
                 artifacts: Vec::new(), message: None, send_to: None, error: None,
             }).await.unwrap();
             engine.sync_workflow_for_task(&implement.id).await;
@@ -6189,7 +6195,7 @@ edges: [{id: next, from: implement, to: review}]
                 assert_eq!(review_second.resumed_session.as_deref(), Some("review-session"));
             }
             engine.l4_service().report(&review.id, TaskReport {
-                status: Some(RunStatus::Done), result: Some("passed".into()), token: review_second.token,
+                status: Some(RunStatus::Done), result: Some("passed".into()), choice: None, token: review_second.token,
                 artifacts: Vec::new(), message: None, send_to: None, error: None,
             }).await.unwrap();
             engine.sync_workflow_for_task(&review.id).await;
@@ -6556,6 +6562,7 @@ edges: [{id: next, from: implement, to: review}]
                 result: None,
                 send_to: None,
                 error: None,
+                choice: None,
                 token: Some(old_token),
             };
             let err = engine.l4_service().report(&task.id, stale_report).await.unwrap_err();
@@ -6570,6 +6577,7 @@ edges: [{id: next, from: implement, to: review}]
                 result: None,
                 send_to: None,
                 error: None,
+                choice: None,
                 token: run.token.clone(),
             };
             assert!(engine.l4_service().report(&task.id, fresh_report).await.is_ok());
@@ -6829,6 +6837,7 @@ edges: [{id: next, from: implement, to: review}]
                         result: Some("ok".into()),
                         send_to: None,
                         error: None,
+                        choice: None,
                         token: run.token.clone(),
                     },
                 )
@@ -7085,6 +7094,7 @@ edges: [{id: next, from: implement, to: review}]
                         result: Some("ok".into()),
                         send_to: None,
                         error: None,
+                        choice: None,
                         token: run.token.clone(),
                     },
                 )

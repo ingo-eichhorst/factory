@@ -155,6 +155,9 @@ pub trait Channels: CommandPort<Level = L3> + Send + Sync {
         &self,
         outgoing: factory_environment::channels::Outgoing,
     ) -> Result<factory_environment::channels::Receipt>;
+    /// Put `buttons` under a message sent before, in place of its own
+    /// (`#463`): what was ticked, shown where it was ticked.
+    async fn redraw_buttons(&self, channel: &str, message: i64, buttons: Vec<factory_environment::channels::Button>) -> Result<()>;
 }
 
 /// What L4 asks of the roster when an agent is renamed (`#351`). L4 holds the

@@ -256,18 +256,32 @@ pub enum Request {
     /// closed by the blocked timeout, or lost, no longer leaves the question
     /// unanswerable. Journaled with who answered and why; a person's text is
     /// not. Answered with a line saying which of the two happened.
+    ///
+    /// `picked` (`#463`) are the question's options that were picked, from 0,
+    /// and then `text` is a note beside them, or empty. Checked against what
+    /// the question waiting now offers; the agent reads the options' own
+    /// texts. Neither is an answer only where picking none of them is one.
+    /// `asked` is the question the caller was shown (`Exception::asked`): a
+    /// pick under another one is refused, since its numbers mean nothing
+    /// there.
     #[serde(rename = "task.answer")]
     TaskAnswer {
         id: String,
+        #[serde(default)]
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        picked: Vec<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asked: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
     /// A reply, on `channel`, to the channel message `message` -- answering
     /// the question it carried (`daemon.escalation`) as `task.answer`
-    /// would. `not_found` when that message carried no question, so the
-    /// gateway takes the reply as any other message. The owner's gateway's
-    /// alone.
+    /// would. Numbers pick from the options it offered, by fixed rules
+    /// (`factory_process::choice::parse_reply`). `task_not_found` when that message
+    /// carried no question, so the gateway takes the reply as any other
+    /// message. The owner's gateway's alone.
     #[serde(rename = "escalation.reply")]
     EscalationReply {
         channel: String,
@@ -281,6 +295,23 @@ pub enum Request {
         channel: String,
         run: String,
         option: usize,
+        /// The message it was pressed under: a run may have asked twice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<i64>,
+    },
+    /// A press under a question that takes several answers (`#463`):
+    /// `picked` are the options ticked after it. Without `send` the buttons
+    /// of `message` are drawn again with those ticks, and nothing is
+    /// answered; with it they are `run`'s answer. The owner's gateway's alone.
+    #[serde(rename = "escalation.pick")]
+    EscalationPick {
+        channel: String,
+        run: String,
+        message: i64,
+        #[serde(default)]
+        picked: Vec<usize>,
+        #[serde(default)]
+        send: bool,
     },
     /// The orchestrator's decision on the question its decision task `id`
     /// was made for (`daemon.orchestrator`): answer it on the owner's
@@ -1677,6 +1708,7 @@ impl Request {
             Request::TaskAnswer { .. } |
             Request::EscalationReply { .. } |
             Request::EscalationChoose { .. } |
+            Request::EscalationPick { .. } |
             Request::DecisionResolve { .. } |
             Request::TaskCreate(..) |
             Request::TaskGet { .. } |
@@ -2982,13 +3014,25 @@ pub struct Notified {
 pub enum Decision {
     /// Answer it: `text` goes to the blocked agent as the answer, and
     /// `reason` -- why, with the evidence -- into the record beside it.
-    Answer { text: String, reason: String },
-    /// The owner must decide: `reason` says why, and `options`, at most
-    /// four, become the owner's one-press answers.
+    /// `picked` picks from the options the question offers, as
+    /// `Request::TaskAnswer` does, and then `text` is a note or empty.
+    Answer {
+        #[serde(default)]
+        text: String,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        picked: Vec<usize>,
+    },
+    /// The owner must decide: `reason` says why, and `choice` is what the
+    /// owner picks from -- without one, whatever the agent's own question
+    /// offered. `options` is the plain list, at most four, an older CLI
+    /// sends in its place.
     Escalate {
         reason: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         options: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        choice: Option<factory_process::choice::Choice>,
     },
 }
 

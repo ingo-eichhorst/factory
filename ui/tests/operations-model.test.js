@@ -156,6 +156,13 @@ test("each action goes to its slice-2 route with the reason in the body", () => 
   assert.equal(actionRequest("nonsense", row, {}), null);
 });
 
+test("a pick is sent with the question it was made under, and any text beside it as a note", () => {
+  const asked = { task_id: "t1", asked: "0a1b2c3d" };
+  assert.deepEqual(actionRequest("answer", asked, { picked: [0, 2] }).body, { text: "", picked: [0, 2], asked: "0a1b2c3d" });
+  assert.deepEqual(actionRequest("answer", asked, { picked: [], text: "ask legal" }).body, { text: "ask legal", picked: [], asked: "0a1b2c3d" });
+  assert.equal(actionReady("answer", { text: "", picked: [0] }), true);
+});
+
 test("an answer needs its text before it can be confirmed, and no reason", () => {
   assert.equal(actionReady("answer", { text: "yes", reason: "" }), true);
   assert.equal(actionReady("answer", { text: " ", reason: "why" }), false);
