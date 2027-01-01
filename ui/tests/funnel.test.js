@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
@@ -10,6 +10,8 @@ const { loadFunnel, funnelHTML, wireFunnel } = await import("../js/funnel.js");
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const NOW = "2026-12-30";
+// A day is written with its year once that is not the clock's own.
+mock.timers.enable({ apis: ["Date"], now: Date.parse(`${NOW}T10:00:00Z`) });
 const FUNNEL = { steps: [
   { id: "site", label: "Website opened", since: "2026-12-27", days: { "2026-12-27": 40, "2026-12-30": 60 } },
   { id: "click", label: "Went on", since: "2026-12-27", days: { "2026-12-28": 20 }, parts: [{ label: "Shop", days: { "2026-12-28": 15 } }, { label: "App", days: {} }] },
