@@ -45,7 +45,9 @@ const RECENT = 30;
 
 // ------------------------------------------------------------ the request
 
-const BOT = /(?<!cu)bot\b|bot[/;_-]|crawl|spider|slurp|headless|lighthouse|pagespeed|preview|monitor|uptime|scrap|curl|wget|python|go-http|java\/|okhttp|axios|node-fetch|undici|phantom|selenium|playwright|puppeteer/i;
+// Facebook's and Instagram's in-app browsers are visitors: they say FBAN, FBAV or
+// Instagram, never facebookexternalhit. So are Cubot's phones ("CUBOT_NOTE_S").
+const BOT = /(?<!cu)bot(?![a-z0-9])|google-inspectiontool|googleother|gtmetrix|facebookexternalhit|crawl|spider|slurp|headless|lighthouse|pagespeed|preview|monitor|uptime|scrap|curl|wget|python|go-http|java\/|okhttp|axios|node-fetch|undici|phantom|selenium|playwright|puppeteer/i;
 
 /** Browser, platform and device from the User-Agent, under counter.dev's names. */
 export function agent(ua) {
@@ -291,12 +293,25 @@ export function handler({ sites, steps = [], tokenHash, store, country = () => n
     return !!token && timingSafeEqual(createHash("sha256").update(token).digest(), wanted);
   };
 
+  // An error thrown in a listener ends the process, so none may leave it, whatever
+  // a request holds or the database does. Its text can hold the request: only its
+  // name is logged.
+  const guarded = (answer, work) => {
+    try { work(); }
+    catch (error) { console.error(`request failed: ${error.code || error.name}`); answer(500); }
+  };
+
   const listener = (request, response) => {
-    const url = new URL(request.url, "http://collector");
     const answer = (status, body, headers = {}) => {
       response.writeHead(status, { "Cache-Control": "no-store", ...(body ? { "Content-Type": "application/json" } : {}), ...headers });
       response.end(body ? JSON.stringify(body) : undefined);
     };
+    guarded(answer, () => respond(request, answer));
+  };
+
+  function respond(request, answer) {
+    const url = URL.parse(request.url, "http://collector");
+    if (!url) return answer(400, { error: "not an address" }); // `GET //`
     if (request.method === "GET" && url.pathname === "/stats/health") return answer(200, { ok: true });
     if (request.method === "GET" && url.pathname === "/stats/export") {
       if (!allowed(request.headers.authorization)) return answer(401, { error: "token required" });
@@ -313,12 +328,9 @@ export function handler({ sites, steps = [], tokenHash, store, country = () => n
     request.setEncoding("utf8");
     request.on("data", (part) => { over ||= body.length + part.length > MAX_BODY; if (!over) body += part; });
     request.on("error", () => {});
-    request.on("end", () => {
-      if (over) return answer(413, null, cors);
-      try { answer(hit(site, request.headers, new URLSearchParams(body)), null, cors); }
-      catch (error) { console.error(`hit failed: ${error.code || error.name}`); answer(500, null, cors); }
-    });
-  };
+    request.on("end", () => guarded(answer, () => answer(over ? 413 : hit(site, request.headers, new URLSearchParams(body)), null, cors)));
+  }
+
   // Without it the keys of the last visitor would stay until the next one comes.
   listener.forget = () => visitors.turn(at(now()).day);
   return listener;
