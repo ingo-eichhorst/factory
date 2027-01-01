@@ -15,12 +15,15 @@ import {
   RANGES,
   agreeing,
   borrowed,
+  bounds,
   columns,
   comparisonRows,
   connection,
   countryName,
   csv,
+  earlier,
   hours,
+  inside,
   origins,
   percentText,
   problems,
@@ -63,6 +66,8 @@ function current() {
   return { rows, row };
 }
 
+const siteKey = (row) => `${row.scope} ${row.site}`;
+
 const monthText = (key) => new Intl.DateTimeFormat("en", { month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${key}-01T00:00:00Z`));
 const keyText = (key) => (key.length === 7 ? monthText(key) : formatDay(`${key}T12:00:00Z`));
 
@@ -73,8 +78,10 @@ function head({ rows, row }, day, now) {
     ? `<label class="wa-site">Site <select id="wa-site">${rows.map((r) => `<option${r === row ? " selected" : ""}>${esc(r.site)}</option>`).join("")}</select></label>`
     : `<b class="wa-site">${esc(row.site)}</b>`;
   const link = connection(row, now.getTime());
-  const own = range === "custom" ? `<label>From <input type="date" id="wa-from" max="${day}" value="${esc(custom.from || "")}"></label>
-    <label>to <input type="date" id="wa-to" max="${day}" value="${esc(custom.to || "")}"></label>` : "";
+  const known = bounds(row.days, day);
+  const field = (end) => `<input type="date" id="wa-${end}" min="${esc(known.min)}" max="${known.max}" value="${esc(custom[end] ? inside(custom[end], known) : "")}">`;
+  const own = range === "custom" ? `<label>From ${field("from")}</label>
+    <label>to ${field("to")}</label><span>counted since ${esc(keyText(known.min))}</span>` : "";
   return `<div class="wa-head">${picker}
       <span class="stat" data-tone="${link.tone}"><i></i>${esc(link.text)}</span>
       <span class="sub">${scopeLink(row.scope)}${row.generated_at ? ` · as of ${timeText(row.generated_at)}` : ""}</span>
@@ -84,13 +91,13 @@ function head({ rows, row }, day, now) {
     <div class="wa-range"><span class="seg" role="group" aria-label="Period">${RANGES.map(([id, label]) => `<button type="button" data-range="${id}" aria-pressed="${id === range}" class="${id === range ? "on" : ""}">${label}</button>`).join("")}</span>${own}</div>`;
 }
 
-function figures(sums, before, old) {
+function figures(sums, row, previous, old) {
   const one = (field, label, hint) => {
     const n = total(sums, field);
     // Visits of days without visitors: their sum would read as next to nobody.
     if (old && field === "visitors") return `<div class="wa-fig"><dt title="${esc(hint)}">${label}</dt><dd>${old.since ? num(n) : "—"}</dd>
       <span class="sub">${old.since ? `only since ${esc(keyText(old.since))}` : "not known"}</span></div>`;
-    const trend = trendText(n, before && total(before, field));
+    const trend = trendText(n, earlier(row, previous, field));
     return `<div class="wa-fig"><dt title="${esc(hint)}">${label}</dt><dd>${num(n)}</dd>${trend ? `<span class="sub">${esc(trend)} against the period before</span>` : ""}</div>`;
   };
   return `<dl class="wa-figs">${one("visits", "Visits", "Arrivals from another site, or from none, that stayed 4.5 seconds")}
@@ -183,14 +190,17 @@ export function webAnalysisHTML(now = new Date()) {
   const { row } = found;
   if (!row) return failed || empty();
   const day = today(row.zone, now);
+  return `${failed}<section class="bk-section wa">${head(found, day, now)}<div id="wa-cut" data-of="${esc(siteKey(row))}">${cutHTML(row, day)}</div></section>`;
+}
+
+/// Everything below the period, which is all a date changes.
+function cutHTML(row, day) {
   const cut = rangeOf(range, day, row.days, custom);
   const sums = totals(row.days, cut.from, cut.to);
-  const before = cut.previous && totals(row.days, cut.previous.from, cut.previous.to);
   const old = borrowed(row.history, cut.from, cut.to);
   const page = (r) => `<a class="ref" href="${esc(`https://${row.site}${r.value.startsWith("/") ? r.value : "/"}`)}" target="_blank" rel="noopener noreferrer">${esc(r.label)}</a>`;
   const skipped = skippedText(sums);
-  return `${failed}<section class="bk-section wa">${head(found, day, now)}
-    ${figures(sums, before, old)}
+  return `${figures(sums, row, cut.previous, old)}
     ${old ? `<p class="sub">Up to ${esc(keyText(old.to))} these are the numbers of ${esc(old.source)}, which did not count visitors.</p>` : ""}
     ${chart(columns(row.days, cut.from, cut.to))}
     <div class="wa-grid">
@@ -206,12 +216,29 @@ export function webAnalysisHTML(now = new Date()) {
       ${list("weekday", "Visits by weekday", weekdays(row.days, cut.from, cut.to), { all: true })}
       ${hourChart(hours(sums))}
     </div>
-    ${latest(row)}${comparison(row)}${skipped ? `<p class="sub">${esc(skipped)}</p>` : ""}</section>`;
+    ${latest(row)}${comparison(row)}${skipped ? `<p class="sub">${esc(skipped)}</p>` : ""}`;
 }
 
+/// What the dates cut, drawn on its own: a date field that is drawn again forgets
+/// the digits typed so far. Null unless the page is this site's.
+function cutElement(row) {
+  const el = $("wa-cut");
+  return row && el?.dataset.of === siteKey(row) ? el : null;
+}
+
+function renderCut() {
+  const { row } = current();
+  if (row) setHtml(cutElement(row), cutHTML(row, today(row.zone)));
+}
+
+/// `setHtml` leaves a field alone while it has the focus. Half a date, or one
+/// outside the known days, stays after that as well.
 export function renderWebAnalysis(options) {
   const host = $("web-analysis");
-  if (host) setHtml(host, webAnalysisHTML(), options);
+  if (!host) return;
+  const unfinished = range === "custom" && !options?.force && cutElement(current().row) && host.querySelector("input[type=date]:invalid");
+  if (!unfinished) setHtml(host, webAnalysisHTML(), options);
+  renderCut();
 }
 
 function download(row) {
@@ -250,10 +277,16 @@ export function wireWebAnalysis() {
     else if (act && row) (act.dataset.wa === "csv" ? download : trackingCode)(row);
   });
   host.addEventListener("change", (e) => {
-    if (e.target.id === "wa-site") chosen = e.target.value;
-    else if (e.target.id === "wa-from") custom = { ...custom, from: e.target.value };
-    else if (e.target.id === "wa-to") custom = { ...custom, to: e.target.value };
-    else return;
-    renderWebAnalysis({ force: true });
+    const end = { "wa-from": "from", "wa-to": "to" }[e.target.id];
+    if (e.target.id === "wa-site") {
+      chosen = e.target.value;
+      renderWebAnalysis({ force: true });
+    } else if (end && e.target.validity.valid) {
+      // Chrome sends this for every digit: the year is 0002 before it is 2026, and
+      // the 15th is the 1st before it. At that moment the field may not even have
+      // the focus, because the cursor is on its way from the day to the month.
+      custom = { ...custom, [end]: e.target.value };
+      renderCut();
+    }
   });
 }
