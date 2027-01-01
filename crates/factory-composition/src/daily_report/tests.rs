@@ -310,7 +310,7 @@ fn a_busy_day_has_its_six_sections_in_the_order_of_the_issue() {
         assert!(moved.contains(said), "{said} in {moved}");
     }
     assert!(section(&letter, order[5]).contains("$7.77 in 2 runs, 1.0 million tokens."));
-    assert!(section(&letter, order[5]).contains("• site: $77.70 of $100.00 (78 %)"));
+    assert!(section(&letter, order[5]).contains("• site: $77.70 of $100.00 (78%)"));
     assert_eq!(section(&letter, order[6]), format!("• Secret note title (site)\n  Secret note line one\n  Secret note line two\n  {link}t-note"));
 }
 
@@ -390,7 +390,7 @@ fn the_money_of_a_counted_scope_is_in_no_total_and_in_no_limit_above_it() {
     let reduced = Frame { reduced: BTreeSet::from(["books".to_string()]), ..frame() };
     let cost = section(&written(&records, None, &reduced), "Cost and usage");
     assert!(cost.contains("$2.50 in 1 run,") && cost.contains("This month so far: $2.50."), "{cost}");
-    assert!(cost.contains("• root: within its monthly limit") && cost.contains("• site: $2.50 of $2.00 (125 %), over the limit"), "{cost}");
+    assert!(cost.contains("• root: within its monthly limit") && cost.contains("• site: $2.50 of $2.00 (125%), over the limit"), "{cost}");
     assert!(!cost.contains("40.0") && !cost.contains("42.5"), "{cost}");
 }
 

@@ -871,7 +871,7 @@ impl<'a> Writer<'a> {
                     format!("{}: {state}", b.scope)
                 } else {
                     let over = if over { self.pick(", over the limit", ", über dem Limit") } else { "" };
-                    let part = if limit > 0.0 { format!(" ({:.0} %)", b.spent.cost_usd / limit * 100.0) } else { String::new() };
+                    let part = if limit > 0.0 { format!(" ({:.0}{})", b.spent.cost_usd / limit * 100.0, self.pick("%", " %")) } else { String::new() };
                     format!("{}: {} {} {}{part}{over}", b.scope, self.money(b.spent.cost_usd), self.pick("of", "von"), self.money(limit))
                 };
                 blocks.push(Block::Entry(Entry { title, link: self.page(Some(&b.scope), "dir/budget"), lines: Vec::new() }));
