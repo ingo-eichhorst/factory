@@ -103,6 +103,8 @@ pub use spend::{
 };
 pub use workspace::{WorkspaceLifetime, WorkspaceSpec};
 pub mod renewals;
+mod channel_deliveries;
+pub use channel_deliveries::*;
 pub use renewals::*;
 mod service_evidence;
 pub use ports::{Below, FactProvider, FactValue, Facts, People, Provide, Reader, Wired};

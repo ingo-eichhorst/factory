@@ -372,6 +372,13 @@ port!(
     l2::dependencies_provider
 );
 port!(
+    ChannelDeliveriesFact,
+    factory_environment::channel_queue::Provider,
+    DateTime<Utc>,
+    ChannelDeliveriesFact,
+    l2::deliveries_provider
+);
+port!(
     StandingAgentObservationsFact,
     crate::l3_service::LivenessProvider,
     u64,
@@ -669,9 +676,13 @@ mod tests {
         let _: fn(
             <CredentialExpiryFact as Port>::Provider<'static>,
         ) -> factory_environment::credential_expiry::Provider<'static> = |provider| provider;
+        let _: fn(
+            <ChannelDeliveriesFact as Port>::Provider<'static>,
+        ) -> factory_environment::channel_queue::Provider = |provider| provider;
         let l2 = include_str!("l2.rs");
         assert!(!l2.contains("impl Provide") && !l2.contains("async fn"));
         for owner in [
+            include_str!("../../../factory-environment/src/channel_queue.rs"),
             include_str!("../../../factory-environment/src/credentials.rs"),
             include_str!("../../../factory-environment/src/credential_expiry.rs"),
             include_str!("../../../factory-environment/src/dependency_inventory.rs"),
@@ -888,6 +899,7 @@ mod tests {
         registered::<GateFact>();
         registered::<KnowledgeTags>();
         registered::<CodexModelsFact>();
+        registered::<ChannelDeliveriesFact>();
         let source = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
         let mut wired: Vec<_> = source
             .split("port!(")

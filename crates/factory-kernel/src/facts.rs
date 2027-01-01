@@ -3,7 +3,7 @@
 //! and behavior. Provide defines live ports; Below enforces reader direction.
 
 use crate::fact_vocabulary::*;
-use crate::{ArtifactProvenance, CostReport, ProductionFact, ProcessMetricFact, BenchResolutionFact, MetricValuesFact, CheckEvaluationFact, CheckComparisonFact, CompiledPlanFact, WorkflowBlueprintFact, SandboxServiceEvidenceFact};
+use crate::{ArtifactProvenance, CostReport, ProductionFact, ProcessMetricFact, BenchResolutionFact, MetricValuesFact, CheckEvaluationFact, CheckComparisonFact, CompiledPlanFact, WorkflowBlueprintFact, SandboxServiceEvidenceFact, ChannelDeliveriesFact};
 use crate::{WorkflowPreviewFact, WorkflowTargetsFact};
 use crate::ScopeMemory;
 use chrono::{DateTime, Utc};
@@ -215,6 +215,9 @@ impl Fact for HarnessVersionFact { type Producer = L3; }
 impl Fact for ScopeMemory { type Producer = L3; }
 
 impl Fact for SandboxServiceEvidenceFact {
+    type Producer = L2;
+}
+impl Fact for ChannelDeliveriesFact {
     type Producer = L2;
 }
 
@@ -1224,6 +1227,13 @@ pub const FACT_CATALOGUE: &[FactCatalogueEntry] = &[
         readers: &["L6 policy (the CRA Article 14 reporting clock, `#157`)"],
         lives_in_kernel: true,
         note: "moved with its nested shared vocabulary in phase 2",
+    },
+    FactCatalogueEntry {
+        fact: "ChannelDeliveriesFact",
+        producer: "L2",
+        readers: &["L4 outbox (what became of a message to the owner)", "People (a bridge that is silent or cannot do its work)"],
+        lives_in_kernel: true,
+        note: "the channels that report later (`#463`); ids, states and times, never a text or a recipient",
     },
     FactCatalogueEntry {
         fact: "TaskFact",

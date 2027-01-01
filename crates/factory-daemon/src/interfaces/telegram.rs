@@ -900,8 +900,21 @@ impl Gateway {
     }
 
     /// Answer the question `to` carried with `text`; whether it carried one.
-    /// What the daemon did, or why it would not, goes back as a reply.
+    /// What the daemon did, or why it would not, goes back as a reply. What
+    /// the outbox sent (`#463`) is answered the one way a reply on any
+    /// channel is; a question this channel's own conversation asked, as
+    /// before.
     async fn answer_reply(&self, to: i64, text: &str, message: i64) -> bool {
+        use crate::owner_reply::OwnerReply;
+        let line = match Box::pin(self.engine.owner_reply(&self.channel, text, Some(&to.to_string()), Utc::now())).await {
+            Ok(OwnerReply::Taken { line, .. } | OwnerReply::AskBack { line, .. }) => Some(line),
+            Ok(OwnerReply::NotAnAnswer) => None,
+            Err(e) => Some(self.words.failed(&e.to_string())),
+        };
+        if let Some(line) = line {
+            self.say(Some(message), line, Vec::new()).await;
+            return true;
+        }
         let request = Request::EscalationReply { channel: self.channel.clone(), message: to, text: text.to_string() };
         let said = match self.ask(request).await {
             Ok(Payload::Text { text }) => format!("✓ {text}"),
