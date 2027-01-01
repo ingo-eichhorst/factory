@@ -19,9 +19,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 /// The owner's phone, where an answer comes back from.
-const PHONE: i64 = 4242424242;
+pub(crate) const PHONE: i64 = 4242424242;
 /// A second channel that is never told what a sensitive scope says.
-const SPARE: i64 = 5151515151;
+pub(crate) const SPARE: i64 = 5151515151;
 
 /// A route for every class, all to the phone, and the quiet hours.
 const ROUTES: &str = "\
@@ -36,19 +36,19 @@ notifications:
     update: { channel: phone }
 ";
 
-fn at(s: &str) -> DateTime<Utc> {
+pub(crate) fn at(s: &str) -> DateTime<Utc> {
     s.parse().unwrap()
 }
 
 /// What the fake Bot API took for `chat`, as texts.
-fn texts(calls: &[Call], chat: i64) -> Vec<String> {
+pub(crate) fn texts(calls: &[Call], chat: i64) -> Vec<String> {
     calls.iter().filter(|c| c.field("chat_id") == Some(chat.to_string())).map(Call::text).collect()
 }
 
-struct Rig {
-    engine: Arc<Engine>,
-    root: PathBuf,
-    bot: FakeBotApi,
+pub(crate) struct Rig {
+    pub(crate) engine: Arc<Engine>,
+    pub(crate) root: PathBuf,
+    pub(crate) bot: FakeBotApi,
 }
 
 impl Drop for Rig {
@@ -59,12 +59,17 @@ impl Drop for Rig {
 
 /// An instance with the scopes `demo` and `private`, the channels `phone` and
 /// `spare`, and `block` in its root config -- the file the daemon would read.
-fn rig(block: &str) -> Rig {
-    rig_with(block, |_, _| {})
+pub(crate) fn rig(block: &str) -> Rig {
+    rig_with(block, |text| text)
 }
 
-/// [`rig`], with the config changed once it is read.
-fn rig_with(block: &str, change: impl FnOnce(&std::path::Path, &mut Config)) -> Rig {
+/// The same with another root config: what `edit` makes of it.
+pub(crate) fn rig_with(block: &str, edit: impl FnOnce(String) -> String) -> Rig {
+    rig_changed(block, edit, |_, _| {})
+}
+
+/// [`rig_with`], with the config changed once it is read.
+fn rig_changed(block: &str, edit: impl FnOnce(String) -> String, change: impl FnOnce(&std::path::Path, &mut Config)) -> Rig {
     let bot = FakeBotApi::start();
     let root = std::env::temp_dir().join(format!("factory-outbox-{}", uuid::Uuid::new_v4()));
     for dir in [".factory", "projects/demo", "projects/private"] {
@@ -91,6 +96,7 @@ fn rig_with(block: &str, change: impl FnOnce(&std::path::Path, &mut Config)) -> 
         bot.api(),
         bot.api(),
     );
+    let text = edit(text);
     std::fs::write(root.join(".factory/config.yaml"), &text).unwrap();
     let mut config: Config = serde_yaml_ng::from_str(&text).unwrap();
     for name in ["demo", "private"] {
@@ -104,12 +110,13 @@ fn rig_with(block: &str, change: impl FnOnce(&std::path::Path, &mut Config)) -> 
     let mut registry = Registry::with_builtins();
     registry.add_runtime(Arc::new(QuietRuntime::default()), "test");
     let engine = Engine::new(Factory { root: root.clone(), config }, registry, store, PathBuf::from("/bin/factory"), Vec::new())
-        .with_owner_message_store(om::store::OwnerMessageStore::open(&database).unwrap());
+        .with_owner_message_store(om::store::OwnerMessageStore::open(&database).unwrap())
+        .with_channel_queue(factory_environment::channel_queue::ChannelQueue::open(&database).unwrap());
     Rig { engine: Arc::new(engine), root, bot }
 }
 
 /// An item of a source this file invents: the outbox does not care which.
-fn item(key: &str, class: Class, since: &str) -> OwnerItem {
+pub(crate) fn item(key: &str, class: Class, since: &str) -> OwnerItem {
     OwnerItem {
         key: key.into(),
         kind: om::KIND_SERVER.into(),
@@ -144,62 +151,66 @@ async fn wait_for_entry(rig: &Rig, task: &Task, kind: &str) -> TaskEntry {
     panic!("no {kind} entry: {:?}", rig.kinds(&task.id).await);
 }
 
-fn said(items: &[OwnerItem]) -> Gathered {
+pub(crate) fn said(items: &[OwnerItem]) -> Gathered {
     Gathered { items: items.to_vec(), ..Default::default() }
 }
 
 impl Rig {
-    async fn ask(&self, request: Request, token: Option<&str>) -> Response {
+    pub(crate) async fn ask(&self, request: Request, token: Option<&str>) -> Response {
         self.engine.handle(Envelope { request, token: token.map(str::to_string) }).await
     }
 
     /// The same as the owner, and it has to work.
-    async fn owner(&self, request: Request) -> Payload {
+    pub(crate) async fn owner(&self, request: Request) -> Payload {
         match self.ask(request, None).await {
             Response::Ok { data } => data,
             other => panic!("{other:?}"),
         }
     }
 
-    async fn pass(&self, items: &[OwnerItem], now: &str) {
-        self.engine.l4_service().outbox_pass(said(items), at(now)).await.unwrap();
+    pub(crate) async fn pass(&self, items: &[OwnerItem], now: &str) {
+        self.pass_at(items, at(now)).await;
+    }
+
+    pub(crate) async fn pass_at(&self, items: &[OwnerItem], now: DateTime<Utc>) {
+        self.engine.l4_service().outbox_pass(said(items), now).await.unwrap();
     }
 
     /// What the worker does, at `now`.
-    async fn look(&self, now: DateTime<Utc>) {
+    pub(crate) async fn look(&self, now: DateTime<Utc>) {
         let gathered = self.engine.owner_items(true, now).await;
         assert!(gathered.unread.is_empty(), "{:?}", gathered.unread);
         self.engine.l4_service().outbox_pass(gathered, now).await.unwrap();
     }
 
-    fn phone(&self) -> Vec<String> {
+    pub(crate) fn phone(&self) -> Vec<String> {
         texts(&self.bot.sent(), PHONE)
     }
 
-    fn spare(&self) -> Vec<String> {
+    pub(crate) fn spare(&self) -> Vec<String> {
         texts(&self.bot.sent(), SPARE)
     }
 
-    async fn messages(&self) -> Vec<OwnerMessage> {
+    pub(crate) async fn messages(&self) -> Vec<OwnerMessage> {
         match self.owner(Request::OwnerMessages { open_only: false, limit: None }).await {
             Payload::OwnerMessages { messages } => messages,
             other => panic!("{other:?}"),
         }
     }
 
-    async fn message(&self, key: &str) -> OwnerMessage {
+    pub(crate) async fn message(&self, key: &str) -> OwnerMessage {
         self.messages().await.into_iter().find(|m| m.item.key.starts_with(key)).unwrap_or_else(|| panic!("no message {key}"))
     }
 
-    async fn journal(&self, id: &str) -> Vec<TaskEntry> {
+    pub(crate) async fn journal(&self, id: &str) -> Vec<TaskEntry> {
         self.engine.l4.store.entries(id, 500).await.unwrap()
     }
 
-    async fn kinds(&self, id: &str) -> Vec<String> {
+    pub(crate) async fn kinds(&self, id: &str) -> Vec<String> {
         self.journal(id).await.into_iter().map(|e| e.kind).collect()
     }
 
-    async fn task(&self, scope: &str, title: &str, change: impl FnOnce(&mut NewTask)) -> Task {
+    pub(crate) async fn task(&self, scope: &str, title: &str, change: impl FnOnce(&mut NewTask)) -> Task {
         let mut new = NewTask {
             title: title.into(),
             instructions: "true".into(),
@@ -215,7 +226,7 @@ impl Rig {
         }
     }
 
-    async fn run(&self, task: &Task, token: &str, patch: RunPatch) -> Run {
+    pub(crate) async fn run(&self, task: &Task, token: &str, patch: RunPatch) -> Run {
         let store = &self.engine.l4.store;
         let run = NewRun {
             task_id: task.id.clone(),
@@ -232,11 +243,11 @@ impl Rig {
     }
 
     /// A run of `task` whose agent asked `question`.
-    async fn asks(&self, task: &Task, question: &str) -> Run {
+    pub(crate) async fn asks(&self, task: &Task, question: &str) -> Run {
         self.asks_with(task, question, None).await
     }
 
-    async fn asks_with(&self, task: &Task, question: &str, choice: Option<&Choice>) -> Run {
+    pub(crate) async fn asks_with(&self, task: &Task, question: &str, choice: Option<&Choice>) -> Run {
         let session = SessionRef { runtime: "quiet".into(), handle: uuid::Uuid::new_v4().to_string(), meta: Default::default() };
         let patch = RunPatch {
             status: Some(RunStatus::Blocked),
@@ -255,14 +266,14 @@ impl Rig {
     }
 
     /// The message `run`'s question went out as.
-    async fn sent_as(&self, run: &Run) -> i64 {
+    pub(crate) async fn sent_as(&self, run: &Run) -> i64 {
         let sent = self.journal(&run.task_id).await.into_iter().rfind(|e| e.kind == crate::escalation::ESCALATION_SENT_KIND).expect("it was sent");
         sent.data.unwrap()["message_ids"][0].as_i64().unwrap()
     }
 
     /// The gateway that takes in what the owner writes on `phone`, until the
     /// guard is dropped.
-    fn serve(&self) -> tokio::sync::watch::Sender<bool> {
+    pub(crate) fn serve(&self) -> tokio::sync::watch::Sender<bool> {
         use factory_core::adapter::interface::Interface;
         let (stop, rx) = tokio::sync::watch::channel(false);
         let ctx = factory_core::adapter::interface::InterfaceContext {
@@ -275,7 +286,7 @@ impl Rig {
         stop
     }
 
-    async fn notify(&self, token: Option<&str>, text: &str, class: Option<Class>, key: Option<&str>) -> Result<Notified, String> {
+    pub(crate) async fn notify(&self, token: Option<&str>, text: &str, class: Option<Class>, key: Option<&str>) -> Result<Notified, String> {
         match self.ask(Request::NotifyOwner { text: text.into(), class, key: key.map(Into::into) }, token).await {
             Response::Ok { data: Payload::Notified { notified } } => Ok(notified),
             Response::Error { message, .. } => Err(message),
@@ -283,7 +294,7 @@ impl Rig {
         }
     }
 
-    fn config_text(&self) -> String {
+    pub(crate) fn config_text(&self) -> String {
         std::fs::read_to_string(self.root.join(".factory/config.yaml")).unwrap()
     }
 }
@@ -865,7 +876,7 @@ async fn a_test_goes_out_at_once_and_says_what_it_is() {
 // =============================================================== acceptance 9
 
 #[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Log(pub(crate) Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for Log {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {

@@ -19,7 +19,10 @@ A daemon that gives tasks to coding agents and watches what happens.
     crates/factory-daemon/src/outbox.rs       L4: every message to the owner (#463); the rules, times and words are pure in factory-process/src/owner_messages/
     crates/factory-daemon/src/outbox_manager.rs L4: the orchestrator's turn before the owner's (`manager_first:`), its decisions, the owner's answers and the standing rules; pure half in owner_messages/{manager,rules}.rs
     crates/factory-daemon/src/owner_items.rs  the page that gathers what the outbox reports, and its timer; a new source of messages is added here
+    crates/factory-daemon/src/owner_reply.rs  L4: what the owner writes back on a channel (#463), from the bridge and from Telegram; the reading is pure in factory-process/src/owner_messages/replies.rs
+    crates/factory-daemon/src/channel_bridge.rs  L2: the queue of a channel with a bridge, its claims and its reports
     crates/factory-cli       the `factory` binary
+    crates/factory-cli/src/bridge/  `factory bridge imessage` (#463): Messages and its database, read-only; the state file other programs read is taken.rs
     ui/                      the web UI, compiled into the daemon
     ui/index.html              the page skeleton and the two view containers
     ui/app.css                 every style
@@ -284,6 +287,12 @@ something impossible.
   or regenerates, and that is worth backing up like a scope's own files,
   even though it sits under the instance root's `.factory/` alongside
   everything the daemon does own.
+- A channel with a bridge (#463) answers a send with `Receipt::Queued`: nothing
+  went yet. What became of it is `ChannelDeliveriesFact`, which L4's outbox reads
+  in its own pass; L2 never tells it. Never develop or test the bridge against
+  Messages or its database: `--send-command`, `--messages-db` and a fixture with
+  invented people are what the tests use. Its console, the journal and every error
+  carry ids and states, never a word of a message or who it is to.
 - A plugin that fails must never take the daemon down with it.
 - Roles bound what an agent does by accident, not what it could do. Every agent
   runs as the owner and can reach the socket; one that omits its token is the

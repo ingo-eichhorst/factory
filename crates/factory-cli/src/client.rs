@@ -165,17 +165,22 @@ impl Client {
     }
 
     pub async fn send(&self, request: Request) -> Result<Payload> {
+        match self.ask(request).await? {
+            Response::Ok { data } => Ok(data),
+            Response::Error { code, message } => Err(anyhow!("{message} [{code}]")),
+        }
+    }
+
+    /// The daemon's own answer, a refusal included. `Err` only when there was
+    /// none, which to a program that keeps running is another matter.
+    pub async fn ask(&self, request: Request) -> Result<Response> {
         let envelope = Envelope {
             request,
             token: self.token.clone(),
         };
-        let response = match &self.endpoint {
-            Endpoint::Socket(socket) => self.send_socket(socket, &envelope).await?,
-            Endpoint::Http(url) => send_http(url, &envelope).await?,
-        };
-        match response {
-            Response::Ok { data } => Ok(data),
-            Response::Error { code, message } => Err(anyhow!("{message} [{code}]")),
+        match &self.endpoint {
+            Endpoint::Socket(socket) => self.send_socket(socket, &envelope).await,
+            Endpoint::Http(url) => send_http(url, &envelope).await,
         }
     }
 

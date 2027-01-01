@@ -1,6 +1,7 @@
 //! `factory` -- the command-line face of the daemon, and the thing a dispatched
 //! agent calls to say how it is getting on.
 
+mod bridge;
 mod client;
 mod learning;
 
@@ -73,9 +74,24 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum BridgeCommand {
+    /// To Messages on this Mac, for a channel of kind `imessage`. The
+    /// terminal needs Full Disk Access to read its database, and macOS asks
+    /// once whether it may control Messages. One bridge per channel.
+    Imessage(bridge::Options),
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// What the daemon is doing.
     Status,
+
+    /// Carry a channel's messages to an app that only your own session may
+    /// use, and your answers back. Keeps running; start it in a terminal of
+    /// that session.
+    #[command(subcommand)]
+    Bridge(BridgeCommand),
+
     /// Which adapters are registered, and where each came from.
     Adapters,
     /// The web interface's login: one password, the owner's.
@@ -2183,6 +2199,7 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Command::RecoveryJournal(_) => unreachable!("offline command is handled before locating any client"),
+        Command::Bridge(BridgeCommand::Imessage(options)) => bridge::run(client, options).await,
         Command::Status => {
             let payload = client.send(Request::Status).await?;
             print(&payload, cli.json, |p| match p {
@@ -2448,7 +2465,7 @@ async fn main() -> Result<()> {
                 let payload = client.send(Request::NotificationsTest { class }).await?;
                 print(&payload, cli.json, notifications_test_text)?;
                 match payload {
-                    Payload::NotificationsTest { test } if !test.sent => Err(anyhow!("the test did not reach {}", test.channel)),
+                    Payload::NotificationsTest { test } if !test.sent && !test.queued => Err(anyhow!("the test did not reach {}", test.channel)),
                     _ => Ok(()),
                 }
             }
@@ -3705,6 +3722,10 @@ fn notified_text(payload: &Payload) -> Option<String> {
                 .unwrap_or_default();
             format!("skipped: the same message went to {}{ago}", notified.channel)
         }
+        // Without a class it is not the outbox's: a channel with a bridge.
+        factory_core::protocol::NotifyOutcome::Queued if notified.class.is_none() => {
+            format!("queued on {}: its bridge sends it when it next asks", notified.channel)
+        }
         factory_core::protocol::NotifyOutcome::Queued => {
             let class = notified.class.map(|c| format!(" as {c}")).unwrap_or_default();
             let when = match notified.due_at {
@@ -3817,9 +3838,15 @@ fn owner_messages_text(payload: &Payload) -> Option<String> {
         if let (Some(at), Some(channel)) = (m.last_sent_at, &m.channel) {
             told.push(format!("sent {} time(s), last on {channel} at {}", m.sends, utc_minute(at)));
         }
+        // `due_at` is the fallback's turn then, where there is one.
+        let with_bridge = m.on_its_way.as_ref().filter(|w| w.leg == factory_core::owner_messages::Leg::Queued);
+        if let Some(way) = with_bridge {
+            let then = m.due_at.map(|at| format!(", and elsewhere at {} if it did not go by then", utc_minute(at))).unwrap_or_default();
+            told.push(format!("with the bridge of {} since {}{then}", way.channel, utc_minute(way.at)));
+        }
         if let (Some(at), Some(by)) = (m.settled_at, &m.settled_by) {
             told.push(format!("settled at {} ({by})", utc_minute(at)));
-        } else if let Some(at) = m.due_at {
+        } else if let Some(at) = m.due_at.filter(|_| with_bridge.is_none()) {
             told.push(format!("goes {}at {}", if m.sends > 0 { "again " } else { "" }, utc_minute(at)));
         }
         if let Some(error) = m.error.as_deref().filter(|_| m.settled_at.is_none()) {
@@ -3889,6 +3916,7 @@ fn notifications_preview_text(payload: &Payload) -> Option<String> {
 fn notifications_test_text(payload: &Payload) -> Option<String> {
     let Payload::NotificationsTest { test } = payload else { return None };
     Some(match &test.error {
+        None if test.queued => format!("a test of class {} is queued on {}: its bridge sends it when it next asks", test.class, test.channel),
         None => format!("a test of class {} went to {}", test.class, test.channel),
         Some(why) => format!("{} did not take it: {why}", test.channel),
     })

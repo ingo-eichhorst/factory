@@ -234,7 +234,7 @@ impl L4Service<'_> {
         match self.orchestrator_for(&task).await? {
             // The outbox gives it its turn, with a limit on it, and looks now.
             Ok(_) if self.manager_goes_first() => {
-                self.wake_the_outbox();
+                self.wake_outbox();
                 Ok(None)
             }
             Ok(orchestrator) => Ok(Some(self.ask_orchestrator(&task, &run, &waiting, &orchestrator, &entries, None).await?)),

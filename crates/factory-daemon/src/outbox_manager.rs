@@ -116,11 +116,6 @@ impl L4Service<'_> {
         self.kept_from_manager(item.scope.iter().chain(&item.also_of).map(String::as_str))
     }
 
-    /// Look at the outbox now rather than on its next tick.
-    pub(crate) fn wake_the_outbox(&self) {
-        self.state.outbox.wake.notify_one();
-    }
-
     fn policy_path(&self, orchestrator: &OrchestratorConfig) -> Option<PathBuf> {
         orchestrator.policy.as_ref().map(|p| self.wiring.snapshot().root.join(p))
     }
@@ -493,7 +488,7 @@ impl L4Service<'_> {
                 if reason.trim().is_empty() {
                     return bad("settling needs its reason: what you did, or why nothing needs doing".into());
                 }
-                if message.item.waits_for_a_word() && self.still_waits(&message.item, waiting.is_some()).await {
+                if message.item.waits_for_a_word() && self.stands_still(&message.item, waiting.is_some()).await {
                     return bad(format!(
                         "{} is waiting for a word: {}",
                         short_id(&message.id),
@@ -570,7 +565,7 @@ impl L4Service<'_> {
             return Ok(Decided::Stale);
         }
         self.journal_decided(&message).await;
-        self.wake_the_outbox();
+        self.wake_outbox();
         // Decided by the owner, for a manager that has not got to it: it need
         // not any more.
         self.close_moot(&decider.id).await;
@@ -593,7 +588,7 @@ impl L4Service<'_> {
 
     /// Whether `item` stands still waiting for a word, now and not when it
     /// was last looked at: a manager that closed the task says so at once.
-    async fn still_waits(&self, item: &OwnerItem, asks: bool) -> bool {
+    async fn stands_still(&self, item: &OwnerItem, asks: bool) -> bool {
         let closed = match &item.task_id {
             Some(id) => self.state.store.get(id).await.ok().flatten().is_none_or(|t| t.status.is_terminal()),
             None => false,
@@ -636,7 +631,7 @@ impl L4Service<'_> {
         // what the owner has in front of them already.
         self.close_moot(&decider.id).await;
         if !left.is_empty() {
-            self.wake_the_outbox();
+            self.wake_outbox();
         }
         Ok(())
     }

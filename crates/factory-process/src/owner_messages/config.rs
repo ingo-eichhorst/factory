@@ -384,9 +384,6 @@ impl Notifications {
         if self.daily_report.is_some() || Class::ALL.iter().any(|c| self.route(*c).send == SendTiming::DailyReport) {
             parts.push("daily_report");
         }
-        if Class::ALL.iter().any(|c| self.declared(*c).is_some_and(|r| r.fallback_after.is_some())) {
-            parts.push("fallback_after");
-        }
         parts
     }
 

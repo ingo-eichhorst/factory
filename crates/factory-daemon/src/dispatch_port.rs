@@ -220,6 +220,9 @@ impl ChannelSends for L2Port<'_> {
     async fn redraw_buttons(&self, channel: &str, message: i64, buttons: Vec<Button>) -> Result<()> {
         self.0.redraw_buttons(channel, message, &buttons).await
     }
+    async fn withdraw(&self, channel: &str, id: &str) -> Result<bool> {
+        self.0.withdraw(channel, id, chrono::Utc::now()).await
+    }
 }
 
 /// L1's command port, as the daemon serves it: what a `Commands<L2, _>` wraps.
@@ -307,5 +310,8 @@ impl Channels for L3Port<'_> {
     }
     async fn redraw_buttons(&self, channel: &str, message: i64, buttons: Vec<Button>) -> Result<()> {
         self.0.wiring.provision().port().redraw_buttons(channel, message, buttons).await
+    }
+    async fn withdraw(&self, channel: &str, id: &str) -> Result<bool> {
+        self.0.wiring.provision().port().withdraw(channel, id).await
     }
 }

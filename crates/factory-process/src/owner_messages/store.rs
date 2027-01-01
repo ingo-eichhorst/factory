@@ -9,7 +9,7 @@
 use super::{OwnerMessage, Send};
 use chrono::{DateTime, SecondsFormat, Utc};
 use factory_kernel::error::{FactoryError, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -184,6 +184,19 @@ impl OwnerMessageStore {
         .await
     }
 
+    /// The send `id`.
+    pub async fn send(&self, id: &str) -> Result<Option<Send>> {
+        let id = id.to_string();
+        self.with(move |conn| {
+            let data: Option<String> = conn
+                .query_row("SELECT data FROM owner_message_sends WHERE id = ?1", params![id], |row| row.get(0))
+                .optional()
+                .map_err(error)?;
+            data.map(|data| serde_json::from_str(&data).map_err(error)).transpose()
+        })
+        .await
+    }
+
     /// What was sent on `channel` at or after `since`, newest first: where a
     /// reply finds the messages it answers.
     pub async fn sends(&self, channel: &str, since: DateTime<Utc>) -> Result<Vec<Send>> {
@@ -307,11 +320,14 @@ mod tests {
             id: "s1".into(),
             channel: "phone".into(),
             message_ids: vec!["a".into()],
+            digests: Vec::new(),
             channel_ids: Vec::new(),
             reminder: 0,
             at: at("2026-11-02T09:00:00Z"),
             state: SendState::Failed,
             instead_of: None,
+            delivery: None,
+            line: None,
         };
         store.record_send(send.clone()).await.unwrap();
         (send.state, send.at, send.channel_ids) = (SendState::Sent, at("2026-11-02T09:01:00Z"), vec!["77".into()]);

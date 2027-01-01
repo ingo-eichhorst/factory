@@ -46,7 +46,7 @@ fn managed() -> Rig {
 }
 
 fn managed_with(block: &str) -> Rig {
-    rig_with(block, |root, config| {
+    rig_changed(block, |text| text, |root, config| {
         std::fs::write(root.join("policy.md"), POLICY).unwrap();
         // Expired, it is a message of its own, and these tests count them.
         config.secrets.retain(|s| s.name != "weather-key");
@@ -124,7 +124,7 @@ impl Rig {
         run
     }
 
-    async fn answers(&self, id: &str, text: &str, picked: &[usize], always: bool) -> Result<String, String> {
+    async fn says(&self, id: &str, text: &str, picked: &[usize], always: bool) -> Result<String, String> {
         let request = Request::OwnerMessageAnswer { id: id.into(), text: text.into(), picked: picked.to_vec(), always };
         match self.ask(request, None).await {
             Response::Ok { data: Payload::Text { text } } => Ok(text),
@@ -700,10 +700,10 @@ async fn what_the_owner_decides_becomes_one_task_and_nothing_more_is_sent() {
     rig.pass(&items, &clock("09:05")).await;
     let message = rig.message("server:shop").await;
     let id = short_id(&message.id).to_string();
-    assert!(rig.answers(&id, "", &[7], false).await.is_err(), "it offers no eighth");
-    assert!(rig.answers("", "yes", &[], false).await.is_err());
+    assert!(rig.says(&id, "", &[7], false).await.is_err(), "it offers no eighth");
+    assert!(rig.says("", "yes", &[], false).await.is_err());
 
-    let line = rig.answers(&id, "but the yearly plan", &[0], false).await.unwrap();
+    let line = rig.says(&id, "but the yearly plan", &[0], false).await.unwrap();
     assert!(line.contains("1 taken") && line.contains("carries it out"), "{line}");
     let carried: Vec<Task> = rig.tasks().await.into_iter().filter(|t| t.labels.contains_key(CARRIES_OUT)).collect();
     assert_eq!(carried.len(), 1);
@@ -711,7 +711,7 @@ async fn what_the_owner_decides_becomes_one_task_and_nothing_more_is_sent() {
     for part in ["The owner has decided", "Buy it", "but the yearly plan", "title of server:shop", "buy the larger plan"] {
         assert!(carried[0].instructions.contains(part), "{part}: {}", carried[0].instructions);
     }
-    assert!(rig.answers(&id, "no, leave it", &[], false).await.unwrap_err().contains("answered already"));
+    assert!(rig.says(&id, "no, leave it", &[], false).await.unwrap_err().contains("answered already"));
 
     for hour in 1..80 {
         rig.engine.l4_service().outbox_pass(said(&items), at(&clock("09:05")) + Duration::hours(hour)).await.unwrap();
@@ -730,7 +730,7 @@ async fn the_owner_may_answer_before_the_manager_has() {
     let items = [item("server:shop", Class::Question, &clock("09:00"))];
     rig.pass(&items, &clock("09:00")).await;
     let decider = rig.decider().await;
-    rig.answers(&rig.message("server:shop").await.id, "switch it off", &[], false).await.unwrap();
+    rig.says(&rig.message("server:shop").await.id, "switch it off", &[], false).await.unwrap();
     assert!(rig.engine.l4.store.get(&decider.id).await.unwrap().unwrap().status.is_terminal(), "there is nothing left to decide");
     assert!(rig.decides(&decider, settle(None, "restarted it")).await.unwrap().contains("dropped"));
     rig.pass(&items, &clock("10:30")).await;
@@ -745,7 +745,7 @@ async fn an_answer_to_a_message_goes_where_it_belongs_or_is_refused() {
     let task = rig.task("demo", "PR 2097", |_| {}).await;
     let run = rig.asks(&task, "merge?").await;
     rig.look(Utc::now()).await;
-    let said = rig.answers(&rig.message(&format!("blocked:{}", run.id)).await.id, "yes", &[], false).await.unwrap();
+    let said = rig.says(&rig.message(&format!("blocked:{}", run.id)).await.id, "yes", &[], false).await.unwrap();
     assert!(said.contains("typed into attempt 1"), "{said}");
     assert!(rig.tasks().await.iter().all(|t| !t.labels.contains_key(CARRIES_OUT)));
 
@@ -756,12 +756,12 @@ async fn an_answer_to_a_message_goes_where_it_belongs_or_is_refused() {
     private.scope = Some("vault".into());
     let items = [approval, private, item("open", Class::Question, &clock("09:00"))];
     rig.pass(&items, &clock("09:00")).await;
-    let refused = rig.answers(&rig.message("approval").await.id, "yes", &[], false).await.unwrap_err();
+    let refused = rig.says(&rig.message("approval").await.id, "yes", &[], false).await.unwrap_err();
     assert!(refused.contains("factory run approve r-1"), "{refused}");
-    let refused = rig.answers(&rig.message("private").await.id, "yes", &[], false).await.unwrap_err();
+    let refused = rig.says(&rig.message("private").await.id, "yes", &[], false).await.unwrap_err();
     assert!(refused.contains("kept from the orchestrator"), "{refused}");
     rig.without_orchestrator();
-    let refused = rig.answers(&rig.message("open").await.id, "yes", &[], false).await.unwrap_err();
+    let refused = rig.says(&rig.message("open").await.id, "yes", &[], false).await.unwrap_err();
     assert!(refused.contains("no orchestrator"), "{refused}");
 }
 
@@ -795,7 +795,7 @@ async fn always_writes_a_rule_and_leaves_the_rest_of_the_policy_alone() {
     let Payload::Text { text } = rig.owner(request).await else { panic!("a line") };
     assert!(text.contains("always so from now on"), "{text}");
     rig.pass(&[item("server:shop", Class::Question, &clock("09:00"))], &clock("09:00")).await;
-    rig.answers(&rig.message("server:shop").await.id, "restart it", &[], true).await.unwrap();
+    rig.says(&rig.message("server:shop").await.id, "restart it", &[], true).await.unwrap();
 
     let rules = rig.rules().await;
     assert!(rules.policy.as_deref().unwrap().ends_with("policy.md"));
@@ -828,7 +828,7 @@ async fn no_rule_is_made_of_an_excluded_or_sensitive_scope_and_then_nothing_is_a
     let mut vault = item("v", Class::Question, &clock("09:00"));
     vault.scope = Some("vault".into());
     rig.pass(&[vault], &clock("09:00")).await;
-    assert!(rig.answers(&rig.message("v").await.id, "yes", &[], true).await.unwrap_err().contains("no standing rule"));
+    assert!(rig.says(&rig.message("v").await.id, "yes", &[], true).await.unwrap_err().contains("no standing rule"));
     assert_eq!(rig.policy(), POLICY);
 
     // Without a file there is nowhere to write one, and the list says so.
@@ -845,7 +845,7 @@ async fn a_policy_behind_a_link_is_written_where_it_is() {
     std::fs::rename(rig.root.join("policy.md"), &real).unwrap();
     std::os::unix::fs::symlink(&real, rig.root.join("policy.md")).unwrap();
     rig.pass(&[item("server:shop", Class::Question, &clock("09:00"))], &clock("09:00")).await;
-    rig.answers(&rig.message("server:shop").await.id, "restart it", &[], true).await.unwrap();
+    rig.says(&rig.message("server:shop").await.id, "restart it", &[], true).await.unwrap();
     assert!(std::fs::symlink_metadata(rig.root.join("policy.md")).unwrap().is_symlink());
     assert!(std::fs::read_to_string(&real).unwrap().contains("always: restart it"));
 }
@@ -883,7 +883,7 @@ async fn what_the_manager_and_the_owner_said_is_not_in_the_outboxs_journal_or_th
     }
     rig.pass(&items, &clock("10:05")).await;
     assert!(rig.phone().join("\n").contains("MARKERREASON"));
-    rig.answers(&rig.message("b").await.id, "MARKERANSWER", &[], true).await.unwrap();
+    rig.says(&rig.message("b").await.id, "MARKERANSWER", &[], true).await.unwrap();
     let rule = rig.rules().await.rules.remove(0);
     rig.owner(Request::RuleWithdraw { id: rule.id }).await;
 

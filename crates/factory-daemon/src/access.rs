@@ -489,6 +489,10 @@ impl Engine {
             // in speaks for the owner's gateway. Both are the owner's alone
             // -- the daemon's own Telegram gateway calls them as the owner.
             Request::ChannelPoll { .. } | Request::ChannelRecord { .. } => return Needs::Owner,
+            // `#463`: the same of a channel's bridge: it is handed what is
+            // written to the owner, and what it hands over answers in the
+            // owner's name.
+            Request::ChannelClaim { .. } | Request::ChannelReport { .. } | Request::ChannelReply { .. } => return Needs::Owner,
             // `#463`: what is waiting for the owner, in every scope's own
             // words, and where it is sent. An agent that could read it would
             // read past its scope; one that could write the routes could
