@@ -297,7 +297,7 @@ impl L4Service<'_> {
                     };
                     send.channel_ids = numbers.iter().map(i64::to_string).collect();
                     let told = |m: &OwnerMessage| !setup.reduced(m, ch::find(&setup.channels, channel));
-                    self.after_send(setup, batch, now, |m| route::went(m, channel, told(m), now)).await?;
+                    self.after_send(setup, members, now, |m| route::went(m, channel, told(m), now)).await?;
                     self.state.outbox.store.record_send(send).await?;
                     self.outbox_entry("owner_message_sent", format!("{} message(s) sent to {channel}", members.len()), data).await;
                     self.remember_question(setup, batch, members, channel, &numbers).await?;
@@ -312,7 +312,7 @@ impl L4Service<'_> {
                 }
             }
         }
-        self.after_send(setup, batch, now, |m| route::did_not_go(m, &why, now)).await
+        self.after_send(setup, members, now, |m| route::did_not_go(m, &why, now)).await
     }
 
     /// Hand one text down to its channel.
@@ -330,11 +330,15 @@ impl L4Service<'_> {
         self.wiring.l3().port().deliver(outgoing).await
     }
 
-    /// Write down what became of `batch`, on the rows as they are now.
-    async fn after_send(&self, setup: &Setup, batch: &Batch, now: DateTime<Utc>, what: impl Fn(&mut OwnerMessage)) -> Result<()> {
+    /// Write down what became of `members`, on the rows as they are now. One
+    /// whose text was replaced while it was on its way (`queue`) has not been
+    /// said yet, and stays as it is: waiting.
+    async fn after_send(&self, setup: &Setup, members: &[&OwnerMessage], now: DateTime<Utc>, what: impl Fn(&mut OwnerMessage)) -> Result<()> {
         let _edit = self.state.outbox.edit.lock().await;
-        let mut rows = self.state.outbox.store.get(&batch.ids).await?;
-        rows.retain(OwnerMessage::is_open);
+        let sent: BTreeMap<&str, &str> = members.iter().map(|m| (m.id.as_str(), m.digest.as_str())).collect();
+        let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+        let mut rows = self.state.outbox.store.get(&ids).await?;
+        rows.retain(|m| m.is_open() && sent.get(m.id.as_str()) == Some(&m.digest.as_str()));
         for message in &mut rows {
             what(message);
             message.due_at = route::next_due(message, &setup.config, now);

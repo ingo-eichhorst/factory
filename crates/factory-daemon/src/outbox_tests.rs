@@ -747,6 +747,34 @@ async fn the_same_text_again_is_not_sent_again() {
 }
 
 #[tokio::test]
+async fn a_text_that_is_replaced_while_it_is_being_sent_goes_out_as_well() {
+    let rig = rig(ROUTES);
+    let now = at("2026-11-02T09:00:00Z");
+    let owner = crate::access::Caller::Owner;
+    let l4 = rig.engine.l4_service();
+    let say = |text: &str| l4.notify_owner(&owner, text.into(), Some(Class::Question), Some("printer".into()), now);
+    say("The printer is out of paper").await.unwrap();
+
+    rig.bot.hold(true);
+    let engine = rig.engine.clone();
+    let sending = tokio::spawn(async move { engine.l4_service().outbox_pass(said(&[]), now).await });
+    while rig.phone().is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    say("The printer is on fire").await.unwrap();
+    rig.bot.hold(false);
+    sending.await.unwrap().unwrap();
+
+    let waiting = rig.message("notify:printer").await;
+    assert_eq!((waiting.state, waiting.sends, waiting.item.title.as_str()), (State::Waiting, 0, "The printer is on fire"));
+    rig.pass(&[], "2026-11-02T09:00:15Z").await;
+    rig.pass(&[], "2026-11-02T09:00:30Z").await;
+    let sent = rig.phone();
+    assert!(sent.len() == 2 && sent[1].contains("on fire"), "{sent:?}");
+    assert_eq!(rig.message("notify:printer").await.state, State::Settled);
+}
+
+#[tokio::test]
 async fn what_a_run_may_not_do_is_refused_and_written_down() {
     let rig = rig(ROUTES);
     let without = rig.task("demo", "No approval", |_| {}).await;

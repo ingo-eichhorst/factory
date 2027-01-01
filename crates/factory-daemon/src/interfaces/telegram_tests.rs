@@ -90,6 +90,8 @@ struct Bot {
     next: AtomicI64,
     /// The chats it refuses a message to.
     closed: Mutex<Vec<i64>>,
+    /// While set, a message it took is not answered yet.
+    held: AtomicBool,
 }
 
 /// A local stand-in for `api.telegram.org`, one thread per connection so a
@@ -138,6 +140,11 @@ impl FakeBotApi {
     /// From now on no message reaches `chats`, and every other chat works.
     pub(crate) fn close(&self, chats: &[i64]) {
         *self.bot.closed.lock().unwrap() = chats.to_vec();
+    }
+
+    /// While `held`, it takes a message and keeps its sender waiting.
+    pub(crate) fn hold(&self, held: bool) {
+        self.bot.held.store(held, Ordering::SeqCst);
     }
 
     fn file(&self, id: &str, path: &str, bytes: &[u8]) {
@@ -236,6 +243,9 @@ fn answer(stream: std::net::TcpStream, bot: &Bot) -> std::io::Result<()> {
             respond(writer, "400 Bad Request", "application/json", &json(refusal))
         }
         _ => {
+            while bot.held.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             let id = bot.next.fetch_add(1, Ordering::SeqCst);
             respond(writer, "200 OK", "application/json", &json(serde_json::json!({ "ok": true, "result": { "message_id": id } })))
         }
