@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// How long after it was settled the same thing may come back without being
 /// news: an agent that flaps, a server that is down every other minute.
 pub const FLAP_MINUTES: i64 = 60;
-/// How long a `factory notify owner` that could not be delivered stays in
-/// the list before it, and its text, is dropped.
+/// How long the text of a `factory notify owner` that is not on its way any
+/// more stays in the list.
 pub const NOTIFY_KEEP_DAYS: i64 = 14;
 /// How long a settled message is kept for the counts. Its words went when it
 /// was settled.
@@ -63,9 +63,12 @@ pub fn sync(known: &[OwnerMessage], gathered: &Gathered, class_for: &dyn Fn(&Own
             // It began when it was first seen: a source that looks back only
             // so far would otherwise move the start of a long outage along.
             Some(item) => next.item = OwnerItem { since: item.since.min(message.item.since), ..item.clone() },
+            // Nothing says whether it still holds. One that is not on its way
+            // any more -- given up, for the record, or sent without its words
+            // -- goes after a while.
             None if message.item.source == SOURCE_NOTIFY => {
-                let given_up = message.state == State::Failed || message.class == Class::Report;
-                if given_up && message.created_at + Duration::days(NOTIFY_KEEP_DAYS) < now {
+                let on_its_way = message.state == State::Waiting && message.class != Class::Report;
+                if !on_its_way && message.created_at + Duration::days(NOTIFY_KEEP_DAYS) < now {
                     next.settle(State::Settled, "expired", now);
                 }
             }
@@ -162,7 +165,7 @@ mod tests {
     #[test]
     fn changed_facts_are_kept_and_nothing_is_sent_for_them() {
         let mut known = after(&[], &pass(&[], &gathered(&[item("aging:r1", Class::Question)]), T0));
-        went(&mut known[0], "phone", at(T0));
+        went(&mut known[0], "phone", true, at(T0));
         let mut later = item("aging:r1", Class::Question);
         later.text = "running for 3h".into();
         later.since = at("2026-11-02T09:05:00Z");
@@ -177,7 +180,7 @@ mod tests {
     #[test]
     fn an_item_its_source_no_longer_reports_is_settled_and_reminds_nobody() {
         let mut known = after(&[], &pass(&[], &gathered(&[item("failed_exhausted:r1", Class::Question)]), T0));
-        went(&mut known[0], "phone", at(T0));
+        went(&mut known[0], "phone", true, at(T0));
         assert!(next_due(&known[0], &config(), at(T0)).is_some(), "a reminder was due");
         let changes = pass(&known, &gathered(&[]), "2026-11-02T09:10:00Z");
         let [Change::Settled(message)] = changes.as_slice() else { panic!("{changes:?}") };
@@ -199,7 +202,7 @@ mod tests {
     fn what_comes_back_within_the_hour_is_the_same_message_and_later_a_new_one() {
         let items = gathered(&[item("liveness_lost:demo/agent", Class::Question)]);
         let mut known = after(&[], &pass(&[], &items, T0));
-        went(&mut known[0], "phone", at(T0));
+        went(&mut known[0], "phone", true, at(T0));
         let id = known[0].id.clone();
         let known = after(&known, &pass(&known, &gathered(&[]), "2026-11-02T09:10:00Z"));
         let soon = pass(&known, &items, "2026-11-02T10:10:00Z");

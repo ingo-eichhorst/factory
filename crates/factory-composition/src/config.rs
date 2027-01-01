@@ -666,6 +666,13 @@ impl Config {
         notifications.check(&channels, &scopes).map_err(|what| FactoryError::BadRequest(format!("notifications: {what}")))
     }
 
+    /// What a task's `deliver` may name: a declared channel, and with a
+    /// `notifications:` block the outbox (`#463`).
+    pub fn delivery_names(&self) -> Vec<String> {
+        let outbox = self.notifications.as_ref().map(|_| factory_process::owner_messages::OWNER.to_string());
+        self.channels.iter().map(|c| c.name.clone()).chain(outbox).collect()
+    }
+
     /// The instance root already has a role layer, its top-level `roles:`.
     /// One file with two would leave a person guessing which one wins.
     fn refuse_root_scope_roles(&self) -> Result<()> {

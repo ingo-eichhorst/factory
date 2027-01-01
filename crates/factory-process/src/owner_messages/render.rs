@@ -8,7 +8,7 @@
 //! channel learns nothing.
 
 use super::config::{Language, Notifications};
-use super::{inbox_href, Class, OwnerMessage};
+use super::{inbox_href, Class, OwnerItem, OwnerMessage, SOURCE_NOTIFY};
 use crate::operations::Action;
 use std::collections::BTreeMap;
 
@@ -17,7 +17,15 @@ const LIST_TITLE: usize = 120;
 const LIST_TEXT: usize = 160;
 /// Under Telegram's 4096, with room for the link and the closing lines.
 const LIST_LIMIT: usize = 3500;
-const TEXT_LIMIT: usize = 3000;
+const TEXT_LIMIT: usize = super::NOTIFY_LIMIT;
+/// The same with options or the orchestrator's notes beside it, so that one
+/// message stays one.
+const TEXT_LIMIT_BESIDE: usize = 2000;
+const TITLE_LIMIT: usize = 300;
+const ASIDE_LIMIT: usize = 200;
+/// At most this many texts of `factory notify owner` in one list, each of
+/// them whole. With the rest of a full list that is two Telegram messages.
+pub const LIST_TEXTS: usize = 6;
 
 /// Where a message is going, as far as its words depend on it.
 #[derive(Debug, Clone, Copy)]
@@ -124,6 +132,12 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Whether a list shows all an item says. What has a source behind it can be
+/// read there; a text from `factory notify owner` is gone once it is sent.
+pub fn fits_a_list(item: &OwnerItem) -> bool {
+    item.source != SOURCE_NOTIFY || (units(&one_line(&item.title)) <= LIST_TITLE && units(&one_line(&item.text)) <= LIST_TEXT)
+}
+
 fn link(frame: &Frame<'_>, href: &str) -> Option<String> {
     let base = frame.link_base?.trim_end_matches('/');
     (!href.is_empty()).then(|| format!("{base}/{href}"))
@@ -153,12 +167,13 @@ pub fn single(shown: Shown<'_>, frame: &Frame<'_>) -> String {
         } else {
             ":"
         };
-        parts.push(format!("{} {}{place}{asks}", icon(message.class), one_line(&item.title)));
+        parts.push(format!("{} {}{place}{asks}", icon(message.class), shorten(&one_line(&item.title), TITLE_LIMIT)));
         if !item.text.is_empty() {
-            parts.push(shorten(item.text.trim(), TEXT_LIMIT));
+            let alone = item.options.is_empty() && item.why_owner.is_none() && item.tried.is_none() && item.recommendation.is_none();
+            parts.push(shorten(item.text.trim(), if alone { TEXT_LIMIT } else { TEXT_LIMIT_BESIDE }));
         }
         if !item.options.is_empty() && !frame.buttons {
-            parts.push(item.options.iter().map(|o| format!("– {}", one_line(o))).collect::<Vec<_>>().join("\n"));
+            parts.push(item.options.iter().map(|o| format!("– {}", shorten(&one_line(o), ASIDE_LIMIT))).collect::<Vec<_>>().join("\n"));
         }
         for (label, said) in [
             (words.pick("Why you", "Warum du"), &item.why_owner),
@@ -166,7 +181,7 @@ pub fn single(shown: Shown<'_>, frame: &Frame<'_>) -> String {
             (words.pick("Recommended", "Empfohlen"), &item.recommendation),
         ] {
             if let Some(said) = said.as_deref().filter(|s| !s.trim().is_empty()) {
-                parts.push(format!("{label}: {}", said.trim()));
+                parts.push(format!("{label}: {}", shorten(said.trim(), ASIDE_LIMIT)));
             }
         }
     }
@@ -202,13 +217,13 @@ pub fn list(messages: &[Shown<'_>], frame: &Frame<'_>) -> String {
         by_scope.entry(scope).or_default().push(*shown);
     }
 
-    let mut listed = 0;
-    'all: for scope in order {
+    let (mut listed, mut full) = (0, false);
+    for scope in order {
         let members = &by_scope[&scope];
         let mut heading = format!("\n\n{}", scope.unwrap_or(words.pick("This Factory", "Diese Factory")));
         // A scope whose words may not go out says how many there are, once.
         let hidden: Vec<_> = members.iter().filter(|s| s.reduced).collect();
-        let mut entries: Vec<(usize, String)> = Vec::new();
+        let mut entries: Vec<(usize, bool, String)> = Vec::new();
         if let Some(first) = hidden.first() {
             let said = if hidden.len() == 1 {
                 words.waiting(first.message.class).to_string()
@@ -216,7 +231,7 @@ pub fn list(messages: &[Shown<'_>], frame: &Frame<'_>) -> String {
                 format!("{} {}", hidden.len(), words.pick("messages are waiting", "Meldungen warten"))
             };
             let href = if hidden.len() == 1 { first.message.item.href.clone() } else { inbox_href(scope) };
-            entries.push((hidden.len(), entry(&said, "", link(frame, &href))));
+            entries.push((hidden.len(), false, entry(&said, "", link(frame, &href))));
         }
         for shown in members.iter().filter(|s| !s.reduced) {
             let item = &shown.message.item;
@@ -227,11 +242,12 @@ pub fn list(messages: &[Shown<'_>], frame: &Frame<'_>) -> String {
             if class.is_none() {
                 title = format!("{} {title}", icon(shown.message.class));
             }
-            entries.push((1, entry(&title, &shorten(&one_line(&item.text), LIST_TEXT), link(frame, &item.href))));
+            entries.push((1, item.source == SOURCE_NOTIFY, entry(&title, &shorten(&one_line(&item.text), LIST_TEXT), link(frame, &item.href))));
         }
-        for (count, text) in entries {
-            if units(&out) + units(&heading) + units(&text) > LIST_LIMIT {
-                break 'all;
+        for (count, whole, text) in entries {
+            full |= units(&out) + units(&heading) + units(&text) > LIST_LIMIT;
+            if full && !whole {
+                continue;
             }
             out.push_str(&std::mem::take(&mut heading));
             out.push_str(&text);
@@ -329,7 +345,7 @@ mod tests {
     #[test]
     fn a_reminder_and_a_fallback_say_what_they_are() {
         let mut asked = question();
-        went(&mut asked, "phone", at("2026-11-02T09:00:00Z"));
+        went(&mut asked, "phone", true, at("2026-11-02T09:00:00Z"));
         let said = single(open(&asked), &Frame { instead_of: Some("phone"), ..frame(Language::En) });
         assert!(said.starts_with("🔁 Reminder 1: still open.\n\n❓ Deploy the site"), "{said}");
         assert!(said.ends_with("(The channel phone did not work, so this came here.)"), "{said}");
@@ -387,6 +403,18 @@ mod tests {
     }
 
     #[test]
+    fn a_text_kept_nowhere_else_is_in_the_list_even_when_it_is_full() {
+        let mut messages: Vec<_> = (0..80).map(|n| plain(&format!("{n} {}", "word ".repeat(40)), "demo")).collect();
+        let mut said = plain("notify:x", "zoo");
+        said.item.source = SOURCE_NOTIFY.into();
+        said.item.text = "the whole of it".into();
+        messages.push(said);
+        let shown: Vec<_> = messages.iter().map(open).collect();
+        let list = list(&shown, &frame(Language::En));
+        assert!(list.contains("zoo\n• title of notify:x\n  the whole of it") && list.contains("more\nhttps"), "{list}");
+    }
+
+    #[test]
     fn a_long_text_is_cut_at_a_word_and_says_so() {
         assert_eq!(shorten("one two three", 20), "one two three");
         assert_eq!(shorten("one two three four", 15), "one two three…");
@@ -394,6 +422,11 @@ mod tests {
         assert_eq!(units(&shorten(&"🚨".repeat(50), 10)), 9, "two units each");
         let mut asked = question();
         asked.item.text = "word ".repeat(2000);
+        asked.item.title = "title ".repeat(200);
+        asked.item.options = vec!["option ".repeat(100); 4];
+        for said in [&mut asked.item.tried, &mut asked.item.why_owner, &mut asked.item.recommendation] {
+            *said = Some("because ".repeat(100));
+        }
         assert!(units(&single(open(&asked), &frame(Language::En))) < 4096);
     }
 

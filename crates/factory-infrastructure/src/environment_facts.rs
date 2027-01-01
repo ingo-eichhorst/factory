@@ -86,6 +86,16 @@ impl Provider<'_> {
             deployments: history,
         })
     }
+    /// Every declared environment as its checks last found it, and nothing of
+    /// its history: the status and since when, no deployments, no incidents
+    /// older than this looks back. For a reader that asks every minute
+    /// (`#463`), where [`Self::history`] reads a month of samples.
+    pub async fn recent(&self, now: DateTime<Utc>) -> Result<Vec<env::EnvironmentCard>> {
+        let slowest = self.declarations.iter().flat_map(|(_, d)| &d.checks).map(|c| c.every_seconds()).max().unwrap_or_default();
+        let back = Duration::seconds((3 * slowest).clamp(3600, 7 * 24 * 3600) as i64);
+        let samples = self.store.samples_since(now - back).await?;
+        Ok(env::report(&self.declarations, &samples, &[], &[], now).environments)
+    }
     pub async fn cards(
         &self,
         scope: Option<&str>,

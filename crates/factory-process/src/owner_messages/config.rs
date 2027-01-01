@@ -286,13 +286,15 @@ pub struct Notifications {
 }
 
 /// One class's route with nothing left open.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Route {
     pub channel: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
     pub fallback_after: Span,
     pub send: SendTiming,
     pub quiet_hours: Quiet,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<Repeat>,
 }
 

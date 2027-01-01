@@ -4,6 +4,7 @@
 //! route changed at noon is the route used at noon.
 
 use super::config::{ClockTime, Notifications, Quiet, QuietHours, Route, Rule, SendTiming};
+use super::render::{fits_a_list, LIST_TEXTS};
 use super::{Class, OwnerItem, OwnerMessage, State, SOURCE_NOTIFY};
 use chrono::{DateTime, Days, Duration, LocalResult, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -204,17 +205,43 @@ pub fn batches(messages: &[OwnerMessage], config: &Notifications, now: DateTime<
     };
     let mut out: Vec<Batch> = alone.iter().map(|(m, route)| single(m, &route.channel, &route.fallback)).collect();
     for ((bundle, channel, fallback), members) in groups {
+        let (members, long): (Vec<_>, Vec<_>) = members.into_iter().partition(|m| fits_a_list(&m.item));
+        out.extend(long.iter().map(|m| single(m, &channel, &fallback)));
         let together = match bundle {
             Some(_) => members.len() > 1,
             None => members.len() > config.burst().max(1),
         };
         if together {
-            out.push(Batch { channel, fallback, shape: Shape::List, ids: members.iter().map(|m| m.id.clone()).collect() });
+            let list = |part: Vec<&OwnerMessage>| Batch {
+                channel: channel.clone(),
+                fallback: fallback.clone(),
+                shape: if part.len() > 1 { Shape::List } else { Shape::Single },
+                ids: part.iter().map(|m| m.id.clone()).collect(),
+            };
+            out.extend(parts(members).into_iter().map(list));
         } else {
             out.extend(members.iter().map(|m| single(m, &channel, &fallback)));
         }
     }
     out
+}
+
+/// `members` cut where a list would hold more texts than it can show whole:
+/// one with a source behind it may be counted as "and more", a text from
+/// `factory notify owner` may not.
+fn parts(members: Vec<&OwnerMessage>) -> Vec<Vec<&OwnerMessage>> {
+    let mut parts = vec![Vec::new()];
+    let mut texts = 0;
+    for message in members {
+        let text = message.item.source == SOURCE_NOTIFY;
+        if text && texts == LIST_TEXTS {
+            parts.push(Vec::new());
+            texts = 0;
+        }
+        texts += usize::from(text);
+        parts.last_mut().expect("there is always one").push(message);
+    }
+    parts
 }
 
 /// The next bundle of every class that is bundled: when, where, and the
@@ -260,8 +287,9 @@ pub fn send_id(channel: &str, members: &[&OwnerMessage]) -> String {
 
 // ============================================================ what it does
 
-/// The send went out on `channel`.
-pub fn went(message: &mut OwnerMessage, channel: &str, now: DateTime<Utc>) {
+/// The send went out on `channel`; `told` when it carried the message's own
+/// words and not only that something is waiting.
+pub fn went(message: &mut OwnerMessage, channel: &str, told: bool, now: DateTime<Utc>) {
     message.state = State::Sent;
     message.sends += 1;
     message.rounds += 1;
@@ -271,8 +299,9 @@ pub fn went(message: &mut OwnerMessage, channel: &str, now: DateTime<Utc>) {
     message.channel = Some(channel.to_string());
     message.error = None;
     // Nobody can be asked whether it still holds: having arrived is all it
-    // was for.
-    if message.item.source == SOURCE_NOTIFY {
+    // was for. One whose words could not go along stays, to be read in
+    // Factory, which is the only place that has them.
+    if message.item.source == SOURCE_NOTIFY && told {
         message.settle(State::Settled, "delivered", now);
     }
 }
@@ -456,7 +485,7 @@ mod tests {
         // Noon passed at 11:00 UTC; the daemon is back at half past.
         let back = at("2026-11-02T11:30:00Z");
         assert_eq!(batches(std::slice::from_ref(&late), &config, back).len(), 1);
-        went(&mut late, "phone", back);
+        went(&mut late, "phone", true, back);
         assert!(batches(std::slice::from_ref(&late), &config, at("2026-11-02T17:00:00Z")).is_empty(), "six o'clock has nothing new");
     }
 
@@ -483,15 +512,15 @@ mod tests {
         for (n, when) in ["2026-11-02T09:00:00Z", "2026-11-03T09:00:00Z", "2026-11-04T09:00:00Z"].into_iter().enumerate() {
             assert_eq!(next_due(&asked, &config, at(when)), Some(at(when)), "send {n}");
             assert_eq!(asked.sends, n as u32);
-            went(&mut asked, "phone", at(when));
+            went(&mut asked, "phone", true, at(when));
         }
         assert_eq!(next_due(&asked, &config, at("2026-12-01T00:00:00Z")), None, "two reminders, then quiet");
         let mut read = message("q", Class::Question, "2026-11-02T09:00:00Z");
-        went(&mut read, "phone", at("2026-11-02T09:00:00Z"));
+        went(&mut read, "phone", true, at("2026-11-02T09:00:00Z"));
         read.state = State::Read;
         assert_eq!(next_due(&read, &config, at("2026-12-01T00:00:00Z")), None);
         let mut settled = message("q", Class::Question, "2026-11-02T09:00:00Z");
-        went(&mut settled, "phone", at("2026-11-02T09:00:00Z"));
+        went(&mut settled, "phone", true, at("2026-11-02T09:00:00Z"));
         settled.settle(State::Settled, "source", at("2026-11-02T10:00:00Z"));
         assert_eq!(next_due(&settled, &config, at("2026-12-01T00:00:00Z")), None);
     }
@@ -500,7 +529,7 @@ mod tests {
     fn a_reminder_waits_for_the_end_of_the_quiet_hours_as_a_first_send_does() {
         let config = berlin(", urgent: { channel: phone, quiet_hours: respect, repeat: { every: 10h, max: 1 } }");
         let mut m = message("u", Class::Urgent, "2026-11-02T14:00:00Z");
-        went(&mut m, "phone", at("2026-11-02T14:00:00Z"));
+        went(&mut m, "phone", true, at("2026-11-02T14:00:00Z"));
         assert_eq!(next_due(&m, &config, at("2026-11-02T15:00:00Z")), Some(at("2026-11-03T07:00:00Z")));
     }
 
@@ -521,7 +550,7 @@ mod tests {
         // Another route: another chance, from the start.
         assert!(try_again(&mut m));
         assert_eq!((m.state, next_due(&m, &config, now)), (State::Waiting, Some(at("2026-11-02T09:00:00Z"))));
-        went(&mut m, "phone", now);
+        went(&mut m, "phone", true, now);
         assert!(!try_again(&mut m), "what arrived is not sent again");
     }
 
@@ -535,7 +564,7 @@ mod tests {
         }
         assert_eq!((m.state, m.sends), (State::Failed, 0));
         assert_eq!(next_due(&m, &config, now), Some(at("2026-11-02T10:00:00Z")));
-        went(&mut m, "phone", at("2026-11-02T10:00:00Z"));
+        went(&mut m, "phone", true, at("2026-11-02T10:00:00Z"));
         assert_eq!((m.state, m.sends), (State::Sent, 1), "and what arrives then is its first send, not a reminder");
     }
 
@@ -587,7 +616,7 @@ mod tests {
         did_not_go(&mut m, "down", at("2026-11-02T09:00:00Z"));
         assert_eq!(send_id("phone", &[&m]), first);
         assert_ne!(send_id("mail", &[&m]), first);
-        went(&mut m, "phone", at("2026-11-02T09:01:00Z"));
+        went(&mut m, "phone", true, at("2026-11-02T09:01:00Z"));
         assert_ne!(send_id("phone", &[&m]), first);
     }
 
@@ -595,8 +624,33 @@ mod tests {
     fn a_message_without_a_source_is_over_once_it_has_arrived() {
         let mut m = message("notify:x", Class::Update, "2026-11-02T09:00:00Z");
         m.item.source = SOURCE_NOTIFY.into();
-        went(&mut m, "phone", at("2026-11-02T09:00:00Z"));
+        went(&mut m, "phone", true, at("2026-11-02T09:00:00Z"));
         assert_eq!((m.state, m.settled_by.as_deref(), m.item.text.as_str()), (State::Settled, Some("delivered"), ""));
+    }
+
+    #[test]
+    fn a_text_a_reduced_channel_could_not_carry_stays_to_be_read() {
+        let mut m = message("notify:x", Class::Update, "2026-11-02T09:00:00Z");
+        m.item.source = SOURCE_NOTIFY.into();
+        went(&mut m, "phone", false, at("2026-11-02T09:00:00Z"));
+        assert_eq!((m.state, m.is_open(), m.item.text.as_str()), (State::Sent, true, "text of notify:x"));
+    }
+
+    #[test]
+    fn a_list_never_swallows_a_text_that_is_kept_nowhere_else() {
+        let config = config("burst: 1\nroutes: { question: { channel: phone } }");
+        let now = at("2026-11-02T09:00:00Z");
+        let text = |n: usize, length: usize| {
+            let mut m = message(&format!("{n:02}"), Class::Question, "2026-11-02T09:00:00Z");
+            m.item.source = SOURCE_NOTIFY.into();
+            m.item.text = "x".repeat(length);
+            m
+        };
+        let mut messages: Vec<_> = (0..LIST_TEXTS + 2).map(|n| text(n, 100)).collect();
+        messages.push(text(99, 1000));
+        let sends = batches(&messages, &config, now);
+        assert_eq!(sends.iter().map(|b| (b.shape, b.ids.len())).collect::<Vec<_>>(), [(Shape::Single, 1), (Shape::List, LIST_TEXTS), (Shape::List, 2)]);
+        assert_eq!(sends[0].ids, ["99"], "too long for a line of a list: on its own");
     }
 
     #[test]

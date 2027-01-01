@@ -170,8 +170,9 @@ pub const OWNER: &str = "owner";
 /// the other `factory:` journals: `factory task log factory:outbox`.
 pub const OUTBOX_JOURNAL: &str = "factory:outbox";
 
-/// The longest text `factory notify owner` takes. Its text is kept nowhere
-/// else, so it is refused when it is too long rather than cut.
+/// The longest text `factory notify owner` takes, in the UTF-16 units Telegram
+/// counts. Its text is kept nowhere else, so it is refused when it is too
+/// long rather than cut.
 pub const NOTIFY_LIMIT: usize = 3000;
 
 /// What a source says now: the facts of one thing, in plain words, and what
