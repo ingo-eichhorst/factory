@@ -63,6 +63,8 @@ const OWNERS: &[(&str, Owner)] = &[
     ("provision/", L2),
     ("secrets.rs", L2),
     ("channels.rs", L2),
+    ("mail.rs", L2), // the way out to a channel of kind email (#463)
+    ("mail_tests.rs", L2),
     ("secrets/", L2),
     ("dependencies.rs", L2),
     ("openshell.rs", L2),
@@ -99,6 +101,9 @@ const OWNERS: &[(&str, Owner)] = &[
     ("notify.rs", L4),
     ("escalation.rs", L4),
     ("outbox.rs", L4), // every message to the owner (#463): L4Service over its own two tables
+    ("outbox_report.rs", L4), // when the daily report goes, and its rows
+    ("outbox_report_tests.rs", L4),
+    ("daily_report.rs", Wiring), // what the daily report is made of: L4's runs, tasks and decisions, the dates, the L6 policies, goals and limits
     ("owner_items.rs", Wiring), // what the outbox says: L4 attention and intake with L1 environments and backup, L3 skills, the dates and the L6 clock
     ("pages.rs", L4), // `#343`: page publish, rollback and content -- L4Service over its own page store
     ("production.rs", Wiring), // the People-side production endpoint: reads L4's fact as a page
@@ -206,6 +211,8 @@ const PAGE_BASELINE: &[(&str, &str, usize)] = &[
     ("commands.rs", "reach", 2),
     ("commands.rs", "services", 1),
     ("configuration.rs", "reach", 1),
+    ("daily_report.rs", "people", 1),
+    ("daily_report.rs", "services", 5),
     ("configuration.rs", "services", 1),
     ("doctor.rs", "reach", 2),
     ("engine.rs", "reach", 22),

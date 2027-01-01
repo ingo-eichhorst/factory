@@ -432,7 +432,10 @@ pub(crate) async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::R
                 looked = Some(Instant::now());
             }
             let gathered = engine.owner_items(slow, now).await;
-            engine.l4_service().outbox_pass(gathered, now).await
+            let passed = engine.l4_service().outbox_pass(gathered, now).await;
+            // After the pass: what was just settled does not need the owner.
+            let reported = engine.send_daily_report(now).await;
+            passed.and(reported)
         } else if !off {
             // Once: what a block that was taken out of the file left behind.
             off = true;

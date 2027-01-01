@@ -3616,8 +3616,11 @@ fn notified_text(payload: &Payload) -> Option<String> {
     let Payload::Notified { notified } = payload else { return None };
     Some(match notified.outcome {
         factory_core::protocol::NotifyOutcome::Sent => format!(
-            "sent to {}: {} message(s), {} file(s)",
-            notified.channel, notified.messages, notified.documents
+            "sent to {}: {} message(s), {} file(s){}",
+            notified.channel,
+            notified.messages,
+            notified.documents,
+            if notified.unconfirmed { "; it did not confirm that it took it, so look whether it arrived" } else { "" }
         ),
         factory_core::protocol::NotifyOutcome::Skipped => {
             let ago = notified
@@ -3738,7 +3741,9 @@ fn owner_messages_text(payload: &Payload) -> Option<String> {
             told.push(format!("goes {}at {}", if m.sends > 0 { "again " } else { "" }, utc_minute(at)));
         }
         if let Some(error) = m.error.as_deref().filter(|_| m.settled_at.is_none()) {
-            told.push(format!("last try failed: {}", error.lines().next().unwrap_or_default()));
+            // One that went and was not confirmed did not fail.
+            let failed = if m.attempts == 0 && m.state == factory_core::owner_messages::State::Sent { "" } else { "last try failed: " };
+            told.push(format!("{failed}{}", error.lines().next().unwrap_or_default()));
         }
         if !told.is_empty() {
             out.push_str(&format!("{:<19} {}\n", "", told.join("; ")));
@@ -3759,9 +3764,11 @@ fn notifications_preview_text(payload: &Payload) -> Option<String> {
     let report = &preview.report;
     match (&report.text, report.at) {
         (Some(text), at) => out.push_str(&format!(
-            "Daily report{}{}:\n\n{text}\n",
+            "Daily report{}{}:\n{}{}\n{text}\n",
             report.channel.as_ref().map(|c| format!(" on {c}")).unwrap_or_default(),
-            at.map(|at| format!(", {}", utc_minute(at))).unwrap_or_default()
+            at.map(|at| format!(", {}", utc_minute(at))).unwrap_or_default(),
+            report.note.as_ref().map(|n| format!("({n})\n")).unwrap_or_default(),
+            report.subject.as_ref().map(|s| format!("Subject: {s}\n")).unwrap_or_default()
         )),
         _ => out.push_str(&format!("Daily report: {}\n", report.note.as_deref().unwrap_or("nothing in it"))),
     }
@@ -3772,6 +3779,7 @@ fn notifications_test_text(payload: &Payload) -> Option<String> {
     let Payload::NotificationsTest { test } = payload else { return None };
     Some(match &test.error {
         None => format!("a test of class {} went to {}", test.class, test.channel),
+        Some(why) if test.sent => format!("a test of class {} went to {}; {why}", test.class, test.channel),
         Some(why) => format!("{} did not take it: {why}", test.channel),
     })
 }

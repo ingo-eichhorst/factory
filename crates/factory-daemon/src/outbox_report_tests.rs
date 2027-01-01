@@ -1,0 +1,432 @@
+//! The daily report as it arrives (`#463`): against the mail server and the
+//! instance of `mail_tests.rs`. What it says of which record is tested where
+//! it is written (`factory_composition::daily_report`), and when one is due
+//! in `factory_process::owner_messages::report`; here it is that the two
+//! meet, once a day.
+
+use crate::access::Caller;
+use crate::mail_tests::{at, item, rig, Mode, Rig, FROM, TO};
+use chrono::{DateTime, Duration, Utc};
+use factory_core::protocol::{NotificationsPreview, Payload, Request};
+use factory_core::run::{NewRun, RunPatch, RunStatus, Trigger};
+use factory_core::task::{NewTask, Task, TaskEntry};
+use factory_process::owner_messages::{self as om, Class, State};
+use std::sync::{Arc, Mutex};
+
+const BLOCK: &str = "\
+notifications:
+  timezone: Europe/Berlin
+  link_base: https://factory.example.net
+  quiet_hours: { from: \"21:00\", until: \"07:00\" }
+  sensitive: [private]
+  routes:
+    question: { channel: phone }
+  daily_report: { channel: mail, at: \"07:30\" }
+";
+
+/// The report of 1 November is there: the next is due on the 2nd at 07:30.
+async fn running(block: &str) -> Rig {
+    let rig = rig("", block);
+    rig.report("2026-11-01T12:00:00Z").await;
+    assert!(rig.server.mails().is_empty(), "switched on at noon, the first one comes the next morning");
+    rig
+}
+
+impl Rig {
+    /// What the worker does about the report at `now`.
+    async fn report(&self, now: &str) {
+        self.engine.send_daily_report(at(now)).await.unwrap();
+    }
+
+    async fn note(&self, text: &str, class: Class, now: &str) {
+        self.engine.l4_service().notify_owner(&Caller::Owner, text.into(), Some(class), None, at(now)).await.unwrap();
+    }
+
+    fn reports(&self) -> Vec<String> {
+        self.server.mails().iter().map(|m| m.text()).collect()
+    }
+
+    async fn preview(&self, now: DateTime<Utc>) -> NotificationsPreview {
+        self.engine.notifications_preview(now).await.unwrap()
+    }
+
+    async fn task(&self, scope: &str, title: &str) -> Task {
+        let new = NewTask { title: title.into(), instructions: "true".into(), scope: Some(scope.into()), agent: Some("shell".into()), worktree: Some(false), ..Default::default() };
+        match self.owner(Request::TaskCreate(new)).await {
+            Payload::Task { task } => task,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A run of `task` that just ended as `patch` says.
+    async fn ran(&self, task: &Task, patch: RunPatch) {
+        let run = NewRun {
+            task_id: task.id.clone(),
+            trigger: Trigger::Manual,
+            agent: "shell".into(),
+            adapter: "shell".into(),
+            runtime: "quiet".into(),
+            token: uuid::Uuid::new_v4().to_string(),
+            queued_at: None,
+            scheduled_for: None,
+        };
+        let run = self.engine.l4.store.create_run(&run).await.unwrap();
+        self.engine.l4.store.update_run(&run.id, &RunPatch { ended_at: Some(Utc::now()), ..patch }).await.unwrap();
+    }
+}
+
+/// The lines under `title`, until the next section.
+fn section<'a>(text: &'a str, title: &str) -> &'a str {
+    let rest = &text[text.find(&format!("\n{title}\n")).unwrap_or_else(|| panic!("no {title} in\n{text}"))..];
+    &rest[..rest[1..].find("\n\n\n").map_or(rest.len(), |end| end + 1)]
+}
+
+#[tokio::test]
+async fn it_arrives_once_a_day_also_when_nothing_happened() {
+    let mut rig = running(BLOCK).await;
+    for now in ["2026-11-02T06:29:00Z", "2026-11-02T06:30:05Z", "2026-11-02T06:30:20Z", "2026-11-02T18:00:00Z"] {
+        rig.report(now).await;
+    }
+    rig.restart();
+    rig.report("2026-11-02T19:00:00Z").await;
+    let [mail] = rig.server.mails().try_into().unwrap_or_else(|m: Vec<_>| panic!("{} mails", m.len()));
+    assert_eq!(mail.envelope, (FROM.to_string(), TO.to_string()));
+    assert_eq!(mail.subject(), "Daily report 2 Nov: nothing needs you");
+    assert!(mail.text().starts_with("Since yesterday 13:00: nothing needs you, nothing was finished and nothing failed."), "{}", mail.text());
+    let html = mail.html().unwrap();
+    assert!(html.starts_with("<!DOCTYPE html>") && html.contains("Cost and usage"), "{html}");
+
+    // The next morning, and after three days without a daemon: one each.
+    rig.report("2026-11-03T06:30:05Z").await;
+    rig.restart();
+    rig.report("2026-11-06T10:00:00Z").await;
+    rig.report("2026-11-06T10:00:15Z").await;
+    let reports = rig.reports();
+    assert_eq!(reports.len(), 3);
+    assert!(reports[1].starts_with("Since yesterday 07:30:") && reports[2].starts_with("Since Tue 3 Nov, 07:30:"), "{}", reports[2]);
+}
+
+#[tokio::test]
+async fn one_missed_by_night_waits_for_the_morning() {
+    let rig = running(BLOCK).await;
+    rig.report("2026-11-02T22:00:00Z").await;
+    assert!(rig.reports().is_empty(), "23:00 in Berlin");
+    rig.report("2026-11-03T06:30:00Z").await;
+    assert_eq!(rig.reports().len(), 1);
+}
+
+/// Acceptance 3, the report's half: what is for the report is one mail with
+/// the report, and what waits for a bundle stays with its bundle.
+#[tokio::test]
+async fn what_waited_for_it_is_in_it_and_settled_and_an_update_stays_with_its_bundle() {
+    let rig = running(BLOCK).await;
+    for n in 1..=3 {
+        rig.note(&format!("Fact number {n}\nwith a second line"), Class::Report, "2026-11-01T15:00:00Z").await;
+    }
+    rig.note("An update", Class::Update, "2026-11-01T19:00:00Z").await;
+    rig.report("2026-11-02T06:30:00Z").await;
+    let [report] = rig.reports().try_into().unwrap_or_else(|m: Vec<_>| panic!("{} mails", m.len()));
+    let noted = section(&report, "FOR THE RECORD");
+    for n in 1..=3 {
+        assert!(noted.contains(&format!("• Fact number {n}")), "{noted}");
+    }
+    assert!(!report.contains("An update"), "{report}");
+    for message in rig.messages().await {
+        let settled = message.class == Class::Report;
+        assert_eq!(message.state == State::Settled, settled, "{} {:?}", message.class, message.state);
+        assert_eq!(message.channel.as_deref() == Some("mail"), settled);
+    }
+    // And never again.
+    rig.report("2026-11-03T06:30:00Z").await;
+    assert!(!rig.reports()[1].contains("FOR THE RECORD"), "{}", rig.reports()[1]);
+}
+
+/// Acceptance 4, the report's half: what the manager settled is in it with
+/// its reason. The entry is as the manager's side writes it.
+#[tokio::test]
+async fn the_day_is_in_it_as_factory_recorded_it() {
+    let rig = rig("", BLOCK);
+    let started = Utc::now() - Duration::hours(2);
+    rig.engine.send_daily_report(started).await.unwrap();
+    let renew = rig.task("demo", "Renew the weather key").await;
+    let decides = rig.task("demo", "Decide what becomes of the key").await;
+    let settled = TaskEntry::new("agent", crate::escalation::DECISION_KIND, "settled").with_data(serde_json::json!({
+        "decision": "settle", "reason": "The key was renewed already.",
+        "items": [{ "id": "m1", "key": "date:weather-key:lead", "kind": "date", "scope": "demo", "task_id": renew.id }],
+    }));
+    let l4 = rig.engine.l4_service();
+    l4.entry(&decides.id, settled).await;
+    let asked = rig.task("demo", "Deploy the site").await;
+    let answered = TaskEntry::new("agent", crate::escalation::ORCHESTRATOR_DECIDED_KIND, "answered")
+        .with_data(serde_json::json!({ "decision_task": "d1", "answer": "eu-west", "reason": "The plan names it." }));
+    l4.entry(&asked.id, answered).await;
+    let broken = rig.task("demo", "Nightly import").await;
+    rig.ran(&broken, RunPatch { status: Some(RunStatus::Failed), error: Some("the disk is full".into()), ..Default::default() }).await;
+    let done = rig.task("demo", "Write the page").await;
+    let said = "It is in https://github.com/acme/site/pull/12 now.";
+    rig.ran(&done, RunPatch { status: Some(RunStatus::Done), result: Some(said.into()), ..Default::default() }).await;
+    let secret = rig.task("private", "The merger").await;
+    rig.ran(&secret, RunPatch { status: Some(RunStatus::Done), result: Some("https://github.com/acme/merger/pull/1".into()), ..Default::default() }).await;
+    let now = Utc::now();
+    l4.outbox_pass(om::sync::Gathered { items: vec![item("ask", Class::Question, "demo"), item("hidden", Class::Question, "private")], ..Default::default() }, now).await.unwrap();
+
+    let due = rig.preview(now).await.report.at.unwrap();
+    let preview = rig.preview(due).await.report;
+    assert!(preview.built && preview.channel.as_deref() == Some("mail") && preview.note.is_none());
+    rig.engine.send_daily_report(due).await.unwrap();
+    let [mail] = rig.server.mails().try_into().unwrap_or_else(|m: Vec<_>| panic!("{} mails", m.len()));
+    assert_eq!((preview.subject.unwrap(), preview.text.unwrap().trim_end(), preview.html.unwrap().trim_end()), (mail.subject(), mail.text().as_str(), mail.html().unwrap().as_str()), "the preview is what arrives");
+    let text = mail.text();
+    assert!(text.lines().next().unwrap().ends_with("2 things need you, 2 tasks were finished and 1 task failed."), "{text}");
+    assert!(section(&text, "WHAT NEEDS YOU").contains("• Größe of ask (demo)"), "{text}");
+    let decided = section(&text, "WHAT THE MANAGER DECIDED FOR YOU");
+    assert!(decided.contains("Renew the weather key (demo)\n  Dealt with.\n  Why: The key was renewed already."), "{decided}");
+    assert!(decided.contains("Deploy the site (demo)\n  Answer: eu-west\n  Why: The plan names it."), "{decided}");
+    assert!(section(&text, "WHAT FAILED").contains("Nightly import (demo)") && text.contains("the disk is full"), "{text}");
+    let finished = section(&text, "WHAT WAS FINISHED");
+    assert!(finished.contains("• Write the page") && finished.contains("https://github.com/acme/site/pull/12"), "{finished}");
+    assert!(finished.contains(&format!("https://factory.example.net/#demo/proc/tasks/task/{}", done.id)), "{finished}");
+    // Of the sensitive scope it counts.
+    assert!(finished.contains("• private: 1 task"), "{finished}");
+    for body in [&text, &mail.html().unwrap(), &mail.subject()] {
+        assert!(!body.contains("merger") && !body.contains("hidden"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_one_is_tried_again_and_the_next_says_that_it_did_not_arrive() {
+    let rig = running(BLOCK).await;
+    rig.note("A fact", Class::Report, "2026-11-01T15:00:00Z").await;
+    rig.server.mode(Mode::RefusesTheText);
+    // At its time, and after 1, 5 and 15 minutes. Then it is given up.
+    for now in ["06:30:00", "06:30:30", "06:31:00", "06:36:00", "06:51:00"] {
+        rig.report(&format!("2026-11-02T{now}Z")).await;
+    }
+    let failed = |journal: Vec<TaskEntry>| journal.iter().filter(|e| e.kind == "daily_report_failed").count();
+    assert_eq!(failed(rig.outbox_journal().await), 4);
+    let note = rig.preview(at("2026-11-02T07:00:00Z")).await.report.note.unwrap();
+    assert!(note.contains("2026-11-02, was not sent") && note.contains("554"), "{note}");
+    rig.server.mode(Mode::Takes);
+    rig.report("2026-11-02T12:00:00Z").await;
+    assert!(rig.reports().is_empty(), "given up is given up until the next morning");
+    assert_eq!(rig.messages().await[0].state, State::Waiting, "what was for it waits for the next");
+
+    rig.report("2026-11-03T06:30:00Z").await;
+    let [next] = rig.reports().try_into().unwrap_or_else(|m: Vec<_>| panic!("{} mails", m.len()));
+    assert!(next.contains("The last report, of 2 Nov, did not arrive."), "{next}");
+    assert!(next.starts_with("Since Sun 1 Nov, 13:00:") && next.contains("• A fact"), "what it would have said is in this one: {next}");
+    rig.report("2026-11-04T06:30:00Z").await;
+    assert!(!rig.reports()[1].contains("did not arrive"), "{}", rig.reports()[1]);
+}
+
+#[tokio::test]
+async fn the_second_try_is_the_one_that_arrives() {
+    let rig = running(BLOCK).await;
+    rig.server.mode(Mode::RefusesTheLogin);
+    rig.report("2026-11-02T06:30:00Z").await;
+    rig.server.mode(Mode::Takes);
+    for now in ["06:30:15", "06:31:00", "06:31:15", "06:40:00"] {
+        rig.report(&format!("2026-11-02T{now}Z")).await;
+    }
+    assert_eq!(rig.reports().len(), 1);
+    assert!(!rig.reports()[0].contains("did not arrive"), "{}", rig.reports()[0]);
+}
+
+/// The owner sets the channel right at noon and wants this morning's report.
+#[tokio::test]
+async fn writing_the_block_again_sends_one_that_was_given_up() {
+    let rig = running(BLOCK).await;
+    rig.server.mode(Mode::RefusesTheText);
+    for now in ["06:30:00", "06:31:00", "06:36:00", "06:51:00"] {
+        rig.report(&format!("2026-11-02T{now}Z")).await;
+    }
+    rig.server.mode(Mode::Takes);
+    rig.engine.l4_service().notifications_changed("the owner", at("2026-11-02T11:00:00Z")).await.unwrap();
+    rig.report("2026-11-02T11:00:01Z").await;
+    rig.report("2026-11-02T11:00:16Z").await;
+    assert_eq!(rig.reports().len(), 1);
+}
+
+/// The daemon goes down after the server has the report and before anybody
+/// could write so.
+#[tokio::test]
+async fn a_daemon_that_dies_between_the_send_and_its_record_sends_no_second_one() {
+    let mut rig = running(BLOCK).await;
+    rig.server.mode(Mode::Holds);
+    let engine = rig.engine.clone();
+    let sending = tokio::spawn(async move { engine.send_daily_report(at("2026-11-02T06:30:00Z")).await });
+    while rig.server.mails().is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    sending.abort();
+    assert!(sending.await.unwrap_err().is_cancelled());
+    rig.server.mode(Mode::Takes);
+    rig.restart();
+    for now in ["2026-11-02T06:30:20Z", "2026-11-02T06:35:00Z", "2026-11-02T18:00:00Z"] {
+        rig.report(now).await;
+    }
+    assert_eq!(rig.reports().len(), 1, "the one the server had");
+    rig.report("2026-11-03T06:30:00Z").await;
+    assert!(rig.reports()[1].contains("Nobody knows whether the last report, of 2 Nov, arrived"), "{}", rig.reports()[1]);
+    assert!(rig.reports()[1].starts_with("Since yesterday 07:30:"));
+}
+
+#[tokio::test]
+async fn one_the_server_had_and_did_not_confirm_is_not_sent_again() {
+    let rig = running(BLOCK).await;
+    rig.note("A fact", Class::Report, "2026-11-01T15:00:00Z").await;
+    rig.server.mode(Mode::BreaksOff);
+    rig.report("2026-11-02T06:30:00Z").await;
+    rig.server.mode(Mode::Takes);
+    rig.report("2026-11-02T06:40:00Z").await;
+    assert_eq!(rig.reports().len(), 1);
+    assert_eq!(rig.messages().await[0].state, State::Settled);
+    rig.report("2026-11-03T06:30:00Z").await;
+    assert!(rig.reports()[1].contains("Nobody knows whether the last report"), "{}", rig.reports()[1]);
+}
+
+#[tokio::test]
+async fn a_sensitive_scopes_note_is_counted_and_stays_in_the_inbox() {
+    let rig = running(BLOCK).await;
+    let mut note = item("n", Class::Report, "private");
+    note.source = om::SOURCE_NOTIFY.into();
+    rig.engine.l4_service().queue(note, at("2026-11-01T15:00:00Z")).await.unwrap().unwrap();
+    rig.report("2026-11-02T06:30:00Z").await;
+    let report = rig.reports().remove(0);
+    assert!(section(&report, "FOR THE RECORD").contains("• private: 1 entry"), "{report}");
+    assert!(!report.contains("Größe"), "{report}");
+    let message = rig.message("n").await;
+    assert_eq!((message.state, message.sends), (State::Sent, 1), "its words are nowhere else");
+    rig.report("2026-11-03T06:30:00Z").await;
+    assert!(!rig.reports()[1].contains("FOR THE RECORD"), "but it is said once");
+}
+
+#[tokio::test]
+async fn what_is_too_much_for_one_report_waits_for_the_next() {
+    let rig = running(BLOCK).await;
+    for n in 0..4 {
+        rig.note(&format!("Long note {n}\n{}", "word ".repeat(590)), Class::Report, &format!("2026-11-01T15:0{n}:00Z")).await;
+    }
+    rig.report("2026-11-02T06:30:00Z").await;
+    rig.report("2026-11-03T06:30:00Z").await;
+    let reports = rig.reports();
+    assert!(reports[0].contains("Long note 1") && !reports[0].contains("Long note 2") && reports[0].contains("2 more will be in the next report."));
+    assert!(reports[1].contains("Long note 2") && reports[1].contains("Long note 3") && !reports[1].contains("Long note 1"));
+}
+
+#[tokio::test]
+async fn on_a_chat_it_is_the_plain_text() {
+    let rig = rig("", &BLOCK.replace("channel: mail", "channel: phone"));
+    rig.report("2026-11-01T12:00:00Z").await;
+    rig.report("2026-11-02T06:30:00Z").await;
+    let sent = rig.bot.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].text().starts_with("Since yesterday 13:00:") && !sent[0].text().contains('<'), "{}", sent[0].text());
+}
+
+#[tokio::test]
+async fn without_a_daily_report_in_the_block_there_is_none_and_switched_on_again_it_starts_over() {
+    let none = rig("", "");
+    none.report("2026-11-02T06:30:00Z").await;
+    assert!(none.server.mails().is_empty() && none.outbox_journal().await.is_empty());
+
+    let without = BLOCK.replace("  daily_report: { channel: mail, at: \"07:30\" }\n", "");
+    let set = |rig: &Rig, text: &str| {
+        #[derive(serde::Deserialize)]
+        struct File {
+            notifications: om::config::Notifications,
+        }
+        let request = Request::NotificationsSet { notifications: Some(serde_yaml_ng::from_str::<File>(text).unwrap().notifications) };
+        let engine = rig.engine.clone();
+        async move { engine.handle(factory_core::protocol::Envelope { request, token: None }).await }
+    };
+    let rig = running(BLOCK).await;
+    let _ = set(&rig, &without).await;
+    rig.report("2026-11-02T06:30:00Z").await;
+    let preview = rig.preview(at("2026-11-02T06:30:00Z")).await.report;
+    assert!(!preview.built && preview.note.unwrap().contains("no daily_report:"));
+    let _ = set(&rig, BLOCK).await;
+    rig.report("2026-11-09T12:00:00Z").await;
+    assert!(rig.reports().is_empty(), "not for the days between");
+    rig.report("2026-11-10T06:30:00Z").await;
+    assert_eq!(rig.reports().len(), 1);
+    match rig.owner(Request::Notifications).await {
+        Payload::Notifications { notifications } => assert!(!notifications.without_effect.contains(&"daily_report".to_string())),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The worker itself, once: the gathering, the pass and the report.
+#[tokio::test]
+async fn the_outboxs_worker_sends_it() {
+    let now = Utc::now();
+    let block = BLOCK.replace("  quiet_hours: { from: \"21:00\", until: \"07:00\" }\n", "");
+    let rig = rig("", &block);
+    rig.engine.send_daily_report(now - Duration::days(2)).await.unwrap();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let worker = tokio::spawn(crate::owner_items::run(rig.engine.clone(), stopped));
+    for _ in 0..400 {
+        if !rig.server.mails().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(rig.reports().len(), 1);
+    stop.send(true).unwrap();
+    worker.await.unwrap();
+}
+
+// =============================================================== acceptance 9
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A report refused, sent and not confirmed, and a message as a mail: then
+/// everything that was written down, searched for what was said and for both
+/// addresses and the login.
+#[tokio::test]
+async fn neither_the_journal_nor_the_log_says_what_a_mail_said_or_to_whom() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_writer(move || writer.clone()).finish();
+    // See `outbox_tests.rs`: with one subscriber only, another thread could
+    // switch a line off for this one.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _here = tracing::subscriber::set_default(subscriber);
+
+    let rig = running(&BLOCK.replace("question: { channel: phone }", "question: { channel: mail }")).await;
+    rig.note("MARKERNOTE\nMARKERLINE", Class::Report, "2026-11-01T15:00:00Z").await;
+    let mut asked = item("q", Class::Question, "demo");
+    asked.title = "MARKERTITLE".into();
+    asked.text = "MARKERTEXT".into();
+    for (mode, now) in [(Mode::RefusesTheAddress, "06:30"), (Mode::RefusesTheLogin, "06:31"), (Mode::BreaksOff, "06:36")] {
+        rig.server.mode(mode);
+        let now = format!("2026-11-02T{now}:00Z");
+        rig.pass(std::slice::from_ref(&asked), &now).await;
+        rig.report(&now).await;
+    }
+    rig.preview(at("2026-11-02T07:00:00Z")).await;
+    let arrived = rig.reports().join("\n");
+    assert!(arrived.contains("MARKERNOTE") && arrived.contains("MARKERTEXT"), "{arrived}");
+
+    let journal = rig.journal_text();
+    assert!(journal.contains("daily_report_sent") && journal.contains("daily_report_failed") && journal.contains("\"unconfirmed\":true"), "{journal}");
+    let log = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+    assert!(log.contains("the daily report was not sent"), "this listens to nothing: {log}");
+    for (name, text) in [("the journal", &journal), ("the log", &log)] {
+        for secret in ["MARKER", "markerdomain", "factory-login", "nothing needs you", "things need you"] {
+            let at = text.find(secret).map(|at| text[text.floor_char_boundary(at.saturating_sub(200))..].chars().take(300).collect::<String>());
+            assert!(at.is_none(), "{secret} is in {name}: {at:?}");
+        }
+    }
+}

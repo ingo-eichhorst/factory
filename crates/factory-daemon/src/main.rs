@@ -35,6 +35,7 @@ mod budgets;
 mod channels;
 mod configuration;
 mod costs;
+mod daily_report;
 mod datasets;
 mod dependencies;
 mod environments;
@@ -55,6 +56,9 @@ mod host;
 mod host_power;
 mod intake;
 mod interfaces;
+mod mail;
+#[cfg(test)]
+mod mail_tests;
 mod metrics;
 mod metrics_page;
 mod escalation;
@@ -63,8 +67,11 @@ mod occupancy;
 mod occupancy_page;
 mod openshell;
 mod outbox;
+mod outbox_report;
 #[cfg(test)]
 mod outbox_tests;
+#[cfg(test)]
+mod outbox_report_tests;
 mod owner_items;
 mod pages;
 mod provision;

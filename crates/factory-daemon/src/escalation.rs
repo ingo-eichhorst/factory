@@ -58,9 +58,9 @@ pub(crate) const ORCHESTRATOR_ASKED_KIND: &str = "orchestrator_asked";
 pub(crate) const ORCHESTRATOR_DECIDED_KIND: &str = choice::DECIDED_KIND;
 pub(crate) const ORCHESTRATOR_ESCALATED_KIND: &str = choice::ESCALATED_KIND;
 const ORCHESTRATOR_SILENT_KIND: &str = "orchestrator_silent";
-const DECISION_STALE_KIND: &str = "decision_stale";
+pub(crate) const DECISION_STALE_KIND: &str = "decision_stale";
 /// On the decision task: what it decided, once. A second is refused.
-const DECISION_KIND: &str = "decision";
+pub(crate) const DECISION_KIND: &str = "decision";
 
 /// How much of a blocked run the orchestrator is shown.
 const SHOWN_ENTRIES: usize = 40;

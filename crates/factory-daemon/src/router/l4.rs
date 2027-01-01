@@ -103,7 +103,7 @@ impl Engine {
                 Ok(Payload::Notifications { notifications: self.l4_service().notifications() })
             }
             Request::NotificationsPreview => Ok(Payload::NotificationsPreview {
-                preview: self.l4_service().notifications_preview(Utc::now()).await?,
+                preview: self.notifications_preview(Utc::now()).await?,
             }),
             Request::NotificationsTest { class } => Ok(Payload::NotificationsTest {
                 test: self.l4_service().notifications_test(class).await?,

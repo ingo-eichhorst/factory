@@ -318,6 +318,7 @@ impl L4Service<'_> {
             message_ids: Vec::new(),
             class: Some(class),
             due_at: None,
+            unconfirmed: false,
         };
         match self.queue(item, now).await? {
             Ok(message) => {
@@ -413,6 +414,8 @@ impl L4Service<'_> {
         let outgoing = Outgoing {
             channel: channel.to_string(),
             text,
+            subject: None,
+            html: None,
             files: read.into_iter().map(|r| r.file).collect(),
             run,
             task,
@@ -428,24 +431,36 @@ impl L4Service<'_> {
             data
         };
         match self.wiring.l3().port().deliver(outgoing).await {
-            Ok(Receipt::Sent { id, messages, documents }) => {
+            Ok(receipt @ (Receipt::Sent { .. } | Receipt::Unconfirmed { .. })) => {
+                // All of an unconfirmed one went out: it counts as sent,
+                // because sent again it could arrive twice.
+                let (id, messages, documents, unconfirmed) = match receipt {
+                    Receipt::Sent { id, messages, documents } => (id, messages, documents, false),
+                    Receipt::Unconfirmed { id } | Receipt::Repeat { id, .. } => (id, Vec::new(), Vec::new(), true),
+                };
+                // A mail has no number that anything could reply to.
+                let count = if documents.is_empty() { messages.len().max(1) } else { messages.len() };
                 let message = format!(
-                    "sent to {channel}: {} message(s), {} file(s), {bytes} bytes",
-                    messages.len(),
+                    "sent to {channel}{}: {count} message(s), {} file(s), {bytes} bytes",
+                    if unconfirmed { ", which did not confirm it" } else { "" },
                     documents.len()
                 );
-                let extra = serde_json::json!({ "delivery": id, "messages": messages.len(), "documents": documents.len() });
+                let mut extra = serde_json::json!({ "delivery": id, "messages": count, "documents": documents.len() });
+                if unconfirmed {
+                    extra["unconfirmed"] = true.into();
+                }
                 self.entry(sender.journal(), sender.entry("notify_sent", message, with(data, extra))).await;
                 Ok(Notified {
                     channel: channel.to_string(),
                     outcome: NotifyOutcome::Sent,
                     delivery: id,
-                    messages: messages.len(),
+                    messages: count,
                     documents: documents.len(),
                     sent_at: None,
                     message_ids: messages,
                     class: None,
                     due_at: None,
+                    unconfirmed,
                 })
             }
             Ok(Receipt::Repeat { id, sent_at }) => {
@@ -466,6 +481,7 @@ impl L4Service<'_> {
                     message_ids: Vec::new(),
                     class: None,
                     due_at: None,
+                    unconfirmed: false,
                 })
             }
             Err(e) => {

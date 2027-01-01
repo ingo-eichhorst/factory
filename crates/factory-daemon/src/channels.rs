@@ -23,6 +23,9 @@
 //! from anyone else is handed up with no content, and its files are never
 //! fetched. Files from an allowed user are downloaded with a size cap into
 //! the inbound directory, owner-only.
+//!
+//! What is written here is Telegram's way out, and what both ways share. A
+//! channel of kind `email` is sent by `mail.rs`.
 
 use crate::l2_service::L2Service;
 use chrono::{DateTime, Utc};
@@ -95,7 +98,7 @@ impl crate::engine::Engine {
     }
 }
 
-fn refused(message: impl Into<String>) -> FactoryError {
+pub(crate) fn refused(message: impl Into<String>) -> FactoryError {
     FactoryError::BadRequest(message.into())
 }
 
@@ -112,6 +115,9 @@ impl L2Service<'_> {
                 ))
             })?
             .clone();
+        if channel.kind == ch::ChannelKind::Email {
+            return self.deliver_mail(&channel, outgoing, &factory.config.secrets).await;
+        }
         let parts = ch::split_text(&outgoing.text).map_err(refused)?;
         if outgoing.files.len() > ch::MAX_FILES {
             return Err(refused(format!("at most {} files go in one send", ch::MAX_FILES)));
@@ -131,9 +137,8 @@ impl L2Service<'_> {
         let digest = outgoing.digest(&file_hashes);
 
         let _one = self.state.channels.sending.lock().await;
-        let since = Utc::now() - chrono::Duration::hours(ch::REPEAT_WINDOW_HOURS);
-        if let Some(previous) = self.state.channels.ledger.last_since(&channel.name, &digest, since).await? {
-            return Ok(Receipt::Repeat { id: previous.id, sent_at: previous.sent_at });
+        if let Some(before) = self.went_before(&channel.name, &digest).await? {
+            return Ok(before);
         }
 
         let token = read(&channel, &channel.token, "token", &factory.config.secrets).await?;
@@ -192,12 +197,24 @@ impl L2Service<'_> {
             documents: documents.len(),
             bytes: outgoing.text.len() as u64 + outgoing.files.iter().map(|f| f.bytes.len() as u64).sum::<u64>(),
         };
-        // It went. A ledger that will not write costs the repeat check for
-        // this one message, never the answer that it was sent.
+        let id = record.id.clone();
+        self.remember(record).await;
+        Ok(Receipt::Sent { id, messages, documents })
+    }
+
+    /// The send this one would repeat, if it is not too long ago.
+    pub(crate) async fn went_before(&self, channel: &str, digest: &str) -> Result<Option<Receipt>> {
+        let since = Utc::now() - chrono::Duration::hours(ch::REPEAT_WINDOW_HOURS);
+        let previous = self.state.channels.ledger.last_since(channel, digest, since).await?;
+        Ok(previous.map(|p| Receipt::Repeat { id: p.id, sent_at: p.sent_at }))
+    }
+
+    /// It went. A ledger that will not write costs the repeat check for this
+    /// one message, never the answer that it was sent.
+    pub(crate) async fn remember(&self, record: SentRecord) {
         if let Err(e) = self.state.channels.ledger.record(&record).await {
             tracing::warn!(channel = %record.channel, "could not record a channel send: {e}");
         }
-        Ok(Receipt::Sent { id: record.id, messages, documents })
     }
 
     /// Put `buttons` under `message` in place of its own (`#463`): one
@@ -511,13 +528,15 @@ async fn fetch(
     Ok(ch::ReceivedFile { path: path.display().to_string(), kind: file.kind.to_string(), bytes: written, mime: file.mime.clone() })
 }
 
-/// A channel's token or chat, from its source. Value-free on failure.
-async fn read(
+/// A channel's token, chat or address, from its source. Value-free on
+/// failure.
+pub(crate) async fn read<'c>(
     channel: &ChannelDecl,
-    credential: &ProviderCredential,
+    credential: impl Into<Option<&'c ProviderCredential>>,
     what: &str,
-    catalogue: &[factory_core::secrets::SecretDecl],
+    catalogue: &'c [factory_core::secrets::SecretDecl],
 ) -> Result<String> {
+    let credential = credential.into().ok_or_else(|| refused(format!("the channel {} has no {what}:", channel.name)))?;
     let source = credential.source(catalogue).ok_or_else(|| {
         refused(format!(
             "the channel {}'s {what} names a secret the instance root's secrets: does not declare",
@@ -536,7 +555,7 @@ async fn read(
 }
 
 /// `curl`, on the daemon's PATH or where launchd's PATH would not look.
-fn curl() -> Option<PathBuf> {
+pub(crate) fn curl() -> Option<PathBuf> {
     std::env::split_paths(&crate::provision::augmented_path())
         .map(|dir| dir.join("curl"))
         .find(|path| path.is_file())
@@ -606,10 +625,10 @@ async fn run_curl(config: &str, timeout: Duration) -> std::result::Result<(u16, 
 }
 
 /// A private directory for one send's text and files, gone when dropped.
-struct Staging(PathBuf);
+pub(crate) struct Staging(PathBuf);
 
 impl Staging {
-    fn new() -> std::result::Result<Self, String> {
+    pub(crate) fn new() -> std::result::Result<Self, String> {
         use std::os::unix::fs::DirBuilderExt;
         // `curl`'s form syntax reads some characters in a path; a temp
         // directory that has one is passed over for /tmp.
@@ -624,7 +643,7 @@ impl Staging {
     }
 
     /// Write `bytes` owner-only and return the path, as text.
-    fn write(&self, name: &str, bytes: &[u8]) -> std::result::Result<String, String> {
+    pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> std::result::Result<String, String> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let path = self.0.join(name);
