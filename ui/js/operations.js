@@ -72,6 +72,7 @@ import {
   trend,
   utcStamp,
 } from "./operations-model.js";
+import { choiceOf, pickHint, pickProblem } from "./choice-model.js";
 
 // ------------------------------------------------------------------- state
 //
@@ -249,6 +250,14 @@ export function itemRow({ cls, attrs = "", tone, title, titleHtml, label, flag =
   </div>`;
 }
 
+/// Beside a blocked run whose question was answered: it is the agent's turn.
+export const ANSWERED = `<span class="ops-suspect" title="The answer was given. The run stays blocked until its agent says it went on.">answered, waiting for the agent</span>`;
+
+/// A question's options as rows to tick, or to choose one of (#463).
+export function pickRows({ options, multi }, picked, name) {
+  return options.map((text, i) => `<label class="checkrow"><input type="${multi ? "checkbox" : "radio"}" name="${esc(name)}" value="${i}"${picked.includes(i) ? " checked" : ""}><span>${esc(text)}</span></label>`).join("");
+}
+
 /// Rows that share a cause under one heading with their count; `row(item,
 /// grouped)` draws each, without the label and reason the heading says once.
 export function groupedRows(groups, row) {
@@ -305,7 +314,8 @@ function attentionRowHtml(r, grouped) {
   // kind, never a status badge, and never the status colour of `blocked`.
   const flag = r.suspicion
     ? ` <span class="ops-suspect" title="A screen read or a long silence — not a status the agent reported.">suspicion, not a status</span>`
-    : r.observation ? ` <span class="ops-suspect">observation</span>` : "";
+    : r.observation ? ` <span class="ops-suspect">observation</span>`
+      : r.answered_at ? ` ${ANSWERED}` : "";
   return itemRow({
     cls: "ops-row",
     attrs: `data-key="${esc(r.key)}"${target.layer ? ` data-open="${esc(JSON.stringify(target.layer))}"` : ""}`,
@@ -700,6 +710,9 @@ function wire(host, rows) {
 export function openActionDialog(action, row, onDone = loadOperations) {
   dropModal();
   const needsText = action === "answer";
+  // What the question offers (#463): picked here, with the text as a note;
+  // or the text alone, as the answer to any other question.
+  const choice = needsText ? choiceOf(row) : null;
   const reasonNote = needsText
     ? "optional — journaled as an intervention, with who answered"
     : "optional — journaled with who asked";
@@ -709,7 +722,8 @@ export function openActionDialog(action, row, onDone = loadOperations) {
     <div class="body">
       <p class="env-note">${esc(actionConsequence(action, row))}</p>
       ${row.reason && needsText ? `<label>What it said</label><pre>${esc(row.reason)}</pre>` : ""}
-      ${needsText ? `<label for="oa-text">Answer <span class="sub" style="text-transform:none">goes to the agent, never into the record</span></label>
+      ${choice ? `<fieldset class="picks" id="oa-picks"><legend>${esc(pickHint(choice))}</legend>${pickRows(choice, [], "oa-pick")}</fieldset>` : ""}
+      ${needsText ? `<label for="oa-text">${choice ? "Note, or an answer in your own words" : "Answer"} <span class="sub" style="text-transform:none">goes to the agent, never into the record</span></label>
         <textarea id="oa-text" rows="3"></textarea>` : ""}
       <label for="oa-reason">Reason <span class="sub" style="text-transform:none">${esc(reasonNote)}</span></label>
       <textarea id="oa-reason" rows="2"></textarea>
@@ -719,32 +733,40 @@ export function openActionDialog(action, row, onDone = loadOperations) {
         <button class="btn" id="oa-cancel">Back</button>
       </div>
     </div>`);
-  const values = () => ({ reason: $("oa-reason").value, text: needsText ? $("oa-text").value : "" });
+  // Nothing ticked is never sent as "none of them" from here: the button
+  // does not say so, as the Inbox's own does.
+  const picked = () => [...($("oa-picks")?.querySelectorAll("input:checked") || [])].map((box) => Number(box.value));
+  const values = () => ({ reason: $("oa-reason").value, text: needsText ? $("oa-text").value : "", ...(choice && picked().length ? { picked: picked() } : {}) });
   const go = $("oa-confirm");
   // While a request is out the button stays off, whatever is typed: an
   // answer sent twice is typed into the agent's session twice.
   let inFlight = false;
-  const sync = () => { go.disabled = inFlight || !actionReady(action, values()); };
+  const sync = () => {
+    const problem = choice && picked().length ? pickProblem(choice, picked()) : "";
+    if (choice) $("oa-err").textContent = problem;
+    go.disabled = inFlight || !!problem || !actionReady(action, values());
+  };
   for (const id of ["oa-reason", "oa-text"]) { const el = $(id); if (el) el.oninput = sync; }
+  if (choice) $("oa-picks").onchange = sync;
   sync();
   $("oa-close").onclick = closeModal;
   $("oa-cancel").onclick = closeModal;
-  (needsText ? $("oa-text") : $("oa-reason")).focus();
+  (choice ? $("oa-picks").querySelector("input") : needsText ? $("oa-text") : $("oa-reason")).focus();
   go.onclick = async () => {
     const req = actionRequest(action, row, values());
     if (!req) return;
     if (inFlight) return;
     inFlight = true;
-    $("oa-err").textContent = "";
     sync();
+    $("oa-err").textContent = "";
     try {
       await api(req.path, { method: req.method, body: JSON.stringify(req.body) });
       closeModal();
       onDone();
     } catch (e) {
-      $("oa-err").textContent = e.message;
       inFlight = false;
       sync();
+      $("oa-err").textContent = e.message;
     }
   };
 }

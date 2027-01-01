@@ -230,6 +230,55 @@ test("an escalated question's options answer it in one press", async () => {
   assert.match(el.inbox.innerHTML, /data-option="1"[^>]*>Suppress, then merge/);
 });
 
+/// A question with several answers (#463), as the Inbox gets it.
+const PICKING = {
+  ...REPORT,
+  attention: [{ ...REPORT.attention[0], actions: ["answer", "cancel"], options: ["Docs", "Tests", "Version"], multi: true, min: 1, max: 2, asked: "0a1b2c3d" }],
+};
+
+test("a question with several answers is ticked and sent in its row, within its bounds", async () => {
+  const el = stubPage(["inbox"]);
+  // The form the row draws, as the browser would hand it to the wiring.
+  const part = () => ({ textContent: "", disabled: true });
+  const send = { ...part(), dataset: { action: "pick" }, closest: () => row };
+  const said = part();
+  const form = { dataset: { pick: `${PICKING.attention[0].run_id}|0a1b2c3d` }, querySelector: (sel) => (sel === "button" ? send : said) };
+  const row = { dataset: { run: PICKING.attention[0].run_id }, querySelector: () => form };
+  el.inbox.querySelectorAll = (sel) => (sel === "[data-pick]" ? [form] : sel === ".inbox-action" ? [send] : []);
+  const requested = [];
+  const answers = answering(PICKING, []);
+  globalThis.fetch = async (path, options) => { if (options?.method === "POST") requested.push([path, JSON.parse(options.body)]); return answers(path); };
+  await loadInbox();
+  const html = el.inbox.innerHTML;
+  assert.equal((html.match(/type="checkbox"/g) || []).length, 3);
+  assert.match(html, /Pick 1 to 2\./);
+  assert.match(html, /data-action="pick" disabled>Send</, "one has to be ticked");
+  assert.doesNotMatch(html, /data-option=/, "no one-press answer for a question that takes several");
+
+  const tick = (value, checked) => form.onchange({ target: { value: String(value), checked } });
+  tick(2, true);
+  tick(0, true);
+  assert.deepEqual([send.textContent, send.disabled], ["Send (2)", false]);
+  tick(1, true);
+  assert.deepEqual([send.disabled, said.textContent], [true, "Pick at most 2."]);
+  await send.onclick({ stopPropagation() {} });
+  assert.deepEqual(requested, [], "past the most, nothing is sent");
+  tick(1, false);
+
+  await loadInbox();
+  assert.equal((el.inbox.innerHTML.match(/ checked>/g) || []).length, 2, "a live update keeps the ticks");
+  await send.onclick({ stopPropagation() {} });
+  assert.deepEqual(requested, [[`/api/tasks/${PICKING.attention[0].task_id}/answer`, { text: "", picked: [0, 2], asked: "0a1b2c3d" }]]);
+  assert.equal((el.inbox.innerHTML.match(/ checked>/g) || []).length, 0, "sent, the ticks are gone");
+});
+
+test("a question answered and not yet taken up says whose turn it is", async () => {
+  const el = stubPage(["inbox"]);
+  globalThis.fetch = answering({ ...REPORT, attention: [{ ...REPORT.attention[0], answered_at: "2026-09-01T10:00:00Z" }] }, []);
+  await loadInbox();
+  assert.match(el.inbox.innerHTML, /answered, waiting for the agent/);
+});
+
 test("the Inbox says when there is nothing, and when it could not ask", async () => {
   const el = stubPage(["inbox"]);
   globalThis.fetch = answering({ ...REPORT, attention: [] }, []);
