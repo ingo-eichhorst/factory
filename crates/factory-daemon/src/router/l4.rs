@@ -90,11 +90,14 @@ impl Engine {
                 self.answer_escalated(sent, "", &[option], caller, format!("chose on {channel}")).await
             }
             Request::EscalationPick { channel, run, message, picked, send } => {
+                if !send && self.l4_service().tick_item(&channel, &run, message, &picked).await? {
+                    return Ok(Payload::Ok);
+                }
                 let sent = self.l4_service().escalated_question(&channel, Some(message), Some(&run)).await?;
                 if send {
                     return self.answer_escalated(sent, "", &picked, caller, format!("chose on {channel}")).await;
                 }
-                self.l4_service().redraw_ticks(&channel, &sent, message, &picked).await?;
+                self.l4_service().redraw_ticks(&channel, &sent.run, sent.waiting.choice.as_ref(), message, &picked).await?;
                 Ok(Payload::Ok)
             }
 

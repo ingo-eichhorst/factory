@@ -45,7 +45,7 @@ fn managed() -> Rig {
     managed_with(MANAGED)
 }
 
-fn managed_with(block: &str) -> Rig {
+pub(crate) fn managed_with(block: &str) -> Rig {
     rig_changed(block, |text| text, |root, config| {
         std::fs::write(root.join("policy.md"), POLICY).unwrap();
         // Expired, it is a message of its own, and these tests count them.
@@ -75,7 +75,7 @@ fn clock(time: &str) -> String {
     (*NINE.get_or_init(Utc::now) + past_nine).to_rfc3339()
 }
 
-fn escalate(reason: &str) -> Decision {
+pub(crate) fn escalate(reason: &str) -> Decision {
     Decision::Escalate {
         reason: reason.into(),
         options: Vec::new(),
@@ -87,29 +87,29 @@ fn escalate(reason: &str) -> Decision {
     }
 }
 
-fn settle(item: Option<&str>, reason: &str) -> Decision {
+pub(crate) fn settle(item: Option<&str>, reason: &str) -> Decision {
     Decision::Settle { reason: reason.into(), item: item.map(Into::into) }
 }
 
 impl Rig {
     /// The manager's decision tasks, oldest first.
-    async fn deciders(&self) -> Vec<Task> {
+    pub(crate) async fn deciders(&self) -> Vec<Task> {
         let mut tasks: Vec<Task> = self.tasks().await.into_iter().filter(|t| t.title.starts_with("Decide: ")).collect();
         tasks.sort_by_key(|t| t.created_at);
         tasks
     }
 
-    async fn decider(&self) -> Task {
+    pub(crate) async fn decider(&self) -> Task {
         let mut tasks = self.deciders().await;
         assert_eq!(tasks.len(), 1, "{:?}", tasks.iter().map(|t| &t.title).collect::<Vec<_>>());
         tasks.remove(0)
     }
 
-    async fn tasks(&self) -> Vec<Task> {
+    pub(crate) async fn tasks(&self) -> Vec<Task> {
         self.engine.l4.store.list(&Default::default()).await.unwrap()
     }
 
-    async fn decides(&self, task: &Task, decision: Decision) -> Result<String, String> {
+    pub(crate) async fn decides(&self, task: &Task, decision: Decision) -> Result<String, String> {
         match self.ask(Request::DecisionResolve { id: task.id.clone(), decision }, None).await {
             Response::Ok { data: Payload::Text { text } } => Ok(text),
             Response::Error { message, .. } => Err(message),
@@ -124,7 +124,7 @@ impl Rig {
         run
     }
 
-    async fn says(&self, id: &str, text: &str, picked: &[usize], always: bool) -> Result<String, String> {
+    pub(crate) async fn says(&self, id: &str, text: &str, picked: &[usize], always: bool) -> Result<String, String> {
         let request = Request::OwnerMessageAnswer { id: id.into(), text: text.into(), picked: picked.to_vec(), always };
         match self.ask(request, None).await {
             Response::Ok { data: Payload::Text { text } } => Ok(text),
@@ -144,7 +144,7 @@ impl Rig {
         std::fs::read_to_string(self.root.join("policy.md")).unwrap()
     }
 
-    fn without_orchestrator(&self) {
+    pub(crate) fn without_orchestrator(&self) {
         self.engine.shared.factory.write().unwrap().config.daemon.orchestrator = None;
     }
 

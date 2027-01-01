@@ -321,6 +321,7 @@ mod tests {
             channel: "phone".into(),
             message_ids: vec!["a".into()],
             digests: Vec::new(),
+            offers: Vec::new(),
             channel_ids: Vec::new(),
             reminder: 0,
             at: at("2026-11-02T09:00:00Z"),

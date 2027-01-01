@@ -1771,7 +1771,8 @@ does not decide in time. A message of class `urgent` goes to both at once.
   `irreversible`, `sensitive` or `preference` (reasonable owners would choose
   differently). Without `--tried`, `--why` and `--recommend` an escalation is
   refused, and the refusal says what is missing. The owner's message shows all
-  of it.
+  of it, and never stands in a list with others. Something to approve takes no
+  `--option`: the owner approves and rejects it with 1 and 2.
 - **What it settles** never reaches a channel, even while its source goes on
   reporting it: no message, no reminder. It stays in the Inbox as long as it
   is true. What waits for a word, a question or an approval, cannot be
@@ -1808,7 +1809,30 @@ A run's question is answered as `factory task answer` does. Anything else
 becomes one task for the orchestrator, "the owner has decided: carry it out";
 the message is answered, and nothing more is sent about it. It needs an
 orchestrator and a scope that is not kept from it. An approval is not
-answered this way: `factory run approve`, `reject` and `rework` are.
+answered this way: `factory run approve`, `reject` and `rework` are. Nor is
+what `factory notify owner` sent, and that a bridge is silent: only a person
+starts one.
+
+**On the phone** it is the same. The message says so, "Reply to this message
+with what is to be done, and the manager carries it out", and the line that
+comes back says what was done:
+
+    > 2
+    ✓ Nightly import: 2 taken; the manager carries it out.
+
+- A **reply to the message**, on iMessage and on Telegram, is the owner's
+  decision: a number picks one of its options, words are words. It does not
+  matter whether the manager is still at it or has settled it.
+- A **number** counts for the options that this very message showed. When the
+  manager offers others afterwards, the line says so, and nothing is done.
+- A number **without a reply** needs the same care as an approval (see
+  [iMessage](#imessage-through-a-bridge-463)): a task that runs may not be
+  undone. Words without a reply are never a decision.
+- On Telegram the options are **buttons** too, with ticks and Send where
+  several may be picked.
+- Where nobody would carry it out, the message promises nothing, and a reply
+  gets the link to where it can be done. So does a reply to a list, for it
+  could mean anything in it.
 
 **Standing rules.** With `--always` (also on `factory task answer`, and as a
 checkbox in the Inbox's answer dialog) the answer is also written into the
@@ -1883,13 +1907,17 @@ factory bridge imessage --channel owner-imessage
   messages (press and hold, then Reply), or on its own a number, several, or
   `all` and `none`, while a question that offers them is open there. With
   several open, one line asks which, by letter, and `B 1 3` answers it.
-  An approval or a rework takes a number on its own only when the message right
-  before it was Factory's and asked about that one thing; in every other case,
-  such as when an assistant wrote in between, Factory asks back by letter, and
-  a letter counts only right after Factory's own words.
+  An approval, a rework, or a decision the manager is to carry out takes a
+  number on its own only when the message right before it was Factory's and
+  asked about that one thing; in every other case, such as when an assistant
+  wrote in between, Factory asks back by letter, and a letter counts only right
+  after Factory's own words.
   Everything else in that conversation is left alone, and so are groups, other
   people and tapbacks. `1 3`, `1 und 3`, `alle` and `keine` are read as in the
   [answers to pick from](#answers-to-pick-from).
+- **What is over by then is not sent.** What the manager settled, the owner
+  answered elsewhere, or its source no longer reports is taken out of the
+  queue.
 - **Nothing is sent twice.** The daemon hands a message to the bridge for two
   minutes at a time. If the bridge ends before it has said that the message
   went, the next one looks for it in the database before it sends it again,

@@ -523,6 +523,11 @@ fn routes() -> Value {
 /// A fresh instance whose root scope, `demo`, runs the `shell` harness, with a
 /// channel `mac` for the bridge and a channel `phone` on a fake Bot API.
 fn provision(bot: &FakeBotApi) -> Daemon {
+    provision_with(bot, |_| {})
+}
+
+/// The same, after `change` of its configuration.
+fn provision_with(bot: &FakeBotApi, change: impl FnOnce(&mut serde_yaml_ng::Value)) -> Daemon {
     let herdr_bin = find_on_path("herdr").unwrap();
     let factory_bin = find_factory_bin().unwrap();
     let root = std::env::temp_dir().join(format!("f463-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]));
@@ -558,6 +563,7 @@ fn provision(bot: &FakeBotApi) -> Daemon {
     ]))
     .unwrap();
     doc["notifications"] = serde_yaml_ng::to_value(routes()).unwrap();
+    change(&mut doc);
     std::fs::write(&config_path, serde_yaml_ng::to_string(&doc).unwrap()).unwrap();
     let mut daemon = Daemon { child: None, root, port, factory_bin, herdr };
     daemon.spawn();
@@ -705,6 +711,73 @@ fn questions_move_to_telegram_with_one_change_and_no_restart() {
 
     phone.writes("alle", Some(&phone.guid_of("MARKER-1")));
     assert_eq!(answered(&daemon, &first).1["picked"], json!([0, 1, 2]));
+}
+
+/// Step 4 over the bridge: a failed run is an update, the manager has it
+/// first and leaves it to the owner with two options, and `2` in reply is what
+/// the manager is to carry out, word for word.
+#[test]
+fn a_2_in_reply_to_what_the_manager_escalated_is_what_it_has_to_carry_out() {
+    if missing_prerequisites() {
+        return;
+    }
+    let bot = FakeBotApi::start();
+    let daemon = provision_with(&bot, |doc| {
+        doc["scope"]["agents"] = serde_yaml_ng::to_value(json!([{"name": "boss", "harness": "shell", "lifetime": "task", "max_sessions": 1}])).unwrap();
+        doc["daemon"]["orchestrator"] = serde_yaml_ng::to_value(json!({"agent": "boss"})).unwrap();
+        doc["notifications"] = serde_yaml_ng::to_value(json!({
+            "manager_first": {"max_wait": "1h", "batch": "1s"},
+            "routes": {"question": {"channel": "mac"}, "update": {"channel": "mac", "send": "now"}},
+            "rules": [{"match": {"kind": "failed_exhausted"}, "class": "update"}],
+        }))
+        .unwrap();
+    });
+    let phone = Phone::new(&daemon.root);
+    let _bridge = bridge(&daemon, &phone);
+    let base = daemon.base_url();
+    let create = |title: &str, agent: &str, instructions: &str| {
+        let task = json!({"title": title, "scope": "demo", "agent": agent, "worktree": false, "instructions": instructions});
+        let id = call("POST", &format!("{base}/api/tasks"), Some(&task))["task"]["id"].as_str().unwrap().to_string();
+        call("POST", &format!("{base}/api/tasks/{id}/run"), Some(&json!({})));
+        id
+    };
+    let task_with = |label: &str| {
+        let tasks = call("GET", &format!("{base}/api/tasks"), None)["tasks"].clone();
+        tasks.as_array().unwrap().iter().filter(|t| !t["labels"][label].is_null()).cloned().collect::<Vec<_>>()
+    };
+    // A shell would run the manager's prompt as commands. It is busy with
+    // something else for as long as this test lasts, and the test decides.
+    let busy = create("Something else", "boss", "sleep 600");
+    wait_for("the manager to be busy", Duration::from_secs(30), || {
+        (call("GET", &format!("{base}/api/tasks/{busy}"), None)["task"]["status"] == "running").then_some(Value::Null)
+    });
+
+    let failed = create("Nightly import", "shell", "exit 3");
+    let decider = wait_for("the manager to get it", Duration::from_secs(60), || task_with("decides.items").pop());
+    assert!(decider["instructions"].as_str().unwrap().contains("Nightly import"), "{decider}");
+    assert!(phone.sent().is_empty(), "the manager has it first: {:?}", phone.sent());
+    let out = scrub(&mut Command::new(&daemon.factory_bin), &daemon.herdr.session)
+        .arg("--root")
+        .arg(&daemon.root)
+        .args(["decision", "escalate", "--task", decider["id"].as_str().unwrap(), "--tried", "ran it again by hand", "--why", "money"])
+        .args(["--recommend", "pay for it", "--reason", "the source asks for money now", "--option", "Pay for the source", "--option", "Use the free copy"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = arrives(&phone, "Nightly import");
+    assert!(text.contains("1. Pay for the source\n2. Use the free copy") && text.contains("The manager carries it out."), "{text}");
+
+    phone.writes("2", Some(&phone.guid_of("Nightly import")));
+    arrives(&phone, "Nightly import: 2 taken; the manager carries it out.");
+    let carried = task_with("carries_out.item");
+    assert_eq!(carried.len(), 1, "{carried:?}");
+    let said = carried[0]["instructions"].as_str().unwrap();
+    assert!(said.contains("The owner decided:\n\nUse the free copy\n\n"), "{said}");
+    assert_eq!(carried[0]["agent"], "boss");
+    let message = message_about(&daemon, &failed).unwrap();
+    assert_eq!((&message["state"], &message["settled_by"]), (&json!("answered"), &json!("the owner on mac")));
+    assert_eq!(phone.sent().len(), 2, "the message and one line: {:?}", phone.sent());
+    assert_eq!(bot.calls().len(), 0);
 }
 
 /// The bridge is killed when Messages has the message and the daemon does not

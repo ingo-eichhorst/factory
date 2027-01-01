@@ -992,4 +992,4 @@ async fn without_the_block_there_is_no_outbox_and_nothing_is_sent_or_written() {
 // ========================================================== the manager first
 
 #[path = "outbox_manager_tests.rs"]
-mod manager;
+pub(crate) mod manager;

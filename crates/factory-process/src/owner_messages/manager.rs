@@ -399,10 +399,16 @@ pub fn prompt(messages: &[&OwnerMessage], policy: Option<&str>) -> String {
     let waits = if one && messages[0].item.waits_for_a_word() { "   # only once it no longer waits for a word" } else { "" };
     out.push_str(&format!("\x20 factory decision settle {id} --reason \"<what you did, or why nothing needs doing>\"{waits}\n"));
     out.push_str(&how_to_escalate(Some(id)));
+    // Its 1 and 2 are taken: the owner approves and rejects with them.
+    let options = if one && messages[0].item.waits_for_a_word() && !messages[0].item.is_answerable() {
+        "This one is approved or not, so leave --option out."
+    } else {
+        "Give two to four short options where there are some; when several of them may be picked, add --multi, with --min and --max if it \
+         matters (up to twelve options)."
+    };
     out.push_str(&format!(
         "\nWhat you settle never reaches the owner's phone; the owner reads your reason in the daily report. What you neither settle \
-         nor escalate goes to the owner as undecided. {ESCALATION_RULES} Give two to four short options where there are some; when \
-         several of them may be picked, add --multi, with --min and --max if it matters (up to twelve options).\n"
+         nor escalate goes to the owner as undecided. {ESCALATION_RULES} {options}\n"
     ));
     out
 }

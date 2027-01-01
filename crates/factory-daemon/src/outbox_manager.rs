@@ -514,6 +514,15 @@ impl L4Service<'_> {
                     return bad("an escalation needs its reason".into());
                 }
                 if let Some(choice) = &handover.choice {
+                    // The owner approves with 1 and rejects with 2. Options
+                    // beside that would be numbered the same and mean
+                    // something else.
+                    if message.item.waits_for_a_word() && !asks {
+                        return bad(format!(
+                            "{} is approved or not, so it takes no options of its own; say what you would do with --recommend",
+                            short_id(&message.id)
+                        ));
+                    }
                     choice.validate().map_err(FactoryError::BadRequest)?;
                 }
                 (Outcome::Escalated { at: now, handover }, "escalate", format!("escalated: {reason}"))
@@ -664,6 +673,9 @@ impl L4Service<'_> {
         if self.item_kept_from_manager(item) {
             return bad(format!("its scope is kept from the orchestrator, which would have to carry it out. Do it in Factory: {}", item.href));
         }
+        if item.source == SOURCE_BRIDGE {
+            return bad(format!("only you can start a bridge, in a terminal of this Mac; the orchestrator cannot. See {}", item.href));
+        }
         let policy = self.policy_path(&orchestrator).map(|p| p.display().to_string());
         let task = self
             .create(NewTask {
@@ -687,6 +699,8 @@ impl L4Service<'_> {
         data["task"] = task.id.clone().into();
         self.outbox_entry("owner_message_answered", format!("{} was answered by {by}", message.item.key), data).await;
         drop(edit);
+        // What a bridge still has of it need not go any more.
+        self.wake_outbox();
         // The manager need not decide any more what the owner has decided.
         if let Some(asked) = message.manager.and_then(|turn| turn.task_id) {
             self.close_moot(&asked).await;

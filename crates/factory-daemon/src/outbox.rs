@@ -37,6 +37,7 @@ use factory_environment::channels::{self as ch, ChannelDecl, Outgoing, Receipt, 
 use factory_kernel::{ChannelDeliveriesFact, DeliveryState, ScopeTree};
 use factory_process::owner_messages::config::{Notifications, SendTiming};
 use factory_process::owner_messages::render::{self, Frame, Shown};
+use factory_process::owner_messages::replies::Asks;
 use factory_process::owner_messages::route::{self, Batch, Shape};
 use factory_process::owner_messages::store::OwnerMessageStore;
 use factory_process::owner_messages::sync::{self, Change, Gathered};
@@ -105,6 +106,8 @@ pub(crate) struct Setup {
     pub(crate) channels: Vec<ChannelDecl>,
     scopes: ScopeTree,
     sensitive: Vec<String>,
+    /// What the orchestrator is kept out of; `None` without one.
+    kept_out: Option<Vec<String>>,
 }
 
 impl Setup {
@@ -122,6 +125,13 @@ impl Setup {
         let mut scopes = message.item.scope.iter().chain(&message.item.also_of);
         channel.is_none_or(|c| c.sensitive() == Sensitive::Reduced)
             && scopes.any(|s| self.lineage(Some(s)).iter().any(|s| self.sensitive.contains(s)))
+    }
+
+    /// Whether the orchestrator carries out what the owner says about `item`.
+    /// What a run asked is its agent's to hear, and no business of its.
+    pub(crate) fn carries_out(&self, item: &OwnerItem) -> bool {
+        let kept = |out: &Vec<String>| item.scope.iter().chain(&item.also_of).any(|s| self.lineage(Some(s)).iter().any(|s| out.contains(s)));
+        matches!(Asks::of(item), Asks::Decision(_)) && self.kept_out.as_ref().is_some_and(|out| !kept(out))
     }
 
     /// `href` as an address the owner can open from anywhere, when one is set.
@@ -146,15 +156,21 @@ impl Setup {
         match (shape, shown.as_slice()) {
             (Shape::Single, [one]) => {
                 let item = &one.message.item;
-                let buttons = match &item.run_id {
-                    // A press is answered by the gateway that takes the
-                    // channel's messages in; without one it would do nothing.
-                    Some(run) if item.is_answerable() && !one.reduced && channel.is_some_and(|c| c.inbound.is_some()) => {
-                        item.choice.as_ref().map(|c| crate::escalation::buttons(run, c, &[])).unwrap_or_default()
-                    }
+                let carries_out = self.carries_out(item);
+                // What a press names: the run that asked, or the message
+                // nobody had asked about.
+                let about = match &item.run_id {
+                    Some(run) if item.is_answerable() => Some(run),
+                    _ => carries_out.then_some(&one.message.id),
+                };
+                // A press is answered by the gateway that takes the channel's
+                // messages in; without one it would do nothing.
+                let pressed = !one.reduced && channel.is_some_and(|c| c.inbound.is_some());
+                let buttons = match (about, &item.choice) {
+                    (Some(about), Some(choice)) if pressed => crate::escalation::buttons(about, choice, &[]),
                     _ => Vec::new(),
                 };
-                (render::single(*one, &self.frame(channel, !buttons.is_empty(), instead_of)), buttons)
+                (render::single(*one, &Frame { carries_out, ..self.frame(channel, !buttons.is_empty(), instead_of) }), buttons)
             }
             _ => (render::list(&shown, &self.frame(channel, false, instead_of)), Vec::new()),
         }
@@ -179,9 +195,10 @@ impl L4Service<'_> {
         let config = snapshot.config.notifications.clone()?;
         // Unless the block says otherwise, what the orchestrator is kept out
         // of is not for a channel's provider to read either.
-        let excluded = || snapshot.config.daemon.orchestrator.as_ref().map(|o| o.exclude.clone()).unwrap_or_default();
-        let sensitive = config.sensitive.clone().unwrap_or_else(excluded);
-        Some(Setup { config, channels: snapshot.config.channels.clone(), scopes: snapshot.scope_tree(), sensitive })
+        let orchestrator = snapshot.config.daemon.orchestrator.as_ref();
+        let sensitive = config.sensitive.clone().unwrap_or_else(|| orchestrator.map(|o| o.exclude.clone()).unwrap_or_default());
+        let kept_out = orchestrator.filter(|o| o.enabled).map(|o| o.exclude.clone());
+        Some(Setup { config, channels: snapshot.config.channels.clone(), scopes: snapshot.scope_tree(), sensitive, kept_out })
     }
 
     fn no_outbox() -> FactoryError {
@@ -347,11 +364,16 @@ impl L4Service<'_> {
         Ok(true)
     }
 
-    /// Nobody has to hear any more what these were, or has read it: what of
-    /// them a bridge still has to send is not sent.
+    /// Nobody has to hear any more what these were -- they are over, read,
+    /// answered, or the orchestrator settled them: what of them a bridge still
+    /// has to send is not sent. Nor is what waits again under another text,
+    /// which then goes out as that.
     async fn recall_the_needless(&self, setup: &Setup, known: &[OwnerMessage], rows: &BTreeMap<String, OwnerMessage>, now: DateTime<Utc>) -> Result<()> {
         let waiting = |m: &&OwnerMessage| m.on_its_way.as_ref().is_some_and(|w| w.leg == Leg::Queued);
-        let needed = |m: &OwnerMessage| rows.get(&m.id).is_some_and(|r| r.is_open() && !matches!(r.state, State::Read | State::Answered));
+        let under_way = |m: &OwnerMessage| m.on_its_way.as_ref().map(|w| w.delivery.clone());
+        let needed = |m: &OwnerMessage| {
+            rows.get(&m.id).is_some_and(|r| r.is_open() && r.state != State::Read && !r.is_dealt_with() && under_way(r) == under_way(m))
+        };
         let queued: Vec<&OwnerMessage> = known.iter().filter(|m| m.is_open()).filter(waiting).collect();
         let kept: BTreeSet<&str> = queued.iter().filter(|m| needed(m)).filter_map(|m| Some(m.on_its_way.as_ref()?.delivery.as_str())).collect();
         let needless: BTreeMap<&str, &OnItsWay> =
@@ -492,6 +514,7 @@ impl L4Service<'_> {
                 channel: channel.to_string(),
                 message_ids: batch.ids.clone(),
                 digests: members.iter().map(|m| m.digest.clone()).collect(),
+                offers: members.iter().map(|m| m.item.offer()).collect(),
                 channel_ids: Vec::new(),
                 reminder: members.iter().map(|m| m.sends).max().unwrap_or_default(),
                 at: now,

@@ -306,7 +306,8 @@ pub enum Request {
     /// A press under a question that takes several answers (`#463`):
     /// `picked` are the options ticked after it. Without `send` the buttons
     /// of `message` are drawn again with those ticks, and nothing is
-    /// answered; with it they are `run`'s answer. The owner's gateway's alone.
+    /// answered; with it they are `run`'s answer. To draw them again `run` may
+    /// be an owner message no run asked about. The owner's gateway's alone.
     #[serde(rename = "escalation.pick")]
     EscalationPick {
         channel: String,

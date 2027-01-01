@@ -37,6 +37,9 @@ pub struct Frame<'a> {
     pub link_base: Option<&'a str>,
     /// A reply on this channel reaches Factory.
     pub takes_replies: bool,
+    /// The manager does what the owner says about it. Only for what no run
+    /// asked; a question's answer is its agent's.
+    pub carries_out: bool,
     /// There is a button for each option. The text lists them all the same:
     /// a phone cuts a long button short, and a reply names one by its number.
     pub buttons: bool,
@@ -46,7 +49,7 @@ pub struct Frame<'a> {
 
 impl<'a> Frame<'a> {
     pub fn new(config: &'a Notifications) -> Self {
-        Self { language: config.language, link_base: config.link_base.as_deref(), takes_replies: false, buttons: false, instead_of: None }
+        Self { language: config.language, link_base: config.link_base.as_deref(), takes_replies: false, carries_out: false, buttons: false, instead_of: None }
     }
 }
 
@@ -128,6 +131,18 @@ impl Words {
         item.actions.contains(&Action::AcceptRework).then(|| {
             self.pick("Reply to this message with 1 to accept the rework.", "Antworte auf diese Nachricht mit 1, um die Nacharbeit anzunehmen.")
         })
+    }
+    /// The same for what nobody asked about: what the manager is to do.
+    fn how_to_say(&self, choice: Option<&Choice>, buttons: bool) -> String {
+        match choice {
+            Some(_) => format!("{} {}", self.how(choice, buttons), self.pick("The manager carries it out.", "Der Manager führt es aus.")),
+            None => self
+                .pick(
+                    "Reply to this message with what is to be done, and the manager carries it out.",
+                    "Antworte auf diese Nachricht mit dem, was geschehen soll, und der Manager führt es aus.",
+                )
+                .into(),
+        }
     }
     /// `choice::taken` in the configured language: "1 and 3 taken".
     pub(super) fn taken(&self, picked: &[usize]) -> String {
@@ -292,7 +307,8 @@ pub fn single(shown: Shown<'_>, frame: &Frame<'_>) -> String {
     if item.is_answerable() && frame.takes_replies && !reduced {
         end.push(words.how(item.choice.as_ref(), frame.buttons));
     } else if frame.takes_replies && !reduced {
-        end.extend(words.how_to_decide(item).map(str::to_string));
+        let said = words.how_to_decide(item).map(str::to_string);
+        end.extend(said.or_else(|| frame.carries_out.then(|| words.how_to_say(item.choice.as_ref(), frame.buttons))));
     }
     end.extend(link(frame, &item.href));
     end.extend(frame.instead_of.map(|c| words.instead_of(c)));
@@ -406,7 +422,7 @@ mod tests {
     use super::*;
 
     fn frame(language: Language) -> Frame<'static> {
-        Frame { language, link_base: Some("https://factory.example.net/"), takes_replies: true, buttons: false, instead_of: None }
+        Frame { language, link_base: Some("https://factory.example.net/"), takes_replies: true, carries_out: false, buttons: false, instead_of: None }
     }
 
     fn question() -> OwnerMessage {
@@ -444,6 +460,30 @@ mod tests {
         let send_only = single(open(&asked), &Frame { takes_replies: false, link_base: None, ..frame(Language::En) });
         assert!(send_only.ends_with("2. Dublin"), "no promise the channel cannot keep: {send_only}");
         assert!(!send_only.contains("Reply") && !send_only.contains("http"), "no promise the channel cannot keep: {send_only}");
+    }
+
+    #[test]
+    fn what_nobody_asked_says_what_a_reply_does_where_somebody_would_do_it() {
+        let mut down = plain("server:shop", "demo");
+        let does = |language| Frame { carries_out: true, ..frame(language) };
+        assert_eq!(
+            single(open(&down), &does(Language::En)),
+            "ℹ️ title of server:shop (demo):\n\ntext of server:shop\n\n\
+             Reply to this message with what is to be done, and the manager carries it out.\nhttps://factory.example.net/#demo/proc/tasks/task/t1"
+        );
+        assert!(single(open(&down), &does(Language::De)).contains("mit dem, was geschehen soll, und der Manager führt es aus."));
+        for silent in [frame(Language::En), Frame { takes_replies: false, ..does(Language::En) }] {
+            assert!(!single(open(&down), &silent).contains("Reply"), "no promise nobody keeps");
+        }
+        assert!(!single(Shown { message: &down, reduced: true }, &does(Language::En)).contains("Reply"));
+        down.item.choice = Choice::one_of(vec!["restart it".into(), "leave it".into()]);
+        let said = single(open(&down), &does(Language::En));
+        assert!(said.contains("1. restart it\n2. leave it\n\nReply to this message with a number or in your own words. The manager carries it out."), "{said}");
+        // An approval is given, and nobody carries it out.
+        down.item.actions = vec![Action::Approve, Action::Reject];
+        down.item.choice = None;
+        let held = single(open(&down), &does(Language::En));
+        assert!(held.contains("with 1 to approve or 2 to reject") && !held.contains("manager"), "{held}");
     }
 
     #[test]

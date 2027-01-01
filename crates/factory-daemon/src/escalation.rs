@@ -163,6 +163,7 @@ const ON_ITS_WAY_SECONDS: i64 = 60;
 /// count: what the person last saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Tick {
+    /// The run that asked, or the owner message no run asked about.
     pub run: String,
     /// The option pressed, or `None` for Send.
     pub option: Option<usize>,
@@ -172,10 +173,10 @@ pub(crate) struct Tick {
 pub(crate) const TICK_BUTTON: &str = "tick";
 
 impl Tick {
-    fn data(run: &str, option: Option<usize>, ticked: &[usize]) -> String {
+    fn data(about: &str, option: Option<usize>, ticked: &[usize]) -> String {
         let mask = ticked.iter().fold(0u32, |mask, i| mask | 1 << i);
         let option = option.map_or("send".to_string(), |i| i.to_string());
-        format!("{TICK_BUTTON}:{run}:{option}:{mask:x}")
+        format!("{TICK_BUTTON}:{about}:{option}:{mask:x}")
     }
 
     /// Read what follows `tick:`.
@@ -718,12 +719,10 @@ impl L4Service<'_> {
         Ok(())
     }
 
-    /// Draw the buttons under `message` again, with `picked` ticked.
-    pub(crate) async fn redraw_ticks(&self, channel: &str, sent: &Sent, message: i64, picked: &[usize]) -> Result<()> {
-        let choice = sent
-            .waiting
-            .choice
-            .as_ref()
+    /// Draw the buttons under `message` again, with `picked` ticked. `about`
+    /// is what they name (`buttons`).
+    pub(crate) async fn redraw_ticks(&self, channel: &str, about: &str, choice: Option<&Choice>, message: i64, picked: &[usize]) -> Result<()> {
+        let choice = choice
             .filter(|c| c.multi)
             .ok_or_else(|| FactoryError::BadRequest("this question takes one answer, not several".into()))?;
         // Too few is not wrong yet; more than may be picked never becomes
@@ -734,7 +733,7 @@ impl L4Service<'_> {
         if picked.iter().any(|i| *i >= choice.options.len()) {
             return Err(FactoryError::BadRequest("that question has no such option".into()));
         }
-        self.wiring.l3().port().redraw_buttons(channel, message, buttons(&sent.run, choice, picked)).await
+        self.wiring.l3().port().redraw_buttons(channel, message, buttons(about, choice, picked)).await
     }
 
     /// `run_id`'s question, while it is still the one its task waits on: its
@@ -921,16 +920,17 @@ fn notice(title: &str, scope: &str, task_id: &str, attempt: u32, question: &str,
 
 /// The buttons under a question: one per option, each answering with it --
 /// or, where several may be picked, a row per option to tick, with `picked`
-/// ticked, and Send below them.
-pub(crate) fn buttons(run_id: &str, choice: &Choice, picked: &[usize]) -> Vec<Button> {
+/// ticked, and Send below them. `about` is the run that asked, or the owner
+/// message no run asked about (`#463`).
+pub(crate) fn buttons(about: &str, choice: &Choice, picked: &[usize]) -> Vec<Button> {
     let options = choice.options.iter().enumerate();
     if !choice.multi {
-        return options.map(|(i, text)| Button { text: text.clone(), data: format!("{ANSWER_BUTTON}:{run_id}:{i}"), row: false }).collect();
+        return options.map(|(i, text)| Button { text: text.clone(), data: format!("{ANSWER_BUTTON}:{about}:{i}"), row: false }).collect();
     }
     let mut out: Vec<Button> = options
         .map(|(i, text)| {
             let mark = if picked.contains(&i) { "☑" } else { "☐" };
-            Button { text: format!("{mark} {}. {text}", i + 1), data: Tick::data(run_id, Some(i), picked), row: true }
+            Button { text: format!("{mark} {}. {text}", i + 1), data: Tick::data(about, Some(i), picked), row: true }
         })
         .collect();
     let send = match picked.len() {
@@ -938,7 +938,7 @@ pub(crate) fn buttons(run_id: &str, choice: &Choice, picked: &[usize]) -> Vec<Bu
         0 => "Send".to_string(),
         n => format!("Send ({n})"),
     };
-    out.push(Button { text: send, data: Tick::data(run_id, None, picked), row: true });
+    out.push(Button { text: send, data: Tick::data(about, None, picked), row: true });
     out
 }
 

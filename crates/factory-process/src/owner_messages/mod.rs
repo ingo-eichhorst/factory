@@ -287,6 +287,12 @@ impl OwnerItem {
     pub fn digest(&self) -> String {
         sha256_hex(format!("{}\u{0}{}\u{0}{}", self.title, self.text, self.options().join("\u{0}")).as_bytes())
     }
+
+    /// What a number picks from, as a name for it; empty when it offers
+    /// nothing. The facts beside it may move and the numbers still hold.
+    pub fn offer(&self) -> String {
+        self.choice.as_ref().map(|choice| sha256_hex(serde_json::to_string(choice).unwrap_or_default().as_bytes())).unwrap_or_default()
+    }
 }
 
 /// A send a channel's bridge has: the channel takes it into its queue, and
@@ -441,6 +447,10 @@ pub struct Send {
     /// order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub digests: Vec<String>,
+    /// What each of them offered to pick from then ([`OwnerItem::offer`]), in
+    /// the same order: a number in a reply is about these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<String>,
     /// The ids the channel gave it, which is what a reply names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channel_ids: Vec<String>,
