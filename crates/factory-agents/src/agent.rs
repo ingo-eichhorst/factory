@@ -401,6 +401,43 @@ impl ScaleReport {
     }
 }
 
+/// What setting an agent's `max_sessions` live did. Only the limit: a session
+/// that is open stays open, also when the new limit is below what is in use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaxSessionsReport {
+    pub scope: String,
+    pub name: String,
+    /// The limit before; absent when the declaration had none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<u32>,
+    /// The limit now.
+    pub max_sessions: u32,
+    /// Set when the limit still leaves no session for a run of this agent
+    /// (`ScopeAgent::no_slot_for_runs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+impl MaxSessionsReport {
+    /// `"reviewer in demo: max_sessions 2 -> 3"`, then what a person would
+    /// otherwise have to wonder about.
+    pub fn summary(&self) -> String {
+        let (name, scope, max) = (&self.name, &self.scope, self.max_sessions);
+        let mut out = match self.previous {
+            Some(previous) if previous == max => format!("{name} in {scope}: max_sessions is already {max}"),
+            Some(previous) => format!("{name} in {scope}: max_sessions {previous} -> {max}"),
+            None => format!("{name} in {scope}: max_sessions {max}, where it had no limit"),
+        };
+        if self.previous.is_none_or(|previous| max < previous) {
+            out.push_str("; sessions already open are left to finish");
+        }
+        if let Some(warning) = &self.warning {
+            out.push_str(&format!("; warning: {warning}"));
+        }
+        out
+    }
+}
+
 /// What L3 says of a rename before anything is written (`#351`): the new
 /// name checked as a new declaration's is, and every standing instance idle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -676,6 +713,18 @@ mod tests {
         );
         report.warning = Some("no slot is left".into());
         assert!(report.summary().ends_with("once it is idle; warning: no slot is left"), "{}", report.summary());
+    }
+
+    #[test]
+    fn a_new_session_limit_says_what_it_was_and_that_a_lower_one_ends_nothing() {
+        let said = |previous, max_sessions, warning: Option<&str>| {
+            MaxSessionsReport { scope: "demo".into(), name: "critic".into(), previous, max_sessions, warning: warning.map(Into::into) }
+                .summary()
+        };
+        assert_eq!(said(Some(2), 3, None), "critic in demo: max_sessions 2 -> 3");
+        assert_eq!(said(Some(3), 2, None), "critic in demo: max_sessions 3 -> 2; sessions already open are left to finish");
+        assert_eq!(said(None, 2, None), "critic in demo: max_sessions 2, where it had no limit; sessions already open are left to finish");
+        assert_eq!(said(Some(2), 2, Some("no slot is left")), "critic in demo: max_sessions is already 2; warning: no slot is left");
     }
 
     #[test]

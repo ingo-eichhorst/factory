@@ -154,7 +154,8 @@ and both numbers: each live instance holds one of those sessions, so there
 could never be that many. Exactly as many as `max_sessions` is accepted, since
 an agent people only talk to needs nothing more, but it leaves no session for a
 run: `factory agent scale` and the roster's + answer with a warning, and a task
-for that agent waits until `max_sessions` is raised or the agent scaled down.
+for that agent waits until `max_sessions` is raised (`factory agent
+max-sessions`, below) or the agent scaled down.
 
 The count can be changed live, without touching the YAML by hand:
 
@@ -187,6 +188,25 @@ attach` who has not typed anything is not seen. Every scale is announced on
 the event stream (an `agent_scaled` event with who asked, which `factory
 watch` prints as `agent demo/claude scaled 1 -> 3 by the owner`), in the
 daemon log, and in the `factory:agents` journal below.
+
+**The limit can be changed live too:**
+
+```sh
+factory agent max-sessions demo claude 6    # at most six sessions of it at once
+```
+
+It writes the declaration's `max_sessions:` the way a scale writes
+`instances:`, for a standing agent or a task agent, under the same grant and
+reach, and is refused where a config load would refuse it: `0`, or fewer than
+the instances the agent keeps. It is in force at once. Tasks waiting for a slot
+start on the scheduler's next tick, oldest first, as far as the new limit lets
+them. A lower limit ends nothing: sessions already open are left to finish, and
+no new one starts until enough of them have. The answer warns when the standing
+instances still hold every slot. Announced as `agent_max_sessions_set`, on the
+event stream and in the journal. Neither this nor a scale costs a run that is
+continued later its conversation. Removing the limit, and the scope's own
+`max_sessions`, stay edits of `.factory/config.yaml` with a restart of the
+daemon.
 
 **Each instance on its own (`#330`).** Every standing instance can be opened,
 connected to, stopped and started without touching the others, from the CLI
@@ -349,9 +369,9 @@ daemon knows once some scope declares a codex agent. It takes the
 `agent.configure` grant with scope reach, like the declaration edits it stands
 in for.
 
-Starting, stopping, attaching, scaling, restarting and renaming are journaled with who
+Starting, stopping, attaching, scaling, limiting, restarting and renaming are journaled with who
 asked, under the fixed journal id `factory:agents` (`agent_started`,
-`agent_stopped`, `agent_attached`, `agent_scaled`, `agent_renamed`, `agent_restarted` with the
+`agent_stopped`, `agent_attached`, `agent_scaled`, `agent_max_sessions_set`, `agent_renamed`, `agent_restarted` with the
 session it left, the one it came back on and the conversation, and
 `agent_start_refused` / `agent_restart_refused` for one that did not happen,
 with the reason, and `agent_restart_failed` for one that stopped its session
@@ -397,8 +417,10 @@ than "due" or "manual, not run".
 When the agent's own standing instances hold every slot, no run ending will
 free one. The `slot_wait` then carries that as `stuck`, and the journal entry,
 `factory task show`, the board and a refused `factory task run` all say that the
-wait will not clear by itself, and what to change: raise `max_sessions` in the
-scope's `.factory/config.yaml` and restart the daemon, or scale the agent down.
+wait will not clear by itself, and what to change: raise the limit with the
+`factory agent max-sessions` command it spells out, or scale the agent down.
+Where it is the scope's own `max_sessions` that is full, that is raised in the
+scope's `.factory/config.yaml`, with a restart of the daemon.
 The wait follows such a change, with one more journal entry and its place in
 the queue kept.
 
@@ -656,6 +678,7 @@ factory agent stop 'demo/claude#2'   # one instance of several (quote the #)
 factory agent restart demo/watcher   # stop and start it again, on its own conversation
 factory agent attach 'demo/claude#2' # into its terminal; --print to only show the command
 factory agent scale demo claude 3    # keep three standing sessions up
+factory agent max-sessions demo claude 6   # at most six sessions of it, runs included
 factory agent rename demo watcher lookout   # its config, waiting tasks and sessions
 factory agent models codex           # what that harness can be started with
 factory agent harness 'demo/claude#2' codex --model gpt-6-sol   # one instance on another harness, new session
@@ -6000,14 +6023,18 @@ journal entry naming the one reason it fell back.
 - **Falls back to fresh, journaled with the reason, when:** the task's agent
   or adapter changed since the previous run; no session id was recorded; the
   adapter declares no resume; the worktree is gone or on another branch;
-  the guide, role, declaration or the harness's release series changed --
+  the role, policies, goal, quality attributes, scope, runtime, the agent's
+  declaration (other than `max_sessions` and `instances`), the task's title,
+  instructions or worktree setting, or the harness's release series changed --
   `2.1` for Claude Code `2.1.306`, so the nightly patch upgrade does not cut
-  off a run blocked overnight, while a minor release does (legacy runs with
-  no compatibility checkpoint also fall back); eight consecutive
-  resumes have been used; or the runtime does not
+  off a run blocked overnight, while a minor release does (a run with no
+  checkpoint, or with one from a Factory that hashed other inputs, also falls
+  back); eight consecutive resumes have been used; or the runtime does not
   confirm the previous session is gone (`AgentRuntime::status`, asked at
   `--continue` time) -- Factory never runs two processes on one conversation,
-  so an unconfirmed answer refuses rather than risks it.
+  so an unconfirmed answer refuses rather than risks it. A new guide text is
+  not a reason: every resumed run, in a sandbox or not, is launched with the
+  current guide.
 - **What changed.** A resumed prompt includes bounded, read-only git changes
   since the previous run ended, for both its branch and the locally recorded
   `origin/main` (local `main` when no remote ref exists), plus GitHub's PR

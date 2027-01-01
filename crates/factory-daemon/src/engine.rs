@@ -6259,7 +6259,7 @@ edges: [{id: next, from: implement, to: review}]
         }
 
         #[tokio::test]
-        async fn continue_resets_after_eight_resumes_and_rejects_changed_guide_context() {
+        async fn continue_resets_after_eight_resumes_and_rejects_a_changed_fingerprint() {
             let scope_dir = temp_dir("continue-guard");
             let (engine, _) = continue_engine(scope_dir.clone(), true, RuntimeStatus::Gone);
             let task = task_for(&engine, false).await;
@@ -6274,10 +6274,46 @@ edges: [{id: next, from: implement, to: review}]
             engine.l4_service().fail_run(&next.id, FailKind::AckTimeout, "another outage").await;
             seed_session_id(&engine, &next, "fresh-session").await;
             let mut previous = engine.l4_service().require_run(&next.id).await.unwrap();
-            previous.resume_context.as_mut().unwrap().fingerprint = "old-guide".into();
+            previous.resume_context.as_mut().unwrap().fingerprint = "another-fingerprint".into();
             let fresh = engine.l4_service().dispatch(&task.id, Trigger::Manual, Due::now(), Some(previous)).await.unwrap();
             assert!(fresh.resumed_session.is_none());
-            assert!(continue_fallback_reasons(&engine, &task.id).await.iter().any(|reason| reason.contains("guide, role")));
+            assert!(continue_fallback_reasons(&engine, &task.id).await.iter().any(|reason| reason.contains("the role, policies")));
+            std::fs::remove_dir_all(scope_dir).ok();
+        }
+
+        /// `agent max-sessions` and `agent scale` change a declaration live:
+        /// neither costs a run its conversation, and other changes still do.
+        #[tokio::test]
+        async fn continue_survives_a_new_session_limit_but_not_new_arguments() {
+            let scope_dir = temp_dir("continue-limit");
+            let (engine, _) = continue_engine(scope_dir.clone(), true, RuntimeStatus::Gone);
+            let declare = |agent: serde_json::Value| {
+                let mut scope = engine.factory_snapshot().scope("demo").unwrap().clone();
+                scope.agents = vec![serde_json::from_value(agent).unwrap()];
+                engine.replace_scope("scope-id", scope);
+            };
+            let base = serde_json::json!({ "name": "recording", "harness": "recording", "lifetime": "permanent" });
+            let with = |key: &str, value: serde_json::Value| {
+                let mut agent = base.clone();
+                agent[key] = value;
+                agent
+            };
+            declare(with("max_sessions", 2.into()));
+            let task = task_for(&engine, false).await;
+            let mut previous = dispatched_then_failed(&engine, &task, FailKind::AckTimeout).await;
+            for (agent, resumes) in [
+                (with("max_sessions", 3.into()), true),
+                (with("instances", 2.into()), true),
+                (with("args", serde_json::json!(["--other"])), false),
+            ] {
+                seed_session_id(&engine, &previous, "recorded-session").await;
+                let ended = engine.l4_service().require_run(&previous.id).await.unwrap();
+                declare(agent.clone());
+                let next = engine.l4_service().dispatch(&task.id, Trigger::Manual, Due::now(), Some(ended)).await.unwrap();
+                assert_eq!(next.resumed_session.is_some(), resumes, "{agent}");
+                engine.l4_service().fail_run(&next.id, FailKind::AckTimeout, "outage").await;
+                previous = next;
+            }
             std::fs::remove_dir_all(scope_dir).ok();
         }
 
@@ -6649,7 +6685,7 @@ edges: [{id: next, from: implement, to: review}]
             path
         }
 
-        /// Launches as `claude` and says, in its prompt, the working
+        /// Launches as `claude` does and says, in its prompt, the working
         /// directory it was given -- what a harness tells its agent. Also
         /// declares a `claude`-shaped `resume_spec`, and a prompt that
         /// names the resumed session when `#274`'s tentative resume sets
@@ -6662,7 +6698,7 @@ edges: [{id: next, from: implement, to: review}]
                 "cwd-probe"
             }
             async fn launch_spec(&self, ctx: &AgentContext) -> Result<LaunchSpec> {
-                Ok(LaunchSpec { kind: LaunchKind::Named("claude".into()), args: Vec::new(), env: ctx.env(), agent_kind: None })
+                factory_plugins::HarnessAgent::claude_code().launch_spec(ctx).await
             }
             async fn prompt(&self, ctx: &AgentContext) -> Result<String> {
                 let binding = ctx.binding()?;
@@ -7336,6 +7372,8 @@ edges: [{id: next, from: implement, to: review}]
             end_and_wait_for_teardown(&engine, &task.id, &first, &tools, &sandbox).await;
             let preserved = crate::openshell::load_preserved(&sessions_root(&engine), &task.id).unwrap();
             let first = engine.l4.store.get_run(&first.id).await.unwrap().unwrap();
+            let guide = factory_core::adapter::agent::run_guide_path(&engine.factory_snapshot().guides_dir(), &task.id);
+            std::fs::write(&guide, "the guide of an older Factory").unwrap();
 
             let second = engine.l4_service().dispatch(&task.id, Trigger::Manual, Due::now(), Some(first.clone())).await.unwrap();
 
@@ -7347,6 +7385,11 @@ edges: [{id: next, from: implement, to: review}]
             let teardown = crate::openshell::Teardown::from_meta(&second.session.as_ref().unwrap().meta).unwrap();
             let launcher = std::fs::read_to_string(teardown.state_dir.join(".factory-run/launch.sh")).unwrap();
             assert!(launcher.contains("--resume") && launcher.contains("resumed-session"), "{launcher}");
+            // The resume fingerprint leaves the guide's text out because of this.
+            let guide = Path::new(guide.file_name().unwrap());
+            assert!(launcher.contains(&format!(".factory-run/{}", guide.display())), "{launcher}");
+            let given = std::fs::read_to_string(teardown.state_dir.join(".factory-run").join(guide)).unwrap();
+            assert!(given.contains("running inside Factory"), "a resumed run is given the current guide: {given}");
             let calls = std::fs::read_to_string(tools.join("calls")).unwrap();
             assert!(
                 calls.contains("sandbox upload") && calls.contains("/sandbox/.claude"),

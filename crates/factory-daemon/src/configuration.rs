@@ -6,7 +6,7 @@
 
 use factory_core::agent::Lifetime;
 use factory_core::config::{
-    refuse_bad_instances, refuse_misplaced_scope_roles, AgentRef, Config, Factory, Scope, ScopeAgent,
+    refuse_bad_instances, refuse_misplaced_scope_roles, refuse_zero_max_sessions, AgentRef, Config, Factory, Scope, ScopeAgent,
     CONFIG_FILE, FACTORY_DIR,
 };
 use factory_core::dashboard::{DashboardConfig, Tile};
@@ -567,7 +567,8 @@ fn with_value(line: &str, key: &str, rendered: &str) -> String {
 /// Where a key the declaration does not have yet goes.
 #[derive(Clone, Copy)]
 enum NewKey {
-    /// After the declaration's last line that says anything: `instances:`.
+    /// After the declaration's last line that says anything: `instances:`,
+    /// `max_sessions:`.
     Last,
     /// Before its first key, the way a person writes `name:` (`#351`).
     First,
@@ -1122,6 +1123,72 @@ impl Engine {
         atomic_write(&path, &serialized)?;
         self.replace_scope(&current.id, from_file);
         Ok((current.name, previous, wanted))
+    }
+
+    /// Rewrite one declaration's `max_sessions:` in its scope's own config and
+    /// make the new limit live, the way `set_agent_instances` does its count.
+    /// `factory agent max-sessions` arrives here through
+    /// `Request::AgentMaxSessions`. Checked exactly as a load would check it,
+    /// before anything is written. An unchanged limit writes nothing.
+    ///
+    /// Answers the canonical scope and the limit before. Admission reads the
+    /// limit from the live snapshot, so nothing else has to be told.
+    pub(crate) fn set_agent_max_sessions(
+        &self,
+        scope_name: &str,
+        name: &str,
+        max: u32,
+    ) -> Result<(String, Option<u32>)> {
+        let _edit = self
+            .shared.configuration_edit
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let factory = self.factory_snapshot();
+        let current = factory.scope(scope_name)?.clone();
+        let directory = factory.scope_path(&current.name)?;
+        let path = directory.join(FACTORY_DIR).join(CONFIG_FILE);
+        let (text, document, mut from_file) = read_document(&factory, &current, &path)?;
+        if from_file.id != current.id || from_file.name != current.name {
+            return Err(bad(format!(
+                "scope config {} changed identity since startup; restart Factory before editing it",
+                path.display()
+            )));
+        }
+        from_file.path = current.path.clone();
+
+        let (declared, location) = find_agent(&from_file, name).ok_or_else(|| {
+            bad(format!(
+                "scope {:?} has no local agent declaration named {name:?} to limit",
+                current.name
+            ))
+        })?;
+        let previous = declared.max_sessions;
+        match location {
+            AgentLocation::Singular => {
+                if let Some(AgentRef::Declared { max_sessions, .. }) = &mut from_file.agent {
+                    *max_sessions = Some(max);
+                }
+            }
+            AgentLocation::List(index) => from_file.agents[index].max_sessions = Some(max),
+        }
+        refuse_zero_max_sessions(&from_file)?;
+        refuse_bad_instances(&from_file)?;
+        if previous == Some(max) {
+            return Ok((current.name, previous));
+        }
+
+        let serialized = edited_declaration(
+            &text,
+            &document,
+            location,
+            "max_sessions",
+            Value::Number(max.into()),
+            NewKey::Last,
+            &path,
+        )?;
+        atomic_write(&path, &serialized)?;
+        self.replace_scope(&current.id, from_file);
+        Ok((current.name, previous))
     }
 
     /// Rename one declaration in its scope's own config (`#351`): its `name:`
@@ -2710,6 +2777,44 @@ mod tests {
             assert!(e.contains(words), "{name}: {e}");
         }
         assert_eq!(file_text(&scratch), yaml);
+    }
+
+    #[test]
+    fn a_new_session_limit_writes_one_line_and_is_live_in_every_spelling() {
+        let before = "version: 1\n# owned by a person\nscope:\n  id: scope-id\n  name: demo\n  agents:\n    # the one we talk to\n    - name: claude\n      harness: claude-code\n      lifetime: permanent\n      max_sessions: 2   # one for runs\n      instances: 2\n\n    - name: other\n      harness: pi\n  runtime: herdr\n";
+        let scratch = Scratch::new("limit-list", before);
+        let engine = engine(&scratch);
+        let live = |index: usize| engine.factory_snapshot().scope("demo").unwrap().declared_agents()[index].max_sessions;
+
+        assert_eq!(engine.set_agent_max_sessions("demo", "claude", 3).unwrap(), ("demo".into(), Some(2)));
+        let after = before.replace("max_sessions: 2   # one for runs", "max_sessions: 3 # one for runs");
+        assert_eq!(file_text(&scratch), after);
+        assert_eq!(live(0), Some(3), "live");
+        // A task agent has a limit too, and gains the line when it had none.
+        assert_eq!(engine.set_agent_max_sessions("demo", "other", 1).unwrap(), ("demo".into(), None));
+        let after = after.replace("      harness: pi\n", "      harness: pi\n      max_sessions: 1\n");
+        assert_eq!(file_text(&scratch), after);
+        assert_eq!(live(1), Some(1));
+
+        // What a load refuses is refused before anything is written, and the
+        // same limit again writes nothing.
+        for (name, max, words) in [
+            ("claude", 1, "instances: 2 but max_sessions: 1"),
+            ("other", 0, "would never run anything"),
+            ("foreman", 2, "no local agent declaration"),
+        ] {
+            let e = engine.set_agent_max_sessions("demo", name, max).unwrap_err().to_string();
+            assert!(e.contains(words), "{name}: {e}");
+        }
+        assert_eq!(engine.set_agent_max_sessions("demo", "claude", 3).unwrap(), ("demo".into(), Some(3)));
+        assert_eq!(file_text(&scratch), after);
+        assert_eq!((live(0), live(1)), (Some(3), Some(1)));
+
+        let singular = Scratch::new("limit-singular", "version: 1\nscope:\n  id: scope-id\n  name: demo\n  agent:\n    harness: codex\n  runtime: herdr\n");
+        let engine = self::engine(&singular);
+        engine.set_agent_max_sessions("demo", "codex", 2).unwrap();
+        assert!(file_text(&singular).contains("  agent:\n    harness: codex\n    max_sessions: 2\n  runtime: herdr\n"), "{}", file_text(&singular));
+        assert_eq!(engine.factory_snapshot().scope("demo").unwrap().declared_agents()[0].max_sessions, Some(2));
     }
 
     #[test]

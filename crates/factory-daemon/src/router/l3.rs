@@ -125,6 +125,26 @@ impl Engine {
                 }
                 Ok(Payload::Scaled { scale })
             }
+            // Written into the scope's own config like a scale, and as live.
+            // The tasks it lets in are L4's: the scheduler's next capacity
+            // sweep admits them.
+            Request::AgentMaxSessions { scope, name, max_sessions } => {
+                let (scope, previous) = self.set_agent_max_sessions(&scope, &name, max_sessions)?;
+                let limit = self.l3_service().max_sessions_report(&scope, &name, previous, max_sessions)?;
+                let asked = caller.describe();
+                let id = AgentSession::id_for(&scope, &name);
+                tracing::info!(scope, name, previous, max_sessions, by = %asked, "max_sessions set: {}", limit.summary());
+                self.l3_service().asked(
+                    &asker(caller),
+                    "max_sessions_set",
+                    &id,
+                    &scope,
+                    &name,
+                    format!("{id} max_sessions set by {asked}: {}", limit.summary()),
+                );
+                self.shared.bus.publish(Event::AgentMaxSessionsSet { scope, name, previous, max_sessions, by: asked });
+                Ok(Payload::MaxSessions { limit })
+            }
             Request::AgentStop { id } => Ok(Payload::Agent {
                 agent: self.l3_service().stop_agent(&id, &asker(caller)).await?.redacted(),
             }),

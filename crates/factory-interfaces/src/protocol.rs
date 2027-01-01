@@ -3,7 +3,7 @@
 //! third interface means translating to this, not inventing a new API.
 
 use crate::event::Event;
-use factory_agents::agent::{AgentSession, AttachTarget, HarnessChoice, HarnessChosen, Restarted, ScaleReport, StopCheck};
+use factory_agents::agent::{AgentSession, AttachTarget, HarnessChoice, HarnessChosen, MaxSessionsReport, Restarted, ScaleReport, StopCheck};
 use factory_agents::chat::AgentChat;
 use factory_agents::harness::HarnessModels;
 use factory_agents::role::{RoleOrigin, RoleSpec};
@@ -138,6 +138,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<i64>,
     },
+    /// Set how many sessions of one declared agent may be open at once: its
+    /// `max_sessions:`, written into the scope's own config and live at once.
+    /// Refused below the instances it keeps, as a config load refuses it. No
+    /// open session is ended by it. The scope-wide `max_sessions` is not this.
+    #[serde(rename = "agent.max_sessions")]
+    AgentMaxSessions { scope: String, name: String, max_sessions: u32 },
     /// Rename one agent declared in a scope's own config (`#351`): the
     /// declaration's `name:`, the tasks still waiting for it, and its idle
     /// standing sessions, which come back up under the new name. Refused while
@@ -1647,6 +1653,7 @@ impl Request {
             Request::AgentHarness { .. } |
             Request::HarnessModels { .. } |
             Request::AgentScale { .. } |
+            Request::AgentMaxSessions { .. } |
             Request::RoleList { .. } |
             Request::RoleDefine { .. } |
             Request::RoleDelete { .. } |
@@ -1894,6 +1901,10 @@ pub enum Payload {
     /// What a scale did (`#329`).
     Scaled {
         scale: ScaleReport,
+    },
+    /// An agent's `max_sessions` before and now.
+    MaxSessions {
+        limit: MaxSessionsReport,
     },
     /// What a rename did (`#351`).
     Renamed {

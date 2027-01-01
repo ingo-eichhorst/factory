@@ -1,6 +1,6 @@
 //! L3 declarations, roster derivation and live AgentFact provider.
 use crate::{
-    agent::Lifetime,
+    agent::{AgentSession, Lifetime},
     role::{Role, RoleSpec, Roles},
     role_chain::{self, ScopeRoles},
 };
@@ -222,6 +222,7 @@ pub struct ScopeAgent {
     /// `Dispatching` or holding a session, plus one for each live standing
     /// instance of this name (`#179`, `#329`). Absent is unlimited, today's
     /// behaviour. `0` is refused at load: it would never run anything.
+    /// `factory agent max-sessions` rewrites it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_sessions: Option<u32>,
     /// For a standing agent: how many standing sessions of it are kept, side
@@ -257,28 +258,41 @@ impl ScopeAgent {
     /// one session for as long as it is up, and none ends by itself, so a
     /// task for it waits until somebody changes one of the two numbers.
     /// `None` when a slot is left for runs. A warning, never a refusal: an
-    /// agent people only talk to needs no slot for runs.
-    pub fn no_slot_for_runs(&self, scope_max: Option<u32>) -> Option<String> {
+    /// agent people only talk to needs no slot for runs. `scope` is the name
+    /// of the scope declaring it, for the command the answer gives.
+    pub fn no_slot_for_runs(&self, scope: &str, scope_max: Option<u32>) -> Option<String> {
         if !self.lifetime.is_standing() {
             return None;
         }
         let n = self.instance_count();
         let full = |max: Option<u32>| max.is_some_and(|max| n >= max);
-        let limit = match (full(self.max_sessions), full(scope_max)) {
-            (true, true) => "its max_sessions and its scope's",
-            (true, false) => "its max_sessions",
-            (false, true) => "its scope's max_sessions",
+        let name = self.name();
+        let raise = format!(
+            "`factory agent max-sessions {} {} {}`",
+            AgentSession::quoted_id(scope),
+            AgentSession::quoted_id(&name),
+            n.saturating_add(1),
+        );
+        // Only the agent's own limit has a command; the scope's is a config edit.
+        let (limit, raise) = match (full(self.max_sessions), full(scope_max)) {
+            (true, true) => (
+                "its max_sessions and its scope's",
+                format!("raise its own with {raise} and its scope's in the config, then restart the daemon"),
+            ),
+            (true, false) => ("its max_sessions", format!("raise it with {raise}")),
+            (false, true) => (
+                "its scope's max_sessions",
+                "raise that in the scope's config and restart the daemon".to_string(),
+            ),
             (false, false) => return None,
         };
-        let name = self.name();
         let (holders, fewer) = if n == 1 {
             (format!("{name}'s standing instance holds"), "stop that instance")
         } else {
             (format!("{name}'s {n} standing instances hold"), "scale it down")
         };
         Some(format!(
-            "{holders} all of {limit} ({n}), so no task of it can start; raise {limit} \
-             in the config and restart the daemon, or {fewer}"
+            "{holders} all of {limit} ({n}), so no task of it can start; {raise}, or {fewer}"
         ))
     }
 

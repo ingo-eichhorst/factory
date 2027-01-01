@@ -1051,7 +1051,7 @@ pub const FACT_CATALOGUE: &[FactCatalogueEntry] = &[
         note: "declared role overridden by a live standing agent's; one answer for runs and standing agents",
     },
     FactCatalogueEntry {
-        fact: "HarnessVersionFact", producer: "L3", readers: &["L4 dispatch (the binary version stamped into the guide fingerprint)"],
+        fact: "HarnessVersionFact", producer: "L3", readers: &["L4 dispatch (its release series goes into the resume fingerprint)"],
         lives_in_kernel: true,
         note: "the last observed version; never triggers a probe",
     },

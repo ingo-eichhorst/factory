@@ -10,7 +10,7 @@ use factory_core::adapter::agent::{
     truncate_tail, AgentContext, AgentExitContext, TaskBinding, UpstreamOutput,
     UPSTREAM_RESULT_BYTE_CAP,
 };
-use factory_core::config::Sandbox;
+use factory_core::config::{Sandbox, ScopeAgent};
 use factory_core::error::{FactoryError, Result};
 use factory_core::event::Event;
 use factory_core::run::{BlockSource, FailKind, NewRun, Run, RunPatch, RunStatus, Trigger};
@@ -288,20 +288,24 @@ impl L4Service<'_> {
             Some(probe) => self.harness_version_of(&adapter_name, probe).await,
             None => None,
         };
-        // Hash guide inputs, code and the harness's release series, never
+        // Hash what the run was given and the harness's release series, never
         // tokens. The series, not the exact version or the binary: the
         // nightly refresh moves harnesses on a patch release most nights, and
         // a run blocked overnight must still resume into the conversation
         // that asked the question -- each harness reads its own session
-        // files across patch releases.
+        // files across patch releases. Not the guide's own text either: a
+        // resumed run is launched with the current guide anyway.
         let series = version.as_deref().map(harness_series);
-        let guide_inputs = format!("{:?}", (
-            &role, &policy_frameworks, &goal, &quality, &declaration,
+        // How many sessions an agent may have is not how one of them runs:
+        // `agent max-sessions` and `agent scale` change it live, and must not
+        // cost a waiting run its conversation.
+        let runs_as = declaration.clone().map(|d| ScopeAgent { max_sessions: None, instances: None, ..d });
+        let resume_inputs = format!("{:?}", (
+            &role, &policy_frameworks, &goal, &quality, &runs_as,
             &task.runtime, &task.instructions, &task.title, (&task.scope, &scope_path),
             &task.worktree, &series,
-            include_str!("../../factory-core/src/adapter/agent.rs"),
         ));
-        let fingerprint = factory_core::run::token_digest(&guide_inputs);
+        let fingerprint = factory_core::run::token_digest(&resume_inputs);
         let continue_outcome = match &continue_from {
             Some(_) if workflow_node.as_ref().is_some_and(|(_, policy)| *policy == factory_core::workflow::SessionPolicy::Fresh) => {
                 Some(ContinueOutcome::Fresh { reason: "the workflow node declares session: fresh".into() })
@@ -313,7 +317,7 @@ impl L4Service<'_> {
                 reason: "the harness version is not known, so resume compatibility cannot be verified".into(),
             }),
             Some(previous) if previous.resume_context.as_ref().is_none_or(|context| context.fingerprint != fingerprint) => Some(ContinueOutcome::Fresh {
-                reason: "the guide, role, agent declaration or harness release series changed (or no compatibility checkpoint was recorded)".into(),
+                reason: "the role, policies, goal, quality attributes, agent declaration, runtime, scope, harness release series, or the task's title, instructions or worktree setting changed (or no comparable checkpoint was recorded)".into(),
             }),
             // `#274`: the conversation lived in the previous run's sandbox,
             // deleted when that run ended -- except a sandboxed claude-code
@@ -417,7 +421,7 @@ impl L4Service<'_> {
             let cap = self.capacity_for(&task.scope, &agent_name, agent_max).await?;
             if cap.held() {
                 let (in_use, max) = cap.holding_pair();
-                let stuck = declaration.as_ref().and_then(|d| cap.stuck(d));
+                let stuck = declaration.as_ref().and_then(|d| cap.stuck(&task.scope, d));
                 return Err(FactoryError::CapacityHeld { agent: agent_name.clone(), in_use, max, stuck });
             }
             match existing {
