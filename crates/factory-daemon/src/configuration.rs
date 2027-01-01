@@ -12,6 +12,7 @@ use factory_core::config::{
 use factory_core::dashboard::{DashboardConfig, Tile};
 use factory_core::error::{FactoryError, Result};
 use factory_core::role::{Role, RoleOrigin, RoleSpec};
+use factory_process::owner_messages::config::Notifications;
 use serde::Deserialize;
 use serde_yaml_ng::{Mapping, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -1634,12 +1635,7 @@ fn rendered_dashboard(config: &DashboardConfig, indent: usize) -> Result<String>
 }
 
 /// Set (`Some`) or remove (`None`) the whole `dashboard:` block that sits at
-/// `indent` among `lines[from..to]`. Unlike `splice_roles_block`, there is no
-/// per-entry key to search for inside it: `dashboard:` names one value,
-/// replaced or removed whole, the same way `Config::dashboard_for_scope`
-/// reads it -- so once the key's own line is found, its whole span
-/// (`block_end`) is either replaced with the new rendering or dropped
-/// entirely, never edited line by line.
+/// `indent` among `lines[from..to]`.
 fn splice_dashboard_block(
     text: &str,
     lines: &[(usize, usize, &str)],
@@ -1648,12 +1644,32 @@ fn splice_dashboard_block(
     indent: usize,
     spec: Option<&DashboardConfig>,
 ) -> Result<String> {
+    let rendered = spec.map(|spec| rendered_dashboard(spec, indent)).transpose()?;
+    splice_whole_block(text, lines, from, to, indent, "dashboard", rendered.as_deref())
+}
+
+/// Put `rendered` in the place of the whole `key:` block that sits at
+/// `indent` among `lines[from..to]`, or with `None` take the block out.
+/// Unlike `splice_roles_block`, there is no per-entry key to search for
+/// inside it: the key names one value, replaced or removed whole, the same
+/// way `Config::dashboard_for_scope` reads it -- so once the key's own line
+/// is found, its whole span (`block_end`) is either replaced with the new
+/// rendering or dropped entirely, never edited line by line.
+fn splice_whole_block(
+    text: &str,
+    lines: &[(usize, usize, &str)],
+    from: usize,
+    to: usize,
+    indent: usize,
+    key: &str,
+    rendered: Option<&str>,
+) -> Result<String> {
     let Some(at) = (from..to).find(|index| {
         let line = lines[*index].2;
-        indentation(line) == Some(indent) && key_rest(line, "dashboard").is_some()
+        indentation(line) == Some(indent) && key_rest(line, key).is_some()
     }) else {
-        let Some(spec) = spec else {
-            return Err(bad("there is no dashboard block here to remove"));
+        let Some(rendered) = rendered else {
+            return Err(bad(format!("there is no {key} block here to remove")));
         };
         // No block yet: open one after the last thing this level says, so it
         // lands inside the scope rather than after a comment meant for
@@ -1661,19 +1677,15 @@ fn splice_dashboard_block(
         let at = last_content(lines, from, to)
             .map(|index| offset_of(lines, text, index + 1))
             .unwrap_or_else(|| offset_of(lines, text, from));
-        return Ok(insert_at(text, at, &rendered_dashboard(spec, indent)?));
+        return Ok(insert_at(text, at, rendered));
     };
 
-    let rest = key_rest(lines[at].2, "dashboard").unwrap_or_default();
+    let rest = key_rest(lines[at].2, key).unwrap_or_default();
     if !rest.trim().is_empty() && !rest.trim_start().starts_with('#') {
         // A flow-style or inline `dashboard: ...` -- one line to replace or
         // drop, the same as `splice_roles_block`'s flow-style `roles:` case.
-        let replacement = match spec {
-            Some(spec) => rendered_dashboard(spec, indent)?,
-            None => String::new(),
-        };
         let (start, end, _) = lines[at];
-        return Ok(format!("{}{}{}", &text[..start], replacement, &text[end..]));
+        return Ok(format!("{}{}{}", &text[..start], rendered.unwrap_or_default(), &text[end..]));
     }
 
     let end = block_end(lines, at, to, indent);
@@ -1686,10 +1698,7 @@ fn splice_dashboard_block(
     let last = last_content(lines, at, end).unwrap_or(at);
     let start = offset_of(lines, text, at);
     let stop = offset_of(lines, text, last + 1);
-    match spec {
-        Some(spec) => Ok(format!("{}{}{}", &text[..start], rendered_dashboard(spec, indent)?, &text[stop..])),
-        None => Ok(format!("{}{}", &text[..start], &text[stop..])),
-    }
+    Ok(format!("{}{}{}", &text[..start], rendered.unwrap_or_default(), &text[stop..]))
 }
 
 /// The file's text with the scope's own `dashboard:` set or removed, in
@@ -4261,6 +4270,60 @@ impl Engine {
         atomic_write(&path, &serialized)?;
         self.replace_instance_secrets(after);
         Ok((before, true))
+    }
+}
+
+// -------------------------------------------------- notifications (`#463`)
+
+impl Engine {
+    /// Write the whole `notifications:` block into the instance root's own
+    /// config, or take it out, and make it hold from the next send on. The
+    /// instance as it would be is checked first and nothing but that block
+    /// moves, like a dashboard's. Taking out what is not there changes
+    /// nothing.
+    pub(crate) fn write_notifications(&self, notifications: Option<Notifications>) -> Result<()> {
+        let _edit = self
+            .shared.configuration_edit
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let factory = self.factory_snapshot();
+        let mut candidate = factory.clone();
+        candidate.config.notifications = notifications.clone();
+        candidate.config.validate()?;
+        let path = factory.factory_dir().join(CONFIG_FILE);
+        let text = fs::read_to_string(&path)
+            .map_err(|error| FactoryError::Other(anyhow::anyhow!("reading {}: {error}", path.display())))?;
+        let document: Value =
+            serde_yaml_ng::from_str(&text).map_err(|error| bad(format!("parsing {}: {error}", path.display())))?;
+
+        let encoding = |error: serde_yaml_ng::Error| FactoryError::Other(anyhow::anyhow!("encoding notifications: {error}"));
+        let key = Value::String("notifications".into());
+        let mut expected = document.clone();
+        let block = mapping(&mut expected, "the document", &path)?;
+        let was_there = block.contains_key(&key);
+        let rendered = match &notifications {
+            Some(spec) => {
+                block.insert(key, serde_yaml_ng::to_value(spec).map_err(encoding)?);
+                Some(serde_yaml_ng::to_string(&BTreeMap::from([("notifications", spec)])).map_err(encoding)?)
+            }
+            None => {
+                block.remove(&key);
+                None
+            }
+        };
+        if was_there || rendered.is_some() {
+            let lines = line_table(&text);
+            let serialized = splice_whole_block(&text, &lines, 0, lines.len(), 0, "notifications", rendered.as_deref())?;
+            if serde_yaml_ng::from_str::<Value>(&serialized).ok().as_ref() != Some(&expected) {
+                return Err(FactoryError::Other(anyhow::anyhow!(
+                    "could not edit notifications: in {} without changing more than that block; nothing was written",
+                    path.display()
+                )));
+            }
+            atomic_write(&path, &serialized)?;
+        }
+        self.replace_instance_notifications(notifications);
+        Ok(())
     }
 }
 

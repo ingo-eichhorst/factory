@@ -80,6 +80,10 @@ pub struct TaskBinding {
     /// there is none, like `upstream`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver: Option<String>,
+    /// `deliver` is the outbox (`#463`) and no channel: what is sent waits for
+    /// the owner's own times, and takes a class and no file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outbox: bool,
     /// The channel this task is a message from (`#338`): the owner wrote it
     /// there, and the run's result goes back there as the answer. Set only
     /// when it is also the channel `deliver` names.
@@ -547,6 +551,15 @@ impl AgentContext {
             )
         };
         let delivery = match &binding.deliver {
+            Some(owner) if binding.outbox => format!(
+                "Result delivery: the owner approved sending them this task's result, with \
+                 `{bin} notify {owner} \"<text>\" --class update` (at most 3000 characters, no file), before you report \
+                 done -- your token stops working then. Use `--class question` only when something waits for \
+                 their decision, and `--class report` for what only has to be on record. Factory sends it at the \
+                 time they chose for that class. Write it to them, in plain words: what happened, what it means, \
+                 and what they have to do, if anything. The same message within 12 hours is not sent again.\n\
+                 \n"
+            ),
             Some(channel) => format!(
                 "Result delivery: the owner approved sending this task's result to the channel {channel}, with \
                  `{bin} notify {channel} \"<text>\" [--file <path>]` (files inside this run's working directory, \
@@ -1367,6 +1380,7 @@ mod tests {
             required_steps: Vec::new(),
             agent_exits: Vec::new(),
             deliver: None,
+            outbox: false,
             reply: None,
         });
         ctx.identity_token = None;
@@ -1757,6 +1771,16 @@ mod tests {
                 && contract.contains("notify owner-telegram"),
             "{contract}"
         );
+    }
+
+    #[test]
+    fn a_result_for_the_outbox_is_told_its_classes_and_nothing_of_files() {
+        let mut ctx = with_task(base(Some(worker())));
+        let binding = ctx.task.as_mut().unwrap();
+        (binding.deliver, binding.outbox) = (Some("owner".into()), true);
+        let contract = ctx.reporting_contract();
+        assert!(contract.contains("notify owner \"<text>\" --class update") && contract.contains("--class question"), "{contract}");
+        assert!(!contract.contains("--file") && !contract.contains("urgent"), "{contract}");
     }
 
     #[test]

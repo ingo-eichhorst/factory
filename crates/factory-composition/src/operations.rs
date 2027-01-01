@@ -286,99 +286,6 @@ pub struct OperationsReport {
     pub recorded_since: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Severity {
-    Low,
-    Medium,
-    High,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExceptionKind {
-    /// The run is `Blocked`, asserted by its agent or a lifecycle hook.
-    Blocked,
-    /// The runtime's screen-read thinks the run may be waiting, or it has
-    /// said nothing for longer than its p95 -- a suspicion, never a status.
-    SuspectedStuck,
-    /// The newest run failed and no retry is left. It stays until a newer
-    /// run replaces it, so how far back a failure can surface here is the
-    /// history the daemon chooses to hand over.
-    FailedExhausted,
-    /// Running past the p85 (medium) or p95 (high) of its pace basis --
-    /// with an estimate, past its high bound or [`ESTIMATE_OVERRUN`] times
-    /// that.
-    Aging,
-    /// A slot passed and the task was not dispatched.
-    ScheduleLate,
-    /// Slots passed over without firing -- `schedule_skipped`.
-    ScheduleMissed,
-    /// A permanent agent's session is gone.
-    LivenessLost,
-    /// A scenario signpost triggered -- an observation, not a fault.
-    TriggeredSignpost,
-    /// A harness binary does not start (`#131`): one per binary, however
-    /// many tasks are held on it, naming the repair command.
-    HarnessUnhealthy,
-    /// A `sandbox: openshell` agent with scheduled work needs something
-    /// before its next run can start (`#234`): one per agent, raised as
-    /// soon as it is known rather than at the due time, naming the one
-    /// missing thing and the command that supplies it.
-    SandboxNotReady,
-    /// The current sandbox image failed to build; an older image is selected.
-    SandboxImageStale,
-    /// A managed provider's declared credential expires within
-    /// `openshell::EXPIRY_WARNING_DAYS`, or already has. Only a credential
-    /// written inline with its own `expires:` (`#234`): a declared secret's
-    /// date is an Important dates entry instead (`#244`, `#236`).
-    CredentialExpiring,
-}
-
-impl ExceptionKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Blocked => "blocked",
-            Self::SuspectedStuck => "suspected_stuck",
-            Self::FailedExhausted => "failed_exhausted",
-            Self::Aging => "aging",
-            Self::ScheduleLate => "schedule_late",
-            Self::ScheduleMissed => "schedule_missed",
-            Self::LivenessLost => "liveness_lost",
-            Self::TriggeredSignpost => "triggered_signpost",
-            Self::HarnessUnhealthy => "harness_unhealthy",
-            Self::SandboxNotReady => "sandbox_not_ready",
-            Self::SandboxImageStale => "sandbox_image_stale",
-            Self::CredentialExpiring => "credential_expiring",
-        }
-    }
-}
-
-/// What a person may do about an exception from where it is shown. Each
-/// maps onto a request (`task.run`, `task.cancel`, `run.answer`,
-/// `task.skip_next`, or `task.update`'s `schedule_paused`); none of them is
-/// taken here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    /// `task.run`, trigger `manual`. Spends a model call.
-    RunAgain,
-    /// `task.cancel`. Counts as scrap.
-    Cancel,
-    /// `task.answer`: typed into the run's own session while it is open,
-    /// otherwise a new attempt resumes the conversation with it.
-    Answer,
-    /// `task.run` for a scheduled task, ahead of its slot.
-    RunNow,
-    /// `task.skip_next`: pass over the schedule's next slot.
-    SkipNext,
-    PauseSchedule,
-    ResumeSchedule,
-    Approve,
-    Reject,
-    AcceptRework,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Exception {
     pub kind: ExceptionKind,
@@ -396,6 +303,10 @@ pub struct Exception {
     /// The standing agent, for `liveness_lost`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The schedule's slot it is about: the late one, or the first of those
+    /// passed over. What tells two misses of one task apart (`#463`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<DateTime<Utc>>,
     /// When the condition began; `age_s` is `now` minus this.
     pub since: DateTime<Utc>,
     pub age_s: f64,
@@ -807,6 +718,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 title: Some(title.clone()),
                 run_id: Some(run.id.clone()),
                 agent: None,
+                slot: None,
                 since,
                 age_s: seconds(now - since),
                 reason,
@@ -1037,6 +949,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                     title: Some(task.title.clone()),
                     run_id: Some(run.id.clone()),
                     agent: None,
+                    slot: None,
                     since,
                     age_s: seconds(now - since),
                     reason,
@@ -1123,6 +1036,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 title: Some(task.title.clone()),
                 run_id: None,
                 agent: None,
+                slot: Some(at),
                 since: at,
                 age_s: seconds(now - at),
                 reason,
@@ -1167,6 +1081,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 title: Some(task.title.clone()),
                 run_id: None,
                 agent: None,
+                slot: Some(first),
                 since: at,
                 age_s: seconds(now - at),
                 reason: format!(
@@ -1208,6 +1123,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             title: None,
             run_id: None,
             agent: Some(agent.name.clone()),
+            slot: None,
             since: agent.last_seen_at,
             age_s: seconds(now - agent.last_seen_at),
             reason: agent
@@ -1261,6 +1177,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             title: Some(h.binary.clone()),
             run_id: None,
             agent: Some(h.harness.clone()),
+            slot: None,
             since,
             age_s: seconds(now - since),
             reason,
@@ -1298,6 +1215,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 title: Some(sb.agent.clone()),
                 run_id: None,
                 agent: Some(sb.agent.clone()),
+                slot: None,
                 since: sb.readiness.since,
                 age_s: seconds(now - sb.readiness.since),
                 reason,
@@ -1321,6 +1239,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 title: Some(sb.agent.clone()),
                 run_id: None,
                 agent: Some(sb.agent.clone()),
+                slot: None,
                 since: failure.since,
                 age_s: seconds(now - failure.since),
                 reason: format!(
@@ -1364,6 +1283,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 title: Some(expiring.provider.clone()),
                 run_id: None,
                 agent: Some(sb.agent.clone()),
+                slot: None,
                 since,
                 age_s: seconds(now - since),
                 reason: format!(
@@ -1391,6 +1311,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             title: Some(sp.scenario.clone()),
             run_id: None,
             agent: None,
+            slot: None,
             since: now,
             age_s: 0.0,
             reason: format!("{}: {}", sp.metric, sp.reason),
@@ -2644,6 +2565,7 @@ mod tests {
             .find(|e| e.kind == ExceptionKind::ScheduleLate)
             .unwrap();
         assert!(e.reason.starts_with("the retry due at"), "{}", e.reason);
+        assert_eq!(e.slot, Some(ago(10)));
     }
 
     #[test]
@@ -2839,6 +2761,7 @@ mod tests {
         assert_eq!(r.attention.len(), 1);
         let e = &r.attention[0];
         assert_eq!(e.kind, ExceptionKind::ScheduleMissed);
+        assert_eq!(e.slot, Some(ago(300)), "the first of them, which stays the same as more are added");
         assert!(e.reason.starts_with("3 slots"), "{}", e.reason);
         // Both reasons, each with its own count -- one does not speak for all.
         assert!(
@@ -2979,6 +2902,7 @@ mod tests {
             title: None,
             run_id: None,
             agent: None,
+            slot: None,
             since: now(),
             age_s,
             reason: String::new(),

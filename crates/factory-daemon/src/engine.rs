@@ -299,6 +299,10 @@ impl Engine {
                 run_evidence: factory_process::evidence_store::RunEvidenceStore::in_memory()
                     .expect("an in-memory run evidence store should open"),
                 pages: factory_process::pages::PageStore::new(&factory.factory_dir()),
+                outbox: crate::outbox::Outbox::new(
+                    factory_process::owner_messages::store::OwnerMessageStore::in_memory()
+                        .expect("an in-memory outbox should open"),
+                ),
                 usage_edit: tokio::sync::Mutex::new(()),
                 turn_usage_pending: Default::default(),
                 verifying: Default::default(),
@@ -515,6 +519,19 @@ impl Engine {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         factory.config.secrets = secrets;
+    }
+
+    /// The instance root's own `notifications:`, after a write to its config
+    /// (`#463`).
+    pub(crate) fn replace_instance_notifications(
+        &self,
+        notifications: Option<factory_process::owner_messages::config::Notifications>,
+    ) {
+        let mut factory = self
+            .shared.factory
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        factory.config.notifications = notifications;
     }
 
     /// One scope's declaration, after a write to its config. The root scope is

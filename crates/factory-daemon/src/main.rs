@@ -62,6 +62,10 @@ mod notify;
 mod occupancy;
 mod occupancy_page;
 mod openshell;
+mod outbox;
+#[cfg(test)]
+mod outbox_tests;
+mod owner_items;
 mod pages;
 mod provision;
 mod renewals;
@@ -399,6 +403,7 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     let credential_expiries = renewals::store::CredentialExpiryStore::open(&factory.database_path())?;
     let renewal_alerts = renewals::store::AlertStore::open(&factory.database_path())?;
     let channel_ledger = factory_environment::channel_ledger::ChannelLedger::open(&factory.database_path())?;
+    let owner_messages = factory_process::owner_messages::store::OwnerMessageStore::open(&factory.database_path())?;
     let engine = Arc::new(
         Engine::new(factory.clone(), registry, store, factory_bin(), interface_names)
             .with_workflow_store(workflow_store)
@@ -410,7 +415,8 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
             .with_backup_store(backup_store)
             .with_environment_store(environment_store)
             .with_renewal_stores(infrastructure_expiries, credential_expiries, renewal_alerts)
-            .with_channel_ledger(channel_ledger),
+            .with_channel_ledger(channel_ledger)
+            .with_owner_message_store(owner_messages),
     );
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
@@ -538,6 +544,11 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     // and nothing else should wait behind it.
     let curation = tokio::spawn(memory::run(engine.clone(), shutdown_rx.clone()));
 
+    // Every message to the owner (`#463`). Its own loop: a channel that hangs
+    // holds up the next message and nothing else. Without `notifications:` it
+    // only waits.
+    let owner_messages = tokio::spawn(owner_items::run(engine.clone(), shutdown_rx.clone()));
+
     engine.shared.bus.publish(Event::DaemonStarted {
         at: chrono::Utc::now(),
         instance: factory.config.instance.name.clone(),
@@ -582,6 +593,7 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     recovery_receipts.abort();
     important_dates.abort();
     curation.abort();
+    owner_messages.abort();
     engine.shared.registry.shutdown().await;
     Ok(())
 }

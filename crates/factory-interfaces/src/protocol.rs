@@ -464,6 +464,50 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         buttons: Vec<factory_environment::channels::Button>,
     },
+    /// `#463`: put a message for the owner into the outbox (`factory notify
+    /// owner`), which sends it where and when `notifications:` says for its
+    /// class. From a run only when its task's `deliver` is `owner`, and never
+    /// as `urgent`. Text only. `key` names what it is about: a message with a
+    /// key that is still waiting replaces the one before it.
+    /// [`Request::Notify`] to the channel `owner` is the same without the two
+    /// options.
+    #[serde(rename = "notify.owner")]
+    NotifyOwner {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        class: Option<factory_process::owner_messages::Class>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
+    /// `#463`: the `notifications:` block in effect, what its routes come to
+    /// with the defaults filled in, and the channels there are. The owner's
+    /// alone, like the four below: what it holds is meant for nobody else.
+    #[serde(rename = "notifications")]
+    Notifications,
+    /// Write the whole `notifications:` block into the instance root's own
+    /// config and use it from the next send on; nothing else in the file
+    /// moves. `null` takes it out; to leave it unsaid is refused, so that a
+    /// request somebody forgot to finish does not switch the messages off.
+    #[serde(rename = "notifications.set")]
+    NotificationsSet {
+        #[serde(deserialize_with = "said")]
+        notifications: Option<factory_process::owner_messages::config::Notifications>,
+    },
+    /// What the next bundle of each class would say if it went now.
+    #[serde(rename = "notifications.preview")]
+    NotificationsPreview,
+    /// Send a test to the channel of `class`, now.
+    #[serde(rename = "notifications.test")]
+    NotificationsTest { class: factory_process::owner_messages::Class },
+    /// The outbox: the owner's open messages, and with `open_only: false` the
+    /// settled ones after them, without their words.
+    #[serde(rename = "owner_messages")]
+    OwnerMessages {
+        #[serde(default)]
+        open_only: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
     /// `#338`: one `getUpdates` for a channel's bot token -- what came in,
     /// sorted against its `inbound:` allowlist, with an allowed message's
     /// files saved. A bot token has exactly one consumer: the first to poll
@@ -1722,6 +1766,12 @@ impl Request {
             Request::TaskSkipNext { .. } |
             Request::TaskReport { .. } |
             Request::Notify { .. } |
+            Request::NotifyOwner { .. } |
+            Request::Notifications |
+            Request::NotificationsSet { .. } |
+            Request::NotificationsPreview |
+            Request::NotificationsTest { .. } |
+            Request::OwnerMessages { .. } |
             Request::ChannelRecord { .. } |
             Request::MemoryWrite { .. } |
             Request::SkillSubmit { .. } |
@@ -2041,6 +2091,19 @@ pub enum Payload {
     /// The answer to `Request::Notify`.
     Notified {
         notified: Notified,
+    },
+    /// The answer to `Request::Notifications` and `Request::NotificationsSet`.
+    Notifications {
+        notifications: NotificationsView,
+    },
+    NotificationsPreview {
+        preview: NotificationsPreview,
+    },
+    NotificationsTest {
+        test: NotificationsTested,
+    },
+    OwnerMessages {
+        messages: Vec<factory_process::owner_messages::OwnerMessage>,
     },
     /// The answer to `Request::ChannelPoll` (`#338`).
     ChannelUpdates {
@@ -3006,6 +3069,105 @@ pub struct Notified {
     /// one of them names. Empty for a repeat, which sent nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub message_ids: Vec<i64>,
+    /// For a message the outbox took (`#463`): its class after the owner's
+    /// rules, and when it goes. No time for one that waits for the daily
+    /// report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<factory_process::owner_messages::Class>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// An optional field that has to be there: `null` is an answer, and no field
+/// is a mistake.
+pub fn said<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(from: D) -> std::result::Result<Option<T>, D::Error> {
+    Deserialize::deserialize(from)
+}
+
+/// `notifications:` as it stands (`#463`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotificationsView {
+    /// The block as written; `null` when there is none, and then there is no
+    /// outbox.
+    pub notifications: Option<factory_process::owner_messages::config::Notifications>,
+    /// Every class's route with its defaults filled in. Empty without a block.
+    #[serde(default)]
+    pub routes: Vec<RouteView>,
+    /// The channels a route may name.
+    #[serde(default)]
+    pub channels: Vec<ChannelView>,
+    /// The scopes a channel marked `sensitive: reduced` tells nothing of.
+    #[serde(default)]
+    pub sensitive: Vec<String>,
+    /// Parts of the block that are read and that nothing acts on yet.
+    #[serde(default)]
+    pub without_effect: Vec<String>,
+}
+
+/// One class's route in effect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RouteView {
+    pub class: factory_process::owner_messages::Class,
+    #[serde(flatten)]
+    pub route: factory_process::owner_messages::config::Route,
+}
+
+/// A declared channel, without its recipient.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChannelView {
+    pub name: String,
+    pub kind: String,
+    /// An answer written on it reaches Factory.
+    pub inbound: bool,
+    pub sensitive: factory_environment::channels::Sensitive,
+}
+
+/// What would go out next.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotificationsPreview {
+    pub at: chrono::DateTime<chrono::Utc>,
+    /// The next bundle of every class that is bundled.
+    pub bundles: Vec<BundlePreview>,
+    pub report: ReportPreview,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BundlePreview {
+    pub class: factory_process::owner_messages::Class,
+    /// When it goes; with nothing in it, nothing does.
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub channel: String,
+    /// How many messages are in it.
+    pub messages: usize,
+    /// Each send as it would read now: one, unless a text in it is too long
+    /// for a list and goes on its own.
+    pub texts: Vec<String>,
+}
+
+/// The daily report in the preview. `built: false` with a `note` until there
+/// is one; then `text`, when it goes, and where.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReportPreview {
+    pub built: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// What became of a test.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotificationsTested {
+    pub class: factory_process::owner_messages::Class,
+    pub channel: String,
+    pub sent: bool,
+    /// Why it did not go, as the channel reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// What an orchestrator decided about a blocked run's question.
@@ -3088,6 +3250,8 @@ pub enum NotifyOutcome {
     /// Not sent again: the same message went to this channel within the
     /// repeat window (`channels::REPEAT_WINDOW_HOURS`).
     Skipped,
+    /// In the outbox (`#463`), which sends it when its class is due.
+    Queued,
 }
 
 /// One journaled metadata change. Metadata only, as the journal holds it.

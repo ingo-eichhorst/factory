@@ -1063,6 +1063,7 @@ mod tests {
                 required_steps: Vec::new(),
                 agent_exits: Vec::new(),
                 deliver: None,
+                outbox: false,
                 reply: None,
             }),
             identity_token: None,

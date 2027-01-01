@@ -8,6 +8,11 @@
 //! into the session while it is open, resumed into a new attempt once it is
 //! gone.
 //!
+//! With a `notifications:` block (`#463`) the owner is asked by the outbox
+//! instead (`outbox.rs`), which asks here whose turn a question is
+//! (`asking`) and writes down where it went (`question_went_out`). Only a
+//! question out of a conversation still goes back into it from here.
+//!
 //! What was sent is kept in the journal rather than a table of its own: an
 //! `escalation_sent` entry on the run names the channel, the question, its
 //! options and the message ids a reply can name. Whether the question is
@@ -22,7 +27,7 @@
 
 use crate::access::Caller;
 use crate::l4_service::L4Service;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use factory_agents::dispatch::Channels;
 use factory_core::choice::{self, Choice, Reply, Waiting};
 use factory_core::config::OrchestratorConfig;
@@ -96,6 +101,31 @@ impl Sent {
         }
     }
 }
+
+/// Whose turn a blocked run is (`asking`).
+pub(crate) enum Asking {
+    /// Nobody asked anything: it is held, or shows a prompt nobody has read.
+    Nothing,
+    /// Not the owner's now: the orchestrator is deciding, it was answered,
+    /// it went into the conversation it came from, or a benchmark is judging
+    /// it.
+    Held,
+    Owner(Question),
+}
+
+/// A question that is the owner's to answer.
+pub(crate) struct Question {
+    /// Its short name, `Waiting::key`.
+    pub asked: String,
+    /// In the agent's own words.
+    pub text: String,
+    /// Why it is the owner's, when the orchestrator had it first.
+    pub why: Option<String>,
+}
+
+/// How long a new question may be on its way -- to the orchestrator, or into
+/// its own conversation -- before the outbox takes it up all the same.
+const ON_ITS_WAY_SECONDS: i64 = 60;
 
 /// A press under a question that takes several answers (`#463`), as its
 /// button carries it: `tick:<run id>:<option or "send">:<ticks>`, 48 bytes
@@ -406,8 +436,18 @@ impl L4Service<'_> {
     /// asked and what it offers to pick from as buttons. Nothing to do
     /// without a channel; the Inbox already has it. Sent once per question
     /// per run -- the same words with other options are another question.
+    ///
+    /// With `notifications:` the outbox asks the owner (`#463`). What is left
+    /// here is a question out of a conversation: it goes back into that
+    /// thread, and the outbox leaves it alone (`asking`).
     pub(crate) async fn escalate_to_owner(&self, run: &Run, question: &str, why: Option<&str>, choice: Option<&Choice>) -> Result<()> {
-        let Some(channel) = self.wiring.snapshot().config.daemon.escalation.channel.clone() else {
+        let task = self.require(&run.task_id).await?;
+        let config = self.wiring.snapshot().config;
+        let channel = match &config.notifications {
+            Some(_) => conversation(&task, &config.channels).map(str::to_string),
+            None => config.daemon.escalation.channel.clone(),
+        };
+        let Some(channel) = channel else {
             return Ok(());
         };
         let entries = self.state.store.run_entries(&run.id, QUESTION_ENTRIES).await?;
@@ -418,7 +458,6 @@ impl L4Service<'_> {
         if sent_before {
             return Ok(());
         }
-        let task = self.require(&run.task_id).await?;
         // A task that came in on this channel is a conversation already:
         // its question goes into that thread.
         let reply_to = match task.labels.get(ch::LABEL_CHANNEL) {
@@ -470,10 +509,93 @@ impl L4Service<'_> {
         })?;
         let run = entry.run_id.clone().ok_or_else(|| FactoryError::TaskNotFound("the run that question is from".into()))?;
         let waiting = self.still_asking(&task, &run).await?;
-        if !waiting.is_about(&entry) {
+        // The outbox writes down which question it sent rather than its
+        // words, and the same words with other options are another one.
+        let another = entry.data.as_ref().and_then(|d| d.get("asked")?.as_str()).is_some_and(|asked| asked != waiting.key());
+        if another || !waiting.is_about(&entry) {
             return Err(FactoryError::BadRequest("that question has been answered already; its agent has asked another one since".into()));
         }
         Ok(Sent { task, run, waiting })
+    }
+
+    /// Whose turn a blocked run is, for the outbox (`#463`): its question,
+    /// and whether the owner is to hear of it now.
+    pub(crate) async fn asking(&self, run_id: &str, now: DateTime<Utc>) -> Result<Asking> {
+        let run = self.require_run(run_id).await?;
+        let entries = self.state.store.run_entries(run_id, QUESTION_ENTRIES).await?;
+        let Some(waiting) = choice::waiting(&entries) else {
+            // Answered, and its agent has not said yet that it went on: it
+            // waits for nobody. A hold of the daemon's own, on a run that
+            // was answered once, is another matter and still to be told.
+            let answered = run.blocked_source == Some(BlockSource::Agent) && choice::answered_at(&entries).is_some();
+            return Ok(if answered { Asking::Held } else { Asking::Nothing });
+        };
+        let task = self.require(&run.task_id).await?;
+        if task.bench_origin.is_some() {
+            return Ok(Asking::Held);
+        }
+        let owner = |why: Option<String>| Asking::Owner(Question { asked: waiting.key(), text: waiting.question.clone(), why });
+        let owner_unless = |held: bool| if held { Asking::Held } else { owner(None) };
+        let on_its_way = |since: DateTime<Utc>| now - since < Duration::seconds(ON_ITS_WAY_SECONDS);
+        let said = |kinds: &[&str]| entries.iter().rev().find(|e| e.at >= waiting.since && kinds.contains(&e.kind.as_str()));
+
+        if run.blocked_source != Some(BlockSource::Agent) {
+            return Ok(owner(None));
+        }
+        if conversation(&task, &self.wiring.snapshot().config.channels).is_some() {
+            return Ok(owner_unless(on_its_way(waiting.since) || said(&[ESCALATION_SENT_KIND]).is_some()));
+        }
+        // `#463`, step 4, gives the orchestrator its turn inside the outbox,
+        // with a limit on it. Until then it is asked first exactly as without
+        // one, and the owner is told when it hands the question back.
+        let turn = said(&[ORCHESTRATOR_ASKED_KIND, ORCHESTRATOR_DECIDED_KIND, ORCHESTRATOR_ESCALATED_KIND, ORCHESTRATOR_SILENT_KIND]);
+        let Some(turn) = turn else {
+            return Ok(match self.orchestrator_for(&task).await? {
+                Ok(_) => owner_unless(on_its_way(waiting.since)),
+                Err(why) => owner(why),
+            });
+        };
+        Ok(match turn.kind.as_str() {
+            ORCHESTRATOR_ESCALATED_KIND => owner(waiting.escalated.clone()),
+            ORCHESTRATOR_SILENT_KIND => owner(Some(turn.message.clone())),
+            // Decided: the answer is being typed. Still asking a minute
+            // later, it did not get there.
+            ORCHESTRATOR_DECIDED_KIND => owner_unless(on_its_way(turn.at)),
+            _ => match turn.data.as_ref().and_then(|d| d.get("decision_task")?.as_str()) {
+                Some(id) => owner_unless(self.state.store.get(id).await?.is_some_and(|t| !t.is_settled())),
+                None => owner(None),
+            },
+        })
+    }
+
+    /// The outbox sent `run_id`'s question as `message_ids` on `channel`:
+    /// written down where a reply and a button look for it, by the name of
+    /// the question (`asked`, a `Waiting::key`) and without its words.
+    /// Nothing when it was answered meanwhile.
+    pub(crate) async fn question_went_out(
+        &self,
+        run_id: &str,
+        asked: Option<&str>,
+        channel: &str,
+        message_ids: &[i64],
+        owner_message: &str,
+    ) -> Result<()> {
+        let run = self.require_run(run_id).await?;
+        let Some(waiting) = self.waiting_question(run_id).await?.filter(|_| !message_ids.is_empty()) else { return Ok(()) };
+        self.entry(
+            &run.task_id,
+            TaskEntry::new("daemon", ESCALATION_SENT_KIND, format!("the question went to the owner on {channel}"))
+                .in_run(run_id)
+                .with_data(serde_json::json!({
+                    "channel": channel,
+                    // What was sent, should another question have come since.
+                    "asked": asked.map_or_else(|| waiting.key(), str::to_string),
+                    "message_ids": message_ids,
+                    "owner_message": owner_message,
+                })),
+        )
+        .await;
+        Ok(())
     }
 
     /// Draw the buttons under `message` again, with `picked` ticked.
@@ -519,6 +641,13 @@ fn answered(waiting: Option<&Waiting>, text: &str, picked: &[usize]) -> Result<S
         None if !picked.is_empty() => Ok(choice::taken(picked)),
         _ => Ok(text.to_string()),
     }
+}
+
+/// The channel whose conversation `task` is, when that channel can still
+/// carry it on.
+fn conversation<'a>(task: &'a Task, channels: &[ch::ChannelDecl]) -> Option<&'a str> {
+    let came_in = task.labels.get(ch::LABEL_CHANNEL)?;
+    ch::find(channels, came_in).filter(|c| c.inbound.is_some()).map(|_| came_in.as_str())
 }
 
 /// What a decision run is shown of the run it decides for.
@@ -629,7 +758,7 @@ fn notice(title: &str, scope: &str, task_id: &str, attempt: u32, question: &str,
 /// The buttons under a question: one per option, each answering with it --
 /// or, where several may be picked, a row per option to tick, with `picked`
 /// ticked, and Send below them.
-fn buttons(run_id: &str, choice: &Choice, picked: &[usize]) -> Vec<Button> {
+pub(crate) fn buttons(run_id: &str, choice: &Choice, picked: &[usize]) -> Vec<Button> {
     let options = choice.options.iter().enumerate();
     if !choice.multi {
         return options.map(|(i, text)| Button { text: text.clone(), data: format!("{ANSWER_BUTTON}:{run_id}:{i}"), row: false }).collect();

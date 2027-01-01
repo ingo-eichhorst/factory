@@ -1,0 +1,510 @@
+//! The words an owner message goes out in (`#463`): plain text, in the
+//! configured language, with a source's own title and text inside it as the
+//! source wrote them.
+//!
+//! What a message may say depends on where it goes. A channel marked
+//! `sensitive: reduced` gets of a sensitive scope only that something waits
+//! there, and the link: the reader opens Factory, and the provider of the
+//! channel learns nothing.
+
+use super::config::{Language, Notifications};
+use super::{inbox_href, Class, OwnerItem, OwnerMessage, SOURCE_NOTIFY};
+use crate::choice::Choice;
+use crate::operations::Action;
+use std::collections::BTreeMap;
+
+/// A title in a list, and the line of text under it.
+const LIST_TITLE: usize = 120;
+const LIST_TEXT: usize = 160;
+/// Under Telegram's 4096, with room for the link and the closing lines.
+const LIST_LIMIT: usize = 3500;
+const TEXT_LIMIT: usize = super::NOTIFY_LIMIT;
+/// The same with options or the orchestrator's notes beside it, so that one
+/// message stays one: a long list of options takes its room from the text,
+/// and never more than this of it.
+const TEXT_LIMIT_BESIDE: usize = 2000;
+const OPTIONS_ROOM: usize = 1000;
+const TITLE_LIMIT: usize = 300;
+const ASIDE_LIMIT: usize = 200;
+/// At most this many texts of `factory notify owner` in one list, each of
+/// them whole. With the rest of a full list that is two Telegram messages.
+pub const LIST_TEXTS: usize = 6;
+
+/// Where a message is going, as far as its words depend on it.
+#[derive(Debug, Clone, Copy)]
+pub struct Frame<'a> {
+    pub language: Language,
+    pub link_base: Option<&'a str>,
+    /// A reply on this channel reaches Factory.
+    pub takes_replies: bool,
+    /// There is a button for each option. The text lists them all the same:
+    /// a phone cuts a long button short, and a reply names one by its number.
+    pub buttons: bool,
+    /// The channel that did not work, when this one stands in for it.
+    pub instead_of: Option<&'a str>,
+}
+
+impl<'a> Frame<'a> {
+    pub fn new(config: &'a Notifications) -> Self {
+        Self { language: config.language, link_base: config.link_base.as_deref(), takes_replies: false, buttons: false, instead_of: None }
+    }
+}
+
+/// A message, and whether this channel may carry its words.
+#[derive(Debug, Clone, Copy)]
+pub struct Shown<'a> {
+    pub message: &'a OwnerMessage,
+    pub reduced: bool,
+}
+
+struct Words(Language);
+
+impl Words {
+    fn pick<'a>(&self, en: &'a str, de: &'a str) -> &'a str {
+        match self.0 {
+            Language::En => en,
+            Language::De => de,
+        }
+    }
+    fn reminder(&self, n: u32) -> String {
+        format!("🔁 {} {n}: {}", self.pick("Reminder", "Erinnerung"), self.pick("still open.", "noch offen."))
+    }
+    /// What a list of `n` is called, by the class they share.
+    fn heading(&self, class: Option<Class>, n: usize) -> String {
+        let what = match class {
+            Some(Class::Urgent) => self.pick("urgent messages", "dringende Meldungen"),
+            Some(Class::Question) => self.pick("things wait for you", "Dinge warten auf dich"),
+            Some(Class::Update) => self.pick("updates", "Neuigkeiten"),
+            Some(Class::Report) => self.pick("entries for the record", "Einträge zur Kenntnis"),
+            None => self.pick("messages", "Meldungen"),
+        };
+        format!("{} {n} {what}", icon(class.unwrap_or(Class::Update)))
+    }
+    fn waiting(&self, class: Class) -> &'static str {
+        match class {
+            Class::Urgent => self.pick("Something urgent is waiting", "Etwas Dringendes wartet"),
+            Class::Question => self.pick("A question is waiting", "Eine Frage wartet"),
+            Class::Update => self.pick("An update is waiting", "Eine Neuigkeit wartet"),
+            Class::Report => self.pick("An entry for the record is waiting", "Ein Eintrag zur Kenntnis wartet"),
+        }
+    }
+    fn in_scope(&self, scope: &str) -> String {
+        format!("{} {scope}", self.pick("in scope", "im Scope"))
+    }
+    /// How to answer what offers `choice`, with a button for each option or
+    /// without.
+    fn how(&self, choice: Option<&Choice>, buttons: bool) -> String {
+        let Some(choice) = choice else {
+            return self.pick("Reply to this message to answer it.", "Antworte auf diese Nachricht, um sie zu beantworten.").into();
+        };
+        let count = self.count(choice);
+        match (self.0, choice.multi, buttons) {
+            (Language::En, false, true) => "Press a button, or reply to this message with a number or in your own words.".into(),
+            (Language::En, false, false) => "Reply to this message with a number or in your own words.".into(),
+            (Language::En, true, true) => {
+                format!("Tick {count} of them and press Send, or reply to this message with their numbers, such as 1 3, or in your own words.")
+            }
+            (Language::En, true, false) => {
+                format!("Pick {count} of them: reply to this message with their numbers, such as 1 3, or in your own words.")
+            }
+            (Language::De, false, true) => "Drück einen Knopf oder antworte auf diese Nachricht mit einer Nummer oder in eigenen Worten.".into(),
+            (Language::De, false, false) => "Antworte auf diese Nachricht mit einer Nummer oder in eigenen Worten.".into(),
+            (Language::De, true, true) => {
+                format!("Hake {count} davon an und drück „Send“, oder antworte auf diese Nachricht mit den Nummern, etwa 1 3, oder in eigenen Worten.")
+            }
+            (Language::De, true, false) => {
+                format!("Wähle {count} davon: Antworte auf diese Nachricht mit den Nummern, etwa 1 3, oder in eigenen Worten.")
+            }
+        }
+    }
+    /// `Choice::rule` in the configured language.
+    fn count(&self, choice: &Choice) -> String {
+        let (least, most, all) = (choice.least(), choice.most(), choice.options.len());
+        match (self.0, least, most) {
+            (Language::En, ..) => choice.rule(),
+            (Language::De, 0, most) if most >= all => "beliebig viele".into(),
+            (Language::De, 0, most) => format!("höchstens {most}"),
+            (Language::De, least, most) if least == most => format!("genau {least}"),
+            (Language::De, least, most) if most >= all => format!("mindestens {least}"),
+            (Language::De, least, most) => format!("{least} bis {most}"),
+        }
+    }
+    fn instead_of(&self, channel: &str) -> String {
+        match self.0 {
+            Language::En => format!("(The channel {channel} did not work, so this came here.)"),
+            Language::De => format!("(Der Kanal {channel} hat nicht funktioniert, deshalb kommt das hier an.)"),
+        }
+    }
+}
+
+fn icon(class: Class) -> &'static str {
+    match class {
+        Class::Urgent => "🚨",
+        Class::Question => "❓",
+        Class::Update => "ℹ️",
+        Class::Report => "📄",
+    }
+}
+
+/// Telegram counts UTF-16 units, so this does.
+fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// At most `limit` units of `text`, cut at a word where there is one near.
+fn shorten(text: &str, limit: usize) -> String {
+    if units(text) <= limit {
+        return text.to_string();
+    }
+    let mut used = 1;
+    let mut kept: String = text
+        .chars()
+        .take_while(|c| {
+            used += c.len_utf16();
+            used <= limit
+        })
+        .collect();
+    if let Some(space) = kept.rfind(char::is_whitespace).filter(|at| at * 4 > kept.len() * 3) {
+        kept.truncate(space);
+    }
+    format!("{}…", kept.trim_end())
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a list shows all an item says. What has a source behind it can be
+/// read there; a text from `factory notify owner` is gone once it is sent.
+pub fn fits_a_list(item: &OwnerItem) -> bool {
+    item.source != SOURCE_NOTIFY || (units(&one_line(&item.title)) <= LIST_TITLE && units(&one_line(&item.text)) <= LIST_TEXT)
+}
+
+fn link(frame: &Frame<'_>, href: &str) -> Option<String> {
+    let base = frame.link_base?.trim_end_matches('/');
+    (!href.is_empty()).then(|| format!("{base}/{href}"))
+}
+
+/// One message in full.
+pub fn single(shown: Shown<'_>, frame: &Frame<'_>) -> String {
+    let words = Words(frame.language);
+    let Shown { message, reduced } = shown;
+    let item = &message.item;
+    let mut parts: Vec<String> = Vec::new();
+    if message.sends > 0 {
+        parts.push(words.reminder(message.sends));
+    }
+    let scope = item.scope.as_deref();
+    if reduced {
+        let place = scope.map(|s| format!(" {}", words.in_scope(s))).unwrap_or_default();
+        parts.push(format!("{} {}{place}.", icon(message.class), words.waiting(message.class)));
+    } else {
+        let place = scope.map(|s| format!(" ({s})")).unwrap_or_default();
+        let asks = if item.is_answerable() {
+            words.pick(" is waiting for your answer:", " wartet auf deine Antwort:")
+        } else if item.actions.contains(&Action::Approve) {
+            words.pick(" is waiting for your approval:", " wartet auf deine Freigabe:")
+        } else if item.text.is_empty() {
+            ""
+        } else {
+            ":"
+        };
+        parts.push(format!("{} {}{place}{asks}", icon(message.class), shorten(&one_line(&item.title), TITLE_LIMIT)));
+        // As `Choice::numbered`, but for what an older CLI sent unchecked.
+        let option = |(i, text): (usize, &String)| format!("{}. {}", i + 1, shorten(&one_line(text), ASIDE_LIMIT));
+        let options = item.choice.as_ref().map(|c| c.options.iter().enumerate().map(option).collect::<Vec<_>>().join("\n"));
+        if !item.text.is_empty() {
+            let alone = options.is_none() && item.why_owner.is_none() && item.tried.is_none() && item.recommendation.is_none();
+            let beside = TEXT_LIMIT_BESIDE - options.as_deref().map_or(0, units).min(OPTIONS_ROOM);
+            parts.push(shorten(item.text.trim(), if alone { TEXT_LIMIT } else { beside }));
+        }
+        parts.extend(options);
+        for (label, said) in [
+            (words.pick("Why you", "Warum du"), &item.why_owner),
+            (words.pick("Tried", "Versucht"), &item.tried),
+            (words.pick("Recommended", "Empfohlen"), &item.recommendation),
+        ] {
+            if let Some(said) = said.as_deref().filter(|s| !s.trim().is_empty()) {
+                parts.push(format!("{label}: {}", shorten(said.trim(), ASIDE_LIMIT)));
+            }
+        }
+    }
+    let mut end = Vec::new();
+    if item.is_answerable() && frame.takes_replies && !reduced {
+        end.push(words.how(item.choice.as_ref(), frame.buttons));
+    }
+    end.extend(link(frame, &item.href));
+    end.extend(frame.instead_of.map(|c| words.instead_of(c)));
+    if !end.is_empty() {
+        parts.push(end.join("\n"));
+    }
+    parts.join("\n\n")
+}
+
+/// Several messages as one: by scope, in the order given within each, a
+/// title, a line of text and a link each -- and how many more there are when
+/// they do not all fit.
+pub fn list(messages: &[Shown<'_>], frame: &Frame<'_>) -> String {
+    let words = Words(frame.language);
+    let class = messages.first().map(|s| s.message.class).filter(|c| messages.iter().all(|s| s.message.class == *c));
+    let mut out = words.heading(class, messages.len());
+
+    // The scopes in the order of their first message, so the oldest and the
+    // urgent stay on top.
+    let mut order: Vec<Option<&str>> = Vec::new();
+    let mut by_scope: BTreeMap<Option<&str>, Vec<Shown<'_>>> = BTreeMap::new();
+    for shown in messages {
+        let scope = shown.message.item.scope.as_deref();
+        if !by_scope.contains_key(&scope) {
+            order.push(scope);
+        }
+        by_scope.entry(scope).or_default().push(*shown);
+    }
+
+    let (mut listed, mut full) = (0, false);
+    for scope in order {
+        let members = &by_scope[&scope];
+        let mut heading = format!("\n\n{}", scope.unwrap_or(words.pick("This Factory", "Diese Factory")));
+        // A scope whose words may not go out says how many there are, once.
+        let hidden: Vec<_> = members.iter().filter(|s| s.reduced).collect();
+        let mut entries: Vec<(usize, bool, String)> = Vec::new();
+        if let Some(first) = hidden.first() {
+            let said = if hidden.len() == 1 {
+                words.waiting(first.message.class).to_string()
+            } else {
+                format!("{} {}", hidden.len(), words.pick("messages are waiting", "Meldungen warten"))
+            };
+            let href = if hidden.len() == 1 { first.message.item.href.clone() } else { inbox_href(scope) };
+            entries.push((hidden.len(), false, entry(&said, "", link(frame, &href))));
+        }
+        for shown in members.iter().filter(|s| !s.reduced) {
+            let item = &shown.message.item;
+            let mut title = shorten(&one_line(&item.title), LIST_TITLE);
+            if shown.message.sends > 0 {
+                title.push_str(words.pick(" (reminder)", " (Erinnerung)"));
+            }
+            if class.is_none() {
+                title = format!("{} {title}", icon(shown.message.class));
+            }
+            entries.push((1, item.source == SOURCE_NOTIFY, entry(&title, &shorten(&one_line(&item.text), LIST_TEXT), link(frame, &item.href))));
+        }
+        for (count, whole, text) in entries {
+            full |= units(&out) + units(&heading) + units(&text) > LIST_LIMIT;
+            if full && !whole {
+                continue;
+            }
+            out.push_str(&std::mem::take(&mut heading));
+            out.push_str(&text);
+            listed += count;
+        }
+    }
+    if listed < messages.len() {
+        out.push_str(&format!("\n\n… {} {} {}", words.pick("and", "und"), messages.len() - listed, words.pick("more", "weitere")));
+        if let Some(link) = link(frame, &inbox_href(None)) {
+            out.push_str(&format!("\n{link}"));
+        }
+    }
+    if let Some(channel) = frame.instead_of {
+        out.push_str(&format!("\n\n{}", words.instead_of(channel)));
+    }
+    out
+}
+
+fn entry(title: &str, text: &str, link: Option<String>) -> String {
+    let mut out = format!("\n• {title}");
+    if !text.is_empty() {
+        out.push_str(&format!("\n  {text}"));
+    }
+    if let Some(link) = link {
+        out.push_str(&format!("\n  {link}"));
+    }
+    out
+}
+
+/// What `factory notifications test` sends: that it is a test, of which
+/// class, and nothing that could be taken for a message.
+pub fn test(class: Class, frame: &Frame<'_>) -> String {
+    let mut text = match frame.language {
+        Language::En => format!("🧪 Test from Factory: a message of class {class} arrives here. Nothing to do."),
+        Language::De => format!("🧪 Test von Factory: Eine Meldung der Klasse {class} kommt hier an. Nichts zu tun."),
+    };
+    if let Some(link) = link(frame, &inbox_href(None)) {
+        text.push_str(&format!("\n\n{link}"));
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::route::went;
+    use super::super::testing::{at, item};
+    use super::*;
+
+    fn frame(language: Language) -> Frame<'static> {
+        Frame { language, link_base: Some("https://factory.example.net/"), takes_replies: true, buttons: false, instead_of: None }
+    }
+
+    fn question() -> OwnerMessage {
+        let mut asked = item("blocked:r1:00000000", Class::Question);
+        asked.title = "Deploy the site".into();
+        asked.text = "Which region?".into();
+        asked.actions = vec![Action::Answer, Action::Cancel];
+        asked.choice = Choice::one_of(vec!["Frankfurt".into(), "Dublin".into()]);
+        OwnerMessage::new(asked, Class::Question, at("2026-11-02T09:00:00Z"))
+    }
+
+    fn plain(key: &str, scope: &str) -> OwnerMessage {
+        let mut i = item(key, Class::Update);
+        i.scope = Some(scope.into());
+        OwnerMessage::new(i, Class::Update, at("2026-11-02T09:00:00Z"))
+    }
+
+    fn open(message: &OwnerMessage) -> Shown<'_> {
+        Shown { message, reduced: false }
+    }
+
+    #[test]
+    fn a_question_says_who_asks_what_how_to_answer_and_where_it_is() {
+        let asked = question();
+        assert_eq!(
+            single(open(&asked), &frame(Language::En)),
+            "❓ Deploy the site (demo) is waiting for your answer:\n\nWhich region?\n\n1. Frankfurt\n2. Dublin\n\n\
+             Reply to this message with a number or in your own words.\nhttps://factory.example.net/#demo/proc/tasks/task/t1"
+        );
+        let german = single(open(&asked), &Frame { buttons: true, ..frame(Language::De) });
+        assert!(german.starts_with("❓ Deploy the site (demo) wartet auf deine Antwort:\n\nWhich region?\n\n1. Frankfurt\n2. Dublin\n\nDrück einen Knopf"), "{german}");
+        let mut free = question();
+        free.item.choice = None;
+        assert!(single(open(&free), &frame(Language::En)).contains("Which region?\n\nReply to this message to answer it.\n"));
+        let send_only = single(open(&asked), &Frame { takes_replies: false, link_base: None, ..frame(Language::En) });
+        assert!(send_only.ends_with("2. Dublin"), "no promise the channel cannot keep: {send_only}");
+        assert!(!send_only.contains("Reply") && !send_only.contains("http"), "no promise the channel cannot keep: {send_only}");
+    }
+
+    #[test]
+    fn a_reduced_message_says_only_that_something_waits_and_where() {
+        let mut asked = question();
+        asked.item.why_owner = Some("it costs money".into());
+        let said = single(Shown { message: &asked, reduced: true }, &frame(Language::En));
+        assert_eq!(said, "❓ A question is waiting in scope demo.\n\nhttps://factory.example.net/#demo/proc/tasks/task/t1");
+        assert!(single(Shown { message: &asked, reduced: true }, &frame(Language::De)).starts_with("❓ Eine Frage wartet im Scope demo."));
+    }
+
+    #[test]
+    fn a_reminder_and_a_fallback_say_what_they_are() {
+        let mut asked = question();
+        went(&mut asked, "phone", true, at("2026-11-02T09:00:00Z"));
+        let said = single(open(&asked), &Frame { instead_of: Some("phone"), ..frame(Language::En) });
+        assert!(said.starts_with("🔁 Reminder 1: still open.\n\n❓ Deploy the site"), "{said}");
+        assert!(said.ends_with("(The channel phone did not work, so this came here.)"), "{said}");
+    }
+
+    #[test]
+    fn what_the_manager_found_out_goes_with_the_question() {
+        let mut asked = question();
+        asked.item.tried = Some("compared the prices".into());
+        asked.item.why_owner = Some("it costs money".into());
+        asked.item.recommendation = Some("Frankfurt".into());
+        let said = single(open(&asked), &frame(Language::En));
+        assert!(said.contains("Why you: it costs money\n\nTried: compared the prices\n\nRecommended: Frankfurt"), "{said}");
+    }
+
+    #[test]
+    fn a_bundle_is_grouped_by_scope_with_a_link_each() {
+        let messages = [plain("a", "site"), plain("b", "app"), plain("c", "site")];
+        let shown: Vec<_> = messages.iter().map(open).collect();
+        assert_eq!(
+            list(&shown, &Frame { link_base: Some("https://f.example"), ..frame(Language::En) }),
+            "ℹ️ 3 updates\n\n\
+             site\n• title of a\n  text of a\n  https://f.example/#demo/proc/tasks/task/t1\n\
+             • title of c\n  text of c\n  https://f.example/#demo/proc/tasks/task/t1\n\n\
+             app\n• title of b\n  text of b\n  https://f.example/#demo/proc/tasks/task/t1"
+        );
+        assert!(list(&shown, &frame(Language::De)).starts_with("ℹ️ 3 Neuigkeiten"));
+    }
+
+    #[test]
+    fn a_question_with_several_answers_says_how_many_and_how() {
+        let mut asked = question();
+        let mut how = |min, max, buttons, language| {
+            asked.item.choice = Some(Choice { options: ["a", "b", "c"].map(String::from).to_vec(), multi: true, min, max });
+            single(open(&asked), &Frame { buttons, ..frame(language) })
+        };
+        assert!(how(Some(1), None, true, Language::En).contains("3. c\n\nTick at least 1 of them and press Send, or reply"));
+        assert!(how(None, None, false, Language::En).contains("Pick any number of them: reply"));
+        for (min, max, count) in [(None, None, "beliebig viele"), (None, Some(2), "höchstens 2"), (Some(2), Some(2), "genau 2"), (Some(1), None, "mindestens 1"), (Some(1), Some(2), "1 bis 2")] {
+            assert!(how(min, max, true, Language::De).contains(&format!("Hake {count} davon an")), "{count}");
+        }
+        assert!(how(None, None, false, Language::De).contains("Wähle beliebig viele davon"));
+    }
+
+    #[test]
+    fn a_sensitive_scope_in_a_bundle_is_a_count_and_one_link() {
+        let messages = [plain("a", "private"), plain("b", "app"), plain("c", "private")];
+        let shown: Vec<_> = messages.iter().map(|m| Shown { message: m, reduced: m.item.scope.as_deref() == Some("private") }).collect();
+        let said = list(&shown, &frame(Language::En));
+        assert!(said.contains("private\n• 2 messages are waiting\n  https://factory.example.net/#private/dash/inbox"), "{said}");
+        assert!(!said.contains("title of a") && !said.contains("text of c") && said.contains("title of b"), "{said}");
+    }
+
+    #[test]
+    fn a_list_of_different_classes_marks_each() {
+        let (mut a, b) = (question(), plain("b", "demo"));
+        a.item.choice = None;
+        let said = list(&[open(&a), open(&b)], &frame(Language::En));
+        assert!(said.starts_with("ℹ️ 2 messages") && said.contains("• ❓ Deploy the site") && said.contains("• ℹ️ title of b"), "{said}");
+    }
+
+    #[test]
+    fn what_does_not_fit_is_counted_and_the_message_stays_one() {
+        let messages: Vec<_> = (0..80).map(|n| plain(&format!("{n} {}", "word ".repeat(40)), "demo")).collect();
+        let shown: Vec<_> = messages.iter().map(open).collect();
+        let said = list(&shown, &frame(Language::En));
+        assert!(units(&said) < 4096, "{}", units(&said));
+        let listed = said.matches("\n• ").count();
+        assert!(listed > 3 && said.contains(&format!("… and {} more\nhttps://factory.example.net/#all/dash/inbox", 80 - listed)), "{said}");
+    }
+
+    #[test]
+    fn a_text_kept_nowhere_else_is_in_the_list_even_when_it_is_full() {
+        let mut messages: Vec<_> = (0..80).map(|n| plain(&format!("{n} {}", "word ".repeat(40)), "demo")).collect();
+        let mut said = plain("notify:x", "zoo");
+        said.item.source = SOURCE_NOTIFY.into();
+        said.item.text = "the whole of it".into();
+        messages.push(said);
+        let shown: Vec<_> = messages.iter().map(open).collect();
+        let list = list(&shown, &frame(Language::En));
+        assert!(list.contains("zoo\n• title of notify:x\n  the whole of it") && list.contains("more\nhttps"), "{list}");
+    }
+
+    #[test]
+    fn a_long_text_is_cut_at_a_word_and_says_so() {
+        assert_eq!(shorten("one two three", 20), "one two three");
+        assert_eq!(shorten("one two three four", 15), "one two three…");
+        assert_eq!(shorten(&"x".repeat(50), 10), format!("{}…", "x".repeat(9)));
+        assert_eq!(units(&shorten(&"🚨".repeat(50), 10)), 9, "two units each");
+        let mut asked = question();
+        asked.item.text = "word ".repeat(2000);
+        asked.item.title = "title ".repeat(200);
+        for said in [&mut asked.item.tried, &mut asked.item.why_owner, &mut asked.item.recommendation] {
+            *said = Some("because ".repeat(100));
+        }
+        asked.sends = 2;
+        let twelve = Choice { options: (10..22).map(|n| format!("{n}{}", "o".repeat(118))).collect(), multi: true, ..Default::default() };
+        assert_eq!(twelve.validate(), Ok(()));
+        // What an older CLI sent with an escalation nobody checked.
+        for choice in [twelve, Choice { options: vec!["option ".repeat(100); 4], ..Default::default() }] {
+            asked.item.choice = Some(choice);
+            for language in [Language::En, Language::De] {
+                let said = single(open(&asked), &Frame { buttons: true, instead_of: Some("phone"), ..frame(language) });
+                assert!(units(&said) < 4096 && said.contains("word word") && said.contains("\n4. "), "{}", units(&said));
+            }
+        }
+    }
+
+    #[test]
+    fn a_test_says_it_is_one() {
+        let said = test(Class::Urgent, &frame(Language::En));
+        assert!(said.contains("Test from Factory") && said.contains("class urgent") && said.contains("#all/dash/inbox"), "{said}");
+    }
+}

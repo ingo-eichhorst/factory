@@ -93,6 +93,24 @@ impl Engine {
             Request::Notify { channel, text, files, reply_to, buttons } => Ok(Payload::Notified {
                 notified: Box::pin(self.l4_service().notify(caller, &channel, text, files, reply_to, buttons)).await?,
             }),
+            Request::NotifyOwner { text, class, key } => Ok(Payload::Notified {
+                notified: self.l4_service().notify_owner(caller, text, class, key, Utc::now()).await?,
+            }),
+            Request::Notifications => Ok(Payload::Notifications { notifications: self.l4_service().notifications() }),
+            Request::NotificationsSet { notifications } => {
+                self.write_notifications(notifications)?;
+                self.l4_service().notifications_changed(&caller.describe(), Utc::now()).await?;
+                Ok(Payload::Notifications { notifications: self.l4_service().notifications() })
+            }
+            Request::NotificationsPreview => Ok(Payload::NotificationsPreview {
+                preview: self.l4_service().notifications_preview(Utc::now()).await?,
+            }),
+            Request::NotificationsTest { class } => Ok(Payload::NotificationsTest {
+                test: self.l4_service().notifications_test(class).await?,
+            }),
+            Request::OwnerMessages { open_only, limit } => Ok(Payload::OwnerMessages {
+                messages: self.l4_service().owner_messages(open_only, limit).await?,
+            }),
             Request::ChannelRecord { channel, record } => {
                 self.l4_service().record_inbound(&channel, record).await?;
                 Ok(Payload::Ok)

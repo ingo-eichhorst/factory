@@ -98,6 +98,8 @@ const OWNERS: &[(&str, Owner)] = &[
     ("artifacts.rs", L4),
     ("notify.rs", L4),
     ("escalation.rs", L4),
+    ("outbox.rs", L4), // every message to the owner (#463): L4Service over its own two tables
+    ("owner_items.rs", Wiring), // what the outbox says: L4 attention and intake with L1 environments and backup, L3 skills, the dates and the L6 clock
     ("pages.rs", L4), // `#343`: page publish, rollback and content -- L4Service over its own page store
     ("production.rs", Wiring), // the People-side production endpoint: reads L4's fact as a page
     ("recovery_journal.rs", L4),
@@ -238,6 +240,7 @@ const PAGE_BASELINE: &[(&str, &str, usize)] = &[
     ("occupancy_page.rs", "services", 1),
     ("github_deployments.rs", "reach", 5),
     ("operations_report.rs", "reach", 8),
+    ("owner_items.rs", "services", 8),
     ("production.rs", "people", 1),
     ("quality/mod.rs", "reach", 3),
     ("renewals/mod.rs", "reach", 8),
