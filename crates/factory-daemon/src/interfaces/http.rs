@@ -2984,10 +2984,16 @@ async fn run_answer(
 }
 
 /// `POST /api/tasks/{id}/answer`'s body: `{"text": "...", "reason": "..."}`,
-/// the reason optional.
+/// the reason optional -- or `{"picked": [0, 2], "asked": "..."}`, options of
+/// the question named `asked`, with any text as a note.
 #[derive(serde::Deserialize)]
 struct TaskAnswerBody {
+    #[serde(default)]
     text: String,
+    #[serde(default)]
+    picked: Vec<usize>,
+    #[serde(default)]
+    asked: Option<String>,
     #[serde(default)]
     reason: Option<String>,
 }
@@ -3000,7 +3006,7 @@ async fn answer_task(
     Path(id): Path<String>,
     Json(body): Json<TaskAnswerBody>,
 ) -> AxumResponse {
-    run(&engine, Request::TaskAnswer { id, text: body.text, reason: body.reason }).await
+    run(&engine, Request::TaskAnswer { id, text: body.text, picked: body.picked, asked: body.asked, reason: body.reason }).await
 }
 
 /// Why a socket was closed: its login ended. The page shows the login rather
@@ -3608,6 +3614,37 @@ mod tests {
 
         let (status, _) = request(engine, "GET", "/api/tasks/nope/usage", None).await;
         assert_eq!(status, 404);
+    }
+
+    /// `#463`: the routes of the outbox are there, and a body that says
+    /// nothing of the block does not take it out.
+    #[tokio::test]
+    async fn the_notification_routes_answer_and_a_body_without_the_block_changes_nothing() {
+        let engine = engine_with_quality();
+        let (status, json) = request(engine.clone(), "GET", "/api/notifications", None).await;
+        assert_eq!(status, 200, "{json}");
+        assert!(json["data"]["notifications"]["notifications"].is_null(), "there is none: {json}");
+        let (status, json) = request(engine.clone(), "GET", "/api/owner-messages?open=true&limit=5", None).await;
+        assert!(status == 200 && json["data"]["messages"] == serde_json::json!([]), "{json}");
+
+        for (method, path, body, why) in [
+            ("GET", "/api/notifications/preview", None, "no notifications: block"),
+            ("POST", "/api/notifications/test", Some(r#"{"class":"urgent"}"#), "no notifications: block"),
+            (
+                "PUT",
+                "/api/notifications",
+                Some(r#"{"notifications":{"routes":{"question":{"channel":"phone"}}}}"#),
+                "\"phone\", which channels: does not declare",
+            ),
+        ] {
+            let (status, json) = request(engine.clone(), method, path, body).await;
+            assert_eq!(status, 400, "{path}: {json}");
+            assert!(json["message"].as_str().unwrap().contains(why), "{path}: {json}");
+        }
+        let (status, _, body) = raw(engine.clone(), "PUT", "/api/notifications", Some("{}")).await;
+        assert!(status >= 400, "{body}");
+        let (status, _, _) = raw(engine, "POST", "/api/notifications/test", Some(r#"{"class":"loud"}"#)).await;
+        assert!(status >= 400);
     }
 
     /// `#260`: anything but one of the three names is a 400 that runs

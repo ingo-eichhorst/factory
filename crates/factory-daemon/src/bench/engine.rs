@@ -1856,6 +1856,7 @@ mod tests {
             result: None,
             send_to: None,
             error: None,
+            choice: None,
             token: Some("tok".into()),
         }
     }
@@ -2505,6 +2506,7 @@ mod tests {
                     result: Some("command exited 0".into()),
                     send_to: None,
                     error: None,
+                    choice: None,
                     token: Some("tok".into()),
                 },
             )
@@ -3492,6 +3494,7 @@ mod tests {
                         result: Some("ok".into()),
                         send_to: None,
                         error: None,
+                        choice: None,
                         token: Some("tok".into()),
                     },
                 )

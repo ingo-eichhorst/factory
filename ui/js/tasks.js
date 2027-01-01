@@ -14,6 +14,7 @@ import { boardColumn, matchesFilter, closedAt, standing, taskActions, relationLa
 import { agentLink, confirmDialog, fold, menu, onMenu, refLinks, relPath, scopeLink, setHtml, shortId, timeText } from "./ui.js";
 import { readTaskLayer, taskLayer } from "./ui-model.js";
 import { notStartedNote, waitingLabel } from "./pending-model.js";
+import { entryChoice, numbered, pickedLines, questionState } from "./choice-model.js";
 
 export { scheduleLabel };
 
@@ -456,7 +457,7 @@ export function selectedRun() { return state.runs.find(r => r.id === state.run) 
 /// the dialog: `{ tone, head, body }`, or `null` when there is nothing to
 /// say. The selected run's own words come first; the task's standing speaks
 /// for a task with none.
-export function outcomeOf(t, run, asked = "") {
+export function outcomeOf(t, run, asked = "", answered = false) {
   const s = standing(t);
   const error = run?.error?.trim() || "";
   const result = run?.result?.trim() || "";
@@ -469,14 +470,19 @@ export function outcomeOf(t, run, asked = "") {
     return { tone: s?.tone === "closed" ? "closed" : "done", head: s?.tone === "closed" ? `Result · ${s.text}` : "Result", body };
   }
   if (s) return { tone: s.tone, head: s.text, body: s.detail || "" };
-  if (t.status === "blocked") return { tone: "wait", head: "Waiting for an answer", body: t.error || asked };
+  if (t.status === "blocked") return { tone: "wait", head: answered ? "Answered, waiting for the agent" : "Waiting for an answer", body: t.error || asked };
   return null;
 }
 
-/// The agent's own question stays on Overview until it is answered (#415):
-/// the daemon records it in the journal, not on the task.
-function questionOf(run) {
-  return journal.findLast((e) => e.kind === "blocked" && (!run || e.run_id === run.id))?.message || "";
+/// The agent's own question stays on Overview until it goes on (#415), with
+/// what it offers to pick from and then what was picked (#463): the daemon
+/// records them in the journal, not on the task.
+function outcomeNow(t, run) {
+  const asked = questionState(journal, run?.id);
+  if (!asked) return outcomeOf(t, run);
+  const offers = asked.choice ? numbered(asked.choice.options).join("\n") : "";
+  const then = asked.answered ? (asked.picked ? `Picked: ${asked.picked.join(", ") || "none of them"}` : "") : "";
+  return outcomeOf(t, run, [asked.question, offers, then].filter(Boolean).join("\n\n"), asked.answered);
 }
 
 function capitalised(text) { return text ? text[0].toUpperCase() + text.slice(1) : text; }
@@ -537,7 +543,7 @@ export function renderModal() {
   if (!can.close) $("m-close-form").hidden = true;
 
   const r = selectedRun();
-  const outcome = outcomeOf(t, r, questionOf(r));
+  const outcome = outcomeNow(t, r);
   let meta = outcome ? `<div class="outcome o-${esc(outcome.tone)}"><div class="o-head">${esc(capitalised(outcome.head))}</div>${
     outcome.body ? fold(outcome.body, 6, `outcome:${r?.id || t.id}`, { scope: t.scope }) : ""}</div>` : "";
   const idle = notStartedNote(t, state.tasks);
@@ -604,7 +610,12 @@ export function withoutShown(message, shown) {
 /// answer's own text is never in it, and the line says so.
 function entryHtml(e, shown, scope) {
   const tone = entryTone(e);
-  const note = e.kind === "answer" ? `<div class="sub">What was typed is not recorded — only that someone answered, and why.</div>` : "";
+  // What an answer picked is on the record; what somebody typed never is.
+  const picked = e.kind === "answer" ? pickedLines(e, journal) : null;
+  const offers = ["blocked", "orchestrator_escalated"].includes(e.kind) ? numbered(entryChoice(e)?.options) : [];
+  const note = picked ? `<div class="sub">Picked: ${esc(picked.join(", ") || "none of them")}</div>`
+    : offers.length ? `<div class="sub">Offers ${esc(offers.join(", "))}</div>`
+      : e.kind === "answer" ? `<div class="sub">What was typed is not recorded — only that someone answered, and why.</div>` : "";
   return `
         <div class="entry${tone ? ` e-${tone}` : ""}">
           <div class="when">${timeText(e.at)} · <span class="who" data-source="${esc(e.source)}">${esc(e.source)}</span> · ${esc(entryKindLabel(e.kind))}</div>
@@ -618,7 +629,7 @@ function renderJournal() {
   if (!host) return;
   view?.tabs(tabsNow());
   if (!journal.length) { setHtml(host, `<div class="entry sub">No entries yet.</div>`); return; }
-  const shown = t ? outcomeOf(t, selectedRun(), questionOf(selectedRun()))?.body : "";
+  const shown = t ? outcomeNow(t, selectedRun())?.body : "";
   const newest = journal.slice().reverse();
   const all = journalAll.has(state.open);
   setHtml(host, (all ? newest : newest.slice(0, JOURNAL_FOLD)).map(e => entryHtml(e, shown, t?.scope)).join("")

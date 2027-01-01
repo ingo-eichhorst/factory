@@ -109,8 +109,7 @@ impl Setup {
                     // A press is answered by the gateway that takes the
                     // channel's messages in; without one it would do nothing.
                     Some(run) if item.is_answerable() && !one.reduced && channel.is_some_and(|c| c.inbound.is_some()) => {
-                        let fit = item.options.len() <= crate::escalation::MAX_OPTIONS;
-                        if fit { crate::escalation::buttons(run, &item.options) } else { Vec::new() }
+                        item.choice.as_ref().map(|c| crate::escalation::buttons(run, c, &[])).unwrap_or_default()
                     }
                     _ => Vec::new(),
                 };
@@ -352,7 +351,7 @@ impl L4Service<'_> {
         if setup.reduced(message, ch::find(&setup.channels, channel)) {
             return Ok(());
         }
-        self.question_went_out(run, channel, numbers, &message.id).await
+        self.question_went_out(run, message.item.asked.as_deref(), channel, numbers, &message.id).await
     }
 
     // ============================================================ put in by hand

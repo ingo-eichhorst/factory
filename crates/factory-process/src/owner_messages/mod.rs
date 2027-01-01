@@ -26,6 +26,7 @@ pub mod route;
 pub mod store;
 pub mod sync;
 
+use crate::choice::Choice;
 use crate::operations::{Action, ExceptionKind, Severity};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -203,10 +204,13 @@ pub struct OwnerItem {
     /// The UI fragment that opens exactly this.
     pub href: String,
     pub since: DateTime<Utc>,
-    /// The answers it offers. The one place they are kept, so that a choice
-    /// of several (`#463`, step 2) replaces this field and nothing else.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub options: Vec<String>,
+    /// Which question of its run this is (`choice::Waiting::key`): an answer
+    /// is about the one its sender was shown, and no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
+    /// The answers it offers to pick from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<Choice>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -227,12 +231,16 @@ impl std::fmt::Debug for OwnerItem {
             .field("class", &self.class)
             .field("scope", &self.scope)
             .field("text", &(self.title.len() + self.text.len()))
-            .field("options", &self.options.len())
+            .field("options", &self.options().len())
             .finish()
     }
 }
 
 impl OwnerItem {
+    fn options(&self) -> &[String] {
+        self.choice.as_ref().map(|c| c.options.as_slice()).unwrap_or_default()
+    }
+
     /// An answer typed on the channel can settle it.
     pub fn is_answerable(&self) -> bool {
         self.actions.contains(&Action::Answer)
@@ -249,7 +257,7 @@ impl OwnerItem {
     pub fn blank(&mut self) {
         self.title.clear();
         self.text.clear();
-        self.options.clear();
+        self.choice = None;
         self.recommendation = None;
         self.tried = None;
         self.why_owner = None;
@@ -258,7 +266,7 @@ impl OwnerItem {
     /// SHA-256 over what it says: how the journal names a text, and how a
     /// repeated `factory notify owner` is recognised once the text is gone.
     pub fn digest(&self) -> String {
-        sha256_hex(format!("{}\u{0}{}\u{0}{}", self.title, self.text, self.options.join("\u{0}")).as_bytes())
+        sha256_hex(format!("{}\u{0}{}\u{0}{}", self.title, self.text, self.options().join("\u{0}")).as_bytes())
     }
 }
 
@@ -438,7 +446,8 @@ pub(crate) mod testing {
             text: format!("text of {key}"),
             href: task_href(Some("demo"), "t1"),
             since: at("2026-11-02T09:00:00Z"),
-            options: Vec::new(),
+            asked: None,
+            choice: None,
             actions: Vec::new(),
             recommendation: None,
             tried: None,
@@ -456,7 +465,7 @@ mod tests {
         let mut item = item("blocked:r1:00000000", Class::Question);
         item.title = "a private title".into();
         item.text = "a private question".into();
-        item.options = vec!["a private option".into()];
+        item.choice = Choice::one_of(vec!["a private option".into()]);
         let message = OwnerMessage::new(item, Class::Question, at("2026-11-02T09:00:00Z"));
         let shown = format!("{message:?}");
         assert!(shown.contains("blocked:r1:00000000") && !shown.contains("private"), "{shown}");
@@ -465,7 +474,7 @@ mod tests {
     #[test]
     fn a_settled_message_keeps_what_it_was_and_none_of_its_words() {
         let mut asked = item("blocked:r1:00000000", Class::Question);
-        asked.options = vec!["eu".into(), "us".into()];
+        asked.choice = Choice::one_of(vec!["eu".into(), "us".into()]);
         asked.recommendation = Some("eu".into());
         asked.tried = Some("asked the docs".into());
         asked.why_owner = Some("it costs money".into());

@@ -6,6 +6,7 @@ mod learning;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
+use factory_core::choice::Choice;
 use factory_core::bench::{BenchAttempt, BenchResult, BenchRun, Verdict};
 use factory_core::dataset::{Case, Dataset, DatasetFinding, DatasetSummary};
 use factory_core::dependencies::{AttachmentKind, DependenciesReport};
@@ -1642,12 +1643,59 @@ enum RunCmd {
     },
 }
 
+/// The answers a question offers to pick from (`#463`).
+#[derive(clap::Args)]
+struct ChoiceArgs {
+    /// An answer to pick from, a line of at most 120 characters; repeat it,
+    /// for 2 to 4 answers, or up to 12 with --multi.
+    #[arg(long = "option")]
+    options: Vec<String>,
+    /// Several of them may be picked, not just one.
+    #[arg(long, requires = "options")]
+    multi: bool,
+    /// With --multi, the fewest to pick; without it none is an answer too.
+    #[arg(long, requires = "multi")]
+    min: Option<u32>,
+    /// With --multi, the most to pick.
+    #[arg(long, requires = "multi")]
+    max: Option<u32>,
+}
+
+impl ChoiceArgs {
+    fn choice(self) -> Option<Choice> {
+        let Self { options, multi, min, max } = self;
+        (!options.is_empty()).then_some(Choice { options, multi, min, max })
+    }
+}
+
+/// `--pick 1,3` as positions from 0. `none` picks nothing, and says so.
+fn picked(pick: &[String]) -> Result<Vec<usize>> {
+    let words: Vec<&str> = pick.iter().flat_map(|p| p.split([',', ' '])).filter(|w| !w.is_empty()).collect();
+    if let [none] = words.as_slice() {
+        if none.eq_ignore_ascii_case("none") {
+            return Ok(Vec::new());
+        }
+    }
+    words
+        .iter()
+        .map(|w| match w.parse::<usize>() {
+            Ok(n) if n > 0 => Ok(n - 1),
+            _ => Err(anyhow!("--pick takes the numbers of the options, such as 1,3, or none; not {w:?}")),
+        })
+        .collect()
+}
+
 #[derive(Subcommand)]
 enum DecisionCmd {
     /// Answer the question: the text goes to the blocked agent as the
     /// answer, typed into its session or carried into its resumed one.
     Answer {
-        text: String,
+        #[arg(required_unless_present = "pick")]
+        text: Option<String>,
+        /// Pick from the options the question offers, by number: 1 or 1,3,
+        /// or none. Any text is then a note beside them.
+        #[arg(long)]
+        pick: Vec<String>,
         /// Why, with the evidence. Recorded beside the answer.
         #[arg(long)]
         reason: String,
@@ -1655,13 +1703,14 @@ enum DecisionCmd {
         #[arg(long)]
         task: Option<String>,
     },
-    /// Leave the question to the owner, saying why, with up to four
-    /// options the owner can answer with one press.
+    /// Leave the question to the owner, saying why, with options the owner
+    /// can answer by picking. Without any, the owner gets the ones the
+    /// question came with.
     Escalate {
         #[arg(long)]
         reason: String,
-        #[arg(long = "option")]
-        options: Vec<String>,
+        #[command(flatten)]
+        choice: ChoiceArgs,
         #[arg(long)]
         task: Option<String>,
     },
@@ -1907,7 +1956,13 @@ enum TaskCmd {
     /// and why if you say; your text is not.
     Answer {
         id: String,
-        text: String,
+        #[arg(required_unless_present = "pick")]
+        text: Option<String>,
+        /// Pick from the options the question offers, by number: 1 or 1,3,
+        /// or none. `factory stats attention` lists them. Any text is then a
+        /// note beside them.
+        #[arg(long)]
+        pick: Vec<String>,
         #[arg(long)]
         reason: Option<String>,
     },
@@ -1947,6 +2002,9 @@ enum TaskCmd {
         status: Option<RunStatus>,
         #[arg(short, long)]
         message: Option<String>,
+        /// With `--status blocked`: answers to your question to pick from.
+        #[command(flatten)]
+        choice: ChoiceArgs,
         #[arg(long)]
         result: Option<String>,
         /// On `done`, select one declared `agent:` exit of this workflow node.
@@ -2538,8 +2596,12 @@ async fn main() -> Result<()> {
         Command::Run(cmd) => run_cmd(cli.json, &client, cmd).await,
         Command::Decision(cmd) => {
             let (task, decision) = match cmd {
-                DecisionCmd::Answer { text, reason, task } => (task, Decision::Answer { text, reason }),
-                DecisionCmd::Escalate { reason, options, task } => (task, Decision::Escalate { reason, options }),
+                DecisionCmd::Answer { text, pick, reason, task } => {
+                    (task, Decision::Answer { text: text.unwrap_or_default(), reason, picked: picked(&pick)? })
+                }
+                DecisionCmd::Escalate { reason, choice, task } => {
+                    (task, Decision::Escalate { reason, options: Vec::new(), choice: choice.choice() })
+                }
             };
             let payload = client.send(Request::DecisionResolve { id: need_id(task)?, decision }).await?;
             print(&payload, cli.json, |p| match p {
@@ -6101,6 +6163,9 @@ fn exception_text(e: &ops::Exception) -> String {
     if e.observation {
         flags.push("observation".to_string());
     }
+    if e.answered_at.is_some() {
+        flags.push("answered, waiting for the agent".to_string());
+    }
     if !e.also.is_empty() {
         flags.push(format!("also {}", e.also.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", ")));
     }
@@ -6125,6 +6190,13 @@ fn exception_text(e: &ops::Exception) -> String {
     }
     if !ids.is_empty() {
         out.push_str(&format!("      {}\n", ids.join("  ")));
+    }
+    if let (Some(choice), Some(task)) = (e.choice(), &e.task_id) {
+        for line in choice.numbered().lines() {
+            out.push_str(&format!("      {line}\n"));
+        }
+        let example = if choice.multi { "1,2" } else { "1" };
+        out.push_str(&format!("      pick {}: factory task answer {task} --pick {example}\n", choice.rule()));
     }
     out
 }
@@ -7250,8 +7322,9 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
             })
         }
 
-        TaskCmd::Answer { id, text, reason } => {
-            let payload = client.send(Request::TaskAnswer { id, text, reason }).await?;
+        TaskCmd::Answer { id, text, pick, reason } => {
+            let answer = Request::TaskAnswer { id, text: text.unwrap_or_default(), picked: picked(&pick)?, asked: None, reason };
+            let payload = client.send(answer).await?;
             print(&payload, json, |p| match p {
                 Payload::Text { text } => Some(text.clone()),
                 _ => None,
@@ -7321,6 +7394,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
             id,
             status,
             message,
+            choice,
             result,
             send_to,
             result_file,
@@ -7328,6 +7402,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
             error,
             token,
         } => {
+            let choice = choice.choice();
             if status.is_none()
                 && message.is_none()
                 && result.is_none()
@@ -7350,6 +7425,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                         result,
                         send_to,
                         error,
+                        choice,
                         token,
                     },
                 })
@@ -10818,6 +10894,64 @@ mod tests {
         assert!(!note.contains("nothing starts it"));
     }
 
+    /// `#463`: a blocked report and an escalation offer answers the same way,
+    /// and an answer picks from them by the numbers a person reads.
+    #[test]
+    fn a_question_offers_answers_and_an_answer_picks_from_them() {
+        let report = ["task", "report", "t1", "--status", "blocked", "--message", "which?"];
+        let offers = ["--option", "Docs", "--option", "Tests", "--option", "Version"];
+        let choice = |cli: Cli| match cli.command {
+            Command::Task(TaskCmd::Report { choice, .. }) => choice.choice(),
+            Command::Decision(DecisionCmd::Escalate { choice, .. }) => choice.choice(),
+            _ => panic!("neither asks"),
+        };
+        let options = vec!["Docs".to_string(), "Tests".into(), "Version".into()];
+        assert_eq!(choice(parse(&report)), None, "a report without options is what it always was");
+        assert_eq!(choice(parse(&[&report[..], &offers].concat())), Choice::one_of(options.clone()));
+        let several = Some(Choice { options, multi: true, min: Some(1), max: Some(2) });
+        let bounds = ["--multi", "--min", "1", "--max", "2"];
+        assert_eq!(choice(parse(&[&report[..], &offers, &bounds].concat())), several);
+        assert_eq!(choice(parse(&[&["decision", "escalate", "--reason", "yours"][..], &offers, &bounds].concat())), several);
+        let refused = |args: &[&str]| Cli::try_parse_from([&["factory"], args].concat()).is_err();
+        assert!(refused(&[&report[..], &["--multi"]].concat()), "several of nothing");
+        assert!(refused(&[&report[..], &offers, &["--max", "2"]].concat()), "a maximum of one");
+
+        match parse(&["task", "answer", "t1", "--pick", "1,3", "only the README"]).command {
+            Command::Task(TaskCmd::Answer { text, pick, .. }) => {
+                assert_eq!((picked(&pick).unwrap(), text.as_deref()), (vec![0, 2], Some("only the README")));
+            }
+            _ => panic!("task answer"),
+        }
+        match parse(&["decision", "answer", "--pick", "2", "--reason", "the tests come first"]).command {
+            Command::Decision(DecisionCmd::Answer { text: None, pick, .. }) => assert_eq!(picked(&pick).unwrap(), [1]),
+            _ => panic!("decision answer"),
+        }
+        assert!(refused(&["task", "answer", "t1"]), "neither words nor a pick");
+        assert_eq!(picked(&["1".into(), "3".into()]).unwrap(), [0, 2]);
+        assert_eq!(picked(&["none".into()]).unwrap(), Vec::<usize>::new());
+        for wrong in ["0", "a", "1,none", "-1"] {
+            assert!(picked(&[wrong.into()]).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_attention_list_shows_what_a_question_offers_and_how_to_pick() {
+        let item = |extra: serde_json::Value| -> ops::Exception {
+            let mut item = serde_json::json!({
+                "kind": "blocked", "severity": "high", "scope": "demo", "task_id": "t1", "run_id": "r1", "title": "Tidy up",
+                "since": "2026-10-05T09:00:00Z", "age_s": 60, "reason": "which ones?", "actions": ["answer"]
+            });
+            item.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(item).unwrap()
+        };
+        let plain = exception_text(&item(serde_json::json!({})));
+        assert!(!plain.contains("--pick"), "{plain}");
+        let several = exception_text(&item(serde_json::json!({ "options": ["Docs", "Tests"], "multi": true, "min": 1 })));
+        assert!(several.contains("1. Docs\n      2. Tests\n      pick at least 1: factory task answer t1 --pick 1,2"), "{several}");
+        let answered = exception_text(&item(serde_json::json!({ "answered_at": "2026-10-05T09:01:00Z" })));
+        assert!(answered.contains("[answered, waiting for the agent]"), "{answered}");
+    }
+
     #[test]
     fn the_actions_carry_a_reason_and_an_answer_needs_one() {
         match parse(&["task", "run", "t1", "--reason", "try again"]).command {
@@ -10837,18 +10971,18 @@ mod tests {
             _ => panic!("edit"),
         }
         match parse(&["decision", "escalate", "--reason", "widens the mandate", "--option", "Merge as-is", "--option", "Wait"]).command {
-            Command::Decision(DecisionCmd::Escalate { reason, options, task }) => {
-                assert_eq!((reason.as_str(), options, task), ("widens the mandate", vec!["Merge as-is".to_string(), "Wait".to_string()], None));
+            Command::Decision(DecisionCmd::Escalate { reason, choice, task }) => {
+                assert_eq!((reason.as_str(), choice.options, task), ("widens the mandate", vec!["Merge as-is".to_string(), "Wait".to_string()], None));
             }
             _ => panic!("decision escalate"),
         }
         match parse(&["decision", "answer", "use postgres", "--reason", "the repo already does"]).command {
-            Command::Decision(DecisionCmd::Answer { text, .. }) => assert_eq!(text, "use postgres"),
+            Command::Decision(DecisionCmd::Answer { text, .. }) => assert_eq!(text.as_deref(), Some("use postgres")),
             _ => panic!("decision answer"),
         }
         match parse(&["task", "answer", "t1", "merge as-is"]).command {
-            Command::Task(TaskCmd::Answer { id, text, reason }) => {
-                assert_eq!((id.as_str(), text.as_str(), reason), ("t1", "merge as-is", None));
+            Command::Task(TaskCmd::Answer { id, text, pick, reason }) => {
+                assert_eq!((id.as_str(), text.as_deref(), pick.len(), reason), ("t1", Some("merge as-is"), 0, None));
             }
             _ => panic!("task answer"),
         }

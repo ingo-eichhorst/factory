@@ -189,7 +189,7 @@ pub fn batches(messages: &[OwnerMessage], config: &Notifications, now: DateTime<
     let mut groups: BTreeMap<(Option<Class>, String, Option<String>), Vec<&OwnerMessage>> = BTreeMap::new();
     for message in due {
         let route = config.route(message.class);
-        if !message.item.options.is_empty() {
+        if message.item.choice.is_some() {
             alone.push((message, route));
             continue;
         }
@@ -574,7 +574,7 @@ mod tests {
         let now = at("2026-11-02T09:00:00Z");
         let mut messages: Vec<_> = ["a", "b"].iter().map(|k| message(k, Class::Question, "2026-11-02T09:00:00Z")).collect();
         let mut chosen = message("z", Class::Question, "2026-11-02T08:00:00Z");
-        chosen.item.options = vec!["yes".into(), "no".into()];
+        chosen.item.choice = crate::choice::Choice::one_of(vec!["yes".into(), "no".into()]);
         messages.push(chosen);
         let two = batches(&messages, &config, now);
         assert_eq!(two.iter().map(|b| (b.shape, b.ids.len())).collect::<Vec<_>>(), [(Shape::Single, 1); 3]);

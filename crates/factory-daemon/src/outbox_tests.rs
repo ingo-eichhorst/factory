@@ -6,6 +6,7 @@
 use crate::engine::Engine;
 use crate::interfaces::telegram::engine_tests::{fresh_token, press, private_file, reply, wait_for, Call, FakeBotApi, QuietRuntime, OWNER};
 use chrono::{DateTime, Duration, Utc};
+use factory_core::choice::Choice;
 use factory_core::config::{Config, Factory, Scope};
 use factory_core::protocol::{Envelope, Notified, NotifyOutcome, Payload, Request, Response};
 use factory_core::run::{BlockSource, NewRun, Run, RunPatch, RunStatus, Trigger};
@@ -95,7 +96,7 @@ fn rig(block: &str) -> Rig {
     let database = root.join(".factory/factory.sqlite");
     let store: Arc<dyn factory_core::adapter::TaskStore> = Arc::new(SqliteStore::open(&database).unwrap());
     let mut registry = Registry::with_builtins();
-    registry.add_runtime(Arc::new(QuietRuntime), "test");
+    registry.add_runtime(Arc::new(QuietRuntime::default()), "test");
     let engine = Engine::new(Factory { root: root.clone(), config }, registry, store, PathBuf::from("/bin/factory"), Vec::new())
         .with_owner_message_store(om::store::OwnerMessageStore::open(&database).unwrap());
     Rig { engine: Arc::new(engine), root, bot }
@@ -117,12 +118,23 @@ fn item(key: &str, class: Class, since: &str) -> OwnerItem {
         text: format!("text of {key}"),
         href: "#demo/proc/environments".into(),
         since: at(since),
-        options: Vec::new(),
+        asked: None,
+        choice: None,
         actions: Vec::new(),
         recommendation: None,
         tried: None,
         why_owner: None,
     }
+}
+
+async fn wait_for_entry(rig: &Rig, task: &Task, kind: &str) -> TaskEntry {
+    for _ in 0..200 {
+        if let Some(entry) = rig.journal(&task.id).await.into_iter().find(|e| e.kind == kind) {
+            return entry;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("no {kind} entry: {:?}", rig.kinds(&task.id).await);
 }
 
 fn said(items: &[OwnerItem]) -> Gathered {
@@ -214,6 +226,10 @@ impl Rig {
 
     /// A run of `task` whose agent asked `question`.
     async fn asks(&self, task: &Task, question: &str) -> Run {
+        self.asks_with(task, question, None).await
+    }
+
+    async fn asks_with(&self, task: &Task, question: &str, choice: Option<&Choice>) -> Run {
         let session = SessionRef { runtime: "quiet".into(), handle: uuid::Uuid::new_v4().to_string(), meta: Default::default() };
         let patch = RunPatch {
             status: Some(RunStatus::Blocked),
@@ -223,8 +239,33 @@ impl Rig {
             ..Default::default()
         };
         let run = self.run(task, &format!("tok-{}", uuid::Uuid::new_v4()), patch).await;
-        self.engine.l4_service().entry(&task.id, TaskEntry::new("agent", "blocked", question).in_run(&run.id)).await;
+        let mut said = TaskEntry::new("agent", "blocked", question).in_run(&run.id);
+        if let Some(choice) = choice {
+            said = said.with_data(serde_json::json!({ "choice": choice }));
+        }
+        self.engine.l4_service().entry(&task.id, said).await;
         run
+    }
+
+    /// The message `run`'s question went out as.
+    async fn sent_as(&self, run: &Run) -> i64 {
+        let sent = self.journal(&run.task_id).await.into_iter().rfind(|e| e.kind == crate::escalation::ESCALATION_SENT_KIND).expect("it was sent");
+        sent.data.unwrap()["message_ids"][0].as_i64().unwrap()
+    }
+
+    /// The gateway that takes in what the owner writes on `phone`, until the
+    /// guard is dropped.
+    fn serve(&self) -> tokio::sync::watch::Sender<bool> {
+        use factory_core::adapter::interface::Interface;
+        let (stop, rx) = tokio::sync::watch::channel(false);
+        let ctx = factory_core::adapter::interface::InterfaceContext {
+            config: factory_core::config::InterfaceConfig { kind: "telegram".into(), settings: Default::default() },
+            root: self.root.clone(),
+            factory_dir: self.root.join(".factory"),
+        };
+        let engine = self.engine.clone();
+        tokio::spawn(async move { Arc::new(crate::interfaces::telegram::TelegramInterface::new("phone")).serve(engine, ctx, rx).await });
+        stop
     }
 
     async fn notify(&self, token: Option<&str>, text: &str, class: Option<Class>, key: Option<&str>) -> Result<Notified, String> {
@@ -553,23 +594,12 @@ async fn a_question_is_asked_once_and_a_reply_answers_it() {
     assert!(!serde_json::to_string(&sent).unwrap().contains("region"), "{sent:?}");
     let id = sent.data.unwrap()["message_ids"][0].as_i64().unwrap();
 
-    let (stop, rx) = tokio::sync::watch::channel(false);
-    let ctx = factory_core::adapter::interface::InterfaceContext {
-        config: factory_core::config::InterfaceConfig { kind: "telegram".into(), settings: Default::default() },
-        root: rig.root.clone(),
-        factory_dir: rig.root.join(".factory"),
-    };
-    let engine = rig.engine.clone();
-    tokio::spawn(async move {
-        use factory_core::adapter::interface::Interface;
-        Arc::new(crate::interfaces::telegram::TelegramInterface::new("phone")).serve(engine, ctx, rx).await
-    });
+    let _gateway = rig.serve();
     rig.bot.push(reply(1, 500, id, "eu-central"));
     wait_for("the confirmation", || rig.bot.sent().into_iter().find(|c| c.replies_to() == Some(500))).await;
     rig.look(noon + Duration::minutes(10)).await;
     let message = rig.message(&format!("blocked:{}", run.id)).await;
     assert_eq!((message.state, message.settled_by.as_deref()), (State::Answered, Some("the owner on phone")));
-    let _ = stop.send(true);
 }
 
 #[tokio::test]
@@ -586,9 +616,62 @@ async fn an_escalated_questions_options_are_buttons_that_answer_it() {
     assert!(asked.text().contains("Why you: Merging outside the rule is yours to decide."), "{}", asked.text());
     let data = asked.button("Suppress, then merge").unwrap();
     assert_eq!(data, format!("ans:{}:1", run.id));
-    let (_, option) = rig.engine.l4_service().escalation_option("phone", &run.id, 1).await.unwrap();
-    assert_eq!(option, "Suppress, then merge", "though the record of the send does not hold it");
-    let _ = press(1, OWNER, &data, 1);
+    assert!(asked.text().contains("1. Merge as-is\n2. Suppress, then merge") && asked.text().contains("Press a button"), "{}", asked.text());
+
+    let _gateway = rig.serve();
+    rig.bot.push(press(1, OWNER, &data, rig.sent_as(&run).await));
+    let answer = wait_for_entry(&rig, &task, "answer").await.data.unwrap();
+    assert_eq!((&answer["picked"], &answer["reason"]), (&serde_json::json!([1]), &"chose on phone".into()), "though the record of the send holds no option");
+}
+
+/// An answered question waits for nobody, though its run is blocked until the
+/// agent goes on. What the daemon itself holds the same run for later does.
+#[tokio::test]
+async fn a_run_answered_once_is_still_reported_when_the_daemon_holds_it() {
+    let rig = rig(ROUTES);
+    let task = rig.task("demo", "Deploy the site", |_| {}).await;
+    let run = rig.asks(&task, "Which region?").await;
+    let answered = TaskEntry::new("owner", crate::operations::ANSWER_KIND, "answered by the owner").in_run(&run.id);
+    rig.engine.l4_service().entry(&task.id, answered).await;
+    let noon = Utc::now().date_naive().and_hms_opt(12, 0, 0).unwrap().and_utc();
+    rig.look(noon).await;
+    assert!(rig.messages().await.iter().all(|m| m.item.run_id.as_deref() != Some(run.id.as_str())), "{:?}", rig.messages().await);
+
+    let held = RunPatch { blocked_source: Some(BlockSource::Verification), ..Default::default() };
+    rig.engine.l4.store.update_run(&run.id, &held).await.unwrap();
+    rig.look(noon + Duration::minutes(1)).await;
+    let message = rig.message(&format!("blocked:{}", run.id)).await;
+    assert!(message.is_open() && !message.item.is_answerable(), "{message:?}");
+}
+
+/// Step 2's ticks work under a message the outbox sent, and a tick under one
+/// that has been overtaken picks nothing.
+#[tokio::test]
+async fn a_question_with_several_answers_is_ticked_under_the_outboxs_message() {
+    let rig = rig(ROUTES);
+    let task = rig.task("demo", "Tidy up", |_| {}).await;
+    let several = Choice { options: ["Docs", "Tests", "Version"].map(String::from).to_vec(), multi: true, min: Some(1), max: None };
+    let run = rig.asks_with(&task, "Which of these?", Some(&several)).await;
+    rig.look(Utc::now().date_naive().and_hms_opt(12, 0, 0).unwrap().and_utc()).await;
+    let asked = rig.bot.sent().into_iter().find(|c| c.text().contains("Which of these?")).unwrap();
+    assert!(asked.text().contains("Tick at least 1 of them and press Send"), "{}", asked.text());
+    assert_eq!(asked.button("☐ 1. Docs").unwrap(), format!("tick:{}:0:0", run.id));
+
+    let _gateway = rig.serve();
+    let message = rig.sent_as(&run).await;
+    rig.bot.push(press(1, OWNER, &format!("tick:{}:0:0", run.id), message));
+    rig.bot.push(press(2, OWNER, &format!("tick:{}:2:0", run.id), message));
+    rig.bot.push(press(3, OWNER, &format!("tick:{}:send:0", run.id), message));
+    let answer = wait_for_entry(&rig, &task, "answer").await.data.unwrap();
+    assert_eq!(answer["picked"], serde_json::json!([0, 2]));
+
+    // Asked again with other options: the old message's numbers mean
+    // nothing under them.
+    let other = Choice { options: ["Nothing", "Everything"].map(String::from).to_vec(), ..Default::default() };
+    let data = serde_json::json!({ "choice": other });
+    rig.engine.l4_service().entry(&task.id, TaskEntry::new("agent", "blocked", "Which of these?").in_run(&run.id).with_data(data)).await;
+    let refused = rig.engine.l4_service().escalated_question("phone", Some(message), None).await;
+    assert!(refused.err().unwrap().to_string().contains("asked another one since"));
 }
 
 #[tokio::test]
@@ -597,7 +680,7 @@ async fn a_channel_marked_reduced_learns_of_a_sensitive_scope_only_that_somethin
     let mut secret = item("q", Class::Question, "2026-11-02T09:00:00Z");
     secret.scope = Some("private".into());
     secret.title = "Letter to the doctor".into();
-    secret.options = vec!["Send it".into(), "Keep it".into()];
+    secret.choice = Choice::one_of(vec!["Send it".into(), "Keep it".into()]);
     secret.actions = vec![Action::Answer];
     secret.run_id = Some("no-such-run".into());
     let open = item("p", Class::Question, "2026-11-02T09:00:00Z");
@@ -779,7 +862,7 @@ async fn neither_the_journal_nor_the_log_says_what_was_said_or_to_whom() {
     let mut asked = item("q", Class::Question, "2026-11-02T09:00:00Z");
     asked.title = "MARKERTITLE".into();
     asked.text = "MARKERTEXT".into();
-    asked.options = vec!["MARKEROPTION".into(), "other".into()];
+    asked.choice = Choice::one_of(vec!["MARKEROPTION".into(), "other".into()]);
     asked.why_owner = Some("MARKERREASON".into());
     let mut alarm = item("u", Class::Urgent, "2026-11-02T09:00:00Z");
     alarm.text = "MARKERALARM".into();

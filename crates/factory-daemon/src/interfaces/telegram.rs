@@ -27,6 +27,10 @@
 //!
 //! What is pending a confirmation lives only in memory, for ten minutes: a
 //! restart forgets it, and a button pressed after that says it expired.
+//!
+//! What is ticked under a question with several answers (`#463`) lives in
+//! memory too, but a restart loses nothing a person saw: every button also
+//! carries the ticks it was drawn with, and those count then (`tick`).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -87,8 +91,13 @@ impl Interface<Engine> for TelegramInterface {
         // whoever started the daemon, rather than on the first message.
         snapshot.scope(&inbound.scope)?;
         engine.resolve_agent(&inbound.scope, &inbound.agent)?;
+        // The daemon sends blocked runs' questions to this channel itself
+        // (`daemon.escalation`), each one answerable by a reply: the
+        // gateway's own "waiting for you" would only say it twice.
+        let escalates = snapshot.config.daemon.escalation.channel.as_deref() == Some(self.channel.as_str());
         let gateway = Arc::new(Gateway {
             engine,
+            escalates,
             channel: self.channel.clone(),
             consumer: format!("telegram-gateway-{}", uuid::Uuid::new_v4()),
             words: Words(inbound.language.unwrap_or_default()),
@@ -106,7 +115,13 @@ struct State {
     proposals: Vec<Proposal>,
     /// Tasks a message became, by id, and the message each answers.
     awaiting: HashMap<String, Awaiting>,
+    /// What is ticked under a question, by its message, oldest first.
+    ticks: Vec<(i64, Vec<usize>)>,
 }
+
+/// How many questions' ticks are remembered. One beyond them falls back on
+/// what its buttons say, as after a restart.
+const TICKS_KEPT: usize = 50;
 
 struct Awaiting {
     message: i64,
@@ -449,6 +464,8 @@ impl Words {
 
 struct Gateway {
     engine: Arc<Engine>,
+    /// The daemon sends this channel the questions blocked runs ask.
+    escalates: bool,
     channel: String,
     consumer: String,
     inbound: InboundDecl,
@@ -605,6 +622,7 @@ impl Gateway {
                     "ok" => self.decide(id, true, message).await,
                     "no" => self.decide(id, false, message).await,
                     crate::escalation::ANSWER_BUTTON => self.choose(id, message).await,
+                    crate::escalation::TICK_BUTTON => self.tick(id, message).await,
                     _ => self.say(message, self.words.expired(), Vec::new()).await,
                 }
             }
@@ -725,8 +743,8 @@ impl Gateway {
         }
         self.record(InboundKind::Proposed, format!("asked the owner to confirm: {question}"), what).await;
         let buttons = vec![
-            Button { text: self.words.yes(), data: format!("ok:{id}") },
-            Button { text: self.words.no(), data: format!("no:{id}") },
+            Button { text: self.words.yes(), data: format!("ok:{id}"), row: false },
+            Button { text: self.words.no(), data: format!("no:{id}"), row: false },
         ];
         let text = if preface.trim().is_empty() { question } else { format!("{preface}\n\n{question}") };
         self.say(Some(message), text, buttons).await;
@@ -887,7 +905,7 @@ impl Gateway {
         let request = Request::EscalationReply { channel: self.channel.clone(), message: to, text: text.to_string() };
         let said = match self.ask(request).await {
             Ok(Payload::Text { text }) => format!("✓ {text}"),
-            Err((code, _)) if code == "not_found" => return false,
+            Err((code, _)) if code == "task_not_found" => return false,
             Err((_, why)) => why,
             Ok(other) => format!("{other:?}"),
         };
@@ -900,7 +918,7 @@ impl Gateway {
         let Some((run, option)) = pressed.rsplit_once(':').and_then(|(run, n)| Some((run, n.parse().ok()?))) else {
             return self.say(message, self.words.expired(), Vec::new()).await;
         };
-        let request = Request::EscalationChoose { channel: self.channel.clone(), run: run.to_string(), option };
+        let request = Request::EscalationChoose { channel: self.channel.clone(), run: run.to_string(), option, message };
         let said = match self.ask(request).await {
             Ok(Payload::Text { text }) => format!("✓ {text}"),
             Err((_, why)) => why,
@@ -909,13 +927,65 @@ impl Gateway {
         self.say(message, said, Vec::new()).await;
     }
 
-    /// The daemon says by itself that a run is blocked, each question
-    /// answerable by a reply: the gateway's own "waiting for you" would only
-    /// say it twice. Asked each time, because `notifications:` (`#463`) is
-    /// changed while the daemon runs.
-    fn escalates(&self) -> bool {
-        let config = self.engine.factory_snapshot().config;
-        config.notifications.is_some() || config.daemon.escalation.channel.as_deref() == Some(self.channel.as_str())
+    /// A press under a question that takes several answers: tick or untick
+    /// an option and draw the buttons again, or send what is ticked.
+    ///
+    /// The ticks remembered here win over the ones the button was drawn
+    /// with: of two quick presses the second comes from a keyboard that does
+    /// not show the first yet, and would undo it. A restart forgets them,
+    /// and then the button's own count, which is what the person is looking
+    /// at; that also makes a press Telegram delivers twice across a restart
+    /// the same tick, not two. A redraw that failed forgets them as well:
+    /// whether it arrived is not known, and the keyboard will say.
+    async fn tick(&self, pressed: &str, message: Option<i64>) {
+        let (Some(press), Some(message)) = (crate::escalation::Tick::read(pressed), message) else {
+            return self.say(message, self.words.expired(), Vec::new()).await;
+        };
+        let remembered = self.state.lock().unwrap().ticks.iter().find(|(m, _)| *m == message).map(|(_, ticked)| ticked.clone());
+        let before = remembered.unwrap_or(press.ticked);
+        let mut picked = before.clone();
+        if let Some(option) = press.option {
+            match picked.iter().position(|i| *i == option) {
+                Some(at) => drop(picked.remove(at)),
+                None => picked.push(option),
+            }
+            picked.sort_unstable();
+        }
+        let request = Request::EscalationPick {
+            channel: self.channel.clone(),
+            run: press.run,
+            message,
+            picked: picked.clone(),
+            send: press.option.is_none(),
+        };
+        let (keep, said) = match self.ask(request).await {
+            Ok(Payload::Ok) => (Some(picked), None),
+            Ok(Payload::Text { text }) => (None, Some(format!("✓ {text}"))),
+            // Refused: one too many, or Send with too few. Nothing changed
+            // on the screen, so nothing changes here.
+            Err((code, why)) if code == "bad_request" => (Some(before), Some(why)),
+            Err((_, why)) => (None, Some(self.words.failed(&why))),
+            Ok(other) => (None, Some(format!("{other:?}"))),
+        };
+        {
+            let mut state = self.state.lock().unwrap();
+            state.ticks.retain(|(m, _)| *m != message);
+            if let Some(ticked) = keep {
+                state.ticks.push((message, ticked));
+            }
+            let over = state.ticks.len().saturating_sub(TICKS_KEPT);
+            state.ticks.drain(..over);
+        }
+        if let Some(said) = said {
+            self.say(Some(message), said, Vec::new()).await;
+        }
+    }
+
+    /// The daemon says by itself that a run is blocked: on this channel, or
+    /// through the outbox (`#463`). Asked each time, because `notifications:`
+    /// is changed while the daemon runs.
+    fn told_by_the_daemon(&self) -> bool {
+        self.escalates || self.engine.factory_snapshot().config.notifications.is_some()
     }
 
     /// Look at every waiting answer once.
@@ -925,7 +995,7 @@ impl Gateway {
         for (id, message, told_blocked) in waiting {
             let task = match self.ask(Request::TaskGet { id: id.clone() }).await {
                 Ok(Payload::Task { task }) => task,
-                Err((code, _)) if code == "not_found" => {
+                Err((code, _)) if code == "task_not_found" => {
                     self.state.lock().unwrap().awaiting.remove(&id);
                     continue;
                 }
@@ -933,7 +1003,7 @@ impl Gateway {
             };
             match task.status {
                 // The daemon sent the question itself, as a reply here.
-                TaskStatus::Blocked if self.escalates() => {}
+                TaskStatus::Blocked if self.told_by_the_daemon() => {}
                 TaskStatus::Blocked => {
                     let (at, why) = self.blocked_reason(&task.id).await;
                     if told_blocked.is_some() && told_blocked >= at {

@@ -588,10 +588,14 @@ impl std::fmt::Debug for OutgoingFile {
 
 /// A button under a message (`#338`): what it says, and what its press
 /// hands back through the inbound poll. Telegram allows 64 bytes of data.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Button {
     pub text: String,
     pub data: String,
+    /// It begins a row of its own, below the buttons before it: a list to
+    /// tick (`#463`), rather than a few short answers side by side.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub row: bool,
 }
 
 /// One send through a channel: the command L4 gives, through L3, to L2.
@@ -649,19 +653,30 @@ pub fn reply_parameters(id: i64) -> String {
     serde_json::json!({ "message_id": id, "allow_sending_without_reply": true }).to_string()
 }
 
-/// `reply_markup` for one row of buttons, or why it cannot be sent.
+/// `reply_markup` for the buttons under a message -- side by side, a new row
+/// wherever one begins it -- or why it cannot be sent.
 pub fn inline_keyboard(buttons: &[Button]) -> std::result::Result<String, String> {
-    if buttons.len() > 8 {
-        return Err("at most 8 buttons go under one message".into());
-    }
+    let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
     for button in buttons {
         if button.text.trim().is_empty() || button.data.is_empty() || button.data.len() > 64 {
             return Err("a button needs a label and 1 to 64 bytes of data".into());
         }
+        if button.row || rows.is_empty() {
+            rows.push(Vec::new());
+        }
+        if let Some(row) = rows.last_mut() {
+            row.push(serde_json::json!({ "text": button.text, "callback_data": button.data }));
+        }
     }
-    let row: Vec<_> = buttons.iter().map(|b| serde_json::json!({ "text": b.text, "callback_data": b.data })).collect();
-    Ok(serde_json::json!({ "inline_keyboard": [row] }).to_string())
+    if rows.len() > MAX_BUTTON_ROWS || rows.iter().any(|row| row.len() > 8) {
+        return Err(format!("at most 8 buttons go in a row, and {MAX_BUTTON_ROWS} rows under one message"));
+    }
+    Ok(serde_json::json!({ "inline_keyboard": rows }).to_string())
 }
+
+/// The rows of buttons under one message: twelve options to tick and Send,
+/// with room to spare.
+const MAX_BUTTON_ROWS: usize = 16;
 
 // ------------------------------------------------------------------ inbound
 
@@ -1005,6 +1020,9 @@ pub enum Receipt {
 #[async_trait::async_trait]
 pub trait ChannelSends: CommandPort<Level = L2> + Send + Sync {
     async fn deliver(&self, outgoing: Outgoing) -> Result<Receipt>;
+    /// Put `buttons` under a `message` sent before, in place of its own
+    /// (`#463`).
+    async fn redraw_buttons(&self, channel: &str, message: i64, buttons: Vec<Button>) -> Result<()>;
 }
 
 #[cfg(test)]
@@ -1251,7 +1269,7 @@ mod tests {
         let to_two = Outgoing { reply_to: Some(2), ..base.clone() };
         assert_ne!(to_one.digest(&[]), plain);
         assert_ne!(to_one.digest(&[]), to_two.digest(&[]));
-        let asked = Outgoing { buttons: vec![Button { text: "Ja".into(), data: "ok:1".into() }], ..base.clone() };
+        let asked = Outgoing { buttons: vec![Button { text: "Ja".into(), data: "ok:1".into(), row: false }], ..base.clone() };
         assert_ne!(asked.digest(&[]), plain);
         // A reminder reads like what it reminds of, and has to arrive.
         let (first, again) = (Outgoing { nonce: Some("s1".into()), ..base.clone() }, Outgoing { nonce: Some("s2".into()), ..base.clone() });
@@ -1263,12 +1281,21 @@ mod tests {
         // a build of this crate alone sorts them. Telegram reads either.
         let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
         assert_eq!(json(&reply_parameters(42)), serde_json::json!({ "message_id": 42, "allow_sending_without_reply": true }));
-        let keyboard = inline_keyboard(&[Button { text: "Ja".into(), data: "ok:1".into() }, Button { text: "Nein".into(), data: "no:1".into() }]).unwrap();
+        let button = |text: &str, data: &str| Button { text: text.into(), data: data.into(), row: false };
+        let keyboard = inline_keyboard(&[button("Ja", "ok:1"), button("Nein", "no:1")]).unwrap();
         assert_eq!(
             json(&keyboard),
             serde_json::json!({ "inline_keyboard": [[{ "text": "Ja", "callback_data": "ok:1" }, { "text": "Nein", "callback_data": "no:1" }]] })
         );
-        assert!(inline_keyboard(&[Button { text: "x".into(), data: "y".repeat(65) }]).is_err());
+        assert!(inline_keyboard(&[button("x", &"y".repeat(65))]).is_err());
+        assert!(inline_keyboard(&vec![button("x", "y"); 9]).is_err());
+
+        // A list to tick: a row each.
+        let ticks: Vec<Button> = ["a", "b", "Send"].iter().map(|t| Button { row: true, ..button(t, "d") }).collect();
+        let rows: serde_json::Value = serde_json::from_str(&inline_keyboard(&ticks).unwrap()).unwrap();
+        assert_eq!(rows["inline_keyboard"].as_array().unwrap().iter().map(|r| r.as_array().unwrap().len()).collect::<Vec<_>>(), [1, 1, 1]);
+        assert!(inline_keyboard(&vec![Button { row: true, ..button("x", "y") }; 13]).is_ok(), "twelve options and Send");
+        assert!(inline_keyboard(&vec![Button { row: true, ..button("x", "y") }; 17]).is_err());
     }
 
     #[test]

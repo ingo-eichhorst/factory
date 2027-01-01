@@ -738,6 +738,7 @@ mod tests {
                     result: Some("ok".into()),
                     send_to: None,
                     error: None,
+                    choice: None,
                     token: run.token.clone(),
                 },
             )

@@ -283,3 +283,34 @@ async fn all_physical_stores_preserve_populated_legacy_tables_and_unknown_receip
     drop((credential_owner, infrastructure_owner, conn));
     std::fs::remove_file(path).unwrap();
 }
+
+/// `#463`: the outbox is two tables of L4's own in the same database. Opening
+/// it, and writing to it, leaves every other owner's rows as they were.
+#[tokio::test]
+async fn the_outbox_adds_its_own_tables_and_touches_nothing_else() {
+    use factory_process::owner_messages::store::OwnerMessageStore;
+    let path = std::env::temp_dir().join(format!("factory-outbox-upgrade-{}.sqlite", uuid::Uuid::new_v4()));
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(LEGACY_SCHEMA).unwrap();
+    conn.execute("INSERT INTO renewal_push_receipts VALUES ('unknown', ?1, 'attempted')", [AT]).unwrap();
+    let (before, rows) = (schema(&conn), dump(&conn));
+
+    let item = serde_json::from_value(json!({
+        "key": "server:shop", "kind": "server", "source": "environments", "class": "urgent",
+        "title": "shop is down", "text": "", "href": "", "since": AT
+    }))
+    .unwrap();
+    let message = factory_process::owner_messages::OwnerMessage::new(item, factory_process::owner_messages::Class::Urgent, AT.parse().unwrap());
+    let store = OwnerMessageStore::open(&path).unwrap();
+    store.write(vec![message.clone()]).await.unwrap();
+    drop(store);
+    assert_eq!(OwnerMessageStore::open(&path).unwrap().list(true, 10).await.unwrap(), [message], "kept across a restart");
+
+    let own = |name: &str| name.starts_with("owner_message");
+    let (mine, others): (Vec<_>, Vec<_>) = schema(&conn).into_iter().partition(|(name, _)| own(name));
+    assert_eq!(others, before);
+    assert!(mine.len() >= 2);
+    assert_eq!(dump(&conn).into_iter().filter(|(name, _)| !own(name)).collect::<Vec<_>>(), rows);
+    drop(conn);
+    std::fs::remove_file(path).unwrap();
+}

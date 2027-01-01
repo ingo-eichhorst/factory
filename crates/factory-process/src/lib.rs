@@ -8,6 +8,7 @@
 //! use factory_core::task::Task;
 //! ```
 pub mod assignment;
+pub mod choice;
 pub mod control_plan;
 pub mod creation;
 pub mod evidence_store;

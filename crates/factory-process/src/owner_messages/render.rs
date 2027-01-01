@@ -9,6 +9,7 @@
 
 use super::config::{Language, Notifications};
 use super::{inbox_href, Class, OwnerItem, OwnerMessage, SOURCE_NOTIFY};
+use crate::choice::Choice;
 use crate::operations::Action;
 use std::collections::BTreeMap;
 
@@ -19,8 +20,10 @@ const LIST_TEXT: usize = 160;
 const LIST_LIMIT: usize = 3500;
 const TEXT_LIMIT: usize = super::NOTIFY_LIMIT;
 /// The same with options or the orchestrator's notes beside it, so that one
-/// message stays one.
+/// message stays one: a long list of options takes its room from the text,
+/// and never more than this of it.
 const TEXT_LIMIT_BESIDE: usize = 2000;
+const OPTIONS_ROOM: usize = 1000;
 const TITLE_LIMIT: usize = 300;
 const ASIDE_LIMIT: usize = 200;
 /// At most this many texts of `factory notify owner` in one list, each of
@@ -34,7 +37,8 @@ pub struct Frame<'a> {
     pub link_base: Option<&'a str>,
     /// A reply on this channel reaches Factory.
     pub takes_replies: bool,
-    /// The options go out as buttons, so the text need not list them.
+    /// There is a button for each option. The text lists them all the same:
+    /// a phone cuts a long button short, and a reply names one by its number.
     pub buttons: bool,
     /// The channel that did not work, when this one stands in for it.
     pub instead_of: Option<&'a str>,
@@ -86,6 +90,44 @@ impl Words {
     }
     fn in_scope(&self, scope: &str) -> String {
         format!("{} {scope}", self.pick("in scope", "im Scope"))
+    }
+    /// How to answer what offers `choice`, with a button for each option or
+    /// without.
+    fn how(&self, choice: Option<&Choice>, buttons: bool) -> String {
+        let Some(choice) = choice else {
+            return self.pick("Reply to this message to answer it.", "Antworte auf diese Nachricht, um sie zu beantworten.").into();
+        };
+        let count = self.count(choice);
+        match (self.0, choice.multi, buttons) {
+            (Language::En, false, true) => "Press a button, or reply to this message with a number or in your own words.".into(),
+            (Language::En, false, false) => "Reply to this message with a number or in your own words.".into(),
+            (Language::En, true, true) => {
+                format!("Tick {count} of them and press Send, or reply to this message with their numbers, such as 1 3, or in your own words.")
+            }
+            (Language::En, true, false) => {
+                format!("Pick {count} of them: reply to this message with their numbers, such as 1 3, or in your own words.")
+            }
+            (Language::De, false, true) => "Drück einen Knopf oder antworte auf diese Nachricht mit einer Nummer oder in eigenen Worten.".into(),
+            (Language::De, false, false) => "Antworte auf diese Nachricht mit einer Nummer oder in eigenen Worten.".into(),
+            (Language::De, true, true) => {
+                format!("Hake {count} davon an und drück „Send“, oder antworte auf diese Nachricht mit den Nummern, etwa 1 3, oder in eigenen Worten.")
+            }
+            (Language::De, true, false) => {
+                format!("Wähle {count} davon: Antworte auf diese Nachricht mit den Nummern, etwa 1 3, oder in eigenen Worten.")
+            }
+        }
+    }
+    /// `Choice::rule` in the configured language.
+    fn count(&self, choice: &Choice) -> String {
+        let (least, most, all) = (choice.least(), choice.most(), choice.options.len());
+        match (self.0, least, most) {
+            (Language::En, ..) => choice.rule(),
+            (Language::De, 0, most) if most >= all => "beliebig viele".into(),
+            (Language::De, 0, most) => format!("höchstens {most}"),
+            (Language::De, least, most) if least == most => format!("genau {least}"),
+            (Language::De, least, most) if most >= all => format!("mindestens {least}"),
+            (Language::De, least, most) => format!("{least} bis {most}"),
+        }
     }
     fn instead_of(&self, channel: &str) -> String {
         match self.0 {
@@ -168,13 +210,15 @@ pub fn single(shown: Shown<'_>, frame: &Frame<'_>) -> String {
             ":"
         };
         parts.push(format!("{} {}{place}{asks}", icon(message.class), shorten(&one_line(&item.title), TITLE_LIMIT)));
+        // As `Choice::numbered`, but for what an older CLI sent unchecked.
+        let option = |(i, text): (usize, &String)| format!("{}. {}", i + 1, shorten(&one_line(text), ASIDE_LIMIT));
+        let options = item.choice.as_ref().map(|c| c.options.iter().enumerate().map(option).collect::<Vec<_>>().join("\n"));
         if !item.text.is_empty() {
-            let alone = item.options.is_empty() && item.why_owner.is_none() && item.tried.is_none() && item.recommendation.is_none();
-            parts.push(shorten(item.text.trim(), if alone { TEXT_LIMIT } else { TEXT_LIMIT_BESIDE }));
+            let alone = options.is_none() && item.why_owner.is_none() && item.tried.is_none() && item.recommendation.is_none();
+            let beside = TEXT_LIMIT_BESIDE - options.as_deref().map_or(0, units).min(OPTIONS_ROOM);
+            parts.push(shorten(item.text.trim(), if alone { TEXT_LIMIT } else { beside }));
         }
-        if !item.options.is_empty() && !frame.buttons {
-            parts.push(item.options.iter().map(|o| format!("– {}", shorten(&one_line(o), ASIDE_LIMIT))).collect::<Vec<_>>().join("\n"));
-        }
+        parts.extend(options);
         for (label, said) in [
             (words.pick("Why you", "Warum du"), &item.why_owner),
             (words.pick("Tried", "Versucht"), &item.tried),
@@ -187,7 +231,7 @@ pub fn single(shown: Shown<'_>, frame: &Frame<'_>) -> String {
     }
     let mut end = Vec::new();
     if item.is_answerable() && frame.takes_replies && !reduced {
-        end.push(words.pick("Reply to this message to answer it.", "Antworte auf diese Nachricht, um sie zu beantworten.").to_string());
+        end.push(words.how(item.choice.as_ref(), frame.buttons));
     }
     end.extend(link(frame, &item.href));
     end.extend(frame.instead_of.map(|c| words.instead_of(c)));
@@ -305,7 +349,7 @@ mod tests {
         asked.title = "Deploy the site".into();
         asked.text = "Which region?".into();
         asked.actions = vec![Action::Answer, Action::Cancel];
-        asked.options = vec!["Frankfurt".into(), "Dublin".into()];
+        asked.choice = Choice::one_of(vec!["Frankfurt".into(), "Dublin".into()]);
         OwnerMessage::new(asked, Class::Question, at("2026-11-02T09:00:00Z"))
     }
 
@@ -324,12 +368,16 @@ mod tests {
         let asked = question();
         assert_eq!(
             single(open(&asked), &frame(Language::En)),
-            "❓ Deploy the site (demo) is waiting for your answer:\n\nWhich region?\n\n– Frankfurt\n– Dublin\n\n\
-             Reply to this message to answer it.\nhttps://factory.example.net/#demo/proc/tasks/task/t1"
+            "❓ Deploy the site (demo) is waiting for your answer:\n\nWhich region?\n\n1. Frankfurt\n2. Dublin\n\n\
+             Reply to this message with a number or in your own words.\nhttps://factory.example.net/#demo/proc/tasks/task/t1"
         );
         let german = single(open(&asked), &Frame { buttons: true, ..frame(Language::De) });
-        assert!(german.starts_with("❓ Deploy the site (demo) wartet auf deine Antwort:\n\nWhich region?\n\nAntworte"), "{german}");
+        assert!(german.starts_with("❓ Deploy the site (demo) wartet auf deine Antwort:\n\nWhich region?\n\n1. Frankfurt\n2. Dublin\n\nDrück einen Knopf"), "{german}");
+        let mut free = question();
+        free.item.choice = None;
+        assert!(single(open(&free), &frame(Language::En)).contains("Which region?\n\nReply to this message to answer it.\n"));
         let send_only = single(open(&asked), &Frame { takes_replies: false, link_base: None, ..frame(Language::En) });
+        assert!(send_only.ends_with("2. Dublin"), "no promise the channel cannot keep: {send_only}");
         assert!(!send_only.contains("Reply") && !send_only.contains("http"), "no promise the channel cannot keep: {send_only}");
     }
 
@@ -376,6 +424,21 @@ mod tests {
     }
 
     #[test]
+    fn a_question_with_several_answers_says_how_many_and_how() {
+        let mut asked = question();
+        let mut how = |min, max, buttons, language| {
+            asked.item.choice = Some(Choice { options: ["a", "b", "c"].map(String::from).to_vec(), multi: true, min, max });
+            single(open(&asked), &Frame { buttons, ..frame(language) })
+        };
+        assert!(how(Some(1), None, true, Language::En).contains("3. c\n\nTick at least 1 of them and press Send, or reply"));
+        assert!(how(None, None, false, Language::En).contains("Pick any number of them: reply"));
+        for (min, max, count) in [(None, None, "beliebig viele"), (None, Some(2), "höchstens 2"), (Some(2), Some(2), "genau 2"), (Some(1), None, "mindestens 1"), (Some(1), Some(2), "1 bis 2")] {
+            assert!(how(min, max, true, Language::De).contains(&format!("Hake {count} davon an")), "{count}");
+        }
+        assert!(how(None, None, false, Language::De).contains("Wähle beliebig viele davon"));
+    }
+
+    #[test]
     fn a_sensitive_scope_in_a_bundle_is_a_count_and_one_link() {
         let messages = [plain("a", "private"), plain("b", "app"), plain("c", "private")];
         let shown: Vec<_> = messages.iter().map(|m| Shown { message: m, reduced: m.item.scope.as_deref() == Some("private") }).collect();
@@ -387,7 +450,7 @@ mod tests {
     #[test]
     fn a_list_of_different_classes_marks_each() {
         let (mut a, b) = (question(), plain("b", "demo"));
-        a.item.options.clear();
+        a.item.choice = None;
         let said = list(&[open(&a), open(&b)], &frame(Language::En));
         assert!(said.starts_with("ℹ️ 2 messages") && said.contains("• ❓ Deploy the site") && said.contains("• ℹ️ title of b"), "{said}");
     }
@@ -423,11 +486,20 @@ mod tests {
         let mut asked = question();
         asked.item.text = "word ".repeat(2000);
         asked.item.title = "title ".repeat(200);
-        asked.item.options = vec!["option ".repeat(100); 4];
         for said in [&mut asked.item.tried, &mut asked.item.why_owner, &mut asked.item.recommendation] {
             *said = Some("because ".repeat(100));
         }
-        assert!(units(&single(open(&asked), &frame(Language::En))) < 4096);
+        asked.sends = 2;
+        let twelve = Choice { options: (10..22).map(|n| format!("{n}{}", "o".repeat(118))).collect(), multi: true, ..Default::default() };
+        assert_eq!(twelve.validate(), Ok(()));
+        // What an older CLI sent with an escalation nobody checked.
+        for choice in [twelve, Choice { options: vec!["option ".repeat(100); 4], ..Default::default() }] {
+            asked.item.choice = Some(choice);
+            for language in [Language::En, Language::De] {
+                let said = single(open(&asked), &Frame { buttons: true, instead_of: Some("phone"), ..frame(language) });
+                assert!(units(&said) < 4096 && said.contains("word word") && said.contains("\n4. "), "{}", units(&said));
+            }
+        }
     }
 
     #[test]

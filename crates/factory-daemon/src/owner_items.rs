@@ -14,6 +14,7 @@
 //! count. A changed key is a new message to the owner.
 
 use crate::engine::Engine;
+use crate::escalation::{Asking, Question};
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use factory_core::error::Result;
@@ -62,7 +63,8 @@ fn item(source: &str, kind: &str, key: String, class: Class, title: String, text
         text,
         href: String::new(),
         since,
-        options: Vec::new(),
+        asked: None,
+        choice: None,
         actions: Vec::new(),
         recommendation: None,
         tried: None,
@@ -82,15 +84,19 @@ fn slot(at: DateTime<Utc>) -> String {
 
 // ============================================================== the sources
 
-/// The attention queue, but for what it only noticed. `questions` are those
-/// of its blocked runs that wait for an answer; one the owner is not to hear
-/// of yet is not in the result.
-fn from_operations(attention: &[Exception], questions: &BTreeMap<String, crate::escalation::Asking>) -> Vec<OwnerItem> {
+/// The attention queue, but for what it only noticed. `turns` says of its
+/// blocked runs whose turn they are; one that is not the owner's is not in
+/// the result.
+fn from_operations(attention: &[Exception], turns: &BTreeMap<String, Asking>) -> Vec<OwnerItem> {
     let mut items = Vec::new();
     let mut keys = BTreeSet::new();
     for e in attention.iter().filter(|e| !e.observation) {
-        let asking = e.run_id.as_ref().and_then(|run| questions.get(run));
-        if let Some(item) = from_exception(e, asking) {
+        let question = match e.run_id.as_ref().and_then(|run| turns.get(run)) {
+            Some(Asking::Held) => continue,
+            Some(Asking::Owner(question)) => Some(question),
+            Some(Asking::Nothing) | None => None,
+        };
+        if let Some(item) = from_exception(e, question) {
             // Two agents on one credential are one thing to renew.
             if keys.insert(item.key.clone()) {
                 items.push(item);
@@ -100,7 +106,7 @@ fn from_operations(attention: &[Exception], questions: &BTreeMap<String, crate::
     items
 }
 
-fn from_exception(e: &Exception, asking: Option<&crate::escalation::Asking>) -> Option<OwnerItem> {
+fn from_exception(e: &Exception, question: Option<&Question>) -> Option<OwnerItem> {
     let run = e.run_id.as_deref().unwrap_or_default();
     let task = e.task_id.as_deref().unwrap_or_default();
     let scope = e.scope.as_deref();
@@ -121,11 +127,8 @@ fn from_exception(e: &Exception, asking: Option<&crate::escalation::Asking>) -> 
         }
         ExceptionKind::Blocked if e.actions.contains(&Action::AcceptRework) => (format!("rework:{run}"), named.to_string(), task_href()),
         ExceptionKind::Blocked => {
-            if asking.is_some_and(|a| a.held) {
-                return None;
-            }
-            let question = asking.map_or(e.reason.as_str(), |a| a.question.as_str());
-            (format!("blocked:{run}:{}", short_digest(question)), named.to_string(), task_href())
+            let asked = question.map_or_else(|| short_digest(&e.reason), |q| q.asked.clone());
+            (format!("blocked:{run}:{asked}"), named.to_string(), task_href())
         }
         ExceptionKind::FailedExhausted => (format!("failed_exhausted:{run}"), named.to_string(), task_href()),
         ExceptionKind::Aging => (format!("aging:{run}"), named.to_string(), task_href()),
@@ -144,8 +147,8 @@ fn from_exception(e: &Exception, asking: Option<&crate::escalation::Asking>) -> 
         ExceptionKind::CredentialExpiring => (format!("credential_expiring:{named}"), format!("Credential {named}"), inbox_href(scope)),
         ExceptionKind::TriggeredSignpost => return None,
     };
-    let text = match (e.kind, asking) {
-        (ExceptionKind::Blocked, Some(a)) if kind != om::KIND_APPROVAL => a.question.clone(),
+    let text = match (e.kind, question) {
+        (ExceptionKind::Blocked, Some(q)) if kind != om::KIND_APPROVAL => q.text.clone(),
         _ => e.reason.clone(),
     };
     let mut item = item(om::SOURCE_OPERATIONS, kind, key, route::class_of(e.kind), title, text, e.since);
@@ -155,12 +158,13 @@ fn from_exception(e: &Exception, asking: Option<&crate::escalation::Asking>) -> 
     item.run_id = e.run_id.clone();
     item.agent = e.agent.clone();
     item.href = href;
-    item.options = e.options.clone();
+    item.asked = question.map(|q| q.asked.clone()).or_else(|| e.asked.clone());
+    item.choice = e.choice();
     item.actions = e.actions.clone();
-    item.why_owner = asking.and_then(|a| a.why.clone());
+    item.why_owner = question.and_then(|q| q.why.clone());
     // Blocked, and nobody asked anything: a prompt its harness shows. There
     // is no question a reply could answer.
-    if kind == ExceptionKind::Blocked.as_str() && asking.is_none() {
+    if kind == ExceptionKind::Blocked.as_str() && question.is_none() {
         item.actions.retain(|a| *a != Action::Answer);
     }
     Some(item)
@@ -369,12 +373,10 @@ impl Engine {
     /// The attention queue's items, and the credentials it speaks of.
     async fn owner_items_of_operations(&self, now: DateTime<Utc>) -> Result<(Vec<OwnerItem>, BTreeSet<(String, String, String)>)> {
         let report = self.operations_report(None, HealthWindow::Week, false).await?;
-        let mut questions = BTreeMap::new();
+        let mut turns = BTreeMap::new();
         for e in report.attention.iter().filter(|e| e.kind == ExceptionKind::Blocked && e.actions.contains(&Action::Answer)) {
             let Some(run) = &e.run_id else { continue };
-            if let Some(asking) = self.l4_service().asking(run, now).await? {
-                questions.insert(run.clone(), asking);
-            }
+            turns.insert(run.clone(), self.l4_service().asking(run, now).await?);
         }
         let suffix = factory_environment::openshell::instance_suffix(&self.factory_snapshot().config.instance.id);
         let credentials = report
@@ -387,7 +389,7 @@ impl Engine {
                 (e.scope.clone().unwrap_or_default(), e.agent.clone().unwrap_or_default(), on_the_gateway)
             })
             .collect();
-        Ok((from_operations(&report.attention, &questions), credentials))
+        Ok((from_operations(&report.attention, &turns), credentials))
     }
 
     async fn owner_items_of_skills(&self) -> Result<Vec<OwnerItem>> {
@@ -469,7 +471,6 @@ pub(crate) async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::escalation::Asking;
     use serde_json::{json, Value};
 
     const NOW: &str = "2026-11-02T09:00:00Z";
@@ -487,19 +488,19 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
-    fn asking(question: &str, held: bool) -> Asking {
-        Asking { question: question.into(), held, why: None }
+    fn question(text: &str, asked: &str) -> Question {
+        Question { asked: asked.into(), text: text.into(), why: None }
     }
 
     /// The ages, counts and words of a thing move while it is the same thing;
     /// what makes it another thing is in the key.
     #[test]
     fn a_key_holds_while_the_thing_does_and_says_nothing_of_it() {
-        let key = |e: &Exception, a: Option<&Asking>| from_exception(e, a).unwrap().key;
+        let key = |e: &Exception, q: Option<&Question>| from_exception(e, q).unwrap().key;
         let blocked = exception("blocked", json!({ "run_id": "r1", "actions": ["answer", "cancel"] }));
-        let first = key(&blocked, Some(&asking("Which region, Frankfurt?", false)));
-        assert!(first.starts_with("blocked:r1:") && !first.contains("region"), "{first}");
-        assert_ne!(first, key(&blocked, Some(&asking("And which size?", false))), "another question of the same run");
+        assert_eq!(key(&blocked, Some(&question("Which region, Frankfurt?", "0a1b2c3d"))), "blocked:r1:0a1b2c3d");
+        let prompt = key(&blocked, None);
+        assert!(prompt.starts_with("blocked:r1:") && !prompt.contains("why"), "{prompt}");
 
         for (kind, more, expected) in [
             ("blocked", json!({ "run_id": "r1", "actions": ["approve", "reject", "cancel"] }), "approval:r1"),
@@ -528,7 +529,7 @@ mod tests {
     #[test]
     fn what_is_held_back_or_only_noticed_is_no_item_and_one_credential_is_one() {
         let blocked = exception("blocked", json!({ "run_id": "r1", "actions": ["answer", "cancel"] }));
-        let held = BTreeMap::from([("r1".to_string(), asking("Which region?", true))]);
+        let held = BTreeMap::from([("r1".to_string(), Asking::Held)]);
         let credential = |agent: &str| exception("credential_expiring", json!({ "agent": agent, "title": "github" }));
         let items = from_operations(
             &[blocked, exception("triggered_signpost", json!({ "observation": true })), credential("lead"), credential("scout")],
@@ -541,7 +542,7 @@ mod tests {
     fn a_block_nobody_asked_anything_about_offers_no_answer() {
         let prompt = exception("blocked", json!({ "run_id": "r1", "actions": ["answer", "cancel"] }));
         assert!(!from_exception(&prompt, None).unwrap().is_answerable());
-        let asked = from_exception(&prompt, Some(&asking("Which region?", false))).unwrap();
+        let asked = from_exception(&prompt, Some(&question("Which region?", "0a1b2c3d"))).unwrap();
         assert!(asked.is_answerable() && asked.text == "Which region?");
     }
 

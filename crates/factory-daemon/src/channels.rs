@@ -200,6 +200,29 @@ impl L2Service<'_> {
         Ok(Receipt::Sent { id: record.id, messages, documents })
     }
 
+    /// Put `buttons` under `message` in place of its own (`#463`): one
+    /// `editMessageReplyMarkup`, in the channel's one chat. Nothing is sent,
+    /// so the repeat ledger has no part in it, and buttons that are there
+    /// already are no failure.
+    pub(crate) async fn redraw_buttons(&self, name: &str, message: i64, buttons: &[ch::Button]) -> Result<()> {
+        let factory = self.wiring.snapshot();
+        let channel = ch::find(&factory.config.channels, name)
+            .ok_or_else(|| refused(format!("no channel {name:?} is declared in the instance root's channels:")))?
+            .clone();
+        let keyboard = ch::inline_keyboard(buttons).map_err(refused)?;
+        let token = read(&channel, &channel.token, "token", &factory.config.secrets).await?;
+        let chat = read(&channel, &channel.chat, "chat", &factory.config.secrets).await?;
+        let fields =
+            [Field::Text("chat_id", chat.clone()), Field::Text("message_id", message.to_string()), Field::Text("reply_markup", keyboard)];
+        let why = match call_value(channel.api_base(), &token, "editMessageReplyMarkup", &fields, CALL_TIMEOUT).await {
+            Ok(_) => return Ok(()),
+            Err(Failed::Refused(refusal)) if refusal.said.contains("message is not modified") => return Ok(()),
+            Err(Failed::Refused(refusal)) => refusal.to_string(),
+            Err(Failed::Unreachable(why)) => why,
+        };
+        Err(FactoryError::adapter(format!("channel {}", channel.name), ch::redact(&why, &[token.as_str(), chat.as_str()])))
+    }
+
     /// `Request::ChannelPoll` (`#338`): one `getUpdates` for `channel`'s bot
     /// token on behalf of `consumer`, which must be the token's one
     /// consumer. `offset` is the first update the caller has not handled;

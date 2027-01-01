@@ -12,6 +12,7 @@ pub mod building;
 pub mod budget;
 pub mod channels;
 pub mod chat;
+pub use factory_process::choice;
 pub mod config;
 pub mod conformance;
 pub mod control_plan;
