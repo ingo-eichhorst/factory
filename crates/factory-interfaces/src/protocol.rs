@@ -279,7 +279,7 @@ pub enum Request {
     /// A reply, on `channel`, to the channel message `message` -- answering
     /// the question it carried (`daemon.escalation`) as `task.answer`
     /// would. Numbers pick from the options it offered, by fixed rules
-    /// (`factory_process::choice::parse_reply`). `not_found` when that message
+    /// (`factory_process::choice::parse_reply`). `task_not_found` when that message
     /// carried no question, so the gateway takes the reply as any other
     /// message. The owner's gateway's alone.
     #[serde(rename = "escalation.reply")]
