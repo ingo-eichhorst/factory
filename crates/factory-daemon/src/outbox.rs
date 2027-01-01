@@ -8,6 +8,11 @@
 //! what is due, hand it down to L3 (`Commands<L4, L3Port>`), which passes it
 //! to the channel's owner in L2, and write down what became of it.
 //!
+//! A channel with a bridge takes a message into its queue and says later how
+//! far it got. That is read, not told: every pass begins with
+//! `ChannelDeliveriesFact`. What did not go within `fallback_after` is taken
+//! back from the queue and goes to the fallback, so it arrives once.
+//!
 //! Nothing here knows a source by name. `factory notify owner` is the one
 //! other way in (`queue`).
 //!
@@ -25,36 +30,43 @@ use factory_core::protocol::{
 };
 use factory_core::task::TaskEntry;
 use factory_environment::channels::{self as ch, ChannelDecl, Outgoing, Receipt, Sensitive};
-use factory_kernel::ScopeTree;
+use factory_kernel::{ChannelDeliveriesFact, DeliveryState, ScopeTree};
 use factory_process::owner_messages::config::{Notifications, SendTiming};
 use factory_process::owner_messages::render::{self, Frame, Shown};
 use factory_process::owner_messages::route::{self, Batch, Shape};
 use factory_process::owner_messages::store::OwnerMessageStore;
 use factory_process::owner_messages::sync::{self, Change, Gathered};
-use factory_process::owner_messages::{sha256_hex, Class, OwnerItem, OwnerMessage, Send, SendState, State, OUTBOX_JOURNAL};
-use std::collections::BTreeMap;
+use factory_process::owner_messages::{sha256_hex, Class, Leg, OnItsWay, OwnerItem, OwnerMessage, Send, SendState, State, OUTBOX_JOURNAL};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How far back a run's journal is read for the answer that settled it.
 const ANSWER_ENTRIES: u32 = 50;
+/// How far back a send may reach that a bridge still reports on.
+const FOLLOWED_DAYS: i64 = 14;
 /// How many messages `factory notifications list` shows unless told.
 const LISTED: u32 = 100;
 
 /// L4's outbox state: the two tables, and what keeps two writers apart.
 pub(crate) struct Outbox {
-    store: OwnerMessageStore,
+    pub(crate) store: OwnerMessageStore,
     /// One pass at a time, sends included.
     pass: tokio::sync::Mutex<()>,
     /// Held while rows are read, changed and written back, and never while
     /// something is being sent: `factory notify owner` does not wait for a
     /// channel that hangs.
     edit: tokio::sync::Mutex<()>,
+    /// One reader of what the bridges reported: a pass, or a reply that
+    /// cannot wait for one.
+    follow: tokio::sync::Mutex<()>,
+    /// One reply at a time, so that the same one is not taken twice.
+    replies: tokio::sync::Mutex<()>,
     /// Something was put in, or the routes were changed: look now.
     wake: tokio::sync::Notify,
 }
 
 impl Outbox {
     pub(crate) fn new(store: OwnerMessageStore) -> Self {
-        Self { store, pass: Default::default(), edit: Default::default(), wake: Default::default() }
+        Self { store, pass: Default::default(), edit: Default::default(), follow: Default::default(), replies: Default::default(), wake: Default::default() }
     }
 }
 
@@ -68,9 +80,9 @@ impl crate::engine::Engine {
 }
 
 /// The block in effect, and what of the instance it is read against.
-struct Setup {
-    config: Notifications,
-    channels: Vec<ChannelDecl>,
+pub(crate) struct Setup {
+    pub(crate) config: Notifications,
+    pub(crate) channels: Vec<ChannelDecl>,
     scopes: ScopeTree,
     sensitive: Vec<String>,
 }
@@ -88,14 +100,24 @@ impl Setup {
     }
 
     /// Whether `channel` may say of `message` only that it is there.
-    fn reduced(&self, message: &OwnerMessage, channel: Option<&ChannelDecl>) -> bool {
+    pub(crate) fn reduced(&self, message: &OwnerMessage, channel: Option<&ChannelDecl>) -> bool {
         channel.is_none_or(|c| c.sensitive() == Sensitive::Reduced)
             && self.lineage(message.item.scope.as_deref()).iter().any(|s| self.sensitive.contains(s))
     }
 
+    /// `href` as an address the owner can open from anywhere, when one is set.
+    pub(crate) fn link(&self, href: &str) -> Option<String> {
+        render::link(&Frame::new(&self.config), href)
+    }
+
+    /// The same for the channel that has it now.
+    fn reduced_on_its_way(&self, message: &OwnerMessage) -> bool {
+        message.on_its_way.as_ref().is_some_and(|w| self.reduced(message, ch::find(&self.channels, &w.channel)))
+    }
+
     /// The frame for a send on `name`.
     fn frame<'a>(&'a self, channel: Option<&ChannelDecl>, buttons: bool, instead_of: Option<&'a str>) -> Frame<'a> {
-        Frame { takes_replies: channel.is_some_and(|c| c.inbound.is_some()), buttons, instead_of, ..Frame::new(&self.config) }
+        Frame { takes_replies: channel.is_some_and(ChannelDecl::takes_replies), buttons, instead_of, ..Frame::new(&self.config) }
     }
 
     /// `members` as one text for `channel`, and the buttons under it.
@@ -133,7 +155,7 @@ fn facts(message: &OwnerMessage) -> serde_json::Value {
 }
 
 impl L4Service<'_> {
-    fn setup(&self) -> Option<Setup> {
+    pub(crate) fn setup(&self) -> Option<Setup> {
         let snapshot = self.wiring.snapshot();
         let config = snapshot.config.notifications.clone()?;
         // Unless the block says otherwise, what the orchestrator is kept out
@@ -151,13 +173,22 @@ impl L4Service<'_> {
         )
     }
 
-    async fn outbox_entry(&self, kind: &str, message: String, data: serde_json::Value) {
+    pub(crate) async fn outbox_entry(&self, kind: &str, message: String, data: serde_json::Value) {
         self.entry(OUTBOX_JOURNAL, TaskEntry::new("daemon", kind, message).with_data(data)).await;
     }
 
     /// Resolves when somebody put a message in or changed the routes.
     pub(crate) async fn outbox_woken(&self) {
         self.state.outbox.wake.notified().await;
+    }
+
+    pub(crate) fn wake_outbox(&self) {
+        self.state.outbox.wake.notify_one();
+    }
+
+    /// Held while one reply is read and carried out.
+    pub(crate) async fn replies_lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.state.outbox.replies.lock().await
     }
 
     // ================================================================ a pass
@@ -168,6 +199,7 @@ impl L4Service<'_> {
     pub(crate) async fn outbox_pass(&self, gathered: Gathered, now: DateTime<Utc>) -> Result<()> {
         let Some(setup) = self.setup() else { return Ok(()) };
         let _pass = self.state.outbox.pass.lock().await;
+        self.follow_deliveries(&setup, now).await?;
         let open = self.bring_up_to_date(&setup, &gathered, now).await?;
         let by_id: BTreeMap<&str, &OwnerMessage> = open.iter().map(|m| (m.id.as_str(), m)).collect();
         for batch in route::batches(&open, &setup.config, now) {
@@ -180,9 +212,138 @@ impl L4Service<'_> {
         Ok(())
     }
 
+    /// What the bridges reported since the last pass, on the sends it is
+    /// about and on the messages in them.
+    pub(crate) async fn follow_deliveries(&self, setup: &Setup, now: DateTime<Utc>) -> Result<()> {
+        let _follow = self.state.outbox.follow.lock().await;
+        let deliveries = self.wiring.facts().get::<ChannelDeliveriesFact>(&now).await?.deliveries;
+        let channels: BTreeSet<&str> = deliveries.iter().map(|d| d.channel.as_str()).collect();
+        let by_id: BTreeMap<&str, &factory_kernel::ChannelDelivery> = deliveries.iter().map(|d| (d.id.as_str(), d)).collect();
+        for channel in channels {
+            for mut send in self.state.outbox.store.sends(channel, now - Duration::days(FOLLOWED_DAYS)).await? {
+                let Some(delivery) = send.delivery.as_deref().and_then(|id| by_id.get(id)) else { continue };
+                let state = match delivery.state {
+                    DeliveryState::Queued => SendState::Queued,
+                    DeliveryState::Sent => SendState::Sent,
+                    DeliveryState::Delivered => SendState::Delivered,
+                    DeliveryState::Read => SendState::Read,
+                    DeliveryState::Failed => SendState::Failed,
+                };
+                let ids: Vec<String> = delivery.channel_id.iter().cloned().collect();
+                let (moved, named) = (state != send.state, !ids.is_empty() && ids != send.channel_ids);
+                if !moved && !named {
+                    continue;
+                }
+                let went = moved && state != SendState::Failed && matches!(send.state, SendState::Queued | SendState::Failed);
+                send.state = state;
+                if named {
+                    send.channel_ids = ids;
+                }
+                // The messages first: a daemon that goes down in between
+                // finds the same report again, and it changes nothing twice.
+                let about = if send.line.is_none() { self.messages_follow(setup, &send, delivery.error.as_deref(), now).await? } else { Vec::new() };
+                let mut data = serde_json::json!({ "channel": channel, "state": state, "messages": about.iter().map(facts).collect::<Vec<_>>() });
+                if let Some(other) = &send.instead_of {
+                    data["instead_of"] = other.clone().into();
+                }
+                if let Some(line) = send.line {
+                    data["line"] = serde_json::json!(line);
+                }
+                let n = send.message_ids.len();
+                self.state.outbox.store.record_send(send).await?;
+                if went {
+                    self.outbox_entry("owner_message_sent", format!("{n} message(s) sent to {channel}"), data.clone()).await;
+                }
+                match state {
+                    SendState::Delivered | SendState::Read if moved => {
+                        self.outbox_entry("owner_message_arrived", format!("{n} message(s) on {channel}: {}", delivery.state.as_str()), data).await
+                    }
+                    SendState::Failed if moved => {
+                        self.outbox_entry("owner_message_failed", format!("{channel} did not take {n} message(s)"), data).await;
+                        tracing::warn!(channel, "a message to the owner was not sent; `factory notifications list` says why");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // What only had to arrive, and whose bridge never heard whether.
+        let _edit = self.state.outbox.edit.lock().await;
+        let mut over = self.state.outbox.store.known(now).await?;
+        over.retain(|m| m.is_open() && route::went_long_ago(m, now) && !setup.reduced_on_its_way(m));
+        for message in &mut over {
+            message.settle(State::Settled, "sent", now);
+        }
+        self.state.outbox.store.write(over.clone()).await?;
+        for message in &over {
+            self.journal_settled(message).await;
+        }
+        Ok(())
+    }
+
+    /// One report on the open messages `send` carried; those messages.
+    async fn messages_follow(&self, setup: &Setup, send: &Send, error: Option<&str>, now: DateTime<Utc>) -> Result<Vec<OwnerMessage>> {
+        let _edit = self.state.outbox.edit.lock().await;
+        let mut rows = self.state.outbox.store.get(&send.message_ids).await?;
+        rows.retain(OwnerMessage::is_open);
+        let channel = ch::find(&setup.channels, &send.channel);
+        let mut changed = Vec::new();
+        for message in &mut rows {
+            let told = !setup.reduced(message, channel);
+            if route::reported(message, send, told, error, &setup.config, now) {
+                message.due_at = route::next_due(message, &setup.config, now);
+                changed.push(message.clone());
+            }
+        }
+        self.state.outbox.store.write(changed.clone()).await?;
+        for message in changed.iter().filter(|m| !m.is_open()) {
+            self.journal_settled(message).await;
+        }
+        Ok(rows)
+    }
+
+    /// Take `way` back from its bridge's queue, for every message in it:
+    /// whether it will not go any more. What the bridge has in its hands
+    /// stays, and the next pass knows whether it went.
+    async fn recall(&self, setup: &Setup, way: &OnItsWay, now: DateTime<Utc>) -> Result<bool> {
+        if !self.wiring.l3().port().withdraw(&way.channel, &way.delivery).await? {
+            return Ok(false);
+        }
+        {
+            let _edit = self.state.outbox.edit.lock().await;
+            let mut rows = self.state.outbox.store.known(now).await?;
+            rows.retain(|m| m.is_open() && m.on_its_way.as_ref().is_some_and(|w| w.delivery == way.delivery));
+            for message in &mut rows {
+                message.on_its_way = None;
+                message.due_at = route::next_due(message, &setup.config, now);
+            }
+            self.state.outbox.store.write(rows).await?;
+        }
+        if let Some(send) = self.state.outbox.store.send(&way.send).await?.filter(|s| s.delivery.as_ref() == Some(&way.delivery)) {
+            self.state.outbox.store.record_send(Send { state: SendState::Failed, ..send }).await?;
+        }
+        let data = serde_json::json!({ "channel": way.channel });
+        self.outbox_entry("owner_message_recalled", format!("a message was taken back from the bridge of {}", way.channel), data).await;
+        Ok(true)
+    }
+
+    /// Nobody has to hear any more what these were, or has read it: what of
+    /// them a bridge still has to send is not sent.
+    async fn recall_the_needless(&self, setup: &Setup, known: &[OwnerMessage], rows: &BTreeMap<String, OwnerMessage>, now: DateTime<Utc>) -> Result<()> {
+        let waiting = |m: &&OwnerMessage| m.on_its_way.as_ref().is_some_and(|w| w.leg == Leg::Queued);
+        let needed = |m: &OwnerMessage| rows.get(&m.id).is_some_and(|r| r.is_open() && !matches!(r.state, State::Read | State::Answered));
+        let queued: Vec<&OwnerMessage> = known.iter().filter(|m| m.is_open()).filter(waiting).collect();
+        let kept: BTreeSet<&str> = queued.iter().filter(|m| needed(m)).filter_map(|m| Some(m.on_its_way.as_ref()?.delivery.as_str())).collect();
+        let needless: BTreeMap<&str, &OnItsWay> =
+            queued.iter().filter_map(|m| m.on_its_way.as_ref()).map(|w| (w.delivery.as_str(), w)).filter(|(id, _)| !kept.contains(id)).collect();
+        for way in needless.into_values() {
+            self.recall(setup, way, now).await?;
+        }
+        Ok(())
+    }
+
     /// The open messages after one look at the sources.
     async fn bring_up_to_date(&self, setup: &Setup, gathered: &Gathered, now: DateTime<Utc>) -> Result<Vec<OwnerMessage>> {
-        let _edit = self.state.outbox.edit.lock().await;
+        let edit = self.state.outbox.edit.lock().await;
         let known = self.state.outbox.store.known(now - Duration::minutes(sync::FLAP_MINUTES)).await?;
         let mut changes = sync::sync(&known, gathered, &|item| setup.class_for(item), now);
         for change in &mut changes {
@@ -202,6 +363,7 @@ impl L4Service<'_> {
         let before: BTreeMap<&str, &OwnerMessage> = known.iter().map(|m| (m.id.as_str(), m)).collect();
         let changed: Vec<OwnerMessage> = rows.values().filter(|m| before.get(m.id.as_str()) != Some(m)).cloned().collect();
         self.state.outbox.store.write(changed).await?;
+        drop(edit);
 
         for change in &changes {
             let message = change.message();
@@ -212,6 +374,7 @@ impl L4Service<'_> {
                 Change::Refreshed(_) => {}
             }
         }
+        self.recall_the_needless(setup, &known, &rows, now).await?;
         Ok(rows.into_values().filter(OwnerMessage::is_open).collect())
     }
 
@@ -248,7 +411,9 @@ impl L4Service<'_> {
             .find(|e| [crate::operations::ANSWER_KIND, "approved", "rework_accepted"].contains(&e.kind.as_str()) && e.at >= message.item.since)?;
         let said = |key: &str| answer.data.as_ref().and_then(|d| d.get(key)?.as_str());
         let by = said("by").unwrap_or(if answer.source == "owner" { "the owner" } else { &answer.source });
-        let on = said("reason").and_then(|r| r.strip_prefix("replied on ").or_else(|| r.strip_prefix("chose on ")));
+        // An approval's entry has its reason as its text.
+        let reason = said("reason").or((answer.kind != crate::operations::ANSWER_KIND).then_some(answer.message.as_str()));
+        let on = reason.and_then(|r| r.strip_prefix("replied on ").or_else(|| r.strip_prefix("chose on ")));
         Some(match on {
             Some(channel) => format!("{by} on {channel}"),
             None => by.to_string(),
@@ -260,7 +425,21 @@ impl L4Service<'_> {
     /// One send: on its route's channel, or on the fallback when that one
     /// does not take it.
     async fn send_batch(&self, setup: &Setup, batch: &Batch, members: &[&OwnerMessage], now: DateTime<Utc>) -> Result<()> {
-        let tries = std::iter::once((batch.channel.as_str(), None))
+        // What a bridge still has of these is taken back first, so that it
+        // does not arrive a second time. When it is too late for that, this
+        // waits: the next pass knows more.
+        let queued: BTreeMap<&str, &OnItsWay> = members
+            .iter()
+            .filter_map(|m| m.on_its_way.as_ref())
+            .filter(|w| w.leg == Leg::Queued)
+            .map(|w| (w.delivery.as_str(), w))
+            .collect();
+        for way in queued.into_values() {
+            if !self.recall(setup, way, now).await? {
+                return Ok(());
+            }
+        }
+        let tries = std::iter::once((batch.channel.as_str(), batch.instead_of.as_deref()))
             .chain(batch.fallback.as_deref().map(|f| (f, Some(batch.channel.as_str()))));
         let mut why = String::new();
         for (channel, instead_of) in tries {
@@ -281,19 +460,40 @@ impl L4Service<'_> {
                 id,
                 channel: channel.to_string(),
                 message_ids: batch.ids.clone(),
+                digests: members.iter().map(|m| m.digest.clone()).collect(),
                 channel_ids: Vec::new(),
                 reminder: members.iter().map(|m| m.sends).max().unwrap_or_default(),
                 at: now,
                 state: SendState::Sent,
                 instead_of: instead_of.map(str::to_string),
+                delivery: None,
+                line: None,
             };
             match receipt {
+                // In the queue of the channel's bridge. The send first: a
+                // message that is on its way without one is never heard of.
+                Ok(Receipt::Queued { id: delivery }) => {
+                    (send.state, send.delivery) = (SendState::Queued, Some(delivery.clone()));
+                    let way = OnItsWay {
+                        send: send.id.clone(),
+                        delivery,
+                        channel: channel.to_string(),
+                        at: now,
+                        digest: String::new(),
+                        stood_in: instead_of.is_some(),
+                        leg: Leg::Queued,
+                    };
+                    self.state.outbox.store.record_send(send).await?;
+                    self.with_the_bridge(setup, members, &way, now).await?;
+                    self.outbox_entry("owner_message_handed", format!("{} message(s) handed to the bridge of {channel}", members.len()), data).await;
+                    return Ok(());
+                }
                 Ok(receipt) => {
                     // A repeat is a send of before the daemon went down: it
                     // arrived, and nobody could write so.
                     let numbers = match receipt {
                         Receipt::Sent { messages, .. } => messages,
-                        Receipt::Repeat { .. } => Vec::new(),
+                        Receipt::Repeat { .. } | Receipt::Queued { .. } => Vec::new(),
                     };
                     send.channel_ids = numbers.iter().map(i64::to_string).collect();
                     let told = |m: &OwnerMessage| !setup.reduced(m, ch::find(&setup.channels, channel));
@@ -316,7 +516,7 @@ impl L4Service<'_> {
     }
 
     /// Hand one text down to its channel.
-    async fn deliver(&self, channel: &str, text: String, buttons: Vec<ch::Button>, nonce: String) -> Result<Receipt> {
+    pub(crate) async fn deliver(&self, channel: &str, text: String, buttons: Vec<ch::Button>, nonce: String) -> Result<Receipt> {
         let outgoing = Outgoing {
             channel: channel.to_string(),
             text,
@@ -341,6 +541,22 @@ impl L4Service<'_> {
         rows.retain(|m| m.is_open() && sent.get(m.id.as_str()) == Some(&m.digest.as_str()));
         for message in &mut rows {
             what(message);
+            message.due_at = route::next_due(message, &setup.config, now);
+        }
+        self.state.outbox.store.write(rows).await
+    }
+
+    /// Write down that a bridge has `members`, each with what it says there:
+    /// one whose text was replaced meanwhile has to be taken back again.
+    async fn with_the_bridge(&self, setup: &Setup, members: &[&OwnerMessage], way: &OnItsWay, now: DateTime<Utc>) -> Result<()> {
+        let _edit = self.state.outbox.edit.lock().await;
+        let digests: BTreeMap<&str, &str> = members.iter().map(|m| (m.id.as_str(), m.digest.as_str())).collect();
+        let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+        let mut rows = self.state.outbox.store.get(&ids).await?;
+        rows.retain(OwnerMessage::is_open);
+        for message in &mut rows {
+            let digest = digests.get(message.id.as_str()).map(|d| d.to_string()).unwrap_or_default();
+            route::handed(message, OnItsWay { digest, ..way.clone() });
             message.due_at = route::next_due(message, &setup.config, now);
         }
         self.state.outbox.store.write(rows).await
@@ -412,7 +628,7 @@ impl L4Service<'_> {
                 .map(|c| ChannelView {
                     name: c.name.clone(),
                     kind: c.kind.as_str().into(),
-                    inbound: c.inbound.is_some(),
+                    inbound: c.takes_replies(),
                     sensitive: c.sensitive(),
                 })
                 .collect(),
@@ -459,12 +675,18 @@ impl L4Service<'_> {
         let setup = self.setup().ok_or_else(Self::no_outbox)?;
         let channel = setup.config.route(class).channel;
         let text = render::test(class, &setup.frame(ch::find(&setup.channels, &channel), false, None));
-        let error = self.deliver(&channel, text, Vec::new(), uuid::Uuid::new_v4().to_string()).await.err().map(|e| e.to_string());
-        let sent = error.is_none();
-        let (kind, said) = if sent { ("owner_message_sent", "a test went to") } else { ("owner_message_failed", "a test did not go to") };
+        let receipt = self.deliver(&channel, text, Vec::new(), uuid::Uuid::new_v4().to_string()).await;
+        let queued = matches!(receipt, Ok(Receipt::Queued { .. }));
+        let error = receipt.err().map(|e| e.to_string());
+        let sent = error.is_none() && !queued;
+        let (kind, said) = match (sent, queued) {
+            (true, _) => ("owner_message_sent", "a test went to"),
+            (_, true) => ("owner_message_handed", "a test was handed to the bridge of"),
+            _ => ("owner_message_failed", "a test did not go to"),
+        };
         let data = serde_json::json!({ "channel": channel, "class": class, "test": true });
         self.outbox_entry(kind, format!("{said} {channel}"), data).await;
-        Ok(NotificationsTested { class, channel, sent, error })
+        Ok(NotificationsTested { class, channel, sent, queued, error })
     }
 
     /// The block was written, or taken out (`configuration.rs`), by `by`:
@@ -494,12 +716,16 @@ impl L4Service<'_> {
         let _edit = self.state.outbox.edit.lock().await;
         let mut open = self.state.outbox.store.known(now).await?;
         open.retain(OwnerMessage::is_open);
+        let ways: Vec<OnItsWay> = open.iter().filter_map(|m| m.on_its_way.clone()).filter(|w| w.leg == Leg::Queued).collect();
         for message in &mut open {
             message.settle(State::Settled, "switched off", now);
         }
         self.state.outbox.store.write(open.clone()).await?;
         for message in &open {
             self.journal_settled(message).await;
+        }
+        for way in ways {
+            self.wiring.l3().port().withdraw(&way.channel, &way.delivery).await?;
         }
         Ok(())
     }

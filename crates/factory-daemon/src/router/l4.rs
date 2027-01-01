@@ -111,6 +111,18 @@ impl Engine {
             Request::OwnerMessages { open_only, limit } => Ok(Payload::OwnerMessages {
                 messages: self.l4_service().owner_messages(open_only, limit).await?,
             }),
+            // `#463`: what the owner wrote where a bridge reads along.
+            Request::ChannelReply { channel, text, in_reply_to, channel_id, at, after } => Ok(Payload::ChannelReplied {
+                outcome: {
+                    let written = crate::owner_reply::Written {
+                        text: &text,
+                        in_reply_to: in_reply_to.as_deref(),
+                        at: at.unwrap_or_else(chrono::Utc::now),
+                        after: after.as_deref(),
+                    };
+                    Box::pin(self.channel_reply(&channel, &channel_id, written)).await?
+                },
+            }),
             Request::ChannelRecord { channel, record } => {
                 self.l4_service().record_inbound(&channel, record).await?;
                 Ok(Payload::Ok)
@@ -628,7 +640,7 @@ impl Engine {
     /// resumes the conversation is started here, off the request's path --
     /// dispatch can take a minute, as for `task.run`. The line says which.
     /// One that picked options says which first: "1 and 3 taken".
-    async fn answer_task(self: &Arc<Self>, id: String, answer: Answer<'_>, asked: &crate::operations::Asked) -> Result<String> {
+    pub(crate) async fn answer_task(self: &Arc<Self>, id: String, answer: Answer<'_>, asked: &crate::operations::Asked) -> Result<String> {
         let taken = |picked: Option<crate::operations::Picked>| {
             picked.map(|p| format!("{}: ", factory_core::choice::taken(&p.options))).unwrap_or_default()
         };

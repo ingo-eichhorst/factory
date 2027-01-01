@@ -41,6 +41,7 @@ fn every_fact_is_in_l0_and_its_catalogue_producer_matches_its_type() {
     assert_producer::<DependenciesFact, L2>("DependenciesFact", "L2");
     assert_producer::<SandboxServiceEvidenceFact, L2>("SandboxServiceEvidenceFact", "L2");
     assert_producer::<ExploitedFinding, L2>("ExploitedFinding", "L2");
+    assert_producer::<ChannelDeliveriesFact, L2>("ChannelDeliveriesFact", "L2");
     assert_producer::<AgentFact, L3>("AgentFact", "L3");
     assert_producer::<TaskFact, L4>("TaskFact", "L4");
     assert_producer::<TaskInventoryFact, L4>("TaskInventoryFact", "L4");
@@ -251,6 +252,7 @@ fn catalogue_is_complete_unique_and_has_readers() {
         "DependenciesFact",
         "SandboxServiceEvidenceFact",
         "ExploitedFinding",
+        "ChannelDeliveriesFact",
         "AgentFact",
         "TaskFact",
         "TaskInventoryFact",

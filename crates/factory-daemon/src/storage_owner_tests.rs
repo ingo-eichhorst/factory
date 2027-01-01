@@ -314,3 +314,34 @@ async fn the_outbox_adds_its_own_tables_and_touches_nothing_else() {
     drop(conn);
     std::fs::remove_file(path).unwrap();
 }
+
+/// `#463`: what waits for a channel's bridge is one table of L2's own, and
+/// its words are gone once the bridge has sent them.
+#[tokio::test]
+async fn a_channels_queue_adds_its_own_table_and_touches_nothing_else() {
+    use factory_environment::channel_queue::{ChannelQueue, NewMessage};
+    let path = std::env::temp_dir().join(format!("factory-queue-upgrade-{}.sqlite", uuid::Uuid::new_v4()));
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(LEGACY_SCHEMA).unwrap();
+    conn.execute("INSERT INTO renewal_push_receipts VALUES ('unknown', ?1, 'attempted')", [AT]).unwrap();
+    let (before, rows) = (schema(&conn), dump(&conn));
+
+    let now = AT.parse().unwrap();
+    let queue = ChannelQueue::open(&path).unwrap();
+    let message = NewMessage { channel: "mac".into(), digest: "d".into(), text: "some words".into(), run: None, task: None };
+    let id = queue.put(message, now).await.unwrap();
+    drop(queue);
+    let queue = ChannelQueue::open(&path).unwrap();
+    assert_eq!(queue.claim("mac", "b1", false, now).await.unwrap().unwrap().id, id, "kept across a restart");
+    let own = |name: &str| name.starts_with("channel_outgoing");
+    let words = || dump(&conn).into_iter().filter(|(name, _)| own(name)).any(|row| format!("{row:?}").contains("some words"));
+    assert!(words());
+    queue.report("mac", &id, factory_kernel::DeliveryState::Sent, None, None, now).await.unwrap();
+    assert!(!words());
+
+    let others: Vec<_> = schema(&conn).into_iter().filter(|(name, _)| !own(name)).collect();
+    assert_eq!(others, before);
+    assert_eq!(dump(&conn).into_iter().filter(|(name, _)| !own(name)).collect::<Vec<_>>(), rows);
+    drop((queue, conn));
+    std::fs::remove_file(path).unwrap();
+}

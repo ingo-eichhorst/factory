@@ -32,6 +32,7 @@ mod agents;
 mod backup;
 mod bench;
 mod budgets;
+mod channel_bridge;
 mod channels;
 mod configuration;
 mod costs;
@@ -65,7 +66,10 @@ mod openshell;
 mod outbox;
 #[cfg(test)]
 mod outbox_tests;
+#[cfg(test)]
+mod bridge_tests;
 mod owner_items;
+mod owner_reply;
 mod pages;
 mod provision;
 mod renewals;
@@ -403,6 +407,7 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     let credential_expiries = renewals::store::CredentialExpiryStore::open(&factory.database_path())?;
     let renewal_alerts = renewals::store::AlertStore::open(&factory.database_path())?;
     let channel_ledger = factory_environment::channel_ledger::ChannelLedger::open(&factory.database_path())?;
+    let channel_queue = factory_environment::channel_queue::ChannelQueue::open(&factory.database_path())?;
     let owner_messages = factory_process::owner_messages::store::OwnerMessageStore::open(&factory.database_path())?;
     let engine = Arc::new(
         Engine::new(factory.clone(), registry, store, factory_bin(), interface_names)
@@ -416,6 +421,7 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
             .with_environment_store(environment_store)
             .with_renewal_stores(infrastructure_expiries, credential_expiries, renewal_alerts)
             .with_channel_ledger(channel_ledger)
+            .with_channel_queue(channel_queue)
             .with_owner_message_store(owner_messages),
     );
 

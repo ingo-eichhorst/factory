@@ -44,6 +44,14 @@ impl Engine {
             Request::ChannelPoll { channel, consumer, offset, wait } => Ok(Payload::ChannelUpdates {
                 batch: Box::pin(self.l2_service().poll(&channel, &consumer, offset, wait)).await?,
             }),
+            // `#463`: a bridge's two calls about what it sends.
+            Request::ChannelClaim { channel, bridge, problem } => Ok(Payload::ChannelClaimed {
+                claim: Box::pin(self.l2_service().claim(&channel, &bridge, problem, chrono::Utc::now())).await?,
+            }),
+            Request::ChannelReport { channel, id, state, channel_id, error } => {
+                self.l2_service().report_delivery(&channel, &id, state, channel_id, error, chrono::Utc::now()).await?;
+                Ok(Payload::Ok)
+            }
             Request::TaskAttach { id, token, kind, filename: _, bytes } => {
                 let attachment = self.attach_dependency(&id, kind, bytes, Some(&token)).await?;
                 Ok(Payload::Attachment { attachment })
