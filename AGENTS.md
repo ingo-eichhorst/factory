@@ -6,9 +6,9 @@ A daemon that gives tasks to coding agents and watches what happens.
 
     crates/factory-kernel    L0: pure shared vocabulary and every live fact schema (Level/Fact, nested statuses, grants and evidence); no other factory-* dependency
     crates/factory-infrastructure L1: backup, running environments, renewal behaviour and their SQLite stores
-    crates/factory-environment    L2: sandbox planning, secrets, dependencies and credential expiry store
-    crates/factory-agents         L3: standing agents, roles, harness health, agent/runtime seams, dispatch context, session usage, scope memory and skills
-    crates/factory-process        L4: tasks, runs, workflows, intake/ready, generic gates, usage, occupancy, TaskStore, run evidence/provenance store, the scope page store (#343) and owner messages (#463)
+    crates/factory-environment    L2: sandbox planning, secrets, dependencies, credential expiry store and the session observer seam (#467)
+    crates/factory-agents         L3: standing agents, roles, harness health, agent/runtime seams, dispatch context, scope memory and skills
+    crates/factory-process        L4: tasks, runs, workflows, intake/ready, generic gates, usage of runs and standing agents, occupancy, TaskStore, run evidence/provenance store, the scope page store (#343) and owner messages (#463)
     crates/factory-assurance      L5: plan/check/Quality, metrics, benchmarks/datasets, benchmark store/timer and knowledge/provider seam 
     crates/factory-direction      L6: authored policy, goals/scenarios/budgets, reporting clock, policy export/report data, GoalsStore and policy receipt store
     crates/factory-composition    outside stack: instance config/scope loading and dashboard/site/Line page projections
@@ -82,7 +82,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     examples/openshell       `sandbox: openshell` (#218): the image recipe, provider profiles, the awesome-herdr block
 
 `README.md` explains the architecture and the plugin protocol. Read it before
-changing an adapter trait -- those five traits are the whole point of the shape.
+changing an adapter trait -- those six traits are the whole point of the shape.
 
 ## Working here
 
@@ -340,11 +340,17 @@ something impossible.
   schedule, launch, time-span, opaque session-id and error values are L0; domain decisions
   remain in their owning level. The bound is a read-direction and dependency
   constraint, not an authorization boundary.
-- Cumulative session usage is L3's runtime contract; only that typed usage
-  data is parsed, never transcript text. Run baselines, deltas and allocation
-  belong to the process layer. The runtime adapter seam remains available
-  through its existing core path; its methods and default unknown/unsupported
-  answers do not change. The agent prompt/reporting seam is owned by L3 too:
+- Cumulative session usage is L0 vocabulary, and who can say it is L2's
+  session observer (`Observer`, #467); only that typed data is parsed, never
+  transcript text. An observer only looks: figures, states, ids and fixed
+  codes, never what was said, and its word is display and evidence, never
+  authorization. Ask it only through `Facts<Reader>`: L2's provider alone
+  decides what a missing, failing or silent observer means (unknown, with the
+  reason), and no run may wait or fail for it. Never call it an observer bus;
+  that is the daemon's event stream. Run baselines, deltas and allocation
+  belong to the process layer, and so does the ledger of standing agents:
+  counted per harness conversation, and what a run read is the run's. The
+  agent prompt/reporting seam is owned by L3:
   `TaskBinding.task` takes `AssignedTask`, not the full L4 task. Project a
   process task at dispatch with `AssignedTask::try_from(&task)`; only id,
   title, instructions and workflow/parent identity are typed in L3. Other

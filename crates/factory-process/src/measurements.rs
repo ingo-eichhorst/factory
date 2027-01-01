@@ -4,6 +4,7 @@ use crate::{
     control_plan::{self, RequiredStep},
     evidence_store::RunEvidenceStore,
     run::{Run, RunStatus},
+    standing_usage::{add_standing, store::StandingUsageStore, StandingUsage},
     store::TaskStore,
     task::{Task, TaskFilter},
     usage::{CostGroupBy, CostReport, CostReportExt, CostRow, CostRowExt, SpendQuery},
@@ -20,6 +21,8 @@ const DEFAULT_WINDOW_DAYS: i64 = 30;
 pub const NO_ISSUE: &str = "(no issue)";
 /// A known task is standalone, distinct from a deleted task's unknown workflow.
 pub const NO_WORKFLOW: &str = "(no workflow)";
+/// What standing agents used belongs to no task, so to none of its groups (#467).
+pub const STANDING_AGENTS: &str = "(standing agents)";
 
 pub struct AttestedQuery {
     pub scopes: Option<BTreeSet<String>>,
@@ -40,6 +43,7 @@ pub struct MeasurementProvider<'a> {
     pub(crate) store: &'a dyn TaskStore,
     workflows: &'a WorkflowStore,
     evidence: &'a RunEvidenceStore,
+    standing: &'a StandingUsageStore,
     pub(crate) scopes: ScopeTree,
 }
 impl<'a> MeasurementProvider<'a> {
@@ -47,12 +51,14 @@ impl<'a> MeasurementProvider<'a> {
         store: &'a dyn TaskStore,
         workflows: &'a WorkflowStore,
         evidence: &'a RunEvidenceStore,
+        standing: &'a StandingUsageStore,
         scopes: ScopeTree,
     ) -> Self {
         Self {
             store,
             workflows,
             evidence,
+            standing,
             scopes,
         }
     }
@@ -140,6 +146,17 @@ impl MeasurementProvider<'_> {
             }
         }
 
+        // By the newest reading in each of their rows; they start no run and
+        // finish none, so a cohort of finished runs has none of it (#467).
+        let standing: Vec<StandingUsage> = match q.basis {
+            factory_kernel::SpendBasis::Started => self.standing.between(from, to).await?,
+            factory_kernel::SpendBasis::Finished => Vec::new(),
+        };
+        let scope_gone = |row: &&StandingUsage| snapshot.scope(&row.scope).is_err();
+        let agents_in_gone_scopes = |rows: &mut dyn Iterator<Item = &StandingUsage>| {
+            rows.filter(scope_gone).map(|row| row.agent.as_str()).collect::<BTreeSet<_>>().len() as u32
+        };
+
         let now = Utc::now();
         // A deleted task, failed lookup or removed scope cannot establish
         // which subtree owns the run. Preserve that uncertainty separately
@@ -154,6 +171,7 @@ impl MeasurementProvider<'_> {
             })
             .count()
             .min(u32::MAX as usize) as u32;
+        let unattributed_runs = unattributed_runs.saturating_add(agents_in_gone_scopes(&mut standing.iter()));
         let mut rows: BTreeMap<String, CostRow> = BTreeMap::new();
         let mut total = CostRow::new("total", None);
         // `median_actual_over_expected` (`#168`) needs every ratio at once
@@ -214,6 +232,33 @@ impl MeasurementProvider<'_> {
             total.add(run.usage.as_ref());
             total.add_estimate(run.original_estimate.as_ref(), terminal_wall);
             daily_row.spent.add(run.usage.as_ref());
+        }
+        let mut by_key: BTreeMap<String, Vec<&StandingUsage>> = BTreeMap::new();
+        let mut by_day: BTreeMap<chrono::NaiveDate, Vec<&StandingUsage>> = BTreeMap::new();
+        for used in &standing {
+            by_day.entry(used.at.date_naive()).or_default().push(used);
+        }
+        let counted = |used: &&StandingUsage| {
+            let scope = snapshot.canonical_scope_name(&used.scope);
+            members.as_ref().is_none_or(|members| members.contains(&scope))
+        };
+        for used in standing.iter().filter(counted) {
+            let scope = snapshot.canonical_scope_name(&used.scope);
+            by_key.entry(standing_key(q.group_by, used, scope)).or_default().push(used);
+        }
+        for (key, used) in by_key {
+            add_standing(rows.entry(key.clone()).or_insert_with(|| CostRow::new(key, None)), used);
+        }
+        add_standing(&mut total, standing.iter().filter(counted));
+        for (day, used) in by_day {
+            let row = daily.entry(day).or_insert_with(|| factory_kernel::DailySpend {
+                day,
+                spent: CostRow::new(day.to_string(), None),
+                unattributed_runs: 0,
+            });
+            row.unattributed_runs =
+                row.unattributed_runs.saturating_add(agents_in_gone_scopes(&mut used.iter().copied()));
+            add_standing(&mut row.spent, used.into_iter().filter(counted));
         }
         let median = |values: &mut [f64]| {
             (!values.is_empty()).then(|| {
@@ -282,7 +327,7 @@ impl MeasurementProvider<'_> {
             unattributed_runs,
             daily: daily
                 .into_values()
-                .filter(|day| day.spent.runs > 0 || day.unattributed_runs > 0)
+                .filter(|day| day.spent.runs > 0 || !day.spent.standing.is_empty() || day.unattributed_runs > 0)
                 .collect(),
         })
     }
@@ -394,6 +439,17 @@ impl Provide<AttestedRun> for MeasurementProvider<'_> {
 /// `workflow_names` is `spend`'s own memoised `workflow_id -> definition
 /// name` lookup -- empty, and never consulted, for every grouping but
 /// `Workflow`.
+/// The group a standing agent's use is in. Its own row wherever a group
+/// means runs, so that nobody reads the two as one.
+fn standing_key(group_by: CostGroupBy, used: &StandingUsage, scope: String) -> String {
+    match group_by {
+        CostGroupBy::Scope => scope,
+        CostGroupBy::Provider => used.provider_account.clone().unwrap_or_else(|| "(unknown provider)".into()),
+        CostGroupBy::Agent => format!("{scope}/{} (standing)", used.name),
+        CostGroupBy::Task | CostGroupBy::Issue | CostGroupBy::Workflow => STANDING_AGENTS.into(),
+    }
+}
+
 fn group_key(
     group_by: CostGroupBy,
     run: &Run,

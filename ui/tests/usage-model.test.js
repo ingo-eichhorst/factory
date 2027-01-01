@@ -143,3 +143,20 @@ test("costFigure: nothing costed but not every run is usage-unknown (all exclude
   const nothingCosted = { key: "demo", runs: 2, runs_unknown: 0, runs_partial: 0, runs_cost_unknown: 2, cost_usd: 0, tokens: { input: 10 } };
   assert.deepEqual(costFigure(nothingCosted), { text: "?", hasCost: false });
 });
+
+test("standing agents are in the figure and in the count, and a gap of theirs bounds it like a run's (#467)", () => {
+  const none = { runs: 0, runs_unknown: 0, runs_partial: 0, runs_cost_unknown: 0, tokens: {}, cost_usd: 0 };
+  const standing = (over) => ({ ...none, tokens: { input: 1200 }, cost_usd: 2, standing: { agents: 1, unknown: 0, partial: 0, cost_usd: 2, ...over } });
+  assert.deepEqual(costFigure(standing()), { text: "$2.00", hasCost: true });
+  assert.deepEqual(costFigure(standing({ partial: 1 })), { text: "≥ $2.00", hasCost: true });
+  assert.deepEqual(costFigure({ ...none, standing: { agents: 2, unknown: 2 } }), { text: "unknown", hasCost: false });
+  assert.deepEqual(costFigure({ ...standing(), runs: 1, runs_unknown: 1 }), { text: "≥ $2.00", hasCost: true });
+
+  assert.equal(taskUsageLine(standing()), "All 1 standing agent: 1.2k tokens · $2.00");
+  assert.equal(
+    taskUsageLine({ ...standing({ agents: 2, unknown: 1, partial: 1 }), runs: 3 }),
+    "All 3 runs and 2 standing agents: 1.2k tokens · $2.00 (not in the sum: 1 standing unmeasured, 1 standing partial)"
+  );
+  assert.equal(taskUsageLine({ ...none, standing: { agents: 1, unknown: 1 } }), "All 1 standing agent: usage unknown");
+  assert.equal(taskUsageLine(none), null);
+});

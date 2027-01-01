@@ -1153,6 +1153,7 @@ mod tests {
             stopped_by: None,
             stopped_at: None,
             conversation: None,
+            resumed: None,
             started_at: Utc::now(),
             last_seen_at: Utc::now(),
         };

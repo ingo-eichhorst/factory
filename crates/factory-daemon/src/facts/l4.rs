@@ -45,10 +45,5 @@ pub(super) fn pages_provider(engine: &Engine) -> factory_process::pages::Provide
 pub(super) fn measurement_provider(
     engine: &Engine,
 ) -> factory_process::measurements::MeasurementProvider<'_> {
-    factory_process::measurements::MeasurementProvider::new(
-        engine.l4.store.as_ref(),
-        &engine.l4.workflows,
-        &engine.l4.run_evidence,
-        engine.factory_snapshot().scope_tree(),
-    )
+    crate::costs::measurement_provider(&engine.l4, engine.factory_snapshot().scope_tree())
 }

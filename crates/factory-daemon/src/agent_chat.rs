@@ -19,7 +19,7 @@ use crate::l3_service::{L3Service, Presence};
 /// An open page asks every second or two, and finding out which conversation
 /// an agent is in starts a process or several. So the answer is kept: briefly
 /// where it is quickly had, since `/clear` moves to another one, and longer
-/// where only the runtime's usage names it, which can take seconds.
+/// where only its usage names it, which can take seconds.
 const QUICK: Duration = Duration::from_secs(5);
 const SLOW: Duration = Duration::from_secs(30);
 
@@ -149,7 +149,7 @@ impl L3Service<'_> {
             None => if let Some(id) = runtime.conversation(session).await.ok().flatten() {
                 (In::This(id), QUICK)
             } else {
-                let usage = runtime.usage(session).await.ok().flatten();
+                let usage = self.usage_of(session).await.ok();
                 let named = usage.and_then(|usage| usage.session_for_adapter(&agent.agent).map(String::from));
                 (named.or_else(|| agent.conversation.clone()).map_or(In::Unnamed, In::This), SLOW)
             }

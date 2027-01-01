@@ -2,7 +2,7 @@
 use crate::roster::{ForemanConfig, RosterScope, ScopeAgent};
 use factory_kernel::{CommandPort, FactoryError, Result, L3};
 /// Narrow catalog capability, implemented by the outside plugin registry.
-/// The five adapter seams are unchanged; no higher service enters this owner.
+/// The adapter seams are unchanged; no higher service enters this owner.
 pub trait Catalog: Send + Sync {
     fn require_agent(&self, name: &str) -> Result<()>;
     fn require_runtime(&self, name: &str) -> Result<()>;

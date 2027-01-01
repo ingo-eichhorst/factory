@@ -149,6 +149,10 @@ pub struct AgentSession {
     /// start has none until something is said in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// The conversation this session was started on, when it was brought
+    /// back on one. What that had used before is not this session's (#467).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<String>,
     pub started_at: DateTime<Utc>,
     pub last_seen_at: DateTime<Utc>,
 }
@@ -291,6 +295,7 @@ impl AgentSession {
             stopped_by: None,
             stopped_at: None,
             conversation: None,
+            resumed: None,
             declared: true,
             error: None,
             started_at: now,

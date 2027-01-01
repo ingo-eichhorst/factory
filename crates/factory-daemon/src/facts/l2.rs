@@ -73,3 +73,10 @@ pub(super) fn expiry_provider(
         providers: provider_declarations(&snapshot),
     }
 }
+/// The session observer `daemon.session_observer` names now.
+pub(crate) fn observer_provider(engine: &Engine) -> factory_environment::observer::Provider {
+    let name = engine.factory_snapshot().config.daemon.session_observer;
+    factory_environment::observer::Provider {
+        observer: engine.shared.registry.observer(&name),
+    }
+}

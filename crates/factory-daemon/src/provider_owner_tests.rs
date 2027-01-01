@@ -11,6 +11,7 @@ use factory_process::{
     evidence_store::RunEvidenceStore,
     facts::ProvenanceProvider,
     run::{Run, RunStatus},
+    standing_usage::store::StandingUsageStore,
     workflow_store::WorkflowStore,
 };
 use factory_process::{
@@ -116,7 +117,8 @@ async fn measurement_spend_is_live_scope_canonical_and_keeps_unattributed_runs()
         });
         insert_run(&conn, &run);
     }
-    let provider = MeasurementProvider::new(&store, &workflows, &evidence, scope_tree());
+    let standing = StandingUsageStore::in_memory().unwrap();
+    let provider = MeasurementProvider::new(&store, &workflows, &evidence, &standing, scope_tree());
     let reader = Facts::<People>::new();
     let q = SpendQuery {
         scope: Some("old".into()),
@@ -218,7 +220,8 @@ async fn measurement_production_keeps_exact_people_selection_distinct_from_subtr
     insert_run(&conn, &retry);
     insert_run(&conn, &measurement_run("child", "child", 21, 30));
     insert_run(&conn, &measurement_run("ghost", "deleted", 31, 40));
-    let provider = MeasurementProvider::new(&store, &workflows, &evidence, scope_tree());
+    let standing = StandingUsageStore::in_memory().unwrap();
+    let provider = MeasurementProvider::new(&store, &workflows, &evidence, &standing, scope_tree());
     let reader = Facts::<People>::new();
     let mut q = ProductionQuery {
         scope: Some("engineering".into()),
@@ -313,7 +316,8 @@ async fn measurement_conformance_uses_exact_canonical_selection_and_frozen_steps
     insert_run(&conn, &measurement_run("boundary", "parent", -10, 0));
     insert_run(&conn, &measurement_run("child", "child", 11, 20));
     insert_run(&conn, &measurement_run("bench", "bench", 11, 20));
-    let provider = MeasurementProvider::new(&store, &workflows, &evidence, scope_tree());
+    let standing = StandingUsageStore::in_memory().unwrap();
+    let provider = MeasurementProvider::new(&store, &workflows, &evidence, &standing, scope_tree());
     let reader = Facts::<People>::new();
     let q = AttestedQuery {
         scopes: Some(["engineering".into()].into_iter().collect()),
@@ -382,7 +386,8 @@ async fn measurement_hours_share_chart_unions_and_ignore_liveness_guesses() {
         })
         .await
         .unwrap();
-    let provider = MeasurementProvider::new(&store, &workflows, &evidence, scope_tree());
+    let standing = StandingUsageStore::in_memory().unwrap();
+    let provider = MeasurementProvider::new(&store, &workflows, &evidence, &standing, scope_tree());
     let reader = Facts::<People>::new();
     let q = ProcessMetricsQuery {
         scope: Some("old".into()),
@@ -428,7 +433,8 @@ async fn measurement_metrics_keep_unknowns_and_instance_wide_goal_labels() {
         )
         .await
         .unwrap();
-    let provider = MeasurementProvider::new(&store, &workflows, &evidence, scope_tree());
+    let standing = StandingUsageStore::in_memory().unwrap();
+    let provider = MeasurementProvider::new(&store, &workflows, &evidence, &standing, scope_tree());
     let reader = Facts::<People>::new();
     let mut q = ProcessMetricsQuery {
         scope: Some("child".into()),
@@ -469,7 +475,8 @@ async fn measurement_store_read_failure_is_an_error_not_a_zero_fact() {
     let evidence = RunEvidenceStore::open(&path).unwrap();
     let conn = Connection::open(&path).unwrap();
     conn.execute("DROP TABLE runs", []).unwrap();
-    let provider = MeasurementProvider::new(&store, &workflows, &evidence, scope_tree());
+    let standing = StandingUsageStore::in_memory().unwrap();
+    let provider = MeasurementProvider::new(&store, &workflows, &evidence, &standing, scope_tree());
     let query = factory_process::usage::SpendQuery {
         scope: None,
         from: Some(measurement_at(0)),
@@ -494,7 +501,8 @@ async fn measurement_hours_require_authoritative_journal_not_chart_liveness() {
     let conn = Connection::open(&path).unwrap();
     measurement_task(&store, "task", "engineering").await;
     insert_run(&conn, &measurement_run("run", "task", 0, 60));
-    let provider = MeasurementProvider::new(&store, &workflows, &evidence, scope_tree());
+    let standing = StandingUsageStore::in_memory().unwrap();
+    let provider = MeasurementProvider::new(&store, &workflows, &evidence, &standing, scope_tree());
     let query = ProcessMetricsQuery {
         scope: None,
         now: measurement_at(3600),

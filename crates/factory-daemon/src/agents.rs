@@ -18,6 +18,8 @@ use factory_core::config::ScopeAgent;
 use factory_core::error::{FactoryError, Result};
 use factory_core::event::Event;
 use factory_core::task::SessionRef;
+use factory_core::usage::SessionUsage;
+use factory_kernel::{Observed, StandingAgentUsage};
 
 use crate::engine::append_declared_args;
 use crate::l3_service::{Asker, L3Service, Presence};
@@ -159,6 +161,9 @@ enum Found {
 /// How long a restart waits for the session it stopped to be gone before it
 /// gives up on starting the new one.
 const RESTART_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How many sessions are asked what they used at the same time.
+const USAGE_AT_ONCE: usize = 4;
 
 /// How long a harness may take to list its models before the picker is told
 /// there is no list. The installed ones answer in under a second.
@@ -398,6 +403,7 @@ impl L3Service<'_> {
         agent.started_at = Utc::now();
         agent.error = None;
         agent.conversation = resume.as_ref().map(|r| r.conversation.clone());
+        agent.resumed = agent.conversation.clone();
         self.state.agents.put_agent(&agent).await?;
         self.wiring.bus().publish(Event::AgentUpdated {
             agent: agent.clone(),
@@ -505,11 +511,13 @@ impl L3Service<'_> {
         let id = self.require_agent(id).await?.id;
         let _held = self.state.lifecycle.hold(&id).await;
         let mut agent = self.require_agent(&id).await?;
+        let used = self.read_usage(&agent).await;
         if let Some(session) = &agent.session {
             if let Ok(runtime) = self.wiring.registry().runtime(&session.runtime) {
                 let _ = runtime.stop(session).await;
             }
         }
+        self.note_last_usage(used);
         agent.session = None;
         agent.attach = None;
         agent.token = None;
@@ -728,6 +736,7 @@ impl L3Service<'_> {
             Found::In(_) | Found::Unknown(_) => None,
         };
 
+        let used = self.read_usage(&agent).await;
         // Down, and confirmed down: two processes on one conversation is the
         // one thing a restart must never make, and a runtime that adopts a
         // session by name would hand a start the one still closing.
@@ -739,6 +748,7 @@ impl L3Service<'_> {
             let why = match stop {
                 Err(e) => format!("its session would not stop ({e}); it was left as it was"),
                 Ok(()) => {
+                    self.note_last_usage(used);
                     // Asked to stop and not seen to go: left down, and saying
                     // so, rather than started on a conversation that may
                     // still be open.
@@ -766,6 +776,7 @@ impl L3Service<'_> {
         }
         // Gone, however the stop answered: from here a failure is a failure.
         *stopped = true;
+        self.note_last_usage(used);
         self.observe(&agent.id, &agent.scope, &agent.name, RuntimeStatus::Gone);
         // Written only now, so a refusal above leaves the old choice standing;
         // and before the start, which reads it from here.
@@ -922,8 +933,102 @@ impl L3Service<'_> {
         Ok(answer)
     }
 
+    /// What a session has used so far, by L2's word, or why nobody can say.
+    pub(crate) async fn usage_of(&self, session: &SessionRef) -> std::result::Result<SessionUsage, String> {
+        match self.wiring.facts().get::<factory_kernel::SessionUsageFact>(session).await {
+            Ok(factory_kernel::SessionUsageFact(told)) => {
+                told.value.ok_or_else(|| told.unknown.unwrap_or_else(|| "no reason given".into()))
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// What a live instance's session has used so far, for the cost ledger
+    /// (#467). `None` when there is nothing to ask: no session up, or a
+    /// harness that starts no model.
+    async fn read_usage(&self, agent: &AgentSession) -> Option<StandingAgentUsage> {
+        let session = agent.session.as_ref().filter(|_| agent.state.is_live())?;
+        let adapter = self.wiring.registry().agent(&agent.agent).ok();
+        if adapter.as_ref().is_some_and(|adapter| !adapter.uses_model()) {
+            return None;
+        }
+        let at = Utc::now();
+        let mut usage = match self.wiring.facts().get::<factory_kernel::SessionUsageFact>(session).await {
+            Ok(factory_kernel::SessionUsageFact(told)) => told,
+            Err(e) => Observed::unknown("none", e.to_string()),
+        };
+        // An answer with no conversation in it is "nothing used" only when
+        // the harness itself says nothing was said yet.
+        let names_none = |used: &SessionUsage| used.sessions.iter().all(|s| s.is_process_placeholder());
+        if usage.value.as_ref().is_some_and(names_none) {
+            usage = match adapter {
+                Some(adapter) if self.nothing_said(session, adapter.as_ref()).await => {
+                    Observed::known(usage.source, SessionUsage::nothing())
+                }
+                _ => {
+                    let reason = format!("the {} observer names no conversation in its session", usage.source);
+                    Observed::unknown(usage.source, reason)
+                }
+            };
+        }
+        Some(Self::usage_reading(agent, at, usage))
+    }
+
+    fn usage_reading(agent: &AgentSession, at: chrono::DateTime<Utc>, usage: Observed<SessionUsage>) -> StandingAgentUsage {
+        StandingAgentUsage {
+            subject: agent.id.clone(),
+            scope: agent.scope.clone(),
+            agent: agent.name.clone(),
+            adapter: agent.agent.clone(),
+            started_at: agent.started_at,
+            resumed: agent.resumed.clone(),
+            at,
+            ended: false,
+            usage,
+        }
+    }
+
+    async fn nothing_said(&self, session: &SessionRef, adapter: &dyn Agent) -> bool {
+        let Ok(runtime) = self.wiring.registry().runtime(&session.runtime) else { return false };
+        let Ok(processes) = runtime.processes(session).await else { return false };
+        matches!(processes.iter().find_map(|p| adapter.live_conversation(p.pid)), Some(LiveConversation::Empty(_)))
+    }
+
+    /// Keep the reading taken right before a session was ended, for L4 to
+    /// find: the session itself can no longer be asked.
+    fn note_last_usage(&self, reading: Option<StandingAgentUsage>) {
+        if let Some(reading) = reading {
+            self.state.liveness.push_last_usage(StandingAgentUsage { ended: true, ..reading });
+        }
+    }
+
+    /// The same for a session that was up and is gone before anybody asked.
+    fn note_gone_unread(&self, agent: &AgentSession) {
+        let uses_model = self.wiring.registry().agent(&agent.agent).map_or(true, |adapter| adapter.uses_model());
+        if agent.state.is_live() && uses_model {
+            let gone = Observed::unknown("none", "its session was gone before its last use could be read");
+            self.note_last_usage(Some(Self::usage_reading(agent, Utc::now(), gone)));
+        }
+    }
+
+    /// What every session that is up has used by now. A few at a time: each
+    /// may start a program, and a silent observer is waited for.
+    pub(crate) async fn live_usage(&self) -> Vec<StandingAgentUsage> {
+        use futures_util::StreamExt;
+        let agents = self.state.agents.agents().await.unwrap_or_default();
+        let asked = agents.into_iter().map(|agent| async move {
+            let reading = self.read_usage(&agent).await?;
+            // No answer from a session that was ended meanwhile is not a gap:
+            // whoever ended it has read it.
+            let now = self.state.agents.get_agent(&agent.id).await.ok().flatten();
+            let same = now.is_some_and(|now| now.state.is_live() && now.started_at == agent.started_at);
+            (same || reading.usage.value.is_some()).then_some(reading)
+        });
+        futures_util::stream::iter(asked).buffer_unordered(USAGE_AT_ONCE).filter_map(|r| async { r }).collect().await
+    }
+
     /// The harness conversation a live instance is in, or why none is
-    /// known. What the runtime's usage says it saw this adapter running as
+    /// known. What its usage says this adapter was seen running as
     /// first -- the same reading a run's `--continue` resumes from -- and,
     /// failing that, what the harness itself keeps by the process id the
     /// runtime names. Never the latest conversation in a directory.
@@ -941,13 +1046,12 @@ impl L3Service<'_> {
             return Found::Unknown(format!("it is running {}, and its declaration now names {harness}", agent.agent));
         }
         let mut unknown = Vec::new();
-        match runtime.usage(session).await {
-            Ok(Some(usage)) => match usage.session_for_adapter(harness) {
+        match self.usage_of(session).await {
+            Ok(usage) => match usage.session_for_adapter(harness) {
                 Some(id) => return Found::In(id.to_string()),
-                None => unknown.push(format!("the runtime's usage names no {harness} conversation")),
+                None => unknown.push(format!("its usage names no {harness} conversation")),
             },
-            Ok(None) => unknown.push("the runtime reports no usage".to_string()),
-            Err(e) => unknown.push(format!("its usage could not be read: {e}")),
+            Err(why) => unknown.push(format!("its usage could not be read: {why}")),
         }
         match runtime.processes(session).await {
             Ok(processes) => match processes.iter().find_map(|p| adapter.live_conversation(p.pid)) {
@@ -962,7 +1066,7 @@ impl L3Service<'_> {
 
     /// Put the conversation a live instance is in now on its row, by the
     /// harness's own record of the process alone: a person moves to another
-    /// one without Factory hearing of it, and asking the runtime for its usage
+    /// one without Factory hearing of it, and asking what it used
     /// this often would cost far more. One nothing has been said in is none to
     /// come back to; a harness that does not say leaves the row as it was.
     async fn note_conversation(&self, agent: &mut AgentSession) {
@@ -1272,11 +1376,13 @@ impl L3Service<'_> {
                 }
                 return Some(why);
             }
+            let used = self.read_usage(&agent).await;
             if let Some(session) = &agent.session {
                 if let Ok(rt) = self.wiring.registry().runtime(&session.runtime) {
                     let _ = rt.stop(session).await;
                 }
             }
+            self.note_last_usage(used);
             self.observe(&agent.id, &agent.scope, &agent.name, RuntimeStatus::Gone);
         }
         let _ = self.state.agents.delete_agent(&agent.id).await;
@@ -1332,11 +1438,13 @@ impl L3Service<'_> {
                 continue;
             };
             tracing::warn!(agent = %agent.id, "no longer declared; closing its session");
+            let used = self.read_usage(&agent).await;
             if let Some(session) = &agent.session {
                 if let Ok(rt) = self.wiring.registry().runtime(&session.runtime) {
                     let _ = rt.stop(session).await;
                 }
             }
+            self.note_last_usage(used);
             let _ = self.state.agents.delete_agent(&agent.id).await;
             self.wiring.bus().publish(Event::AgentRemoved { id: agent.id });
         }
@@ -1406,6 +1514,7 @@ impl L3Service<'_> {
             // Known but not running. Start it if it is meant to start itself;
             // a stopped one stays stopped.
             Some(existing) => {
+                self.note_gone_unread(&existing);
                 let mut a = existing.clone();
                 a.declared = true;
                 a.lifetime = decl.lifetime;
@@ -1651,11 +1760,13 @@ impl L3Service<'_> {
         let mut to_start = Vec::new();
         for old in rows {
             let was_live = old.state.is_live();
+            let used = self.read_usage(&old).await;
             if let Some(session) = &old.session {
                 if let Ok(runtime) = self.wiring.registry().runtime(&session.runtime) {
                     let _ = runtime.stop(session).await;
                 }
             }
+            self.note_last_usage(used);
             if was_live {
                 self.observe(&old.id, &old.scope, &old.name, RuntimeStatus::Gone);
             }
@@ -1731,6 +1842,7 @@ impl L3Service<'_> {
                     let _ = self.state.agents.put_agent(&a).await;
                     continue;
                 }
+                self.note_gone_unread(&agent);
                 let mut a = agent.clone();
                 a.state = AgentState::Gone;
                 a.session = None;
@@ -2180,6 +2292,21 @@ pub(crate) mod tests {
             self.usages.lock().unwrap().insert(Self::handle(id), usage);
         }
 
+        /// What every session says that has no usage of its own set: a run's,
+        /// whose id is not known before it is dispatched.
+        pub(crate) fn set_usage_of_others(&self, usage: factory_core::usage::SessionUsage) {
+            self.usages.lock().unwrap().insert(String::new(), usage);
+        }
+
+        pub(crate) fn set_session_usage(&self, id: &str, usage: factory_core::usage::SessionUsage) {
+            self.usages.lock().unwrap().insert(Self::handle(id), usage);
+        }
+
+        /// From now on the observer cannot say what `id` used.
+        pub(crate) fn forget_usage(&self, id: &str) {
+            self.usages.lock().unwrap().remove(&Self::handle(id));
+        }
+
         pub(crate) fn set_processes(&self, id: &str, pids: &[u32]) {
             let processes = pids
                 .iter()
@@ -2278,9 +2405,6 @@ pub(crate) mod tests {
             self.cleared.lock().unwrap().push(session.handle.clone());
             Ok(())
         }
-        async fn usage(&self, session: &SessionRef) -> Result<Option<factory_core::usage::SessionUsage>> {
-            Ok(self.usages.lock().unwrap().get(&session.handle).cloned())
-        }
         async fn processes(&self, session: &SessionRef) -> Result<Vec<factory_core::adapter::runtime::SessionProcess>> {
             Ok(self.processes.lock().unwrap().get(&session.handle).cloned().unwrap_or_default())
         }
@@ -2288,6 +2412,17 @@ pub(crate) mod tests {
             let (tx, rx) = mpsc::channel(16);
             *self.tx.lock().unwrap() = Some(tx);
             Ok(Some(rx))
+        }
+    }
+
+    #[async_trait]
+    impl factory_core::adapter::Observer for StubRuntime {
+        fn name(&self) -> &str {
+            "stub"
+        }
+        async fn usage(&self, session: &SessionRef) -> Result<Option<factory_core::usage::SessionUsage>> {
+            let usages = self.usages.lock().unwrap();
+            Ok(usages.get(&session.handle).or_else(|| usages.get("")).cloned())
         }
     }
 
@@ -2320,6 +2455,7 @@ pub(crate) mod tests {
             // the tests run (#131).
             daemon: DaemonConfig {
                 power_assertion: false,
+                session_observer: "stub".into(),
                 harness_health: factory_core::config::HarnessHealthConfig {
                     enabled: false,
                     ..Default::default()
@@ -2339,7 +2475,8 @@ pub(crate) mod tests {
         );
         registry.add_agent(Arc::new(ByPid { name: "bypid", resumes: true }), "test");
         registry.add_agent(Arc::new(ByPid { name: "bypid-noresume", resumes: false }), "test");
-        registry.add_runtime(stub, "test");
+        registry.add_runtime(stub.clone(), "test");
+        registry.add_observer(stub, "test");
         Arc::new(Engine::new(
             Factory {
                 root: root.to_path_buf(),
@@ -3049,7 +3186,7 @@ pub(crate) mod tests {
 
         let e = restart(&engine, "demo/keeper", false).await.unwrap_err();
         assert!(e.contains("no conversation is known for demo/keeper"), "{e}");
-        assert!(e.contains("the runtime reports no usage") && e.contains("no process in its session"), "says why: {e}");
+        assert!(e.contains("the stub observer has no source for usage") && e.contains("no process in its session"), "says why: {e}");
         assert!(e.contains("factory agent restart demo/keeper --fresh"), "{e}");
         assert!(!e.contains("busy"), "not something a later tick fixes: {e}");
         assert_eq!(row(&engine, "demo/keeper").await, before);
@@ -3111,7 +3248,7 @@ pub(crate) mod tests {
 
         let e = restart(&engine, "demo/one", false).await.unwrap_err();
         assert!(e.contains("no conversation is known for demo/one"), "{e}");
-        assert!(e.contains("the runtime's usage names no bypid conversation"), "says why: {e}");
+        assert!(e.contains("its usage names no bypid conversation"), "says why: {e}");
         assert!(e.contains("nothing was stopped"), "{e}");
         assert_eq!(row(&engine, "demo/one").await, before, "and nothing written down as its conversation");
         assert!(stub.stopped_handles().is_empty(), "nothing stopped");

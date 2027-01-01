@@ -70,3 +70,15 @@ test("Spent says unknown when nothing was measured, and how much is known otherw
   assert.equal(budgetCard(card).spentText, "$25.00");
   assert.match(budgetCard({...card, spent: {...row, runs_partial: 1}}).spentNote, /partial/);
 });
+
+test("A standing agent's spend is known, unknown or a lower bound beside the runs' (#467)", () => {
+  const own = {...row, runs: 0, standing: {agents: 1, unknown: 0, partial: 0, tokens_incomplete: 0, cost_usd: 25}};
+  const shaped = spendRows({rows: [own, row]});
+  assert.deepEqual(shaped.map(r => [r.who, r.cost]), [["0 + 1 standing", "$25.00 known"], ["1", "$25.00 known"]]);
+  const unread = {...row, runs: 0, cost_usd: 0, tokens: {}, standing: {agents: 1, unknown: 1, partial: 0, tokens_incomplete: 1}};
+  const [silent] = spendRows({rows: [unread]});
+  assert.deepEqual([silent.cost, silent.tokenText], ["unknown", "unknown"]);
+  assert.match(silent.uncertainty, /1 standing unmeasured.*1 standing with incomplete tokens/);
+  assert.equal(budgetCard({...card, spent: unread}).spentText, "unknown");
+  assert.equal(budgetCard({...card, spent: {...row, standing: {agents: 1, partial: 1}}}).spentText, "$25.00 known");
+});
