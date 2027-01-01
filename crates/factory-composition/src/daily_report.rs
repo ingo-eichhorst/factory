@@ -483,13 +483,17 @@ impl<'a> Writer<'a> {
                 _ => continue,
             };
             let items = entry.data.as_ref().and_then(|d| d.get("items")?.as_array().cloned()).unwrap_or_default();
+            let field = |item: &serde_json::Value, key: &str| item.get(key).and_then(|v| v.as_str()).map(str::to_string);
+            let known = |item: &serde_json::Value| field(item, "task_id").and_then(|t| self.tasks.get(t.as_str()).copied());
+            let scope_of = |item: &serde_json::Value| field(item, "scope").or_else(|| known(item).map(|t| t.scope.clone()));
+            // One reason for all of them: with one among them that may only
+            // be counted, or whose scope nobody knows, it may speak of that.
+            let may_say_why = items.iter().all(|i| scope_of(i).map_or(self.may_tell(None), |s| !self.is_reduced(Some(&s))));
             for item in &items {
-                let field = |key: &str| item.get(key).and_then(|v| v.as_str()).map(str::to_string);
-                let task = field("task_id").filter(|t| !t.is_empty());
-                let known = task.as_deref().and_then(|t| self.tasks.get(t).copied());
-                let what = known.map_or_else(|| self.kind(field("kind").as_deref().unwrap_or_default()).to_string(), |t| t.title.clone());
-                let scope = field("scope").or_else(|| known.map(|t| t.scope.clone()));
-                let why = said(entry, "reason").filter(|_| scope.is_some() || self.may_tell(known));
+                let task = field(item, "task_id").filter(|t| !t.is_empty());
+                let what = known(item).map_or_else(|| self.kind(field(item, "kind").as_deref().unwrap_or_default()).to_string(), |t| t.title.clone());
+                let scope = scope_of(item);
+                let why = said(entry, "reason").filter(|_| may_say_why);
                 all.push((entry.at, Decided { what, scope, task, how: Some(how.into()), why }));
             }
         }

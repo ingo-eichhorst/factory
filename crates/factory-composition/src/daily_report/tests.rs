@@ -493,6 +493,24 @@ fn what_the_manager_decided_is_in_it_once_from_either_record() {
 }
 
 #[test]
+fn one_reason_for_several_things_is_not_told_when_one_of_them_may_only_be_counted() {
+    let of = |scope: &str, task: &str| json!({ "id": task, "kind": "task_failed", "scope": scope, "task_id": task });
+    let records = Records {
+        tasks: Some(vec![task("t1", "site", "Deploy the site"), task("t2", "books", "Secret invoice"), task("t3", "site", "Renew the key")]),
+        decisions: Some(vec![
+            journal("d1", KINDS.decision, json!({ "decision": "settle", "reason": "both failed on the secret invoice", "items": [of("site", "t1"), of("books", "t2")] })),
+            journal("d2", KINDS.decision, json!({ "decision": "settle", "reason": "renewed it", "items": [of("site", "t3")] })),
+        ]),
+        ..quiet()
+    };
+    let decided = |frame: &Frame| section(&written(&records, None, frame), "What the manager decided for you");
+    let reduced = decided(&Frame { reduced: BTreeSet::from(["books".to_string()]), ..frame() });
+    assert!(!reduced.to_lowercase().contains("secret"), "{reduced}");
+    assert!(reduced.contains("• Deploy the site (site)\n  Dealt with.\n  https://") && reduced.contains("  Why: renewed it\n"), "{reduced}");
+    assert_eq!(decided(&frame()).matches("Why: both failed").count(), 2);
+}
+
+#[test]
 fn every_section_counts_what_does_not_fit() {
     let many = |n: usize, prefix: &str| (0..n).map(|i| task(&format!("{prefix}{i}"), "site", &format!("{prefix} {i}"))).collect::<Vec<_>>();
     let records = Records {
