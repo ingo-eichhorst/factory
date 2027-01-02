@@ -561,9 +561,9 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     // holds up the next message and nothing else. Without `notifications:` it
     // only waits.
     let owner_messages = tokio::spawn(owner_items::run(engine.clone(), shutdown_rx.clone()));
-    // What permanent agents use (`#467`). Its own loop: an observer that does
-    // not answer is waited for here, and never by the scheduler.
-    let mut standing = tokio::spawn(standing_usage::run(engine.l4_spawner(), shutdown_rx.clone()));
+    // What permanent agents use (`#467`). Its own loop, so that asking every
+    // session now and then is never the scheduler's to wait for.
+    let standing = tokio::spawn(standing_usage::run(engine.l4_spawner(), shutdown_rx.clone()));
 
     engine.shared.bus.publish(Event::DaemonStarted {
         at: chrono::Utc::now(),
@@ -610,11 +610,8 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     important_dates.abort();
     curation.abort();
     owner_messages.abort();
-    // The last readings of ended sessions are only in memory until it has
-    // booked them, which it does as soon as it hears of the shutdown.
-    if tokio::time::timeout(std::time::Duration::from_secs(5), &mut standing).await.is_err() {
-        standing.abort();
-    }
+    // After everything that can end a session of a standing agent.
+    standing_usage::finish(&engine.l4_spawner(), standing).await;
     engine.shared.registry.shutdown().await;
     Ok(())
 }

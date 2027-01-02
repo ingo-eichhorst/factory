@@ -82,6 +82,10 @@ pub struct StandingUsage {
     /// Why, in fixed words.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub notes: BTreeSet<String>,
+    /// The processes the newest answer listed in place of a conversation,
+    /// with figures that are in no count yet.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unnamed: BTreeSet<String>,
 }
 
 impl StandingUsage {
@@ -102,6 +106,7 @@ impl StandingUsage {
             open: Gaps::default(),
             lost: Gaps::default(),
             notes: BTreeSet::new(),
+            unnamed: BTreeSet::new(),
         }
     }
 
@@ -134,6 +139,9 @@ struct Counter {
     /// The last reading found it where the one before had.
     #[serde(default)]
     still: bool,
+    /// What the last reading could not say of it.
+    #[serde(default, skip_serializing_if = "Gaps::is_none")]
+    behind: Gaps,
     /// No longer listed.
     #[serde(default)]
     gone: bool,
@@ -180,6 +188,7 @@ const WENT_BACK: &str = "a cumulative figure went backwards; what was used in be
 const SUBAGENT_GONE: &str = "a subagent dropped out of view while it was still working";
 const LEFT: &str = "a conversation left its session unread; what was used after its last reading is not counted";
 const NEVER_READ: &str = "a session ended before anybody could say what it had used";
+const UNNAMED: &str = "a process was gone before anybody could say which conversation its use belonged to";
 const NEVER_KNOWN: &str = "a conversation ended with figures nobody could say";
 
 /// Book one reading. `runs` is what runs read of the same conversations.
@@ -199,7 +208,9 @@ pub fn book(
     row.at = reading.at;
     row.source = reading.usage.source.clone();
     // The agent's newest word on what it could not say.
-    let said = newest.map(|newest| (newest.hour, newest.unknown.is_some(), newest.open)).unwrap_or_default();
+    let (said, unnamed) = newest
+        .map(|newest| ((newest.hour, newest.unknown.is_some(), newest.open), newest.unnamed))
+        .unwrap_or_default();
 
     let Some(usage) = &reading.usage.value else {
         row.unknown = Some(reading.usage.unknown.clone().unwrap_or_else(|| "no reason given".into()));
@@ -207,25 +218,35 @@ pub fn book(
         if reading.ended && !marks.values().any(|mark| mark.in_session && mark.session == reading.started_at) {
             row.lose(Gaps::BOTH, NEVER_READ);
         }
+        row.unnamed = unnamed.clone();
+        if reading.ended && !std::mem::take(&mut row.unnamed).is_empty() {
+            row.lose(Gaps::BOTH, UNNAMED);
+        }
         // Said once an hour while it lasts, so that every window somebody
         // asks for has it.
         let already = said.0 == row.hour && said.1;
-        return ((!already || row.lost != before.lost).then_some(row), Vec::new());
+        let keep = !already || row.lost != before.lost || row.unnamed != unnamed;
+        return (keep.then_some(row), Vec::new());
     };
     row.unknown = None;
     row.open = Gaps::default();
+    row.unnamed.clear();
 
     let mut listed = BTreeSet::new();
+    let mut appeared = 0;
     for now in &usage.sessions {
         // A process, not a conversation: what it used has no name to be
         // followed by, and comes with the conversation once that is known.
         if now.is_process_placeholder() {
             if counters_of(now).any(|(_, tokens, cost)| has_figures(tokens, cost)) {
                 row.open.join(Gaps::BOTH);
+                row.unnamed.insert(now.session_id.clone());
             }
             continue;
         }
         listed.insert(now.session_id.as_str());
+        let followed = marks.get(&now.session_id).is_some_and(|mark| mark.in_session && mark.agent == reading.subject);
+        appeared += usize::from(!followed);
         let read_by_runs = runs.get(&now.session_id).map(Vec::as_slice).unwrap_or_default();
         if read_by_runs.iter().any(|run| run.open) {
             // The run books it, up to its own end.
@@ -261,6 +282,11 @@ pub fn book(
         row.models.extend(now.model.clone());
     }
 
+    // A process that went without a conversation taking its place took what it
+    // had used with it.
+    if unnamed.difference(&row.unnamed).count() > appeared {
+        row.lose(Gaps::BOTH, UNNAMED);
+    }
     for mark in marks.values_mut().filter(|mark| mark.in_session && mark.agent == reading.subject) {
         let here = listed.contains(mark.conversation.as_str());
         if here && !reading.ended {
@@ -274,9 +300,13 @@ pub fn book(
     if reading.ended {
         let open = std::mem::take(&mut row.open);
         row.lose(open, NEVER_KNOWN);
+        row.unnamed.clear();
     }
 
-    let keep = grew(&before, &row) || row.lost != before.lost || (said.1, said.2) != (false, row.open);
+    let keep = grew(&before, &row)
+        || row.lost != before.lost
+        || (said.1, said.2) != (false, row.open)
+        || row.unnamed != unnamed;
     (keep.then_some(row), marks.into_values().collect())
 }
 
@@ -374,7 +404,7 @@ impl Mark {
             counter.gone = false;
             counter.still = true;
             let whole = counter.whole;
-            let mut lost = Gaps::default();
+            let (mut lost, mut behind) = (Gaps::default(), Gaps::default());
             let counted = fields_mut(&mut counter.tokens).into_iter().zip(fields(tokens));
             for ((counted, now), sum) in counted.zip(fields_mut(&mut row.tokens)) {
                 match growth(now, counted, whole, 0) {
@@ -382,7 +412,7 @@ impl Mark {
                         counter.still &= more == 0;
                         *sum = Some(sum.unwrap_or(0).saturating_add(more));
                     }
-                    Growth::Unknown => self.behind.tokens = true,
+                    Growth::Unknown => behind.tokens = true,
                     Growth::Lost => lost.tokens = true,
                 }
             }
@@ -392,14 +422,21 @@ impl Mark {
                     row.cost_usd = Some(row.cost_usd.unwrap_or(0.0) + more);
                     row.pricing_sources.extend(cost.pricing_source.clone());
                 }
-                Growth::Unknown => self.behind.cost = true,
+                Growth::Unknown => behind.cost = true,
                 Growth::Lost => lost.cost = true,
             }
             counter.still &= lost.is_none();
+            counter.behind = behind;
+            self.behind.join(behind);
             row.lose(lost, if whole { WENT_BACK } else { PAST });
         }
         for (id, counter) in &mut self.counters {
-            if !listed.contains(id) && !std::mem::replace(&mut counter.gone, true) && !counter.still {
+            if listed.contains(id) || std::mem::replace(&mut counter.gone, true) {
+                continue;
+            }
+            if counter.still {
+                row.lose(counter.behind, NEVER_KNOWN);
+            } else {
                 row.lose(Gaps::BOTH, SUBAGENT_GONE);
             }
         }
@@ -418,6 +455,7 @@ impl Mark {
             // A figure that was not in what is passed over cannot be told
             // apart from what comes later.
             counter.whole = false;
+            counter.behind = Gaps::default();
             counter.gone = false;
         }
     }

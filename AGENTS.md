@@ -356,8 +356,8 @@ something impossible.
   codes, never what was said, and its word is display and evidence, never
   authorization. Ask it only through `Facts<Reader>`: L2's provider alone
   decides what a missing, failing or silent observer means (unknown, with the
-  reason), and no run may wait or fail for it. Never call it an observer bus;
-  that is the daemon's event stream. Run baselines, deltas and allocation
+  reason), and no run may fail for it or wait longer than its five seconds.
+  Never call it an observer bus; that is the daemon's event stream. Run baselines, deltas and allocation
   belong to the process layer, and so does the ledger of standing agents:
   counted per harness conversation, and what a run read is the run's. The
   agent prompt/reporting seam is owned by L3:

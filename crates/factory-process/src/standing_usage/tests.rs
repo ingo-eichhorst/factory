@@ -239,6 +239,21 @@ async fn subagents_are_counted_beside_their_parent_and_only_once() {
 }
 
 #[tokio::test]
+async fn a_subagent_nobody_could_price_leaves_a_gap_when_it_is_no_longer_listed() {
+    let unpriced = || {
+        let mut of = with_subagent(used("a", 100, 1.0), "s", 10, 0.0);
+        of.subagents[0].cost = UsageCost::default();
+        of
+    };
+    let books = Books::new();
+    books.read(reading(5, vec![unpriced()])).await;
+    books.read(reading(15, vec![unpriced()])).await;
+    assert_eq!(books.says().await, (1.0, 110, [0, 1, 0]), "listed, and its cost still open");
+    books.read(reading(25, vec![used("a", 100, 1.0)])).await;
+    assert_eq!(books.says().await, (1.0, 110, [0, 1, 0]), "its tokens are counted, its cost never will be");
+}
+
+#[tokio::test]
 async fn what_a_run_read_of_the_same_conversation_is_the_runs_alone() {
     let run = |last: (i64, u64, f64), open| RunReading {
         first: Some((at(10), used("shared", 150, 1.5))),
@@ -293,6 +308,29 @@ async fn use_listed_by_process_only_is_open_until_it_has_a_conversation() {
     assert_eq!(books.says().await, (1.0, 100, AT_LEAST));
     books.read(reading(15, vec![used("a", 100, 1.0), used("b", 60, 0.6)])).await;
     assert_eq!(books.says().await, (1.6, 160, MEASURED));
+}
+
+#[tokio::test]
+async fn use_of_a_process_that_goes_without_a_conversation_is_missing_for_good() {
+    let last = [
+        reading(75, vec![used("a", 120, 1.2)]),
+        ended(reading(75, vec![used("a", 120, 1.2)])),
+        ended(silent(75)),
+    ];
+    for (last, cents) in last.into_iter().zip([(1.2, 120), (1.2, 120), (1.0, 100)]) {
+        let books = Books::new();
+        books.read(reading(5, vec![used("a", 100, 1.0), used("proc-42", 50, 0.5)])).await;
+        // Nobody answers in between, in the next hour too: still not settled.
+        books.read(silent(15)).await;
+        books.read(silent(65)).await;
+        books.read(last).await;
+        books.read(StandingAgentUsage { started_at: at(76), ..reading(80, vec![used("a", 120, 1.2)]) }).await;
+        let (usd, tokens, gaps) = books.says().await;
+        assert!(usd >= cents.0 && tokens >= cents.1);
+        assert_eq!(gaps, AT_LEAST, "{:?}", books.rows().await);
+        assert!(books.rows().await.iter().any(|row| row.notes.contains(UNNAMED)));
+        assert!(books.rows().await.last().unwrap().unnamed.is_empty(), "said once");
+    }
 }
 
 #[tokio::test]

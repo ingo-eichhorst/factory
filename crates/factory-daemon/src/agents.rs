@@ -165,8 +165,13 @@ const RESTART_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(10
 /// How many sessions are asked what they used at the same time.
 const USAGE_AT_ONCE: usize = 4;
 
-/// How long a rename waits to hear what the sessions it ends have used.
-const RENAME_USAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long the last reading of a session is waited for where others wait
+/// too: no run starts during a rename, and the supervisor's tick is the
+/// scheduler's.
+const BRIEF_USAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long a rename waits for an instance somebody is in the middle of.
+const RENAME_HOLD_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How long a harness may take to list its models before the picker is told
 /// there is no list. The installed ones answer in under a second.
@@ -983,6 +988,17 @@ impl L3Service<'_> {
         Some(self.usage_reading(agent, at, usage))
     }
 
+    /// The same for whoever must not wait long: a late answer is unknown.
+    async fn read_usage_briefly(&self, agent: &AgentSession) -> Option<StandingAgentUsage> {
+        match tokio::time::timeout(BRIEF_USAGE_WAIT, self.read_usage(agent)).await {
+            Ok(reading) => reading,
+            Err(_) => {
+                let late = Observed::unknown("none", "its last use was not read in time before its session was ended");
+                Some(self.usage_reading(agent, Utc::now(), late))
+            }
+        }
+    }
+
     fn usage_reading(&self, agent: &AgentSession, at: chrono::DateTime<Utc>, usage: Observed<SessionUsage>) -> StandingAgentUsage {
         // A session from before the account was written down at its start: by
         // what its declaration says now.
@@ -1392,9 +1408,13 @@ impl L3Service<'_> {
             let mut kept = self.kept_up_by(&agent).await;
             let mut used = None;
             if kept.is_none() {
-                used = self.read_usage(&agent).await;
+                used = self.read_usage_briefly(&agent).await;
                 // Asking took a moment, and somebody may have given it work
-                // in it.
+                // in it, or scaled its agent up again and counted on it.
+                let declared = self.declared(&agent.scope, &agent.name).ok().filter(|d| d.lifetime.is_standing());
+                if declared.is_some_and(|d| agent.instance <= d.instance_count()) {
+                    return Some(KeptUp::Wanted);
+                }
                 kept = self.kept_up_by(&agent).await;
             }
             if let Some(why) = kept {
@@ -1467,7 +1487,7 @@ impl L3Service<'_> {
                 continue;
             };
             tracing::warn!(agent = %agent.id, "no longer declared; closing its session");
-            let used = self.read_usage(&agent).await;
+            let used = self.read_usage_briefly(&agent).await;
             if let Some(session) = &agent.session {
                 if let Ok(rt) = self.wiring.registry().runtime(&session.runtime) {
                     let _ = rt.stop(session).await;
@@ -1771,20 +1791,21 @@ impl L3Service<'_> {
         }
     }
 
-    /// What each of `rows` has used, asked all at once and only briefly: no
-    /// run starts while a rename is under way.
-    async fn read_usage_before_rename(&self, rows: &[AgentSession]) -> Vec<Option<StandingAgentUsage>> {
-        let asked = futures_util::future::join_all(rows.iter().map(|row| self.read_usage(row)));
-        match tokio::time::timeout(RENAME_USAGE_WAIT, asked).await {
-            Ok(readings) => readings,
-            Err(_) => rows
-                .iter()
-                .map(|row| {
-                    let late = Observed::unknown("none", "a rename did not wait for its last use to be read");
-                    self.uses_a_model(row).then(|| self.usage_reading(row, Utc::now(), late))
-                })
-                .collect(),
+    /// Hold every instance of `from`, so that nobody else starts, stops or
+    /// reads one until all of them have moved. One that somebody is in the
+    /// middle of is not waited for long: no run starts during a rename.
+    async fn hold_for_rename(&self, scope: &str, from: &str) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>> {
+        let mut held = Vec::new();
+        for row in self.instances_of(scope, from).await? {
+            let hold = self.state.lifecycle.hold(&row.id);
+            held.push(tokio::time::timeout(RENAME_HOLD_WAIT, hold).await.map_err(|_| {
+                FactoryError::BadRequest(format!(
+                    "{} is being started, stopped or restarted; rename {from:?} once that is through. Nothing was changed",
+                    row.id
+                ))
+            })?);
         }
+        Ok(held)
     }
 
     /// Rename a declared agent (`#351`): its declaration first, so a refused
@@ -1801,11 +1822,11 @@ impl L3Service<'_> {
             return Ok((RenameSessions::default(), Vec::new()));
         }
         let (scope, to) = (check.scope, check.to);
+        let _held = self.hold_for_rename(&scope, from).await?;
+        // Read once they are held: whatever was on file before is not what
+        // is on file now.
         let rows = self.instances_of(&scope, from).await?;
-        // Nobody else starts, stops or reads one of them until they have all
-        // moved, as far as they are free.
-        let _held: Vec<_> = rows.iter().filter_map(|row| self.state.lifecycle.try_hold(&row.id)).collect();
-        let used = self.read_usage_before_rename(&rows).await;
+        let used = futures_util::future::join_all(rows.iter().map(|row| self.read_usage_briefly(row))).await;
         self.refuse_rename_in_flight(&scope, from).await?;
         self.wiring.rename_declaration(&scope, from, &to, true)?;
         let decl = self.declared(&scope, &to)?;
@@ -1860,12 +1881,13 @@ impl L3Service<'_> {
     /// permanent agent that has said nothing for an hour is doing its job.
     pub async fn supervise_agents(&self) {
         let agents = self.state.agents.agents().await.unwrap_or_default();
+        let mut surplus = Vec::new();
         for listed in agents {
             // An instance somebody is starting, stopping or restarting right
             // now is theirs: its old session going away is not a death, and
             // starting it here would be the second start. Looked at again on
             // the next tick, from its row as it is then.
-            let Some(_held) = self.state.lifecycle.try_hold(&listed.id) else {
+            let Some(held) = self.state.lifecycle.try_hold(&listed.id) else {
                 continue;
             };
             let Ok(Some(agent)) = self.state.agents.get_agent(&listed.id).await else {
@@ -1875,7 +1897,7 @@ impl L3Service<'_> {
             // Above the count its declaration wants: left up by a scale-down
             // because it was busy, and taken away once it is not.
             if declaration.as_ref().is_some_and(|d| agent.instance > d.instance_count()) {
-                self.drain(agent).await;
+                surplus.push((held, agent));
                 continue;
             }
             if !agent.declared || agent.state == AgentState::Stopped {
@@ -1912,6 +1934,13 @@ impl L3Service<'_> {
                 self.bring_back_held(&agent, &decl).await;
             }
         }
+        // Last, and all at once: each is asked what it used first, and a
+        // silent observer is waited for once rather than once for each.
+        futures_util::future::join_all(surplus.into_iter().map(|(held, agent)| async move {
+            self.drain(agent).await;
+            drop(held);
+        }))
+        .await;
     }
 }
 
@@ -2291,8 +2320,8 @@ pub(crate) mod tests {
         /// While set, being asked for usage gives the session work, as if
         /// somebody had sent it some in that moment.
         pub(crate) work_when_asked: std::sync::atomic::AtomicBool,
-        /// While set, `usage` never answers.
-        pub(crate) usage_hanging: std::sync::atomic::AtomicBool,
+        /// The session handles `usage` never answers for.
+        usage_hanging: std::sync::Mutex<std::collections::HashSet<String>>,
         /// What `processes` answers per session handle; none otherwise.
         processes: std::sync::Mutex<std::collections::HashMap<String, Vec<factory_core::adapter::runtime::SessionProcess>>>,
         /// While set, `start` records its request and then waits here: a
@@ -2360,6 +2389,12 @@ pub(crate) mod tests {
 
         pub(crate) fn set_session_usage(&self, id: &str, usage: factory_core::usage::SessionUsage) {
             self.usages.lock().unwrap().insert(Self::handle(id), usage);
+        }
+
+        /// Whether being asked what `id` used gets no answer at all.
+        pub(crate) fn set_usage_hanging(&self, id: &str, hangs: bool) {
+            let mut hanging = self.usage_hanging.lock().unwrap();
+            if hangs { hanging.insert(Self::handle(id)) } else { hanging.remove(&Self::handle(id)) };
         }
 
         /// From now on the observer cannot say what `id` used.
@@ -2482,7 +2517,8 @@ pub(crate) mod tests {
         }
         async fn usage(&self, session: &SessionRef) -> Result<Option<factory_core::usage::SessionUsage>> {
             use std::sync::atomic::Ordering;
-            if self.usage_hanging.load(Ordering::SeqCst) {
+            let hangs = self.usage_hanging.lock().unwrap().contains(&session.handle);
+            if hangs {
                 std::future::pending::<()>().await;
             }
             if self.work_when_asked.load(Ordering::SeqCst) {

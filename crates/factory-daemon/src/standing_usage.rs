@@ -9,7 +9,7 @@
 //! Nothing here can hold anything up. It is a loop of its own, an observer
 //! that does not answer is a gap in the ledger with its reason, and a
 //! reading that could not be kept is taken up again on the next pass.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -29,12 +29,18 @@ const COLLECT_EVERY: Duration = Duration::from_secs(30);
 /// Each time starts the observer's plugin once per agent.
 const ASK_LIVE_EVERY: u32 = 20;
 
+/// How long a shutdown waits for the last readings to be booked.
+const FINISH_WAIT: Duration = Duration::from_secs(5);
+
 /// A snapshot is stored a little after the moment it is as of.
 const STORED_LATE: TimeDelta = TimeDelta::minutes(1);
 
 /// How long an ended run's last reading may still be on its way.
 const LAST_READING: TimeDelta = TimeDelta::minutes(10);
 
+/// Books until `shutdown`, and then stops at once, in the middle of a pass if
+/// need be: the sessions live on and are asked again after the restart.
+/// [`finish`] is the other half.
 pub(crate) async fn run(l4: L4Spawner, mut shutdown: tokio::sync::watch::Receiver<bool>) {
     let mut timer = tokio::time::interval(COLLECT_EVERY);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -46,12 +52,17 @@ pub(crate) async fn run(l4: L4Spawner, mut shutdown: tokio::sync::watch::Receive
     };
     tokio::select! {
         _ = passes => {}
-        // Breaks off a pass that is still asking. The sessions live on and
-        // are asked again after the restart, but the readings of ended ones
-        // are only in memory.
         _ = shutdown.wait_for(|down| *down) => {}
     }
-    l4.book_standing_usage(false).await;
+}
+
+/// Book the last readings of ended sessions, which are only in memory. For
+/// the very end of a shutdown, when nobody can end a session any more.
+pub(crate) async fn finish(l4: &L4Spawner, booking: tokio::task::JoinHandle<()>) {
+    booking.abort();
+    if tokio::time::timeout(FINISH_WAIT, l4.book_standing_usage(false)).await.is_err() {
+        tracing::warn!("the last use of standing agents ended just now was not booked in time");
+    }
 }
 
 impl crate::engine::Engine {
@@ -75,15 +86,20 @@ impl L4Service<'_> {
                 return;
             }
         };
-        let mut all_kept = true;
+        let mut failed = BTreeSet::new();
         for reading in &fact.readings {
+            // A newer one booked first would make the one that failed look
+            // old, and it would never be taken up again.
+            if failed.contains(reading.subject.as_str()) {
+                continue;
+            }
             if let Err(e) = self.book_reading(reading).await {
                 tracing::warn!(agent = %reading.subject, "what a standing agent used was not booked: {e}");
-                all_kept = false;
+                failed.insert(reading.subject.as_str());
             }
         }
         // Booking one twice changes nothing, so the lot is read again.
-        if all_kept {
+        if failed.is_empty() {
             *cursor = fact.next;
         }
     }
@@ -402,18 +418,136 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_shutdown_breaks_off_a_pass_and_still_books_the_last_readings() {
+    async fn a_shutdown_breaks_off_a_pass_and_books_what_ends_up_to_its_own_end() {
         let (engine, stub, root) = up().await;
-        stub.set_session_usage(KEEPER, used("a", 100, 1.0));
-        stop(&engine, KEEPER).await;
-        engine.l3_service().start_instance("demo", "keeper", 1).await.unwrap();
-        stub.usage_hanging.store(true, std::sync::atomic::Ordering::SeqCst);
+        stub.set_usage_hanging(KEEPER, true);
         let (down, heard) = tokio::sync::watch::channel(false);
-        let booking = tokio::spawn(run(engine.l4_spawner(), heard));
+        let mut booking = tokio::spawn(run(engine.l4_spawner(), heard));
         tokio::time::sleep(Duration::from_millis(50)).await;
         down.send(true).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), booking).await.expect("it does not wait for the observer").unwrap();
+        let broken_off = tokio::time::timeout(Duration::from_secs(2), &mut booking).await;
+        broken_off.expect("it does not wait for the observer").unwrap();
+        // The interfaces still finish what they were asked.
+        stub.set_usage_hanging(KEEPER, false);
+        stub.set_session_usage(KEEPER, used("a", 100, 1.0));
+        stop(&engine, KEEPER).await;
+        assert!(rows(&engine).await.is_empty());
+        finish(&engine.l4_spawner(), tokio::spawn(async {})).await;
         assert_eq!(rows(&engine).await[0].tokens.input, Some(100));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_reading_that_could_not_be_kept_is_taken_up_again_before_any_later_one() {
+        let (engine, stub, root) = recording_engine(
+            "name: demo\npath: .\nruntime: stub\nagents:\n  - name: keeper\n    harness: configured\n    lifetime: permanent\n",
+        );
+        let path = root.join("ledger.sqlite");
+        let store = standing_usage::store::StandingUsageStore::open(&path).unwrap();
+        let engine = Arc::into_inner(engine).expect("nobody else has it yet");
+        let engine = Arc::new(engine.with_standing_usage_store(store));
+        engine.l3_service().reconcile_agents().await;
+        stub.set_status(KEEPER, RuntimeStatus::Idle);
+        stub.set_session_usage(KEEPER, used("a", 100, 1.0));
+        book(&engine).await;
+        // The store refuses what the ended session adds, and nothing else.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER busy BEFORE INSERT ON standing_usage
+             WHEN json_extract(NEW.data, '$.tokens.input') IN (80, 180) BEGIN SELECT RAISE(ABORT, 'busy'); END;",
+        )
+        .unwrap();
+        stub.set_session_usage(KEEPER, used("a", 180, 1.8));
+        stop(&engine, KEEPER).await;
+        engine.l3_service().start_instance("demo", "keeper", 1).await.unwrap();
+        stub.set_status(KEEPER, RuntimeStatus::Idle);
+        stub.set_session_usage(KEEPER, used("b", 20, 0.2));
+        book(&engine).await;
+        assert_eq!(costs(&engine, CostGroupBy::Scope).await.total.tokens.input, 100);
+        conn.execute_batch("DROP TRIGGER busy;").unwrap();
+        book(&engine).await;
+        let total = costs(&engine, CostGroupBy::Scope).await.total;
+        assert_eq!((total.tokens.input, total.standing.partial), (200, 0), "both sessions, and nothing missing");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_rename_undoes_no_stop_and_leaves_an_instance_in_other_hands_alone() {
+        let (engine, stub, root) = scaled_engine("- name: keeper\n  harness: configured\n  lifetime: permanent\n");
+        let marker = std::fs::read_to_string(config_file(&root)).unwrap();
+        engine.l3_service().reconcile_agents().await;
+        stub.set_status(KEEPER, RuntimeStatus::Idle);
+        let rename = || Request::AgentRename { scope: "demo".into(), from: "keeper".into(), to: "warden".into() };
+        let stopping = engine.l3.lifecycle.hold(KEEPER).await;
+        match engine.handle_request(rename()).await {
+            Response::Error { message, .. } => assert!(message.contains("being started, stopped or restarted"), "{message}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(std::fs::read_to_string(config_file(&root)).unwrap(), marker);
+        assert!(stub.stopped_handles().is_empty());
+
+        // Free in a moment, and what was done to it in that moment stands.
+        let renaming = tokio::spawn({
+            let (engine, rename) = (engine.clone(), rename());
+            async move { engine.handle_request(rename).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut agent = engine.l3.agents.get_agent(KEEPER).await.unwrap().unwrap();
+        (agent.state, agent.session) = (factory_core::agent::AgentState::Stopped, None);
+        engine.l3.agents.put_agent(&agent).await.unwrap();
+        drop(stopping);
+        let renamed = renaming.await.unwrap();
+        assert!(matches!(renamed, Response::Ok { .. }), "{renamed:?}");
+        let moved = engine.l3.agents.get_agent("demo/warden").await.unwrap().unwrap();
+        assert_eq!(moved.state, factory_core::agent::AgentState::Stopped, "somebody stopped it");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn one_slow_session_costs_a_rename_only_its_own_reading() {
+        let (engine, stub, root) =
+            scaled_engine("- name: keeper\n  harness: configured\n  lifetime: permanent\n  instances: 2\n");
+        engine.l3_service().reconcile_agents().await;
+        for id in [KEEPER, "demo/keeper#2"] {
+            stub.set_status(id, RuntimeStatus::Idle);
+        }
+        stub.set_usage_hanging(KEEPER, true);
+        stub.set_session_usage("demo/keeper#2", used("b", 100, 1.0));
+        let rename = Request::AgentRename { scope: "demo".into(), from: "keeper".into(), to: "warden".into() };
+        let renamed = engine.handle_request(rename).await;
+        assert!(matches!(renamed, Response::Ok { .. }), "{renamed:?}");
+        engine.l4_spawner().book_standing_usage(false).await;
+        let rows = rows(&engine).await;
+        let of = |id: &str| rows.iter().find(|row| row.agent == id).unwrap_or_else(|| panic!("{rows:?}"));
+        assert!(of(KEEPER).unknown.as_deref().unwrap().contains("not read in time"));
+        assert_eq!((of("demo/keeper#2").tokens.input, &of("demo/keeper#2").unknown), (Some(100), &None));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn surplus_instances_are_asked_at_once_and_one_wanted_again_meanwhile_stays() {
+        let (engine, stub, root) =
+            scaled_engine("- name: keeper\n  harness: configured\n  lifetime: permanent\n  instances: 3\n");
+        engine.l3_service().reconcile_agents().await;
+        for id in [KEEPER, "demo/keeper#2", "demo/keeper#3"] {
+            stub.set_status(id, RuntimeStatus::Idle);
+            stub.set_usage_hanging(id, true);
+        }
+        let count = |wanted| engine.shared.factory.write().unwrap().config.scopes[0].agents[0].instances = Some(wanted);
+        count(1);
+        let begun = std::time::Instant::now();
+        let supervising = tokio::spawn({
+            let engine = engine.clone();
+            async move { engine.l3_service().supervise_agents().await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(engine.l3.lifecycle.try_hold("demo/keeper#2").is_none(), "nobody else may start or stop it meanwhile");
+        count(2);
+        supervising.await.unwrap();
+        assert!(begun.elapsed() < Duration::from_millis(3900), "one wait, not one each: {:?}", begun.elapsed());
+        assert_eq!(stub.stopped_handles(), [StubRuntime::handle("demo/keeper#3")]);
+        assert!(engine.l3.agents.get_agent("demo/keeper#2").await.unwrap().unwrap().state.is_live());
+        assert!(engine.l3.agents.get_agent("demo/keeper#3").await.unwrap().is_none());
         std::fs::remove_dir_all(root).ok();
     }
 

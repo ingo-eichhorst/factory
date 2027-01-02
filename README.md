@@ -746,7 +746,8 @@ is refused, since those tasks would be handed to this agent.
 
 A rename never interrupts work. It is refused, saying which, while a run on
 the agent is in flight, or while one of its standing instances is starting,
-working, waiting on an answer or has a person at it. Otherwise its idle
+working, waiting on an answer, has a person at it, or is being stopped or
+restarted by somebody else. Otherwise its idle
 standing instances are stopped and brought up again under the new name
 (`demo/scratch`, `demo/scratch#2`), each keeping its number and any role
 somebody gave it; one a person stopped stays stopped, and the count and
@@ -5497,7 +5498,7 @@ this host, how the AI `accounts` in use stand, and a session's tool `access`;
 `watch` is an early hint that one of them changed. Each answer is a value,
 "not supported", or an error with its reason, and an observer that is silent
 for five seconds has failed. Whatever is missing is *unknown* with that
-reason, and no run waits or fails for it. An observer hands over figures,
+reason; no run fails for it, or waits longer than that. An observer hands over figures,
 states, ids and fixed codes, never what was said in a session, and its word
 is shown and kept as evidence but never authorises anything. Choose it in the
 root's `.factory/config.yaml`; a name nobody registered stops the daemon at

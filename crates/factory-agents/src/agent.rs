@@ -327,6 +327,8 @@ pub enum KeptUp {
     Blocked,
     /// A person has its terminal open in Factory or typed at it a moment ago.
     Attached,
+    /// Its agent was scaled up again while it was being taken away.
+    Wanted,
 }
 
 impl KeptUp {
@@ -335,6 +337,7 @@ impl KeptUp {
             Self::Working => "working",
             Self::Blocked => "blocked",
             Self::Attached => "attached",
+            Self::Wanted => "wanted",
         }
     }
 
@@ -343,6 +346,7 @@ impl KeptUp {
             Self::Working => "it is working",
             Self::Blocked => "it is waiting on an answer",
             Self::Attached => "a person is attached to it",
+            Self::Wanted => "its agent was scaled up again",
         }
     }
 }
