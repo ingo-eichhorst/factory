@@ -217,6 +217,75 @@ fn a_worktree_of_another_repository_and_somebody_elses_run_are_not_its_checkout(
 }
 
 #[test]
+fn a_worktree_that_is_gone_is_only_the_last_place_known() {
+    let mut ground = Ground::new();
+    let (shop, tree) = (ground.path("repo/shop"), ground.worktree("new"));
+    let subjects = [of("a", &shop)];
+    let there = Seen { programs: vec![tree.clone()], ..seen("a", &shop, Doing::Working, 0) };
+    for now in [1, 10] {
+        for asked in ground.look(&[there.clone()], &subjects, now) {
+            let here = asked.question.checkout == tree;
+            ground.places.answer(&asked, &changed(if here { &[("docs", 8)] } else { &[] }));
+        }
+    }
+    assert_eq!(ground.places.place(&who("a")), place("docs", 8, false));
+    std::fs::remove_dir_all(&tree).unwrap();
+    ground.look(&[seen("a", &shop, Doing::Resting, 12)], &subjects, 20);
+    assert_eq!(ground.places.place(&who("a")), place("docs", 8, true));
+    assert!(ground.places.touched(&who("a")).is_empty());
+    // And where it really is counts again.
+    ground.look(&[seen("a", &shop.join("src"), Doing::Resting, 12)], &subjects, 30);
+    assert_eq!(ground.places.place(&who("a")), place("src", 30, false));
+}
+
+#[test]
+fn what_changed_in_a_checkout_before_it_came_there_is_not_its_work() {
+    let mut ground = Ground::new();
+    let (shop, tree) = (ground.path("repo/shop"), ground.worktree("old"));
+    let subjects = [of("a", &shop)];
+    let first = ground.look(&[seen("a", &shop, Doing::Working, 0)], &subjects, 1);
+    ground.places.answer(&first[0], &[]);
+    // It goes there itself, at work all the time.
+    let moved = [seen("a", &tree.join("shop"), Doing::Working, 0)];
+    let about = |asked: Vec<Asked>| asked.into_iter().find(|a| a.question.checkout == tree).unwrap();
+    let asked = about(ground.look(&moved, &subjects, 500));
+    ground.places.answer(&asked, &changed(&[("docs", 100)]));
+    assert_eq!(ground.places.place(&who("a")), Err(NoPlace::NoneSeen));
+    let asked = about(ground.look(&moved, &subjects, 510));
+    ground.places.answer(&asked, &changed(&[("docs", 505)]));
+    assert_eq!(ground.places.place(&who("a")), place("docs", 505, false));
+    // Back in its own folder, its change there stays its place, and what it
+    // changes there again is found.
+    let asked = about(ground.look(&[seen("a", &shop, Doing::Working, 0)], &subjects, 520));
+    ground.places.answer(&asked, &changed(&[("docs", 505), ("src", 512)]));
+    assert_eq!(ground.places.place(&who("a")), place("src", 512, false));
+}
+
+#[test]
+fn one_that_rests_without_saying_since_when_has_not_worked_since() {
+    let mut ground = Ground::new();
+    let shop = ground.path("repo/shop");
+    let subjects = [of("a", &shop)];
+    let idle = Seen { since: None, ..seen("b", &shop, Doing::Resting, 0) };
+    for (now, when) in [(1, -50), (10, 5)] {
+        let asked = ground.look(&[seen("a", &shop, Doing::Working, 0), idle.clone()], &subjects, now);
+        ground.places.answer(&asked[0], &changed(&[("src", when)]));
+    }
+    assert_eq!(ground.places.place(&who("a")), place("src", 5, false));
+}
+
+#[test]
+fn a_repository_of_its_own_below_the_scope_is_a_folder_of_it() {
+    let mut ground = Ground::new();
+    let inner = ground.path("repo/shop/src/app");
+    std::fs::create_dir_all(inner.join(".git")).unwrap();
+    std::fs::create_dir_all(inner.join("lib")).unwrap();
+    let subjects = [of("a", &ground.path("repo/shop"))];
+    ground.look(&[seen("a", &inner.join("lib"), Doing::Working, 0)], &subjects, 1);
+    assert_eq!(ground.places.place(&who("a")), place("src", 1, false));
+}
+
+#[test]
 fn without_a_change_the_folder_it_is_in_counts_and_then_the_last_one_known() {
     let mut ground = Ground::new();
     let (shop, tree) = (ground.path("repo/shop"), ground.worktree("run"));
@@ -252,14 +321,15 @@ fn a_scope_in_no_repository_has_only_the_folder_a_session_is_in() {
 }
 
 #[test]
-fn a_question_git_did_not_answer_waits_for_the_next_work_and_loses_nothing() {
+fn a_question_git_did_not_answer_is_put_again_and_loses_nothing() {
     let mut ground = Ground::new();
     let shop = ground.path("repo/shop");
     let subjects = [of("a", &shop)];
     let asked = ground.look(&[seen("a", &shop, Doing::Working, 0)], &subjects, 1);
     ground.places.answer(&asked[0], &[]);
     assert_eq!(ground.look(&[seen("a", &shop, Doing::Working, 0)], &subjects, 10).len(), 1, "and no answer comes");
-    let asked = ground.look(&[seen("a", &shop, Doing::Resting, 12)], &subjects, 20);
+    assert_eq!(ground.look(&[seen("a", &shop, Doing::Resting, 12)], &subjects, 20).len(), 1, "and again none");
+    let asked = ground.look(&[seen("a", &shop, Doing::Resting, 12)], &subjects, 25);
     ground.places.answer(&asked[0], &changed(&[("src", 7)]));
     assert_eq!(ground.places.place(&who("a")), place("src", 7, false));
     assert!(ground.look(&[seen("a", &shop, Doing::Resting, 12)], &subjects, 30).is_empty());

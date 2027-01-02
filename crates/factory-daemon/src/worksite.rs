@@ -102,8 +102,10 @@ impl L4Service<'_> {
             !open_ids.contains(&r.id) && r.ended_at.is_some_and(|at| at >= now - ENDED_FOR)
         });
 
+        // A standing instance's own work (#476) drives no van, but is its task.
+        let direct = self.state.store.open_direct_runs().await?;
         let known: Vec<(&Run, &Task)> =
-            active.iter().filter_map(|run| Some((run, *by_id.get(run.task_id.as_str())?))).collect();
+            active.iter().chain(&direct).filter_map(|run| Some((run, *by_id.get(run.task_id.as_str())?))).collect();
         let instances = self.instances(&known, &agents).await;
 
         let mut runs = Vec::new();

@@ -810,7 +810,7 @@ mod tests {
         let served = plan.runs;
         assert_eq!(served.len(), 1);
         assert_eq!((served[0].status, served[0].requested_by.as_deref()), (RunStatus::Done, None));
-        assert!(served[0].ended_at.is_some() && plan.instances.iter().all(|one| one.run_id.is_none()));
+        assert!(served[0].ended_at.is_some() && plan.instances.iter().all(|one| one.run.is_none()));
     }
 
     /// The kind comes from the files unless the scope names one, and a name

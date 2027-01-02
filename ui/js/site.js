@@ -195,8 +195,7 @@ async function ensureScene() {
 function openPerson(id) {
   const one = people.find((p) => p.id === id);
   if (!one) return;
-  const run = one.instance == null && openRuns.find((r) => r.run_id === one.run_id);
-  showLayer(run ? taskLayer(run.task_id, run.run_id) : agentLayer(one.scope, one.agent, "now", one.instance));
+  showLayer(one.instance == null && one.run ? taskLayer(one.run.task_id, one.run.run_id) : agentLayer(one.scope, one.agent, "now", one.instance));
 }
 
 /// A label or the diamond on it. With one problem it opens what is stuck, and
@@ -356,10 +355,7 @@ function renderDrawer() {
   // The same rooms as on the floor, so that both say the same place.
   const rooms = new Map([...new Set(mine.map((one) => one.scope))].map((other) =>
     [other, roomList(footprint.get(other)?.areas, foldersOf(people.filter((one) => one.scope === other)))]));
-  const named = mine.map((one) => ({
-    one, name: names.get(one.id), note: whereOf(one, rooms.get(one.scope), now).note,
-    run: openRuns.find((r) => r.run_id === one.run_id) || null,
-  }));
+  const named = mine.map((one) => ({ one, name: names.get(one.id), note: whereOf(one, rooms.get(one.scope), now).note }));
   const tasks = [...state.tasks.values()].filter((t) => here(t.scope));
   const rows = model.rows.filter((r) => !name || (r.scope != null && here(r.scope)));
   const listed = new Set(rows.map((r) => r.task_id).filter(Boolean));
@@ -367,7 +363,7 @@ function renderDrawer() {
     name,
     rows,
     // What needs attention is listed once, at the top.
-    at: named.filter(({ one, run }) => ["starting", "working", "checking", "waiting"].includes(one.doing) && !(run && listed.has(run.task_id))),
+    at: named.filter(({ one }) => ["starting", "working", "checking", "waiting"].includes(one.doing) && !listed.has(one.run?.task_id)),
     waiting: waitingOf(tasks, now),
     done: finishedToday(tasks, now),
     agents: agentsHere(state.scopes, named, within),

@@ -19,7 +19,7 @@ use chrono::{DateTime, Utc};
 use factory_agents::agent::{AgentSession, AgentState, Lifetime};
 use factory_core::error::Result;
 use factory_core::event::Event;
-use factory_core::protocol::{InstanceDoing, SiteInstance};
+use factory_core::protocol::{InstanceDoing, InstanceRun, SiteInstance};
 use factory_core::run::{Run, RunStatus};
 use factory_core::task::{SessionRef, Task};
 use factory_kernel::session_observation::{ObservedSession, ObservedState, StateSince};
@@ -243,7 +243,8 @@ impl L4Service<'_> {
     }
 
     /// Every instance of every agent, each once: the open `runs`, and the
-    /// standing instances in `agents`.
+    /// standing instances in `agents`. An instance's own work has no session;
+    /// it names the instance instead.
     pub(crate) async fn instances(&self, runs: &[(&Run, &Task)], agents: &[AgentSession]) -> Vec<SiteInstance> {
         let told = self.told().await;
         let factory = self.wiring.snapshot();
@@ -257,11 +258,18 @@ impl L4Service<'_> {
         let mut taken: Vec<Who> = Vec::new();
         for agent in agents {
             let who = agent.session.as_ref().filter(|_| agent.state.is_live()).map(key);
-            let run = runs.iter().map(|(run, _)| run).find(|run| Some(who_of(run)) == who);
+            let open = runs.iter().find(|(run, _)| match &run.direct {
+                Some(direct) => direct.subject == agent.id,
+                None => Some(who_of(run)) == who,
+            });
+            let asked = open.and_then(|(run, _)| run.direct.as_ref()).and_then(|direct| direct.waiting_since());
+            // What a dispatched run does is for the run to say.
+            let run = open.map(|(run, _)| *run).filter(|run| !run.is_direct());
             let (seen, since) = who.as_ref().and_then(|who| told.doing.get(who)).copied().unwrap_or_default();
             let doing = match (agent.state, run) {
                 (_, Some(run)) => doing_of(run),
                 (AgentState::Starting, _) => InstanceDoing::Starting,
+                (AgentState::Ready, _) if asked.is_some() && seen != ObservedState::Working => InstanceDoing::Waiting,
                 (AgentState::Ready, _) => match seen {
                     ObservedState::Working => InstanceDoing::Working,
                     ObservedState::Idle => InstanceDoing::Resting,
@@ -276,6 +284,7 @@ impl L4Service<'_> {
             };
             let since = match run {
                 Some(run) => Some(StateSince { at: run.started_at, at_least: false }),
+                None if doing == InstanceDoing::Waiting => asked.map(|at| StateSince { at, at_least: false }).or(since),
                 None => since,
             };
             let instance = SiteInstance {
@@ -283,10 +292,11 @@ impl L4Service<'_> {
                 scope: factory.canonical_scope_name(&agent.scope),
                 agent: agent.name.clone(),
                 instance: Some(agent.instance),
-                run_id: run.map(|run| run.id.clone()),
+                run: open.map(|(run, task)| carried_out(run, task)),
                 doing,
                 since,
-                error: agent.error.clone().filter(|_| doing == InstanceDoing::Failed),
+                // One left stopped by a restart that went wrong says so too.
+                error: agent.error.clone().filter(|_| matches!(doing, InstanceDoing::Failed | InstanceDoing::Down)),
                 place: None,
                 no_place: None,
                 touched: Vec::new(),
@@ -297,13 +307,13 @@ impl L4Service<'_> {
             });
             taken.extend(who);
         }
-        for (run, task) in runs.iter().filter(|(run, _)| !taken.contains(&who_of(run))) {
+        for (run, task) in runs.iter().filter(|(run, _)| !run.is_direct() && !taken.contains(&who_of(run))) {
             let instance = SiteInstance {
                 id: run.id.clone(),
                 scope: factory.canonical_scope_name(&task.scope),
                 agent: run.agent.clone(),
                 instance: None,
-                run_id: Some(run.id.clone()),
+                run: Some(carried_out(run, task)),
                 doing: doing_of(run),
                 since: Some(StateSince { at: run.started_at, at_least: false }),
                 error: None,
@@ -328,6 +338,10 @@ impl Told {
         };
         SiteInstance { place, no_place, touched: found.touched, ..instance }
     }
+}
+
+fn carried_out(run: &Run, task: &Task) -> InstanceRun {
+    InstanceRun { run_id: run.id.clone(), task_id: task.id.clone(), task_title: task.title.clone(), status: run.status }
 }
 
 fn doing_of(run: &Run) -> InstanceDoing {

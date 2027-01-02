@@ -87,11 +87,11 @@ test("an instance stands where it works, and without a place the reason is said"
 });
 
 test("two instances of one agent are told apart", () => {
-  const run = (id, minute) => one(id, { agent: "builder", run_id: id, since: { at: `2030-01-01T00:0${minute}:00Z` } });
+  const run = (id, minute) => one(id, { agent: "builder", run: { run_id: id }, since: { at: `2030-01-01T00:0${minute}:00Z` } });
   const names = namesOf([
     one("s/keeper", { agent: "keeper", instance: 1 }), one("s/keeper#2", { agent: "keeper", instance: 2 }),
-    one("r0", { agent: "keeper", run_id: "r0" }), run("r2", 2), run("r1", 1), one("r3", { agent: "writer", run_id: "r3" }),
-    one("r4", { agent: "writer", scope: "elsewhere", run_id: "r4" }),
+    one("r0", { agent: "keeper", run: { run_id: "r0" } }), run("r2", 2), run("r1", 1), one("r3", { agent: "writer", run: { run_id: "r3" } }),
+    one("r4", { agent: "writer", scope: "elsewhere", run: { run_id: "r4" } }),
   ]);
   assert.deepEqual([...names.values()], ["keeper", "keeper #2", "keeper · run", "builder · run 2", "builder · run 1", "writer", "writer"]);
 });
@@ -176,7 +176,16 @@ test("thirty instances in one scope: every name that is shown can be read", () =
 test("the panel lists every instance, and who starts when needed", () => {
   const d = demoSite("crowd");
   const names = namesOf(d.site.instances);
-  const named = d.site.instances.map((each) => ({ one: each, name: names.get(each.id), note: whereOf(each, []).note, run: null }));
+  // A standing instance at a task of its own is listed with it, and waits also
+  // while that task is running.
+  const own = d.site.instances.filter((each) => each.instance != null && each.run);
+  const facts = { rows: [], at: own.map((each) => ({ one: each, name: each.agent, note: "" })), waiting: { crates: [] }, done: [], agents: [], keyFor: () => null };
+  const doing = drawerHtml("work", facts);
+  assert.match(doing, /Compare two calendars/);
+  assert.match(doing, /waits for you · .*scout/);
+  assert.match(doing, /working · .*steward/);
+  assert.doesNotMatch(doing, /without a task/);
+  const named = d.site.instances.map((each) => ({ one: each, name: names.get(each.id), note: whereOf(each, []).note }));
   const rows = agentsHere(d.agents.scopes, named, null);
   assert.equal(rows.filter((r) => r.one).length, d.site.instances.length);
   assert.deepEqual([rows[0].one.doing, rows[1].one.doing, rows.at(-1).one.doing], ["failed", "lost", "down"]);

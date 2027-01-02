@@ -89,7 +89,7 @@ const STANDING = [
   ["meadowbrook", "foreman", [["working", "docs"]]],
   ["meadowbrook", "planner", [["resting", "docs", true], ["working", "src"]]],
   ["meadowbrook", "scribe", [["resting", null]]],
-  ["meadowbrook", "scout", [["waiting", "tests"]]],
+  ["meadowbrook", "scout", [["waiting", "tests", false, null, "Compare two calendars"]]],
   // A folder that is only in a worktree so far.
   ["meadowbrook", "keeper", [["working", "ops"], ["resting", "ops", true], ["failed", null]]],
   ["core", "builder", [["working", "src"], ["working", "tests"], ["resting", "src", true]]],
@@ -101,7 +101,7 @@ const STANDING = [
   ["telemetry", "watcher", [["resting", "data", true]]],
   ["uptime", "watcher", [["resting", null]]],
   ["outreach", "writer", [["working", "drafts"]]],
-  ["orchard", "steward", [["working", "docs"]]],
+  ["orchard", "steward", [["working", "docs", false, null, "Plan the harvest"]]],
   ["press", "setter", [["resting", "docs", true]]],
   ["cellar", "cooper", [["working", "data"]]],
   ["tasting", "host", [["resting", null]]],
@@ -215,15 +215,18 @@ export function demoSite(state = "quiet", now = NOW) {
       ...(crowd ? STANDING : [
         ["meadowbrook", "foreman", [["resting", "docs", true]]],
         ["telemetry", "watcher", [trouble ? ["failed", null] : ["resting", null]]],
-      ]).flatMap(([scope, agent, each]) => each.map(([doing, folder, last, why], i) => ({
+      ]).flatMap(([scope, agent, each]) => each.map(([doing, folder, last, why, own], i) => ({
         id: idOf(scope, agent, i + 1), scope, agent, instance: i + 1, doing,
         ...(["failed", "lost", "down"].includes(doing) ? {} : { since: { at: ago(4 + i), ...(i ? { at_least: true } : {}) } }),
         ...(doing === "failed" ? { error: "the harness did not start" } : {}),
+        // A task it opened for itself (#476): no van, and no run of `runs`.
+        ...(own ? { run: { run_id: `own-${scope}-${agent}`, task_id: task(scope, own, "running"), task_title: own, status: "running" } } : {}),
         ...(folder ? { place: { folder, at: ago(last ? 47 : 1), ...(last ? { last: true } : {}) } } : {}),
         ...(!folder && ["resting", "working", "up"].includes(doing) ? { no_place: why || "none_seen" } : {}),
       }))),
       ...runs.map((r) => ({
-        id: r[0], scope: r[1], agent: r[2], run_id: r[0],
+        id: r[0], scope: r[1], agent: r[2],
+        run: { run_id: r[0], task_id: runTask.get(r[0]), task_title: r[3], status: r[4] },
         doing: { running: "working", blocked: "waiting", verifying: "checking" }[r[4]],
         since: { at: ago(r[7]) }, place: { folder: r[8][0], at: ago(2) }, touched: r[8].slice(1),
       })),

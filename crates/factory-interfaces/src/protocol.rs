@@ -3971,13 +3971,13 @@ pub struct SiteInstance {
     /// session of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<u32>,
-    /// The run it is carrying out.
+    /// The run it is carrying out, or a standing instance's own work (`#476`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run_id: Option<String>,
+    pub run: Option<InstanceRun>,
     pub doing: InstanceDoing,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<factory_kernel::session_observation::StateSince>,
-    /// Why it is not up, when it failed.
+    /// Why it is not up, when something went wrong.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// The folder of its scope it works in.
@@ -3989,6 +3989,15 @@ pub struct SiteInstance {
     /// The other folders it has changed, the newest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub touched: Vec<String>,
+}
+
+/// The open run of an instance, and its task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceRun {
+    pub run_id: String,
+    pub task_id: String,
+    pub task_title: String,
+    pub status: RunStatus,
 }
 
 /// What an instance is doing. For a run, what the run says; for a standing

@@ -60,6 +60,9 @@ function sinceText(one) {
   return `for ${one.since.at_least ? "at least " : ""}${ageText((Date.now() - Date.parse(one.since.at)) / 1000)}`;
 }
 
+/// The task an instance is at, as a link to its run.
+const runLink = ({ run, scope }) => taskLink(run.task_id, run.run_id, { label: run.task_title, scope });
+
 const taskRow = (t, keyFor, sub) => row(keyFor(t.scope), taskLink(t.id ?? t.task_id, t.run_id, { label: t.title ?? t.task_title, scope: t.scope }), sub);
 
 /// One tab of the drawer, for one place or the whole site. `name` is the
@@ -70,11 +73,13 @@ export function drawerHtml(tab, { name, rows, at, waiting, done, agents, keyFor,
     const trouble = rows.map((r) => `${row(keyFor(r.scope), problemTitle(r), `${r.scope && r.scope !== name ? `${scopeLink(r.scope)} · ` : ""}${esc(wordsOf(r))} · ${ageText(r.age)}`, toneOf(r))}${
       // The reason folds on its own, outside the row's link.
       r.reason ? `<div class="why ${toneOf(r)}">${fold(r.reason, 3, `why:${r.key}`, { scope: r.scope })}</div>` : ""}`).join("");
-    const working = at.map(({ one, run, name: called, note }) => {
+    const working = at.map(({ one, name: called, note }) => {
       const who = personLink(one, called);
       const rest = `${here(one.scope)}${[note && esc(note), sinceText(one)].filter(Boolean).join(" · ")}`;
-      return run
-        ? row(keyFor(one.scope), taskLink(run.task_id, run.run_id, { label: run.task_title, scope: run.scope }), `${statusBadge(run.status)} ${who} · ${rest}`)
+      // A standing instance's own work is `running` also while it waits.
+      const does = one.instance == null && one.run ? statusBadge(one.run.status) : `${DOING[one.doing]} ·`;
+      return one.run
+        ? row(keyFor(one.scope), runLink(one), `${does} ${who} · ${rest}`)
         : row(keyFor(one.scope), who, `${DOING[one.doing]}, without a task · ${rest}`);
     }).join("");
     return section("Needs attention", trouble) + (section("Working now", working) || (trouble ? "" : none("Nothing is running here.")));
@@ -92,12 +97,12 @@ export function drawerHtml(tab, { name, rows, at, waiting, done, agents, keyFor,
   }
   if (tab === "agents") {
     const list = paged(`site:agents:${name}`, agents);
-    const items = list.rows.map(({ one, run, scope, name: called, note }) => {
+    const items = list.rows.map(({ one, scope, name: called, note }) => {
       const does = one ? DOING[one.doing] : "starts when needed";
       const off = one && ["failed", "lost"].includes(one.doing);
       const where = one && [note && esc(note), one.doing !== "down" && sinceText(one)].filter(Boolean).join(" · ");
       return `<li><span>${one ? personLink(one, called) : agentLink(scope, called)} <span class="sub">${scope === name ? "" : scopeLink(scope)}</span></span><span class="sub${off ? " down" : ""}">${does}</span>${
-        run ? `<div class="sub">${taskLink(run.task_id, run.run_id, { label: run.task_title, scope })}</div>` : ""}${
+        one?.run ? `<div class="sub">${runLink(one)}</div>` : ""}${
         where ? `<div class="sub">${where}</div>` : ""}${one?.error ? `<div class="err">${fold(one.error)}</div>` : ""}</li>`;
     }).join("");
     return items ? `<ul class="hands">${items}</ul>${list.more}` : none("No agents are declared here.");

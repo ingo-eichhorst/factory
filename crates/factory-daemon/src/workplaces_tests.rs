@@ -4,6 +4,8 @@ use super::*;
 use crate::agents::tests::{recording_engine, StubRuntime};
 use crate::engine::Engine;
 use crate::l3_service::Asker;
+use factory_core::direct::WorkCall;
+use factory_core::protocol::{Envelope, Request, Response};
 use factory_core::run::{RunPatch, Trigger};
 use factory_core::task::NewTask;
 
@@ -122,6 +124,14 @@ async fn three_instances_are_three_with_their_states_and_one_stopped_on_purpose_
     let now = plan(&engine).await;
     assert_eq!(of(&now, "demo/keeper#3").doing, InstanceDoing::Lost);
     assert_eq!(of(&now, "demo/keeper#2").doing, InstanceDoing::Down);
+
+    // A restart that could not see its session go leaves it stopped, and why.
+    let mut second = engine.l4.store.agents().await.unwrap().into_iter().find(|agent| agent.instance == 2).unwrap();
+    second.error = Some("a restart could not see its session go".into());
+    engine.l3.agents.put_agent(&second).await.unwrap();
+    let now = plan(&engine).await;
+    let one = of(&now, "demo/keeper#2");
+    assert_eq!((one.doing, one.error.as_deref()), (InstanceDoing::Down, second.error.as_deref()));
 }
 
 /// The agent made the worktree itself, and its own folder never moves.
@@ -142,7 +152,7 @@ async fn a_run_without_factorys_worktree_stands_where_it_changed_something_last(
     let now = plan(&engine).await;
     let one = of(&now, &run.id);
     assert_eq!((stands(one), one.agent.as_str(), one.instance), (Some(("src", false)), "builder", None));
-    assert_eq!((one.run_id.as_deref(), one.doing), (Some(run.id.as_str()), InstanceDoing::Working));
+    assert_eq!((one.run.as_ref().map(|open| open.run_id.as_str()), one.doing), (Some(run.id.as_str()), InstanceDoing::Working));
 
     // No program is left there, and the next change is in another folder.
     *stub.observed.lock().unwrap() = vec![ObservedSession { programs_in: Vec::new(), ..there }];
@@ -221,10 +231,38 @@ async fn an_instance_that_carries_out_a_run_is_there_once() {
     keeper.session = run.session.clone();
     engine.l3.agents.put_agent(&keeper).await.unwrap();
     let now = plan(&engine).await;
-    let with_run: Vec<_> = now.iter().filter(|one| one.run_id.is_some()).collect();
+    let with_run: Vec<_> = now.iter().filter(|one| one.run.is_some()).collect();
     assert_eq!(with_run.len(), 1);
     assert_eq!((with_run[0].id.as_str(), with_run[0].doing), ("demo/keeper", InstanceDoing::Working));
     assert_eq!(now.len(), 3, "and nobody is there twice");
+}
+
+/// What a standing instance does for itself is a task too (#476), without a
+/// session of its own: the plan shows the instance, and names the task.
+#[tokio::test]
+async fn an_instance_at_its_own_work_is_there_once_with_that_task() {
+    let (engine, stub, root) = up().await;
+    let keeper = handle(&engine, "demo/keeper#2").await;
+    let token = engine.l4.store.agents().await.unwrap().into_iter().find(|agent| agent.instance == 2).unwrap().token;
+    let say = |call: WorkCall| engine.handle(Envelope { request: Request::Work(call.into()), token: token.clone() });
+    let begun = say(WorkCall::Start { title: Some("Sort the shelves".into()), estimate_seconds: Some(600) }).await;
+    assert!(matches!(begun, Response::Ok { .. }), "{begun:?}");
+
+    *stub.observed.lock().unwrap() = vec![session(&keeper, ObservedState::Working, &root)];
+    let now = plan(&engine).await;
+    assert_eq!(now.len(), 3, "nobody is there twice");
+    let one = of(&now, "demo/keeper#2");
+    assert_eq!((one.run.as_ref().unwrap().task_title.as_str(), one.doing), ("Sort the shelves", InstanceDoing::Working));
+    assert!(now.iter().filter(|one| one.run.is_some()).count() == 1);
+    assert!(engine.site_footprint().await.unwrap().runs.is_empty(), "nobody sent for it, so no van comes");
+
+    // It asked its person something in the conversation, and its turn is over.
+    say(WorkCall::Waiting { text: Some("which shelf first?".into()) }).await;
+    *stub.observed.lock().unwrap() = vec![session(&keeper, ObservedState::Idle, &root)];
+    let now = plan(&engine).await;
+    let one = of(&now, "demo/keeper#2");
+    assert_eq!(one.doing, InstanceDoing::Waiting);
+    assert!(!one.since.unwrap().at_least, "since it asked, which is known");
 }
 
 /// Without an answer about the sessions, everybody is still there.
