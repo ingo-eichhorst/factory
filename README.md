@@ -1169,7 +1169,7 @@ fine-grained token limited to the one repository (contents and pull
 requests: write) rather than `gh auth token`'s broad one; the policy then
 scopes pushes and REST writes to that repository on top. Warm the image once (`openshell sandbox create --from
 <image> --policy <file> --detach`, then delete it) -- a first pull counts
-against the run's acknowledgement timeout.
+against the limit on a run's setup.
 
 **When a connection is denied.** The policy is default-deny, so a host the
 run needs and the policy omits shows up as `action=deny` in the sandbox's
@@ -6203,10 +6203,13 @@ reason saying which hook fired and, for an API error, what the API said.
 Three timeouts catch the rest:
 
 - `ack_timeout_seconds` (180 by default) — the agent is up but has not said a
-  word. This is what an agent sitting on a first-run trust prompt or a login
-  looks like. A harness that never started at all is caught before this, by
-  the probe below; an acknowledgement timeout also makes the next dispatch to
-  that harness probe it again rather than trust an earlier answer.
+  word. It counts from the moment the agent was given the task (`dispatched` in
+  the run's journal), so a slow worktree or session start on a busy host costs
+  the agent none of it. This is what an agent sitting on a first-run trust
+  prompt or a login looks like. A harness that never started at all is caught
+  before this, by the probe below; an acknowledgement timeout also makes the
+  next dispatch to that harness probe it again rather than trust an earlier
+  answer.
 - `task_timeout_seconds` (3600 by default) — a cap on the whole run, counted
   from `started_at` less the time it spent blocked: the run has not finished
   within this many seconds of work, however often it has reported in
@@ -6218,6 +6221,17 @@ Three timeouts catch the rest:
   Giving up fails the run as `blocked_timeout`, which a scheduled task's retry
   policy never retries: the task stays blocked on that attempt until someone
   acts on it.
+
+Each is judged on the run as it stands at that moment, and a report that is
+being written down wins over all three.
+
+Before the agent has the task there is nobody to blame for a silence, so the
+setup -- the worktree, the sandbox, the session -- has a limit of its own, 45
+minutes, or the ack timeout where that is longer, and never more than
+`task_timeout_seconds`. Starting the session may take 45 minutes by itself. A
+run that hangs there fails as `dispatch_failed` and says the task never reached
+the agent. One whose setup was cut off by a daemon restart fails the same way
+once its ack timeout is over, because nothing goes on with it.
 
 A run gets one warning before `task_timeout_seconds` ends it. Once it has used
 80% of that time, on the same clock, the daemon types a message into its session:

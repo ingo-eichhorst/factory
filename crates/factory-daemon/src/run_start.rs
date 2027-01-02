@@ -22,8 +22,25 @@ use std::sync::Arc;
 
 use crate::engine::{feedback_round_title, ContinueOutcome, Due};
 use crate::l4_service::L4Service;
+use crate::scheduler::SETUP_LIMIT;
 use factory_agents::dispatch::{Assignments, Environments};
 use crate::engine::{sandbox_request, Workspace};
+
+/// The lock everybody asking for `id` shares, made for the first and dropped
+/// with the last.
+fn shared_lock<L: Default>(
+    locks: &std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<L>>>,
+    id: &str,
+) -> Arc<L> {
+    let mut locks = locks.lock().expect("shared lock map");
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(id).and_then(std::sync::Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(L::default());
+    locks.insert(id.to_string(), Arc::downgrade(&lock));
+    lock
+}
 
 impl L4Service<'_> {
     /// Start one attempt at a task and hand it to an agent, due now -- what
@@ -890,7 +907,7 @@ impl L4Service<'_> {
             if let Some((_, plan, _)) = &sandboxed { l3.port().discard_environment(plan).await; }
             return Err(FactoryError::DispatchSuperseded("the run ended before its session was launched".into()));
         }
-        let started = l3
+        let start = l3
             .port()
             .start(factory_agents::dispatch::SessionStart {
                 runtime: task.runtime.clone(),
@@ -902,8 +919,15 @@ impl L4Service<'_> {
                 launch,
                 // A sandbox's teardown rides on the session so `close_session` can find it.
                 meta: sandboxed.as_ref().map(|(meta, _, _)| meta.clone()).unwrap_or_default(),
-            })
-            .await;
+            });
+        // Bounded here, because nobody else can end it: closing the run waits
+        // for the lock held above, so the watchdog leaves a launch alone.
+        let started = tokio::time::timeout(SETUP_LIMIT, start).await.unwrap_or_else(|_| {
+            Err(FactoryError::adapter(
+                &task.runtime,
+                format!("the session did not start within {}s", SETUP_LIMIT.as_secs()),
+            ))
+        });
         let session = match (started, &sandboxed) {
             (Ok(session), _) => session,
             // No session will ever carry this sandbox to `close_session`.
@@ -991,12 +1015,15 @@ impl L4Service<'_> {
         }
     }
     pub(crate) fn run_lifecycle_lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut locks = self.state.run_lifecycle_locks.lock().expect("run lifecycle mutex");
-        locks.retain(|_, lock| lock.strong_count() > 0);
-        if let Some(lock) = locks.get(id).and_then(std::sync::Weak::upgrade) { return lock; }
-        let lock = Arc::new(tokio::sync::Mutex::new(()));
-        locks.insert(id.to_string(), Arc::downgrade(&lock));
-        lock
+        shared_lock(&self.state.run_lifecycle_locks, id)
+    }
+    /// What keeps a report and the watchdog's verdict on the same run apart:
+    /// `report` reads it from its first look at the run to its last write,
+    /// and `fail_if_overdue` only ever tries to write it. So reports never
+    /// wait for each other, a report under way wins, and one that arrives
+    /// after the verdict finds the run ended instead of reviving it.
+    pub(crate) fn report_lock(&self, task_id: &str) -> Arc<tokio::sync::RwLock<()>> {
+        shared_lock(&self.state.report_locks, task_id)
     }
     /// This task's direct dependencies -- decomposition predecessors first,
     /// then workflow parents in definition order -- with the result each

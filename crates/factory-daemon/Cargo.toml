@@ -46,3 +46,7 @@ age = "0.13"
 # The web interface's login: the owner's password is kept only as an Argon2id
 # hash. `rand_core` for the OS's random bytes, which sessions are made of.
 argon2 = { version = "0.5", features = ["std"] }
+
+[dev-dependencies]
+# A stopped clock, for the limits nobody waits out in a test.
+tokio = { workspace = true, features = ["test-util"] }

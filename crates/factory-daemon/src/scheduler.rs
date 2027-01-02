@@ -22,6 +22,23 @@ pub(crate) struct Patience {
     pub(crate) blocked: u64,
 }
 
+/// How long a run may take from its start to the moment its agent has the
+/// task: the worktree, the sandbox, the session. Generous, because a busy
+/// host makes every one of those slow and the slowest that bounds itself, a
+/// sandbox, may take 30 minutes to create and 10 to upload. It is there for
+/// the step that never comes back.
+pub(crate) const SETUP_LIMIT: Duration = Duration::from_secs(45 * 60);
+
+/// Whether a run's agent has been given its task yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Handover {
+    At(DateTime<Utc>),
+    /// This daemon is still setting the run up.
+    Pending,
+    /// The daemon that was setting it up is gone, and nothing goes on with it.
+    Abandoned,
+}
+
 pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver<bool>) {
     let factory = engine.factory_snapshot();
     let tick = Duration::from_secs(factory.config.daemon.tick_seconds.max(1));
@@ -196,29 +213,48 @@ impl L4Service<'_> {
     /// did. A task may set its own patience; read it per run rather than once
     /// before the loop, or an override would only take effect after the
     /// daemon was restarted.
+    ///
+    /// `run` is the row as the tick listed it, which on a busy host may be
+    /// minutes old, so the verdict is on the row as it is now. Somebody at
+    /// work on the run puts it off to the next tick: a report being written
+    /// down, a session being started, an end being recorded.
     pub(crate) async fn fail_if_overdue(
         &self,
         run: &Run,
         now: DateTime<Utc>,
         defaults: Patience,
     ) -> bool {
+        let reports = self.report_lock(&run.task_id);
+        let Ok(_no_report) = reports.try_write() else { return false };
+        // `fail_run` would wait for this one, and the whole tick with it.
+        if self.run_lifecycle_lock(&run.id).try_lock().is_err() {
+            return false;
+        }
+        let Ok(run) = self.require_run(&run.id).await else { return false };
+        if run.status.is_terminal() {
+            return false;
+        }
         let task = self.state.store.get(&run.task_id).await.ok().flatten();
-        let ack_secs = self.ack_timeout_for(task.as_ref(), run, defaults.ack) as i64;
-        let timeout_secs = timeout_for(task.as_ref(), defaults);
-        let blocked_secs = task
-            .as_ref()
-            .and_then(|t| t.blocked_timeout_seconds)
-            .unwrap_or(defaults.blocked) as i64;
+        let patience = Patience {
+            ack: self.ack_timeout_for(task.as_ref(), &run, defaults.ack),
+            timeout: timeout_for(task.as_ref(), defaults) as u64,
+            blocked: task.as_ref().and_then(|t| t.blocked_timeout_seconds).unwrap_or(defaults.blocked),
+        };
+        let handover = match run.status {
+            RunStatus::Dispatching => match self.state.store.run_entries(&run.id, 1000).await {
+                Ok(journal) => handover_of(&run, &journal, self.wiring.booted_at()),
+                Err(e) => {
+                    tracing::warn!(run = %run.id, "could not read whether the agent has its task: {e}");
+                    return false;
+                }
+            },
+            // It has spoken, so it has the task; nothing below asks when.
+            _ => Handover::At(run.started_at),
+        };
 
-        let Some((kind, why)) = overdue(
-            run.status,
-            working_since(run),
-            run.blocked_since,
-            now,
-            ack_secs,
-            timeout_secs,
-            blocked_secs,
-        ) else {
+        let Some((kind, why)) =
+            overdue(run.status, working_since(&run), handover, run.blocked_since, now, patience)
+        else {
             return false;
         };
         // A run nobody acknowledged may be a harness that stopped
@@ -259,11 +295,12 @@ impl L4Service<'_> {
         self.entry(&run.task_id, TaskEntry::new("daemon", "timeout_warning", said).in_run(&run.id)).await;
     }
 
-    /// How long `run` may stay `Dispatching` before it is failed as an
-    /// `ack_timeout`: its task's own `ack_timeout_seconds`, which names this
-    /// one piece of work and so is the most specific; else the one its
-    /// agent's declaration sets (`#385`), for an agent whose first turn is
-    /// slow on every task (a local model's long prefill); else the daemon's.
+    /// How long `run` may stay `Dispatching` after its agent was given the
+    /// task before it is failed as an `ack_timeout`: its task's own
+    /// `ack_timeout_seconds`, which names this one piece of work and so is
+    /// the most specific; else the one its agent's declaration sets
+    /// (`#385`), for an agent whose first turn is slow on every task (a local
+    /// model's long prefill); else the daemon's.
     ///
     /// The agent is the one the run actually dispatched to, `run.agent`, not
     /// whatever the task names now, and it is looked up in the live config,
@@ -294,6 +331,16 @@ fn timeout_for(task: Option<&Task>, defaults: Patience) -> i64 {
 /// never the run's.
 fn working_since(run: &Run) -> DateTime<Utc> {
     run.started_at + chrono::Duration::seconds(run.blocked_secs as i64)
+}
+
+/// Whether and when `run`'s agent was given its task, from the run's own
+/// journal: `dispatched` is the last thing a dispatch writes.
+fn handover_of(run: &Run, journal: &[TaskEntry], booted_at: DateTime<Utc>) -> Handover {
+    match journal.iter().rev().find(|e| e.source == "daemon" && e.kind == "dispatched") {
+        Some(entry) => Handover::At(entry.at),
+        None if working_since(run) < booted_at => Handover::Abandoned,
+        None => Handover::Pending,
+    }
 }
 
 /// The seconds `run` has left, once it has used 80% of `timeout_secs` and
@@ -334,24 +381,30 @@ fn confirmed_gone(streaks: &mut HashMap<String, u32>, run: &str, reads_gone: boo
 /// "leave it running"; the caller still
 /// has its own, separate `Gone`-session check to make afterwards.
 ///
-/// A `Blocked` run is measured against `blocked_secs` from `blocked_since`,
-/// never against `ack_secs` or `timeout_secs` from `started_at` -- `ack_secs`
-/// exists to catch a run that never said a word, and `timeout_secs` caps how
-/// long the whole run may take, however often it reports in the meantime.
-/// A run sitting on a hook-reported block is not silent, so `ack_secs` never
-/// applies to it; `timeout_secs` is suspended for exactly as long as it
-/// stays blocked, in favour of `blocked_secs`, and picks back up the moment
-/// it unblocks, where it left off: the caller passes the run's start moved on
-/// by every block that has ended (`Run::blocked_secs`) as `started_at`.
+/// A `Dispatching` run waits twice, and each wait has its own clock. Until
+/// the handover it is the daemon's to set up, and answers to `SETUP_LIMIT`;
+/// the agent cannot be late for a task it does not have. From the handover
+/// on it answers to `patience.ack`, which exists to catch an agent that
+/// never said a word.
+///
+/// A `Blocked` run is measured against `patience.blocked` from
+/// `blocked_since`, never against `patience.ack` or `patience.timeout`, the
+/// cap on how long the whole run may take, however often it reports in the
+/// meantime. A run sitting on a hook-reported block is not silent, so the
+/// ack timeout never applies to it; the run timeout is suspended for exactly
+/// as long as it stays blocked, and picks back up the moment it unblocks,
+/// where it left off: the caller passes the run's start moved on by every
+/// block that has ended (`Run::blocked_secs`) as `started_at`.
 fn overdue(
     status: RunStatus,
     started_at: DateTime<Utc>,
+    handover: Handover,
     blocked_since: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
-    ack_secs: i64,
-    timeout_secs: i64,
-    blocked_secs: i64,
+    patience: Patience,
 ) -> Option<(FailKind, String)> {
+    let Patience { ack: ack_secs, timeout: timeout_secs, blocked: blocked_secs } = patience;
+    let past = |since: DateTime<Utc>, secs: u64| (now - since).num_seconds() > secs as i64;
     // `#118`: the agent has said done and the daemon is running its
     // required gates, each bounded by its own timeout. Neither the ack nor
     // the run's total-duration cap is about this stretch -- the work is
@@ -365,8 +418,7 @@ fn overdue(
         // is waiting on, not a run to lose track of -- fall back to when it
         // started rather than never expiring it at all.
         let since = blocked_since.unwrap_or(started_at);
-        let blocked_age = (now - since).num_seconds();
-        if blocked_age > blocked_secs {
+        if past(since, blocked_secs) {
             return Some((FailKind::BlockedTimeout, format!(
                 "blocked and waiting for a human for {blocked_secs}s and nobody answered. \
                  Its session is still open -- it is sitting on a question."
@@ -375,16 +427,38 @@ fn overdue(
         return None;
     }
 
-    let age = (now - started_at).num_seconds();
-
-    // Still `dispatching` means the agent was given the task and has not
-    // said a word about it. Something is in front of it.
-    if status == RunStatus::Dispatching && age > ack_secs {
-        return Some((FailKind::AckTimeout, format!(
-            "the agent never acknowledged the task within {ack_secs}s. \
-             Its session is usually still there -- look at it: an agent \
-             waiting on a trust prompt or a login looks exactly like this."
-        )));
+    if status == RunStatus::Dispatching {
+        match handover {
+            // The agent was given the task and has not said a word about it.
+            // Something is in front of it.
+            Handover::At(given) if past(given, ack_secs) => {
+                return Some((FailKind::AckTimeout, format!(
+                    "the agent never acknowledged the task within {ack_secs}s of being given it. \
+                     Its session is usually still there -- look at it: an agent \
+                     waiting on a trust prompt or a login looks exactly like this."
+                )));
+            }
+            Handover::At(_) => {}
+            // Never less than the ack timeout: whoever raised that above the
+            // limit had a slow setup in mind, too. And the run's own cap
+            // still holds, only not with its words about an agent at work.
+            Handover::Pending => {
+                let setup_secs = ack_secs.max(SETUP_LIMIT.as_secs()).min(timeout_secs);
+                return past(started_at, setup_secs).then(|| (FailKind::DispatchFailed, format!(
+                    "the run was still being set up after {setup_secs}s and the task never reached \
+                     the agent: its worktree, its sandbox or the start of its session hangs. \
+                     Nothing has worked on the task, so it can be started again."
+                )));
+            }
+            // Only as long as the ack timeout: a handover cut off just
+            // before it was written down still gets to report.
+            Handover::Abandoned => {
+                return past(started_at, ack_secs.min(timeout_secs)).then(|| (FailKind::DispatchFailed,
+                    "the daemon restarted while it was setting this run up, and nothing goes on \
+                     with it. Start the task again.".into()
+                ));
+            }
+        }
     }
 
     // `started_at` here is the caller's working clock: the run's own
@@ -394,11 +468,10 @@ fn overdue(
     // reads it -- but the run timeout caps work, and a run answered after a
     // long wait used to fail here on the first tick after it unblocked, for
     // having waited.
-    if age > timeout_secs {
-        // Name the condition this actually is -- a total-duration cap on
-        // `age`, not a silence watchdog -- so whoever reads the run's error
-        // goes looking at the right clock instead of the time since its
-        // last report.
+    if past(started_at, timeout_secs) {
+        // Name the condition this actually is -- a total-duration cap, not a
+        // silence watchdog -- so whoever reads the run's error goes looking
+        // at the right clock instead of the time since its last report.
         return Some((FailKind::RunTimeout, format!(
             "ran for longer than {timeout_secs}s without finishing; giving up. The agent may \
              still be working -- look at its session before starting it again."
@@ -416,15 +489,84 @@ mod tests {
         DateTime::from_timestamp(1_700_000_000 + secs, 0).unwrap()
     }
 
+    /// `overdue` on a run that was handed over the moment it started.
+    fn judge(
+        status: RunStatus,
+        started_at: DateTime<Utc>,
+        blocked_since: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+        ack: u64,
+        timeout: u64,
+        blocked: u64,
+    ) -> Option<(FailKind, String)> {
+        overdue(status, started_at, Handover::At(started_at), blocked_since, now, Patience { ack, timeout, blocked })
+    }
+
+    /// `overdue` on a run started at 0 that its agent has not answered yet.
+    fn silent(handover: Handover, secs: i64, ack: u64, timeout: u64) -> Option<(FailKind, String)> {
+        overdue(RunStatus::Dispatching, at(0), handover, None, at(secs), Patience { ack, timeout, blocked: 86_400 })
+    }
+
+    #[test]
+    fn the_ack_timeout_counts_from_the_handover_not_from_the_start() {
+        // Five and a half minutes of worktree and session start, as on a
+        // busy host, against an ack timeout of three.
+        let given = Handover::At(at(330));
+        assert_eq!(silent(given, 330 + 180, 180, 3600), None);
+        let (kind, why) = silent(given, 330 + 181, 180, 3600).unwrap();
+        assert_eq!(kind, FailKind::AckTimeout);
+        assert!(why.contains("within 180s of being given it"), "{why}");
+        // The run's own cap still counts from its start.
+        assert_eq!(silent(given, 401, 180, 400).unwrap().0, FailKind::RunTimeout);
+    }
+
+    #[test]
+    fn a_setup_that_hangs_ends_at_its_own_limit_and_does_not_blame_the_agent() {
+        let limit = SETUP_LIMIT.as_secs();
+        let ends_after = |ack, timeout, secs: u64| {
+            assert_eq!(silent(Handover::Pending, secs as i64, ack, timeout), None, "{secs}s is still patience");
+            let (kind, why) = silent(Handover::Pending, secs as i64 + 1, ack, timeout).unwrap();
+            assert_eq!(kind, FailKind::DispatchFailed);
+            assert!(why.contains(&format!("still being set up after {secs}s")), "{why}");
+            assert!(!why.contains("acknowledged") && !why.contains("may still be working"), "{why}");
+        };
+        ends_after(180, 3600, limit);
+        ends_after(limit + 600, 7200, limit + 600); // a raised ack timeout never shortens the setup
+        ends_after(180, 600, 600); // and the run's own cap still holds
+    }
+
+    #[test]
+    fn a_setup_the_daemon_did_not_survive_ends_as_soon_as_an_ack_timeout() {
+        assert_eq!(silent(Handover::Abandoned, 180, 180, 3600), None);
+        let (kind, why) = silent(Handover::Abandoned, 181, 180, 3600).unwrap();
+        assert_eq!(kind, FailKind::DispatchFailed);
+        assert!(why.contains("the daemon restarted"), "{why}");
+    }
+
+    #[test]
+    fn the_handover_is_the_daemons_own_dispatched_line() {
+        let line = |source: &str, kind: &str, secs| TaskEntry { at: at(secs), ..TaskEntry::new(source, kind, "") };
+        let run = run_in("dispatching", 0);
+        let setting_up = [line("daemon", "started", 0), line("agent", "dispatched", 5)];
+        assert_eq!(handover_of(&run, &setting_up, at(-60)), Handover::Pending);
+        assert_eq!(handover_of(&run, &setting_up, at(60)), Handover::Abandoned, "started before this daemon did");
+        let given = [line("daemon", "started", 0), line("daemon", "dispatched", 330), line("agent", "note", 340)];
+        for booted_at in [at(-60), at(400)] {
+            assert_eq!(handover_of(&run, &given, booted_at), Handover::At(at(330)));
+        }
+        // Held for an approval for ten minutes, then set up by this daemon.
+        assert_eq!(handover_of(&run_in("dispatching", 600), &setting_up, at(300)), Handover::Pending);
+    }
+
     #[test]
     fn a_run_answered_after_a_long_block_is_not_failed_for_having_waited() {
         // Started at 0 with a 1 h cap, blocked for 10 h, answered at 10 h
         // 10 min: 10 minutes of work, so the run timeout is far off.
         let blocked_secs = 10 * 3600;
         let working_since = at(0) + chrono::Duration::seconds(blocked_secs);
-        assert_eq!(overdue(RunStatus::Running, working_since, None, at(blocked_secs + 600), 100, 3600, 86_400), None);
+        assert_eq!(judge(RunStatus::Running, working_since, None, at(blocked_secs + 600), 100, 3600, 86_400), None);
         // And it still has a cap: an hour of work after the block fails it.
-        let (kind, _) = overdue(RunStatus::Running, working_since, None, at(blocked_secs + 3601), 100, 3600, 86_400).unwrap();
+        let (kind, _) = judge(RunStatus::Running, working_since, None, at(blocked_secs + 3601), 100, 3600, 86_400).unwrap();
         assert_eq!(kind, FailKind::RunTimeout);
     }
 
@@ -455,7 +597,7 @@ mod tests {
         let run = run_in("running", waited as u64);
         assert_eq!(left_to_warn_of(&run, at(waited + 2879), 3600), None);
         assert_eq!(left_to_warn_of(&run, at(waited + 2880), 3600), Some(720));
-        let judged = |secs| overdue(run.status, working_since(&run), None, at(waited + secs), 100, 3600, 86_400);
+        let judged = |secs| judge(run.status, working_since(&run), None, at(waited + secs), 100, 3600, 86_400);
         assert_eq!(judged(3600), None);
         assert!(judged(3601).is_some());
     }
@@ -481,7 +623,7 @@ mod tests {
 
     #[test]
     fn a_verifying_run_is_never_overdue_however_long_its_gates_take() {
-        assert_eq!(overdue(RunStatus::Verifying, at(0), None, at(1_000_000), 100, 3600, 10_000), None);
+        assert_eq!(judge(RunStatus::Verifying, at(0), None, at(1_000_000), 100, 3600, 10_000), None);
     }
 
     #[test]
@@ -492,14 +634,14 @@ mod tests {
         let blocked_since = at(500);
         let now = at(500 + 600);
         assert_eq!(
-            overdue(RunStatus::Blocked, started, Some(blocked_since), now, 100, 100, 1000),
+            judge(RunStatus::Blocked, started, Some(blocked_since), now, 100, 100, 1000),
             None,
             "600s blocked is under a 1000s blocked timeout, however old the run itself is"
         );
 
         let now_past = at(500 + 1001);
         assert_eq!(
-            overdue(RunStatus::Blocked, started, Some(blocked_since), now_past, 100, 100, 1000).map(|(k, _)| k),
+            judge(RunStatus::Blocked, started, Some(blocked_since), now_past, 100, 100, 1000).map(|(k, _)| k),
             Some(FailKind::BlockedTimeout),
             "1001s blocked exceeds a 1000s blocked timeout"
         );
@@ -513,21 +655,21 @@ mod tests {
         let blocked_since = at(0);
         let now = at(50_000);
         assert_eq!(
-            overdue(RunStatus::Blocked, started, Some(blocked_since), now, 1, 1, 100_000),
+            judge(RunStatus::Blocked, started, Some(blocked_since), now, 1, 1, 100_000),
             None,
         );
     }
 
     #[test]
     fn a_run_still_dispatching_past_its_ack_timeout_fails_with_that_reason() {
-        let (kind, why) = overdue(RunStatus::Dispatching, at(0), None, at(200), 100, 10_000, 10_000).unwrap();
+        let (kind, why) = judge(RunStatus::Dispatching, at(0), None, at(200), 100, 10_000, 10_000).unwrap();
         assert!(why.contains("never acknowledged"), "{why}");
         assert_eq!(kind, FailKind::AckTimeout);
     }
 
     #[test]
     fn a_running_run_past_its_task_timeout_fails_with_that_reason() {
-        let (kind, why) = overdue(RunStatus::Running, at(0), None, at(4000), 100, 3600, 10_000).unwrap();
+        let (kind, why) = judge(RunStatus::Running, at(0), None, at(4000), 100, 3600, 10_000).unwrap();
         assert!(why.contains("ran for longer than 3600s"), "{why}");
         assert_eq!(kind, FailKind::RunTimeout);
     }
@@ -538,13 +680,13 @@ mod tests {
         // started_at`, so a run that reported constantly right up until the
         // tick that catches it is still killed here -- the message must not
         // claim it went quiet, only that it ran too long.
-        let (_, why) = overdue(RunStatus::Running, at(0), None, at(5726), 100, 5400, 10_000).unwrap();
+        let (_, why) = judge(RunStatus::Running, at(0), None, at(5726), 100, 5400, 10_000).unwrap();
         assert!(!why.contains("no report"), "{why}");
         assert!(why.contains("ran for longer than 5400s without finishing"), "{why}");
     }
 
     #[test]
     fn a_run_within_every_timeout_is_left_alone() {
-        assert_eq!(overdue(RunStatus::Running, at(0), None, at(10), 100, 3600, 10_000), None);
+        assert_eq!(judge(RunStatus::Running, at(0), None, at(10), 100, 3600, 10_000), None);
     }
 }

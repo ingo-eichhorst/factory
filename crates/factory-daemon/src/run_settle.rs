@@ -360,6 +360,10 @@ impl L4Service<'_> {
     /// What an agent says about its own run. The token is what makes this a
     /// report rather than anyone on the socket closing anyone's run.
     pub async fn report(&self, task_id: &str, report: TaskReport) -> Result<Run> {
+        // Held until the report is written down, so the watchdog cannot fail
+        // the run for a silence that has just ended.
+        let reporting = self.report_lock(task_id);
+        let _reporting = reporting.read().await;
         let run = self.state.store.active_run(task_id).await?.ok_or_else(|| {
             FactoryError::BadRequest(format!(
                 "task {task_id} has no run in progress; reports are no longer accepted"
