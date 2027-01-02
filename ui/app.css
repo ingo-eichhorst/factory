@@ -1175,6 +1175,7 @@ fieldset.seg { margin: 0; padding: 0; min-width: 0; }
 .blk > span { position: relative; display: block; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; }
 /* Past its estimate: a mark where it was used up, and a lighter rest. */
 .blk > .over { position: absolute; inset: 0 0 0 auto; border-left: 2px solid var(--ink-2); background: color-mix(in srgb, var(--ink) 15%, transparent); }
+:root[data-theme="foundry-light"] .blk > .over { background: color-mix(in srgb, var(--panel) 55%, transparent); }
 /* Waiting for a person (#121): along the foot, so the bar still shows how the
    run ended and its title reads. */
 .blk > .wait, .k-waits { background: repeating-linear-gradient(135deg, var(--st-blocked) 0 3px, transparent 3px 6px); }
