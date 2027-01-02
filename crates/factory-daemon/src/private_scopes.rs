@@ -695,6 +695,7 @@ mod tests {
         for op in [
             "task.list", "task.get", "task.entries", "run.entries", "workflow.list", "workflow.get", "suggestions", "suggestion.get", "datasets",
             "dataset", "bench.runs", "bench.run_get", "goals", "knowledge", "knowledge.search", "operations", "occupancy", "costs",
+            "site.footprint",
         ] {
             assert!(told.contains(op), "{op} tells the owner of it, so it is a test of this: {told:?}");
         }
