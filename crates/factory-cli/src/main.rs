@@ -6426,7 +6426,6 @@ fn pct(v: f64) -> String {
     format!("{:.0}%", v * 100.0)
 }
 
-/// `factory stats` / `factory stats summary`.
 /// What permanent agents did in their own conversations (#476), and that none of
 /// it is in the figures above it.
 fn direct_text(d: &factory_core::direct_figures::DirectFigures, days: i64) -> String {
@@ -6454,6 +6453,7 @@ fn direct_text(d: &factory_core::direct_figures::DirectFigures, days: i64) -> St
     out
 }
 
+/// `factory stats` / `factory stats summary`.
 fn stats_text(report: &OperationsReport) -> String {
     let mut out = format!(
         "OPERATIONS  {}  as of {}\n\n",
