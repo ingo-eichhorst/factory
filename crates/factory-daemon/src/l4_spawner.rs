@@ -57,6 +57,14 @@ impl L4Spawner {
         self.engine.l4_service().book_standing_usage(ask_live).await;
     }
 
+    /// Wait until a standing agent has opened or closed a task for its own work (#476), and then read its session.
+    pub(crate) async fn own_work_to_read(&self) {
+        self.engine.l4.direct.wanted.notified().await;
+    }
+    pub(crate) async fn read_own_work(&self) {
+        self.engine.l4_service().read_own_work().await;
+    }
+
     /// Take a usage reading of `run` at `point` on a task of its own, off whatever request is waiting (a harness's
     /// turn-end hook, for instance).
     pub(crate) fn spawn_snapshot(&self, run: Run, point: factory_core::usage::SnapshotPoint) {

@@ -340,6 +340,10 @@ enum Command {
         /// Only this scope and its descendants.
         #[arg(long)]
         scope: Option<String>,
+        /// Only what permanent agents did in their own conversations, as the
+        /// tasks they opened for it. Without this it is part of the sums.
+        #[arg(long)]
+        direct: bool,
     },
     /// L6 monthly scope budgets and month-to-date spend. Limits are authored
     /// in .factory/budgets/limits.yaml, never inferred from provider plans.
@@ -2951,12 +2955,12 @@ async fn main() -> Result<()> {
             })
         }
 
-        Command::Cost { by, since, until, scope } => {
+        Command::Cost { by, since, until, scope, direct } => {
             let group_by: factory_core::usage::CostGroupBy = by.parse().map_err(|e: String| anyhow!(e))?;
             let now = chrono::Utc::now();
             let from = since.as_deref().map(|t| parse_when(t, now)).transpose()?;
             let to = until.as_deref().map(|t| parse_when(t, now)).transpose()?;
-            let payload = client.send(Request::Costs { group_by, from, to, scope }).await?;
+            let payload = client.send(Request::Costs { group_by, from, to, scope, direct }).await?;
             print(&payload, cli.json, |p| match p {
                 Payload::Costs { report } => Some(costs_text(report)),
                 _ => None,
@@ -8875,22 +8879,23 @@ fn costs_text(r: &factory_core::usage::CostReport) -> String {
         s.push_str(&format!("{} runs or standing agents have unknown scope attribution; scoped sums may exclude their spend.\n", r.unattributed_runs));
     }
     if r.rows.is_empty() {
-        s.push_str("no runs in that window, and no standing agent read");
+        s.push_str("nothing in that window: no run, and no standing agent read");
         return s;
     }
     let key_width = r.rows.iter().map(|row| row.key.chars().count().min(40)).max().unwrap_or(3).max(5);
     s.push_str(&format!(
-        "{:<key_width$}  {:>5}  {:>8}  {:>7}  {:>8}  {:>9}  {:<28}  {}\n",
-        "GROUP", "RUNS", "STANDING", "UNKNOWN", "TOKENS", "COST", "ESTIMATE", ""
+        "{:<key_width$}  {:>5}  {:>6}  {:>8}  {:>7}  {:>8}  {:>9}  {:<28}  {}\n",
+        "GROUP", "RUNS", "DIRECT", "STANDING", "UNKNOWN", "TOKENS", "COST", "ESTIMATE", ""
     ));
     let line = |row: &factory_core::usage::CostRow| {
         let key: String = row.key.chars().take(40).collect();
         format!(
-            "{:<key_width$}  {:>5}  {:>8}  {:>7}  {:>8}  {:>9}  {:<28}  {}",
+            "{:<key_width$}  {:>5}  {:>6}  {:>8}  {:>7}  {:>8}  {:>9}  {:<28}  {}",
             key,
             row.runs,
+            row.direct.tasks,
             row.standing.agents,
-            row.runs_unknown + row.runs_cost_unknown + row.standing.unknown,
+            row.runs_unknown + row.runs_cost_unknown + row.standing.unknown + row.direct.unknown,
             if row.runs_unknown == row.runs && row.tokens.total() == 0 && !row.has_cost() {
                 "?".to_string()
             } else {
@@ -8912,6 +8917,18 @@ fn costs_text(r: &factory_core::usage::CostReport) -> String {
             "\n\n{missing} of {} runs have no measured cost (UNKNOWN); the sums leave them out rather than count them as free.",
             r.total.runs
         ));
+    }
+    let direct = &r.total.direct;
+    if direct.tasks > 0 {
+        let (tasks, are) = if direct.tasks == 1 { ("task", "is") } else { ("tasks", "are") };
+        s.push_str(&format!(
+            "\n\n{} {tasks} permanent agents opened for their own work (DIRECT) {are} in these sums, with {} of the cost.",
+            direct.tasks,
+            if direct.tasks > direct.unknown { fmt_usd(direct.cost_usd) } else { "?".into() }
+        ));
+        if direct.unknown > 0 {
+            s.push_str(&format!(" For {} nobody could say; what those used is counted under STANDING.", direct.unknown));
+        }
     }
     let standing = &r.total.standing;
     if standing.agents > 0 {

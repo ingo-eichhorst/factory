@@ -14,8 +14,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use factory_core::error::Result;
-use factory_core::usage::{SnapshotPoint, UsageSnapshot};
-use factory_kernel::{StandingAgentUsage, StandingAgentUsageFact};
+use factory_core::event::Event;
+use factory_core::run::{Run, RunPatch};
+use factory_core::usage::{run_usage, SnapshotPoint, UsageSnapshot};
+use factory_kernel::{StandingAgentUsage, StandingAgentUsageFact, StandingUsageQuery};
 use factory_process::standing_usage;
 use factory_process::usage::RunReading;
 
@@ -47,9 +49,15 @@ pub(crate) async fn run(l4: L4Spawner, mut shutdown: tokio::sync::watch::Receive
     let passes = async {
         let mut pass = 0;
         loop {
-            timer.tick().await;
-            l4.book_standing_usage(pass == 0).await;
-            pass = (pass + 1) % ASK_LIVE_EVERY;
+            tokio::select! {
+                _ = timer.tick() => {
+                    l4.book_standing_usage(pass == 0).await;
+                    pass = (pass + 1) % ASK_LIVE_EVERY;
+                }
+                // Work an agent just opened or closed is read at once: what it
+                // used is the difference between the two.
+                () = l4.own_work_to_read() => l4.read_own_work().await,
+            }
         }
     };
     tokio::select! {
@@ -62,7 +70,11 @@ pub(crate) async fn run(l4: L4Spawner, mut shutdown: tokio::sync::watch::Receive
 /// the very end of a shutdown, when nobody can end a session any more.
 pub(crate) async fn finish(l4: &L4Spawner, booking: tokio::task::JoinHandle<()>) {
     booking.abort();
-    if tokio::time::timeout(FINISH_WAIT, l4.book_standing_usage(false)).await.is_err() {
+    let last = async {
+        l4.read_own_work().await;
+        l4.book_standing_usage(false).await;
+    };
+    if tokio::time::timeout(FINISH_WAIT, last).await.is_err() {
         tracing::warn!("the last use of standing agents ended just now was not booked in time");
     }
 }
@@ -81,7 +93,8 @@ impl L4Service<'_> {
     /// of ended sessions, and with `ask_live` those of every one that is up.
     pub(crate) async fn book_standing_usage(&self, ask_live: bool) {
         let mut cursor = self.state.standing_usage_cursor.lock().await;
-        let fact = match self.wiring.facts().get::<StandingAgentUsageFact>(&(*cursor, ask_live)).await {
+        let query = StandingUsageQuery::Since { cursor: *cursor, ask_live };
+        let fact = match self.wiring.facts().get::<StandingAgentUsageFact>(&query).await {
             Ok(fact) => fact,
             Err(e) => {
                 tracing::warn!("could not read what standing agents used: {e}");
@@ -95,6 +108,9 @@ impl L4Service<'_> {
             if failed.contains(reading.subject.as_str()) {
                 continue;
             }
+            // First for the task the agent has open (#476): what that read is the
+            // task's, and the ledger leaves it out.
+            self.read_for_open_work(reading).await;
             if let Err(e) = self.book_reading(reading).await {
                 tracing::warn!(agent = %reading.subject, "what a standing agent used was not booked: {e}");
                 failed.insert(reading.subject.as_str());
@@ -103,6 +119,74 @@ impl L4Service<'_> {
         // Booking one twice changes nothing, so the lot is read again.
         if failed.is_empty() {
             *cursor = fact.next;
+        }
+    }
+
+    /// Read the sessions whose agents opened or closed a task for their own
+    /// work (#476) since the last time.
+    pub(crate) async fn read_own_work(&self) {
+        for (run_id, point) in self.state.direct.take_to_read() {
+            let Ok(Some(run)) = self.state.store.get_run(&run_id).await else { continue };
+            let Some(direct) = &run.direct else { continue };
+            let query = StandingUsageQuery::Now(direct.subject.clone());
+            match self.wiring.facts().get::<StandingAgentUsageFact>(&query).await {
+                Ok(fact) => {
+                    for reading in &fact.readings {
+                        self.keep_own_reading(&run, point, reading).await;
+                    }
+                }
+                Err(e) => tracing::warn!(run = %run.id, "could not read what a standing agent used for its task: {e}"),
+            }
+        }
+    }
+
+    /// A reading of a session whose agent has a task open. A long task has a
+    /// figure while it goes on, and one whose session ends keeps its last.
+    async fn read_for_open_work(&self, reading: &StandingAgentUsage) {
+        if let Ok(Some(run)) = self.open_direct(&reading.subject).await {
+            if run.started_at <= reading.at {
+                self.keep_own_reading(&run, SnapshotPoint::TurnEnded, reading).await;
+            }
+        }
+    }
+
+    /// Keep a reading of the session as one of the run's, and bring the run's
+    /// usage up to date: the same two steps as for a run with a session of its
+    /// own. From its first reading to its last the conversation is the run's
+    /// (`RunReading`), so the ledger books none of that again.
+    ///
+    /// Without a first reading there is nothing to take a difference from, so
+    /// no later one is kept either: what was used then stays the standing
+    /// agent's in the ledger, and the run says it is unknown.
+    async fn keep_own_reading(&self, run: &Run, point: SnapshotPoint, reading: &StandingAgentUsage) {
+        let _guard = self.state.usage_edit.lock().await;
+        let mut snapshots = self.state.store.usage_snapshots(&run.id).await.unwrap_or_default();
+        let began = snapshots.iter().any(|s| s.point == SnapshotPoint::Dispatch && s.usage.is_some());
+        if point != SnapshotPoint::Dispatch && !began {
+            return;
+        }
+        let snapshot = UsageSnapshot {
+            run_id: run.id.clone(),
+            task_id: run.task_id.clone(),
+            point,
+            at: reading.at,
+            runtime: run.runtime.clone(),
+            usage: reading.usage.value.clone(),
+            unknown: reading.usage.unknown.clone(),
+        };
+        if let Err(e) = self.state.store.append_usage(&snapshot).await {
+            tracing::warn!(run = %run.id, "could not keep what a standing agent used for its task: {e}");
+            return;
+        }
+        snapshots.push(snapshot);
+        let patch = RunPatch {
+            usage: Some(run_usage(&snapshots)),
+            provider_account: reading.provider_account.clone(),
+            ..Default::default()
+        };
+        match self.state.store.update_run(&run.id, &patch).await {
+            Ok(run) => self.wiring.bus().publish(Event::RunUpdated { run: run.redacted() }),
+            Err(e) => tracing::warn!(run = %run.id, "could not record what a standing agent used for its task: {e}"),
         }
     }
 
@@ -180,7 +264,7 @@ mod tests {
     /// What `factory cost` is answered.
     async fn costs(engine: &Arc<Engine>, group_by: CostGroupBy) -> CostReport {
         let to = Some(Utc::now() + TimeDelta::seconds(1));
-        match engine.handle_request(Request::Costs { group_by, from: None, to, scope: None }).await {
+        match engine.handle_request(Request::Costs { group_by, from: None, to, scope: None, direct: false }).await {
             Response::Ok { data: Payload::Costs { report } } => report,
             other => panic!("{other:?}"),
         }

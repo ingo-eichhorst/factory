@@ -1688,9 +1688,12 @@ pub enum Request {
     RunUsage { id: String },
     /// Usage and cost summed over the runs that started in `[from, to)`,
     /// grouped (#117). `from` defaults to thirty days before `to`, `to` to
-    /// now; `scope` narrows to that scope and its descendants.
+    /// now; `scope` narrows to that scope and its descendants, `direct` to what
+    /// permanent agents did as tasks of their own (#476).
     #[serde(rename = "costs")]
     Costs {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        direct: bool,
         #[serde(default)]
         group_by: factory_process::usage::CostGroupBy,
         #[serde(default)]

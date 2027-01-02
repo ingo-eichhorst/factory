@@ -3,7 +3,7 @@
 //! `factory-process/src/direct.rs`.
 //!
 //! Nothing here may touch the conversation. A direct run has no session, and this file asks no
-//! runtime for anything and calls neither `finish_run` nor `close_session`, the two that do. The
+//! runtime for anything (what the session used is read by `standing_usage.rs`) and calls neither `finish_run` nor `close_session`, the two that do. The
 //! store leaves direct runs out of `active_runs` and `runs_between`, so no watchdog, no slot count
 //! and no figure meets one by accident: whoever wants them asks for `open_direct_runs` or
 //! `direct_runs_between`.
@@ -22,6 +22,7 @@ use factory_core::event::Event;
 use factory_core::occupancy::StatusChange;
 use factory_core::run::{FailKind, NewRun, Run, RunPatch, RunStatus, Trigger};
 use factory_core::task::{NewTask, Task, TaskEntry, TaskPatch, TaskStatus};
+use factory_core::usage::SnapshotPoint;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -43,6 +44,21 @@ pub(crate) struct DirectState {
     quiet: Mutex<HashMap<String, DateTime<Utc>>>,
     /// One change at a time: a cancel and the agent's own `done` may arrive together.
     gate: tokio::sync::Mutex<()>,
+    /// Runs whose session is to be asked what it has used, for `standing_usage`'s loop: nobody
+    /// who opens or closes a task waits for an observer.
+    to_read: Mutex<Vec<(String, SnapshotPoint)>>,
+    pub(crate) wanted: tokio::sync::Notify,
+}
+
+impl DirectState {
+    fn read_soon(&self, run: &Run, point: SnapshotPoint) {
+        self.to_read.lock().unwrap_or_else(|p| p.into_inner()).push((run.id.clone(), point));
+        self.wanted.notify_one();
+    }
+
+    pub(crate) fn take_to_read(&self) -> Vec<(String, SnapshotPoint)> {
+        std::mem::take(&mut self.to_read.lock().unwrap_or_else(|p| p.into_inner()))
+    }
 }
 
 struct Turn {
@@ -221,7 +237,8 @@ impl L4Service<'_> {
         };
         let run = self.state.store.update_run(&run.id, &patch).await?;
         self.entry(&task.id, TaskEntry::new("agent", "running", "working on it in its own conversation").in_run(&run.id)).await;
-        self.wiring.bus().publish(Event::RunUpdated { run });
+        self.state.direct.read_soon(&run, SnapshotPoint::Dispatch);
+        self.wiring.bus().publish(Event::RunUpdated { run: run.redacted() });
         self.publish_task(&task.id).await;
         let so_far = so_far.map(|s| format!("; {s}")).unwrap_or_default();
         Ok(WorkAnswer { task: Some(task.id), ..WorkAnswer::said(format!("open: {}{so_far}", task.title)) })
@@ -348,6 +365,7 @@ impl L4Service<'_> {
         let by = if matches!(kind, None | Some(FailKind::AgentFailed)) { "agent" } else { "daemon" };
         let patch = RunPatch { status: Some(status), result, error, fail_kind: kind, ended_at: Some(at), clear_token: true, ..Default::default() };
         let run = self.keep_direct(&run, direct, patch).await?;
+        self.state.direct.read_soon(&run, SnapshotPoint::RunEnd);
         self.entry(&run.task_id, TaskEntry::new(by, status.as_str(), words).in_run(&run.id)).await;
         Ok(run)
     }
@@ -355,7 +373,7 @@ impl L4Service<'_> {
     /// Write a direct run down and let everybody see it.
     async fn keep_direct(&self, run: &Run, direct: DirectRun, patch: RunPatch) -> Result<Run> {
         let run = self.state.store.update_run(&run.id, &RunPatch { direct: Some(direct), ..patch }).await?;
-        self.wiring.bus().publish(Event::RunUpdated { run: run.clone() });
+        self.wiring.bus().publish(Event::RunUpdated { run: run.redacted() });
         self.mirror_to_task(&run).await;
         Ok(run)
     }

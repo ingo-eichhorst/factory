@@ -652,9 +652,11 @@ impl Engine {
             Request::TaskUsage { id } => Ok(Payload::TaskUsage {
                 usage: self.l4_service().task_usage(&id).await?,
             }),
-            Request::Costs { group_by, from, to, scope } => Ok(Payload::Costs {
+            Request::Costs { group_by, from, to, scope, direct } => Ok(Payload::Costs {
                 report: crate::facts::Facts::<factory_kernel::People>::new(self)
-                    .get::<factory_kernel::CostReport>(&factory_core::usage::SpendQuery { scope, from, to, group_by, ..Default::default() })
+                    .get::<factory_kernel::CostReport>(&factory_core::usage::SpendQuery {
+                        scope, from, to, group_by, direct_only: direct, ..Default::default()
+                    })
                     .await?,
             }),
             Request::RunEntries { id, limit } => Ok(Payload::Entries {

@@ -1220,12 +1220,15 @@ struct CostsQuery {
     to: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default)]
     scope: Option<String>,
+    #[serde(default)]
+    direct: bool,
 }
 
-/// `GET /api/costs?group_by=task|issue|scope|agent|provider|workflow&from=&to=&scope=`
+/// `GET /api/costs?group_by=task|issue|scope|agent|provider|workflow&from=&to=&scope=&direct=`
 /// -- usage and cost summed per group over the runs that started in the
 /// window (#117; `workflow` since #164). `from`/`to` are RFC 3339; the
-/// window defaults to the last thirty days. A grouping this endpoint does
+/// window defaults to the last thirty days. `direct=true` answers for what
+/// permanent agents did as tasks of their own alone (#476). A grouping this endpoint does
 /// not offer is a 400 that says so, not an empty answer.
 async fn costs(State(engine): State<Arc<Engine>>, Query(q): Query<CostsQuery>) -> AxumResponse {
     let group_by = match q.group_by.as_deref().filter(|g| !g.trim().is_empty()) {
@@ -1242,6 +1245,7 @@ async fn costs(State(engine): State<Arc<Engine>>, Query(q): Query<CostsQuery>) -
             from: q.from,
             to: q.to,
             scope: q.scope.filter(|s| !s.trim().is_empty()),
+            direct: q.direct,
         },
     )
     .await

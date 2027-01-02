@@ -81,6 +81,28 @@ impl StandingSpend {
     }
 }
 
+/// What the tasks that permanent agents opened for their own work add to a
+/// group's sums (#476). Their tokens were the standing agents' before they
+/// were a task's, and are counted in one of the two: a total is the same
+/// whether an agent opens tasks or not.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DirectSpend {
+    pub tasks: u32,
+    /// Of those, with a cost nobody could say. What they used is then among
+    /// the standing agents', so the sum is not short by it.
+    pub unknown: u32,
+    /// Of those, with a cost that is a lower bound, for the same reason.
+    pub partial: u32,
+    /// Their part of the row's `cost_usd`.
+    pub cost_usd: f64,
+}
+
+impl DirectSpend {
+    pub fn is_empty(&self) -> bool {
+        self.tasks == 0
+    }
+}
+
 /// One group's sums. Every sum is over the runs that knew that number, and
 /// the counts beside it say how many did not -- a run whose usage is
 /// unknown is counted, never silently dropped.
@@ -125,6 +147,10 @@ pub struct CostRow {
     /// The standing agents in these sums, beside the runs.
     #[serde(default, skip_serializing_if = "StandingSpend::is_empty")]
     pub standing: StandingSpend,
+    /// Permanent agents' own work in these sums, also beside the runs: `runs`
+    /// and every figure about estimates are about dispatched ones alone.
+    #[serde(default, skip_serializing_if = "DirectSpend::is_empty")]
+    pub direct: DirectSpend,
 }
 
 impl CostRow {
@@ -176,6 +202,9 @@ pub struct SpendQuery {
     pub to: Option<DateTime<Utc>>,
     #[serde(default)]
     pub group_by: CostGroupBy,
+    /// Only what permanent agents did as tasks of their own (#476).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

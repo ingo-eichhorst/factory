@@ -1072,6 +1072,15 @@ impl L3Service<'_> {
         futures_util::stream::iter(asked).buffer_unordered(USAGE_AT_ONCE).filter_map(|r| async { r }).collect().await
     }
 
+    /// What one instance's session has used by now. `None` when it is not up,
+    /// or runs on a harness that starts no model.
+    pub(crate) async fn usage_now(&self, subject: &str) -> Result<Option<StandingAgentUsage>> {
+        match self.state.agents.get_agent(subject).await? {
+            Some(agent) => Ok(self.read_usage(&agent).await),
+            None => Ok(None),
+        }
+    }
+
     /// The harness conversation a live instance is in, or why none is
     /// known. What its usage says this adapter was seen running as
     /// first -- the same reading a run's `--continue` resumes from -- and,

@@ -132,23 +132,28 @@ export function runUsageView(usage) {
   };
 }
 
-/// Who is in a row's sums: its runs, and the standing agents booked beside
-/// them (#467), whose own counters sit in `standing`.
+/// Who is in a row's sums: its runs, and beside them the standing agents (#467)
+/// and the tasks those opened for their own work (#476), whose own counters sit
+/// in `standing` and `direct`.
 export function spendCounts(row) {
   const standing = row?.standing || {};
+  const direct = row?.direct || {};
   const runs = row?.runs || 0;
   const agents = standing.agents || 0;
-  const unknown = (row?.runs_unknown || 0) + (standing.unknown || 0);
+  const tasks = direct.tasks || 0;
+  const all = runs + agents + tasks;
+  const unknown = (row?.runs_unknown || 0) + (standing.unknown || 0) + (direct.unknown || 0);
   const costUnknown = row?.runs_cost_unknown || 0;
-  const partial = (row?.runs_partial || 0) + (standing.partial || 0);
-  return { runs, agents, all: runs + agents, unknown, costUnknown, partial, costed: runs + agents - unknown - costUnknown };
+  const partial = (row?.runs_partial || 0) + (standing.partial || 0) + (direct.partial || 0);
+  return { runs, agents, tasks, all, unknown, costUnknown, partial, costed: all - unknown - costUnknown };
 }
 
-/// `3 runs`, `2 standing agents`, or both.
+/// `3 runs`, `2 standing agents`, `4 direct tasks`, or what of it there is.
 export function spendWho(row) {
-  const { runs, agents } = spendCounts(row);
+  const { runs, agents, tasks, all } = spendCounts(row);
   const many = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
-  return [runs || !agents ? many(runs, "run") : null, agents ? many(agents, "standing agent") : null].filter(Boolean).join(" and ");
+  const who = [runs || !all ? many(runs, "run") : null, tasks ? many(tasks, "direct task") : null, agents ? many(agents, "standing agent") : null];
+  return who.filter(Boolean).join(" and ");
 }
 
 /// What the standing agents' part of a sum is missing, as notes.

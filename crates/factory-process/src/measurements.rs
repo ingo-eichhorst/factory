@@ -100,10 +100,17 @@ impl MeasurementProvider<'_> {
             }
         };
 
-        let runs: Vec<Run> = self
-            .store
-            .runs_between(from, to)
-            .await?
+        let mut runs = match q.direct_only {
+            false => self.store.runs_between(from, to).await?,
+            true => Vec::new(),
+        };
+        // What permanent agents did as tasks of their own (#476). Their use is
+        // in the same sums, as it was when it had no task; like the rest of a
+        // standing agent's it is no finished run's.
+        if q.basis == factory_kernel::SpendBasis::Started {
+            runs.extend(self.store.direct_runs_between(from, to).await?);
+        }
+        let runs: Vec<Run> = runs
             .into_iter()
             .filter(|r| match q.basis {
                 factory_kernel::SpendBasis::Started => r.started_at >= from && r.started_at < to,
@@ -152,6 +159,7 @@ impl MeasurementProvider<'_> {
             factory_kernel::SpendBasis::Started => self.standing.between(from, to).await?,
             factory_kernel::SpendBasis::Finished => Vec::new(),
         };
+        let standing = if q.direct_only { Vec::new() } else { standing };
         let scope_gone = |row: &&StandingUsage| snapshot.scope(&row.scope).is_err();
         let agents_in_gone_scopes = |rows: &mut dyn Iterator<Item = &StandingUsage>| {
             rows.filter(scope_gone).map(|row| row.agent.as_str()).collect::<BTreeSet<_>>().len() as u32
@@ -209,6 +217,14 @@ impl MeasurementProvider<'_> {
                 |s| snapshot.canonical_scope_name(s),
                 &workflow_names,
             );
+            if run.is_direct() {
+                rows.entry(key.clone())
+                    .or_insert_with(|| CostRow::new(key, label))
+                    .add_direct(run.usage.as_ref());
+                total.add_direct(run.usage.as_ref());
+                daily_row.spent.add_direct(run.usage.as_ref());
+                continue;
+            }
             if q.basis == factory_kernel::SpendBasis::Finished {
                 cohort.push(run.clone());
             }
@@ -327,7 +343,10 @@ impl MeasurementProvider<'_> {
             unattributed_runs,
             daily: daily
                 .into_values()
-                .filter(|day| day.spent.runs > 0 || !day.spent.standing.is_empty() || day.unattributed_runs > 0)
+                .filter(|day| {
+                    let spent = &day.spent;
+                    spent.runs > 0 || !spent.standing.is_empty() || !spent.direct.is_empty() || day.unattributed_runs > 0
+                })
                 .collect(),
         })
     }
@@ -464,6 +483,13 @@ fn group_key(
                 task.map(|t| t.title.clone())
                     .unwrap_or_else(|| "(deleted task)".into()),
             ),
+        ),
+        // A standing agent's own work is beside its other use, which has no
+        // issue and no workflow either (#476).
+        CostGroupBy::Issue | CostGroupBy::Workflow if run.is_direct() => (STANDING_AGENTS.into(), None),
+        CostGroupBy::Agent if run.is_direct() => (
+            format!("{}/{} (standing)", task.map(|t| canonical(&t.scope)).unwrap_or_else(|| "?".into()), run.agent),
+            None,
         ),
         CostGroupBy::Issue => (
             task.and_then(|t| t.labels.get("issue"))

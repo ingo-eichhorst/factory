@@ -1226,6 +1226,7 @@ impl TokenSumsExt for TokenSums {
 /// L4 aggregation; never part of L0's plain fact schema.
 pub trait CostRowExt {
     fn add(&mut self, usage: Option<&RunUsage>);
+    fn add_direct(&mut self, usage: Option<&RunUsage>);
     fn add_estimate(
         &mut self,
         estimate: Option<&crate::task::Estimate>,
@@ -1246,24 +1247,24 @@ impl CostRowExt for CostRow {
         if u.partial {
             self.runs_partial += 1;
         }
-        let t = &u.tokens;
-        self.tokens.input += t.input.unwrap_or(0);
-        self.tokens.output += t.output.unwrap_or(0);
-        self.tokens.cache_read += t.cache_read.unwrap_or(0);
-        self.tokens.cache_write += t.cache_write.unwrap_or(0);
-        if t.total().is_none() {
+        if u.tokens.total().is_none() {
             self.runs_tokens_incomplete += 1;
         }
-        match u.cost_usd {
-            Some(c) if c.is_finite() && c >= 0.0 && (self.cost_usd + c).is_finite() => {
-                self.cost_usd += c
-            }
-            _ => self.runs_cost_unknown += 1,
+        if sum_up(self, u).is_none() {
+            self.runs_cost_unknown += 1;
         }
-        for p in &u.pricing_sources {
-            if !self.pricing_sources.contains(p) {
-                self.pricing_sources.push(p.clone());
+    }
+
+    /// Count in one task a standing agent opened for its own work (#476).
+    fn add_direct(&mut self, usage: Option<&RunUsage>) {
+        self.direct.tasks += 1;
+        let known = usage.filter(|u| u.is_known());
+        match known.and_then(|u| sum_up(self, u).map(|usd| (usd, u.partial))) {
+            Some((usd, partial)) => {
+                self.direct.cost_usd += usd;
+                self.direct.partial += u32::from(partial);
             }
+            None => self.direct.unknown += 1,
         }
     }
 
@@ -1294,13 +1295,31 @@ impl CostRowExt for CostRow {
     /// Whether anything at all in this group has a measured cost: without
     /// one, `cost_usd` is the sum of nothing and not $0.00.
     fn has_cost(&self) -> bool {
-        self.runs_costed() > 0 || self.standing.agents > self.standing.unknown
+        self.runs_costed() > 0 || self.standing.agents > self.standing.unknown || self.direct.tasks > self.direct.unknown
     }
 }
 
 pub use factory_kernel::SpendQuery;
 
 /// Ordering is read-side behavior, not L0 vocabulary.
+/// Add one measured run's tokens and cost to a row's sums. `None` when it has
+/// no cost that can be added.
+fn sum_up(row: &mut CostRow, u: &RunUsage) -> Option<f64> {
+    let t = &u.tokens;
+    row.tokens.input += t.input.unwrap_or(0);
+    row.tokens.output += t.output.unwrap_or(0);
+    row.tokens.cache_read += t.cache_read.unwrap_or(0);
+    row.tokens.cache_write += t.cache_write.unwrap_or(0);
+    for p in &u.pricing_sources {
+        if !row.pricing_sources.contains(p) {
+            row.pricing_sources.push(p.clone());
+        }
+    }
+    let usd = u.cost_usd.filter(|c| c.is_finite() && *c >= 0.0 && (row.cost_usd + c).is_finite())?;
+    row.cost_usd += usd;
+    Some(usd)
+}
+
 pub trait CostReportExt {
     fn sort_rows(rows: &mut [CostRow]);
 }

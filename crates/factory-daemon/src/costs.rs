@@ -266,7 +266,7 @@ impl L4Service<'_> {
         let mut active_ratios = Vec::new();
         let mut cost_ratios = Vec::new();
         let mut sample_count = 0u32;
-        for peer in tasks.iter().filter(|peer| {
+        for peer in tasks.iter().filter(|peer| peer.direct.is_none()).filter(|peer| {
             snapshot.canonical_scope_name(&peer.scope) == scope
                 && factory_core::control_plan::effective_category(peer.category.as_deref()) == category
         }) {

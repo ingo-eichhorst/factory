@@ -56,7 +56,7 @@ pub use span::{parse_span, Span};
 mod session;
 pub use session::SessionRef;
 pub mod session_observation;
-pub use session_observation::{AccountStandingsFact, Observed, ObservedSessionsFact, SessionAccessFact, SessionUsageFact, StandingAgentUsage, StandingAgentUsageFact};
+pub use session_observation::{AccountStandingsFact, Observed, ObservedSessionsFact, SessionAccessFact, SessionUsageFact, StandingAgentUsage, StandingAgentUsageFact, StandingUsageQuery};
 pub mod session_usage;
 mod scope;
 pub use scope::{resolve_scope, scope_ancestors, scope_subtree, ScopeIdentity, ScopeNode, ScopeTree};

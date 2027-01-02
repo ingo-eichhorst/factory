@@ -1292,7 +1292,7 @@ mod tests {
             .unwrap();
         assert!(provenance.contains("Facts::<factory_kernel::People>"));
         let costs = router
-            .split("Request::Costs { group_by, from, to, scope } =>")
+            .split("Request::Costs { group_by, from, to, scope, direct } =>")
             .nth(1)
             .unwrap()
             .split("Request::RunEntries")

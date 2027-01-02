@@ -182,7 +182,10 @@ async fn finished_like(
     for task in store.list(&TaskFilter::default()).await? {
         // The end of a run is mirrored onto its task, so a task nobody
         // touched since has no run that ended in the window.
+        // And what a permanent agent did in its own conversation (#476) says
+        // nothing about a task somebody is going to be given.
         let out = task.status != TaskStatus::Done
+            || task.direct.is_some()
             || task.updated_at < from
             || task.labels.contains_key(TRIAGE_LABEL)
             || control_plan::effective_category(task.category.as_deref()) != category
