@@ -276,7 +276,9 @@ something impossible.
   never reported, unless the run is `Blocked` or the harness has background
   work that will wake it. An `idle` read off a screen never may; it may only
   hold such a fact back (a `Stop` another hook can overrule waits for one),
-  never stand in for it.
+  never stand in for it. An answer Factory delivered is a fact as well: the
+  first report after it ends the block its agent had set, and counts as
+  `running` when it names no status (#490). The answer alone ends nothing.
 - A task is the standing intent; a run is one attempt at it. Sessions, tokens
   and outcomes belong to the run. The task mirrors its newest run so lists stay
   cheap -- if you add a field to that mirror, clear it too, or a successful

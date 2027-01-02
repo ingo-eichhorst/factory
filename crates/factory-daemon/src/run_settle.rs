@@ -4,7 +4,7 @@
 //!
 //! What the moved code still needs from `Engine` (workflows, verification, bench and deployment settling, in S9b and
 //! S10) it reaches through `L4Service::core`; `level_ownership_tests` counts those call sites and lets them only shrink.
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use factory_core::adapter::agent::{
     knowledge_hints_path, memory_path, run_guide_path, run_hook_settings_path, run_shell_script_path,
     upstream_output_path,
@@ -359,14 +359,24 @@ impl L4Service<'_> {
     }
     /// What an agent says about its own run. The token is what makes this a
     /// report rather than anyone on the socket closing anyone's run.
-    pub async fn report(&self, task_id: &str, report: TaskReport) -> Result<Run> {
-        let run = self.state.store.active_run(task_id).await?.ok_or_else(|| {
-            FactoryError::BadRequest(format!(
-                "task {task_id} has no run in progress; reports are no longer accepted"
-            ))
-        })?;
+    pub async fn report(&self, task_id: &str, mut report: TaskReport) -> Result<Run> {
+        let over = || FactoryError::BadRequest(format!("task {task_id} has no run in progress; reports are no longer accepted"));
+        let mut run = self.state.store.active_run(task_id).await?.ok_or_else(over)?;
 
         self.check_run_token(&run, report.token.as_deref(), task_id)?;
+        // What a report makes of a blocked run depends on whether it was
+        // answered (`#490`). So one that goes on with the run waits for an
+        // answer being typed, a cancel or another report, and reads the run
+        // again after it. One that ends the run has `finish_run` for that.
+        let lifecycle = self.run_lifecycle_lock(&run.id);
+        let goes_on = run.status == RunStatus::Blocked && !report.status.is_some_and(|s| s.is_terminal());
+        let _one_at_a_time = if goes_on { Some(lifecycle.lock().await) } else { None };
+        if goes_on {
+            run = self.require_run(&run.id).await?;
+            if run.status.is_terminal() {
+                return Err(over());
+            }
+        }
         let reporting_task = self.require(task_id).await?;
         // Every ending below goes through `finish_run` and `close_session`,
         // which are for sessions Factory opened (`#476`).
@@ -422,6 +432,17 @@ impl L4Service<'_> {
             Some(self.capture_artifacts(&run, &reporting_task, &report.artifacts).await?)
         };
 
+        // `#490`: an agent that says something after its question was answered
+        // is working again, whether or not it thinks of `--status running`.
+        // This rests on the answer Factory delivered itself, never on a
+        // terminal. Before an answer a report without a status stays a note:
+        // it may add to the question.
+        let answered = self.answered_at(&run).await?;
+        let implied = report.status.is_none() && answered.is_some();
+        if implied {
+            report.status = Some(RunStatus::Running);
+        }
+
         let message = report.message.clone().unwrap_or_else(|| {
             report
                 .result
@@ -441,6 +462,8 @@ impl L4Service<'_> {
         .in_run(&run.id);
         if let Some(choice) = &report.choice {
             said = said.with_data(serde_json::json!({ "choice": choice }));
+        } else if implied {
+            said = said.with_data(serde_json::json!({ "answered_at": answered }));
         }
         self.entry(task_id, said).await;
 
@@ -456,6 +479,15 @@ impl L4Service<'_> {
             // The agent is talking, so whatever turn a `Stop` hook said had
             // ended has not -- see `occupancy::settle_turn_end`.
             clear_turn_ended: true,
+            blocked_until: answered.map(|at| match report.status {
+                // It was not warned while it was blocked, so it has time
+                // left for that and for what the warning asks.
+                Some(s) if !s.is_terminal() => {
+                    let timeout = crate::scheduler::timeout_for(Some(&reporting_task), self.wiring.snapshot().config.daemon.task_timeout_seconds);
+                    crate::scheduler::waited_until(&run, at, Utc::now(), timeout)
+                }
+                _ => at,
+            }),
             ..Default::default()
         };
 
@@ -475,10 +507,13 @@ impl L4Service<'_> {
 
         // The agent's own report is the one thing that may set or clear
         // `Blocked` honestly for its own sake -- see `AGENTS.md` and issue
-        // #7. Reporting `blocked` again while already blocked leaves
+        // #7. Reporting `blocked` again while nobody has answered leaves
         // `blocked_since` alone, so the clock still reads from when the
-        // block actually began; reporting anything else always lets go of
-        // it, agent-set or not, because this report is the agent speaking.
+        // block actually began; after an answer it is a new question with a
+        // clock of its own (`#490`). Reporting anything else always lets go
+        // of it, agent-set or not, because this report is the agent speaking.
+        // A block that was answered was over then: what came after is the
+        // run's own time, which its timeout counts (`scheduler::waited_until`).
         // The agent ending its own run is the one terminal report that says
         // why in so many words.
         patch.fail_kind = match report.status {
@@ -490,7 +525,8 @@ impl L4Service<'_> {
         match report.status {
             Some(RunStatus::Blocked) => {
                 patch.blocked_source = Some(BlockSource::Agent);
-                if run.status != RunStatus::Blocked {
+                patch.clear_blocked = answered.is_some();
+                if run.status != RunStatus::Blocked || answered.is_some() {
                     patch.blocked_since = Some(Utc::now());
                 }
             }
@@ -528,6 +564,18 @@ impl L4Service<'_> {
             return Err(FactoryError::BadRequest(crate::estimates::ASK_FOR_ESTIMATE.into()));
         }
         Ok(updated)
+    }
+    /// When the question `run` is blocked on was answered, if it was. Only an
+    /// agent's own question can be: words typed into the session decide
+    /// nothing about an approval or a failed step, and what a hook reported
+    /// ends when the hook says so. An answer from before the block began was
+    /// for an earlier question, also when the journal misses this one.
+    async fn answered_at(&self, run: &Run) -> Result<Option<DateTime<Utc>>> {
+        if run.status != RunStatus::Blocked || run.blocked_source != Some(BlockSource::Agent) {
+            return Ok(None);
+        }
+        let entries = self.state.store.run_entries(&run.id, crate::operations::OPEN_RUN_ENTRIES).await?;
+        Ok(factory_core::choice::answered_at(&entries).filter(|at| run.blocked_since.is_none_or(|since| *at >= since)))
     }
     /// Cancel a task's active run. `kind` says on whose word -- a person, an
     /// agent, or the workflow or bench run above it -- and is recorded on

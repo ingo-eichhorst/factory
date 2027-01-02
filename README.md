@@ -1674,7 +1674,8 @@ dialog they go with a pick as a note.
   count after a daemon restart: nothing you see ticked is lost. A tick that
   could not be drawn is not counted.
 - **Until the agent goes on** the run is still `blocked`, and the Inbox says
-  "answered, waiting for the agent" in place of the options.
+  "answered, waiting for the agent" in place of the options. Its next report
+  ends that, with a status or without one.
 
 ### An orchestrator decides first
 
@@ -5167,8 +5168,19 @@ and presses enter; it is refused unless the run is `Blocked` and has a
 session, the reason is required, and only the reason is journaled
 (`answer`), not the text -- as soon as the text is in the session, so a
 keypress that then fails (journaled as `answer_unsent`) never leaves typed
-text off the record. The run stays blocked until its agent reports
-otherwise; an agent that unblocks itself in the moment between the check
+text off the record. The run stays blocked until its agent reports again:
+after an answer any report ends the block, and one without a status counts as
+`running` (`answered_at` in its journal entry says so), so an agent that still
+has to wait reports `blocked` again. Before an answer a
+report without a status is a note and leaves the question open, and
+`factory task report` tells the agent so. A question asked after an answer is
+a new one, with a blocked timeout of its own, and the time from the answer on
+is the run's own, which `task_timeout_seconds` counts -- though a run that
+says nothing for long after its answer is taken to the 80% warning at most, so
+that it is warned before it ends. An answer that was
+typed without enter going through (`answer_unsent`) is none of this, and
+neither is a hold for an approval or a failed gate, or a block that a harness
+hook reported. An agent that unblocks itself in the moment between the check
 and the typing gets the answer in whatever it is doing next. Over HTTP: `POST /api/tasks/{id}/run`, `.../cancel` and
 `.../skip-next` take an optional `{"reason": ...}` body (skip-next also
 `slot`), `PATCH

@@ -25,7 +25,7 @@ use factory_core::protocol::{
 };
 use factory_core::scenario;
 use factory_core::usage::{CostRowExt, TokenSumsExt};
-use factory_core::run::{Run, RunStatus};
+use factory_core::run::{BlockSource, Run, RunStatus};
 use factory_core::task::{
     CloseReason, CronSchedule, NewTask, RetryPolicy, Schedule, Task, TaskFilter, TaskPatch, TaskReport,
     TaskStatus,
@@ -7703,6 +7703,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                 ));
             }
             let result = combine_result(result, result_file.as_deref())?;
+            let note = status.is_none();
             let payload = client
                 .send(Request::TaskReport {
                     id: need_id(id)?,
@@ -7720,11 +7721,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                 })
                 .await?;
             print(&payload, json, |p| match p {
-                Payload::Run { run } => Some(format!(
-                    "recorded; attempt {} is {}",
-                    run.attempt,
-                    run.status.as_str()
-                )),
+                Payload::Run { run } => Some(recorded(run, note)),
                 _ => None,
             })
         }
@@ -8107,6 +8104,23 @@ fn combine_result(header: Option<String>, path: Option<&Path>) -> Result<Option<
         (Some(header), true) => header,
         (None, _) => body,
     }))
+}
+
+/// What `task report` answers. A note leaves a blocked run blocked, so its
+/// agent is told that it is, and what ends it (`#490`).
+fn recorded(run: &Run, note: bool) -> String {
+    let attempt = run.attempt;
+    if !note || run.status != RunStatus::Blocked {
+        return format!("recorded; attempt {attempt} is {}", run.status.as_str());
+    }
+    let why = match run.blocked_source {
+        Some(BlockSource::Agent) => {
+            ": nobody has answered its question yet. If you go on without an answer, report --status running"
+        }
+        Some(BlockSource::Verification) => ": it is held for an approval or a failed required step, and a note does not end that",
+        _ => "; a note does not end that",
+    };
+    format!("recorded; attempt {attempt} is still blocked{why}")
 }
 
 /// Read `--result-file`'s content as the report's body. The file is
@@ -10270,6 +10284,27 @@ mod tests {
         assert!(text.contains("ENC"), "{text}");
         let row = text.lines().find(|l| l.contains("tar.zst.age")).unwrap();
         assert!(row.contains("yes"), "{row}");
+    }
+
+    /// `#490`: a note leaves a question open, and its agent hears so.
+    #[test]
+    fn a_note_on_a_blocked_run_says_that_it_is_still_blocked_and_what_ends_it() {
+        let run = |status: &str, source: Option<&str>| -> Run {
+            serde_json::from_value(serde_json::json!({
+                "id": "r", "task_id": "t", "attempt": 2, "status": status, "agent": "a", "adapter": "shell",
+                "runtime": "herdr", "trigger": "manual", "started_at": "2030-01-01T00:00:00Z", "blocked_source": source,
+            }))
+            .unwrap()
+        };
+        let asked = recorded(&run("blocked", Some("agent")), true);
+        assert!(asked.starts_with("recorded; attempt 2 is still blocked") && asked.contains("--status running"), "{asked}");
+        for source in ["verification", "runtime"] {
+            let held = recorded(&run("blocked", Some(source)), true);
+            assert!(held.contains("still blocked") && !held.contains("--status running"), "{held}");
+        }
+        // A report with a status, and a note on a run at work, read as ever.
+        assert_eq!(recorded(&run("blocked", Some("agent")), false), "recorded; attempt 2 is blocked");
+        assert_eq!(recorded(&run("running", None), true), "recorded; attempt 2 is running");
     }
 
     #[test]

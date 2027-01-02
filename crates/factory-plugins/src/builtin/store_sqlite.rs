@@ -869,7 +869,8 @@ impl TaskStore for SqliteStore {
                 // The block that ends here is added to the run's total
                 // waiting time, so the run timeout does not count it.
                 if let Some(since) = run.blocked_since {
-                    run.blocked_secs += (Utc::now() - since).num_seconds().max(0) as u64;
+                    let until = patch.blocked_until.unwrap_or_else(Utc::now);
+                    run.blocked_secs += (until - since).num_seconds().max(0) as u64;
                 }
                 run.blocked_since = None;
                 run.blocked_source = None;
