@@ -571,7 +571,7 @@ impl Engine {
             }
         };
         let request = self.bind_caller(&caller, envelope.request);
-        let request = self.bind_session(envelope.token.as_deref(), request).await;
+        let request = self.bind_direct(envelope.token.as_deref(), request).await;
         if let Err(e) = self.authorize(&caller, &request).await {
             self.note_refusal(Some(caller.describe()), &crate::refusals::name_of(&request), &e).await;
             return Response::error(e.code(), e.to_string());
@@ -610,26 +610,6 @@ impl Engine {
                 scope: Some(scope.to_string()),
                 limit,
             },
-            other => other,
-        }
-    }
-
-    /// Which standing session asks, for the two requests that depend on it
-    /// (#476): direct work is only ever its own, and a task it creates points
-    /// back to what it is working on. Worked out from the token, so no request
-    /// can name another session.
-    async fn bind_session(&self, token: Option<&str>, request: Request) -> Request {
-        match request {
-            Request::Work(mut ask) => {
-                ask.by = self.standing_session(token).await;
-                Request::Work(ask)
-            }
-            Request::TaskCreate(mut new) => {
-                if let Some(subject) = self.standing_session(token).await {
-                    new.created_from = self.l4_service().open_direct(&subject).await.ok().flatten().map(|run| run.task_id);
-                }
-                Request::TaskCreate(new)
-            }
             other => other,
         }
     }

@@ -447,6 +447,8 @@ pub fn look_back(finished: &[(u64, u64)]) -> Option<String> {
     };
     Some(if (0.9..=1.1).contains(&median) {
         format!("{which} took about as long as you estimated")
+    } else if median < 0.1 {
+        format!("{which} took less than a tenth of the estimate")
     } else {
         format!("{which} took {median:.1} times the estimate")
     })
@@ -638,6 +640,7 @@ mod tests {
         assert_eq!(look_back(&[]), None);
         assert_eq!(look_back(&[(0, 600)]), None, "nothing measured is no evidence");
         assert_eq!(look_back(&[(840, 600)]).unwrap(), "your last task took 1.4 times the estimate");
+        assert_eq!(look_back(&[(20, 600)]).unwrap(), "your last task took less than a tenth of the estimate");
         assert_eq!(look_back(&[(600, 600), (620, 600), (590, 600)]).unwrap(), "your last 3 tasks took about as long as you estimated");
         let mut many = vec![(1200, 600); LOOK_BACK];
         many.extend([(60, 600); 30]);
