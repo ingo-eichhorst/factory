@@ -165,6 +165,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("runtime_events.rs", Wiring), // L2 runtime push events fanned to L3 agents and L4 runs
     ("engine.rs", Wiring), // the Engine: status and infrastructure composition, construction, the forwarders that remain
     ("access.rs", Wiring), // authorization over every request: reads L3 roles and L4 tasks
+    ("private_scopes.rs", Wiring), // what a request names and an answer shows of a private scope, whichever level's it is
     ("main.rs", Wiring), // startup: builds the services and starts the workers
     ("state.rs", Wiring), // the per-level state groups
     ("interfaces/", Wiring), // socket and http: the entry points
@@ -269,6 +270,8 @@ const PAGE_BASELINE: &[(&str, &str, usize)] = &[
     ("operations_report.rs", "reach", 8),
     ("owner_items.rs", "people", 1),
     ("owner_items.rs", "services", 8),
+    ("private_scopes.rs", "reach", 7),
+    ("private_scopes.rs", "services", 1),
     ("production.rs", "people", 1),
     ("quality/mod.rs", "reach", 3),
     ("renewals/mod.rs", "reach", 8),

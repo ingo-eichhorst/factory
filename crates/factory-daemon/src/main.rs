@@ -99,6 +99,7 @@ mod operations;
 mod recovery_journal;
 mod policies;
 mod power;
+mod private_scopes;
 mod production;
 mod quality;
 mod resume;

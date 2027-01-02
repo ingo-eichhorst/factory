@@ -587,7 +587,14 @@ impl Engine {
         // The request dispatcher covers the whole protocol and is a large
         // future in debug builds. Poll it from the heap so callers do not
         // need a multi-megabyte stack merely to issue a small request.
-        match Box::pin(self.dispatch_request(&caller, request)).await {
+        let read = Self::is_read(&request);
+        let answer = match Box::pin(self.dispatch_request(&caller, request)).await {
+            // What was written was held against the caller's reach; what is
+            // read may be about every scope at once.
+            Ok(payload) if read => self.shown_to(&caller, payload).await,
+            other => other,
+        };
+        match answer {
             Ok(payload) => Response::ok(payload),
             Err(e) => Response::error(e.code(), e.to_string()),
         }

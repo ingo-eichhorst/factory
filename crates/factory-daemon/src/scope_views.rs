@@ -60,6 +60,7 @@ impl Engine {
     }
     pub(crate) async fn scope_views(&self) -> Result<(Vec<ScopeView>, Vec<String>)> {
         let factory = self.factory_snapshot();
+        let private = factory.kept_from(None);
         let adapters = self.shared.registry.list();
         let described: std::collections::BTreeMap<String, (String, String)> = adapters
             .adapters
@@ -326,6 +327,7 @@ impl Engine {
                 id: scope.id.clone(),
                 name: scope.name.clone(),
                 path: scope_dir.display().to_string(),
+                private: private.contains(&scope.name),
                 default_agent,
                 runtime,
                 agents,

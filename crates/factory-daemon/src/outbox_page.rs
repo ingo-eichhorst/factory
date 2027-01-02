@@ -24,7 +24,9 @@ pub(crate) fn version(block: Option<&Notifications>) -> String {
 impl L4Service<'_> {
     /// `Request::Notifications`.
     pub(crate) async fn notifications(&self, now: DateTime<Utc>) -> Result<NotificationsView> {
-        let config = self.wiring.snapshot().config;
+        let snapshot = self.wiring.snapshot();
+        let kept_out = snapshot.kept_from_orchestrator();
+        let config = snapshot.config;
         let setup = self.setup();
         let bridges = self.wiring.facts().get::<ChannelDeliveriesFact>(&now).await?.bridges;
         Ok(NotificationsView {
@@ -49,7 +51,7 @@ impl L4Service<'_> {
                 defaults: Class::ALL.map(|class| RouteView { class, route: Notifications::default_route(class, "") }).into(),
                 burst: DEFAULT_BURST,
                 batch: DEFAULT_BATCH.into(),
-                sensitive: config.daemon.orchestrator.as_ref().map(|o| o.exclude.clone()).unwrap_or_default(),
+                sensitive: kept_out,
                 kinds: om::kinds().into_iter().map(Into::into).collect(),
                 sources: om::SOURCES.map(str::to_string).into(),
                 manager: config.daemon.orchestrator.filter(|o| o.enabled).map(|o| o.agent),
