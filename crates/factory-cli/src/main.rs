@@ -2452,11 +2452,11 @@ async fn main() -> Result<()> {
             }
             NotificationsCmd::Set { file, off: _ } => {
                 let notifications = file.map(|file| notifications_from(&file)).transpose()?;
-                let payload = client.send(Request::NotificationsSet { notifications }).await?;
+                let payload = client.send(Request::NotificationsSet { notifications, replaces: None }).await?;
                 print(&payload, cli.json, notifications_text)
             }
             NotificationsCmd::List { all } => {
-                let payload = client.send(Request::OwnerMessages { open_only: !all, limit: None }).await?;
+                let payload = client.send(Request::OwnerMessages { open_only: !all, limit: None, show: None, class: None }).await?;
                 print(&payload, cli.json, owner_messages_text)
             }
             NotificationsCmd::Answer { id, text, pick, always } => {
@@ -2472,7 +2472,7 @@ async fn main() -> Result<()> {
                 print(&payload, cli.json, notifications_preview_text)
             }
             NotificationsCmd::Test { class } => {
-                let payload = client.send(Request::NotificationsTest { class }).await?;
+                let payload = client.send(Request::NotificationsTest { class, channel: None }).await?;
                 print(&payload, cli.json, notifications_test_text)?;
                 match payload {
                     Payload::NotificationsTest { test } if !test.sent && !test.queued => Err(anyhow!("the test did not reach {}", test.channel)),
@@ -3843,7 +3843,7 @@ fn notifications_text(payload: &Payload) -> Option<String> {
 }
 
 fn owner_messages_text(payload: &Payload) -> Option<String> {
-    let Payload::OwnerMessages { messages } = payload else { return None };
+    let Payload::OwnerMessages { messages, .. } = payload else { return None };
     if messages.is_empty() {
         return Some("Nothing is waiting for you.".into());
     }
@@ -9429,9 +9429,14 @@ mod tests {
                 kind: "telegram".into(),
                 inbound: false,
                 sensitive: factory_core::channels::Sensitive::Reduced,
+                buttons: false,
+                files: true,
+                bridge: None,
             }],
             sensitive: vec!["private".into()],
             without_effect: vec!["manager_first".into()],
+            version: String::new(),
+            choices: Default::default(),
             notifications: Some(block),
         };
         let text = notifications_text(&Payload::Notifications { notifications: view }).unwrap();
@@ -9458,6 +9463,7 @@ mod tests {
                 message("shop is down", serde_json::json!({ "due_at": "2026-11-02T09:05:00Z", "error": "chat not found\nand more" })),
                 message("", serde_json::json!({ "state": "settled", "settled_at": "2026-11-02T10:00:00Z", "settled_by": "source" })),
             ],
+            total: None,
         })
         .unwrap();
         for part in ["shop is down", "goes at 2026-11-02 09:05 UTC; last try failed: chat not found\n", "server:shop", "settled at 2026-11-02 10:00 UTC (source)"] {
@@ -9472,7 +9478,7 @@ mod tests {
                 "id": "0123456789abcdef", "class": "question", "state": "waiting", "created_at": "2026-11-02T09:00:00Z", "digest": "d", "manager": turn,
                 "item": { "key": "server:shop", "kind": "server", "source": "environments", "class": "urgent", "title": "shop is down", "text": "",
                           "href": "", "since": "2026-11-02T09:00:00Z" } });
-            owner_messages_text(&Payload::OwnerMessages { messages: vec![serde_json::from_value(value).unwrap()] }).unwrap()
+            owner_messages_text(&Payload::OwnerMessages { messages: vec![serde_json::from_value(value).unwrap()], total: None }).unwrap()
         };
         let at = "2026-11-02T09:00:00Z";
         for (turn, said) in [

@@ -252,8 +252,8 @@ impl Rig {
     }
 
     pub(crate) async fn messages(&self) -> Vec<OwnerMessage> {
-        match self.owner(Request::OwnerMessages { open_only: false, limit: None }).await {
-            Payload::OwnerMessages { messages } => messages,
+        match self.owner(Request::OwnerMessages { open_only: false, limit: None, show: None, class: None }).await {
+            Payload::OwnerMessages { messages, .. } => messages,
             other => panic!("{other:?}"),
         }
     }

@@ -69,7 +69,7 @@ pub(crate) fn rig_with(block: &str, edit: impl FnOnce(String) -> String) -> Rig 
 }
 
 /// [`rig_with`], with the config changed once it is read.
-fn rig_changed(block: &str, edit: impl FnOnce(String) -> String, change: impl FnOnce(&std::path::Path, &mut Config)) -> Rig {
+pub(crate) fn rig_changed(block: &str, edit: impl FnOnce(String) -> String, change: impl FnOnce(&std::path::Path, &mut Config)) -> Rig {
     let bot = FakeBotApi::start();
     let root = std::env::temp_dir().join(format!("factory-outbox-{}", uuid::Uuid::new_v4()));
     for dir in [".factory", "projects/demo", "projects/private"] {
@@ -192,8 +192,8 @@ impl Rig {
     }
 
     pub(crate) async fn messages(&self) -> Vec<OwnerMessage> {
-        match self.owner(Request::OwnerMessages { open_only: false, limit: None }).await {
-            Payload::OwnerMessages { messages } => messages,
+        match self.owner(Request::OwnerMessages { open_only: false, limit: None, show: None, class: None }).await {
+            Payload::OwnerMessages { messages, .. } => messages,
             other => panic!("{other:?}"),
         }
     }
@@ -504,7 +504,7 @@ async fn with_no_channel_left_it_is_tried_again_and_then_kept_as_failed() {
 
     // A change of the routes is a new chance, now.
     rig.bot.close(&[]);
-    rig.owner(Request::NotificationsSet { notifications: Some(block(&ROUTES.replace("question: { channel: phone", "question: { channel: spare"))) }).await;
+    rig.owner(Request::NotificationsSet { notifications: Some(block(&ROUTES.replace("question: { channel: phone", "question: { channel: spare"))), replaces: None }).await;
     rig.pass(&asked, "2026-11-02T10:00:00Z").await;
     assert_eq!(rig.spare().len(), 1);
 }
@@ -536,7 +536,7 @@ async fn one_change_moves_the_questions_to_another_channel_without_a_restart() {
 
     let moved = block(&ROUTES.replace("question: { channel: phone", "question: { channel: spare"));
     let before = rig.config_text();
-    match rig.owner(Request::NotificationsSet { notifications: Some(moved.clone()) }).await {
+    match rig.owner(Request::NotificationsSet { notifications: Some(moved.clone()), replaces: None }).await {
         Payload::Notifications { notifications } => {
             assert_eq!(notifications.routes.iter().find(|r| r.class == Class::Question).unwrap().route.channel, "spare");
         }
@@ -567,7 +567,7 @@ async fn a_block_that_cannot_hold_is_refused_and_nothing_is_written() {
         ("sensitive: [private]", "sensitive: [nowhere]", "nowhere"),
         ("Europe/Berlin", "Europe/Atlantis", "Atlantis"),
     ] {
-        let request = Request::NotificationsSet { notifications: Some(block(&ROUTES.replace(from, to))) };
+        let request = Request::NotificationsSet { notifications: Some(block(&ROUTES.replace(from, to))), replaces: None };
         match rig.ask(request, None).await {
             Response::Error { message, .. } => assert!(message.contains(why), "{message}"),
             other => panic!("{to} was taken: {other:?}"),
@@ -581,7 +581,7 @@ async fn a_block_that_cannot_hold_is_refused_and_nothing_is_written() {
 async fn taking_the_block_out_settles_what_waits_and_forgets_its_words() {
     let rig = rig(ROUTES);
     rig.pass(&[item("a", Class::Update, "2026-11-02T09:00:00Z")], "2026-11-02T09:00:00Z").await;
-    rig.owner(Request::NotificationsSet { notifications: None }).await;
+    rig.owner(Request::NotificationsSet { notifications: None, replaces: None }).await;
     assert!(!rig.config_text().contains("notifications:"), "{}", rig.config_text());
     let message = rig.message("a").await;
     assert_eq!((message.state, message.settled_by.as_deref(), message.item.title.as_str()), (State::Settled, Some("switched off"), ""));
@@ -589,7 +589,7 @@ async fn taking_the_block_out_settles_what_waits_and_forgets_its_words() {
     assert!(rig.phone().is_empty());
     // Twice is once.
     let file = rig.config_text();
-    rig.owner(Request::NotificationsSet { notifications: None }).await;
+    rig.owner(Request::NotificationsSet { notifications: None, replaces: None }).await;
     assert_eq!(rig.config_text(), file);
 }
 
@@ -841,10 +841,12 @@ async fn what_a_run_may_not_do_is_refused_and_written_down() {
     // Who waits for what, and where it goes, is for the owner alone.
     for request in [
         Request::Notifications,
-        Request::NotificationsSet { notifications: None },
+        Request::NotificationsSet { notifications: None, replaces: None },
         Request::NotificationsPreview,
-        Request::NotificationsTest { class: Class::Update },
-        Request::OwnerMessages { open_only: true, limit: None },
+        Request::NotificationsTest { class: Class::Update, channel: None },
+        Request::OwnerMessages { open_only: true, limit: None, show: None, class: None },
+        Request::OwnerMessage { id: "m".into() },
+        Request::NotificationsTested { delivery: "d".into() },
     ] {
         let said = format!("{request:?}");
         assert!(matches!(rig.ask(request, Some("tok-b")).await, Response::Error { .. }), "{said}");
@@ -887,7 +889,7 @@ async fn the_preview_is_what_the_next_bundle_will_say() {
 #[tokio::test]
 async fn a_test_goes_out_at_once_and_says_what_it_is() {
     let rig = rig(ROUTES);
-    let test = || Request::NotificationsTest { class: Class::Update };
+    let test = || Request::NotificationsTest { class: Class::Update, channel: None };
     for _ in 0..2 {
         match rig.owner(test()).await {
             Payload::NotificationsTest { test } => assert!(test.sent && test.channel == "phone", "{test:?}"),
@@ -950,8 +952,14 @@ async fn neither_the_journal_nor_the_log_says_what_was_said_or_to_whom() {
     rig.bot.close(&[]);
     rig.pass(&[asked.clone(), alarm], "2026-11-02T09:02:00Z").await;
     rig.owner(Request::NotificationsPreview).await;
-    rig.messages().await;
-    rig.owner(Request::NotificationsSet { notifications: Some(block(ROUTES)) }).await;
+    // What the Notifications page reads and tries, and the metrics over it.
+    for message in rig.messages().await {
+        let Payload::OwnerMessage { .. } = rig.owner(Request::OwnerMessage { id: message.id }).await else { panic!() };
+    }
+    rig.owner(Request::NotificationsTest { class: Class::Update, channel: Some("spare".into()) }).await;
+    let metrics = rig.owner(Request::Metrics { ids: factory_assurance::owner_message_metrics::ids(), scope: None, window: None }).await;
+    assert!(!serde_json::to_string(&metrics).unwrap().contains("MARKER"));
+    rig.owner(Request::NotificationsSet { notifications: Some(block(ROUTES)), replaces: None }).await;
     rig.pass(&[], "2026-11-02T10:00:00Z").await;
     assert!(rig.phone().join("\n").contains("MARKERTEXT") && rig.spare().join("\n").contains("MARKERALARM"), "it was all sent");
 

@@ -18,6 +18,7 @@
 //! - [`rules`]: the owner's standing rules, in the orchestrator's policy file;
 //! - [`render`]: the words;
 //! - [`replies`]: what a reply on a channel answers, and the line back;
+//! - [`counts`]: how the messages went, in numbers, for the metrics;
 //! - [`report`]: when the daily report goes, and what became of the last;
 //! - [`store`]: the tables.
 //!
@@ -25,6 +26,7 @@
 //! its `outbox.rs` runs the pass and hands the sends down to L3.
 
 pub mod config;
+pub mod counts;
 pub mod manager;
 pub mod render;
 pub mod replies;
@@ -354,8 +356,20 @@ pub struct OwnerMessage {
     /// The last try, whatever became of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tried_at: Option<DateTime<Utc>>,
+    /// When it reached a channel for the first time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_sent_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_sent_at: Option<DateTime<Utc>>,
+    /// When the channel's bridge said that it was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<DateTime<Utc>>,
+    /// When the owner answered it, or somebody in their place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<DateTime<Utc>>,
+    /// When a send of it was given up, because every try had failed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub given_up: Vec<DateTime<Utc>>,
     /// The channel the last send went out on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
@@ -391,7 +405,11 @@ impl OwnerMessage {
             rounds: 0,
             attempts: 0,
             tried_at: None,
+            first_sent_at: None,
             last_sent_at: None,
+            read_at: None,
+            answered_at: None,
+            given_up: Vec::new(),
             channel: None,
             on_its_way: None,
             manager: None,
@@ -470,6 +488,13 @@ pub struct Send {
     /// What the queue of the channel's bridge calls it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<String>,
+    /// When it has lain with that bridge longer than its route gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub late_at: Option<DateTime<Utc>>,
+    /// When it left that queue: it went, or was taken back. Not when the
+    /// bridge said that it could not go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_at: Option<DateTime<Utc>>,
     /// It is a line about something the owner wrote there: an answer to a
     /// reply, with the messages it is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -18,6 +18,7 @@ import { openCreate } from "./task-form.js";
 import { acceptWorkflowEvent, loadWorkflows, readWorkflowTail, renderWorkflows, wireWorkflows, workflowTail } from "./workflows.js";
 import { dashboardTabs, inboxTabs, loadDashboard, renderDashboard, loadInbox, renderInbox, wireDashboard, isDashboardEditorOpen } from "./dashboard.js";
 import { loadOperations, loadRules, showOperations, hideOperations, wireOperations, operationsTail, readOperationsTail } from "./operations.js";
+import { loadNotifications, notificationsTail, wireNotifications } from "./notifications.js";
 import { loadIntake, showIntake, hideIntake, refreshIntake, wireIntake } from "./intake.js";
 import { touchesIntake } from "./intake-model.js";
 import { taskUsageMoved } from "./usage-model.js";
@@ -74,6 +75,10 @@ const VIEWS = {
   // Line tab shows per scope (`#106`), so there is one list, filtered
   // two ways, and not two derivations that can disagree.
   inbox: { onShow: startInbox, onHide: stopAgentPoll, tail: inboxTabs.tail() },
+  // What the owner was told on a channel (#463). The outbox writes a line into
+  // its own journal for whatever it does, and that is the event (`onEvent`);
+  // the poll is for a message bridge that fell silent, which announces nothing.
+  notifications: { onShow: startNotifications, onHide: stopAgentPoll, tail: notificationsTail },
   // No poll: a policy read is cheap (catalogues on disk, the knowledge index,
   // the attestations store -- see `Request::Policy`'s doc comment) and
   // changes only when somebody attests or withdraws, which arrives as
@@ -243,7 +248,7 @@ function applyTail(route) {
 // This single map drives the second row, menu switching and the hash
 // fallback in `scopes.js`.
 const LEVEL_VIEWS = {
-  dash: ["dashboard", "pages", "site", "activity", "inbox"],
+  dash: ["dashboard", "pages", "site", "activity", "inbox", "notifications"],
   // Direction: intent, its resource limits, rules, then what-if outcomes.
   dir: ["goals", "budget", "policy", "scenarios"],
   // The work first, then how it is running. Intake sits beside Tasks: it
@@ -336,6 +341,8 @@ function rerender(route) {
   if (state.tab === "dashboard") { loadDashboard(); return; }
   // The Inbox is every scope's, whatever the rail says -- nothing to redo.
   if (state.tab === "inbox") { renderInbox(); return; }
+  // So is what the owner was told.
+  if (state.tab === "notifications") return;
   // The daemon narrows the page list to the selected subtree.
   if (state.tab === "pages") { void loadPages(); return; }
   // The daemon narrows the report to the selected subtree (`operations.js`'s
@@ -615,6 +622,12 @@ function startInbox() {
   state.agentPoll = setInterval(loadInbox, 30000);
 }
 
+function startNotifications() {
+  stopAgentPoll();
+  refresh.notifications.now();
+  state.agentPoll = setInterval(refresh.notifications.soon, 30000);
+}
+
 // ---------------------------------------------------------------------- boot
 
 async function boot() {
@@ -686,6 +699,7 @@ async function boot() {
   wireOperations();
   loadRules(); // the dashboard and the Line page answer questions too
   wireIntake();
+  wireNotifications();
   // A page in a background browser tab skips its refetches; coming back is
   // when it catches up, once.
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshOnScreen(); });
@@ -956,6 +970,9 @@ function onEvent(ev) {
   if ((ev.type.startsWith("task_") || ev.type.startsWith("run_") || ev.type.startsWith("agent_")) && ev.type !== "agent_activity") {
     refresh.operations.soon();
   }
+  // What the outbox did: a message sent, settled, handed to the manager, or
+  // the settings changed (#463).
+  if (ev.type === "task_entry" && ev.id === "factory:outbox") refresh.notifications.soon();
   // An item handed in, triaged, decided or deleted; a triage run moving.
   if (touchesIntake(ev)) refreshIntake();
   if (ev.type === "task_entry" || ev.type === "run_updated") refresh.dependencies.soon();
@@ -988,6 +1005,7 @@ const refresh = {
   dependencies: refresher(loadDependencies, { wanted: onTab("dependencies") }),
   observation: refresher(loadObservation, { wanted: onTab("observation") }),
   quality: refresher(loadQuality, { wanted: onTab("quality") }),
+  notifications: refresher(loadNotifications, { wanted: () => state.tab === "notifications" || state.layer?.kind === "message" }),
 };
 
 /// Catch up, once, on what a page in a background browser tab skipped.

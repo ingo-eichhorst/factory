@@ -130,6 +130,22 @@ impl ChannelKind {
             Self::Imessage => true,
         }
     }
+
+    /// A message on it may come with files.
+    pub fn carries_files(self) -> bool {
+        match self {
+            Self::Telegram => true,
+            Self::Email | Self::Imessage => false,
+        }
+    }
+
+    /// Buttons can stand under a message on it.
+    pub fn has_buttons(self) -> bool {
+        match self {
+            Self::Telegram => true,
+            Self::Email | Self::Imessage => false,
+        }
+    }
 }
 
 /// What a channel may carry of a scope the owner marked sensitive
@@ -204,6 +220,12 @@ impl ChannelDecl {
             // Encrypted from one end to the other.
             ChannelKind::Imessage => Sensitive::Full,
         })
+    }
+
+    /// Pressing a button under a message on this channel does something: the
+    /// gateway that takes its messages in answers it.
+    pub fn has_buttons(&self) -> bool {
+        self.kind.has_buttons() && self.inbound.is_some()
     }
 
     /// What the owner writes back on this channel reaches Factory.
@@ -1238,6 +1260,8 @@ mod tests {
         let channels = parse(&format!("[{{ name: m, kind: email, {ok} }}]"));
         validate(&channels, &secrets()).unwrap();
         assert_eq!((channels[0].kind, channels[0].sensitive()), (ChannelKind::Email, Sensitive::Reduced));
+        let can = |c: &ChannelDecl| (c.takes_replies(), c.has_buttons(), c.kind.carries_files(), c.kind.has_bridge());
+        assert_eq!(can(&channels[0]), (false, false, false, false), "a mail is read, and nothing comes back");
         let again: Vec<ChannelDecl> = serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&channels).unwrap()).unwrap();
         assert_eq!(again, channels);
         validate(&parse("[{ name: m, kind: email, smtp: 'smtp://localhost:25', from: { secret: owner-chat }, to: { secret: owner-chat } }]"), &secrets())

@@ -125,6 +125,8 @@ pub enum Unit {
     Count,
     /// A count already expressed as a weekly rate (`throughput_week`).
     PerWeek,
+    /// The same as a daily rate (`owner_messages_per_day.<class>`).
+    PerDay,
     Seconds,
     Hours,
     /// `backup_verified_age_days` (`#154`): a day is the unit a verification
@@ -185,7 +187,7 @@ pub struct MetricDef {
     pub unavailable_reason: Option<&'static str>,
 }
 
-fn fixed(
+pub(crate) fn fixed(
     id: &str,
     title: &str,
     description: &str,
@@ -206,7 +208,7 @@ fn fixed(
     }
 }
 
-fn instance_wide(mut def: MetricDef) -> MetricDef {
+pub(crate) fn instance_wide(mut def: MetricDef) -> MetricDef {
     def.coverage = MetricCoverage::InstanceWide;
     def
 }
@@ -784,6 +786,7 @@ pub fn registry() -> Vec<MetricDef> {
             .iter()
             .filter_map(|m| environment_def(m, "<env>")),
     );
+    defs.extend(crate::owner_message_metrics::registry());
     defs.sort_by(|a, b| a.id.cmp(&b.id));
     defs
 }
@@ -856,7 +859,10 @@ pub fn resolve(id: &MetricId) -> std::result::Result<MetricDef, MetricError> {
         [name, env] if ENVIRONMENT_METRICS.contains(name) => {
             environment_def(name, env).expect("every ENVIRONMENT_METRICS name has a definition")
         }
-        _ => return Err(MetricError::Unknown(id.clone())),
+        _ => match crate::owner_message_metrics::define(id.as_str()) {
+            Some(def) => def,
+            None => return Err(MetricError::Unknown(id.clone())),
+        },
     };
     Ok(def)
 }
@@ -1212,7 +1218,7 @@ mod tests {
     }
 
     #[test]
-    fn hour_metrics_are_scope_aware_and_only_goal_bench_and_backup_families_are_instance_wide() {
+    fn hour_metrics_are_scope_aware_and_only_goal_bench_backup_and_owner_families_are_instance_wide() {
         for id in ["agent_hours", "blocked_hours"] {
             let def = resolve(&MetricId::new(id).unwrap()).unwrap();
             assert_eq!(def.unit, Unit::Hours, "{id}");
@@ -1235,7 +1241,9 @@ mod tests {
             .filter(|d| d.coverage == MetricCoverage::InstanceWide)
             .all(|d| d.id.starts_with("bench.")
                 || d.id.starts_with("goal_tasks_done.")
-                || d.id.starts_with("backup_")));
+                || d.id.starts_with("backup_")
+                // #463: there is one outbox, and one owner.
+                || d.id.starts_with("owner_")));
     }
 
     #[test]

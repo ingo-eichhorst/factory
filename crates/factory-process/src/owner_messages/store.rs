@@ -1,5 +1,6 @@
 //! The outbox's tables (`#463`), on the instance's own database: one row per
-//! owner message, one per send, and one per daily report.
+//! owner message, one per send, one per daily report, and since when it is
+//! on.
 //!
 //! What a message says is in its row only while somebody may still have to
 //! read it. Settling one blanks it (`OwnerMessage::settle`), and the
@@ -7,7 +8,7 @@
 //! file's free pages.
 
 use super::report::Row;
-use super::{OwnerMessage, Send};
+use super::{Class, OwnerMessage, Send};
 use chrono::{DateTime, Days, SecondsFormat, Utc};
 use factory_kernel::error::{FactoryError, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -35,6 +36,10 @@ CREATE TABLE IF NOT EXISTS owner_message_sends (
     data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS owner_message_sends_channel ON owner_message_sends(channel, at);
+CREATE TABLE IF NOT EXISTS owner_messages_on (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    since TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS owner_message_reports (
     day TEXT PRIMARY KEY,
     state TEXT NOT NULL,
@@ -49,6 +54,19 @@ fn error(error: impl std::fmt::Display) -> FactoryError {
 /// Fixed width, so the column sorts as the times do.
 fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+
+/// When a message was first reported: `created_at` moves on when the
+/// manager's turn ends. What the page shows (`reportedAt` in
+/// `ui/js/notifications-model.js`), so that is what it is sorted by.
+const REPORTED: &str = "min(created_at, coalesce(strftime('%Y-%m-%dT%H:%M:%f', json_extract(data, '$.manager.since')), created_at))";
+
+/// Which messages a page shows. The default is all of them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Shown {
+    /// Only the open ones, or only the settled ones.
+    pub open: Option<bool>,
+    pub class: Option<Class>,
 }
 
 #[derive(Clone)]
@@ -106,6 +124,25 @@ impl OwnerMessageStore {
             let open = if open_only { "WHERE settled_at IS NULL " } else { "" };
             let rows = select(conn, &format!("{open}ORDER BY settled_at IS NOT NULL, created_at DESC, id LIMIT ?1"), params![limit])?;
             Ok(rows.into_iter().filter_map(|(_, data)| serde_json::from_str(&data).ok()).collect())
+        })
+        .await
+    }
+
+    /// The last reported of these first, whether open or settled, and how
+    /// many of them there are in all.
+    pub async fn page(&self, shown: Shown, limit: u32) -> Result<(Vec<OwnerMessage>, u64)> {
+        self.with(move |conn| {
+            let open = match shown.open {
+                Some(true) => "settled_at IS NULL",
+                Some(false) => "settled_at IS NOT NULL",
+                None => "1",
+            };
+            let class = shown.class.map(Class::as_str);
+            let which = format!("WHERE {open} AND (?1 IS NULL OR class = ?1)");
+            let total: i64 =
+                conn.query_row(&format!("SELECT COUNT(*) FROM owner_messages {which}"), params![class], |row| row.get(0)).map_err(error)?;
+            let rows = select(conn, &format!("{which} ORDER BY {REPORTED} DESC, id LIMIT ?2"), params![class, limit])?;
+            Ok((rows.into_iter().filter_map(|(_, data)| serde_json::from_str(&data).ok()).collect(), total as u64))
         })
         .await
     }
@@ -208,11 +245,48 @@ impl OwnerMessageStore {
     pub async fn sends(&self, channel: &str, since: DateTime<Utc>) -> Result<Vec<Send>> {
         let channel = channel.to_string();
         self.with(move |conn| {
-            let mut query = conn
-                .prepare("SELECT data FROM owner_message_sends WHERE channel = ?1 AND at >= ?2 ORDER BY at DESC, id")
-                .map_err(error)?;
-            let rows = query.query_map(params![channel, stamp(since)], |row| row.get::<_, String>(0)).map_err(error)?;
-            rows.map(|data| serde_json::from_str(&data.map_err(error)?).map_err(error)).collect()
+            sends(conn, "WHERE channel = ?1 AND at >= ?2 ORDER BY at DESC, id", params![channel, stamp(since)])
+        })
+        .await
+    }
+
+    /// What was sent on any channel at or after `since`, oldest first.
+    pub async fn sends_since(&self, since: DateTime<Utc>) -> Result<Vec<Send>> {
+        self.with(move |conn| sends(conn, "WHERE at >= ?1 ORDER BY at, id", params![stamp(since)])).await
+    }
+
+    /// Every send that carried the message `id`, oldest first.
+    pub async fn sends_of(&self, id: &str) -> Result<Vec<Send>> {
+        let id = id.to_string();
+        self.with(move |conn| {
+            sends(conn, "WHERE EXISTS (SELECT 1 FROM json_each(data, '$.message_ids') WHERE value = ?1) ORDER BY at, id", params![id])
+        })
+        .await
+    }
+
+    /// Since when the outbox is on without a break; `None` while it is off.
+    pub async fn on_since(&self) -> Result<Option<DateTime<Utc>>> {
+        self.with(|conn| on_since(conn)).await
+    }
+
+    /// It is on. Only the first call says since when.
+    pub async fn turned_on(&self, now: DateTime<Utc>) -> Result<()> {
+        self.with(move |conn| {
+            if on_since(conn)?.is_none() {
+                conn.execute("INSERT OR REPLACE INTO owner_messages_on (one, since) VALUES (1, ?1)", params![stamp(now)]).map_err(error)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// It is off: what comes later begins anew.
+    pub async fn turned_off(&self) -> Result<()> {
+        self.with(|conn| {
+            if on_since(conn)?.is_some() {
+                conn.execute("DELETE FROM owner_messages_on", []).map_err(error)?;
+            }
+            Ok(())
         })
         .await
     }
@@ -277,6 +351,17 @@ fn select(conn: &Connection, rest: &str, values: impl rusqlite::Params) -> Resul
     rows.collect::<rusqlite::Result<_>>().map_err(error)
 }
 
+fn sends(conn: &Connection, rest: &str, values: impl rusqlite::Params) -> Result<Vec<Send>> {
+    let mut query = conn.prepare(&format!("SELECT data FROM owner_message_sends {rest}")).map_err(error)?;
+    let rows = query.query_map(values, |row| row.get::<_, String>(0)).map_err(error)?;
+    rows.map(|data| serde_json::from_str(&data.map_err(error)?).map_err(error)).collect()
+}
+
+fn on_since(conn: &Connection) -> Result<Option<DateTime<Utc>>> {
+    let since: Option<String> = conn.query_row("SELECT since FROM owner_messages_on", [], |row| row.get(0)).optional().map_err(error)?;
+    Ok(since.and_then(|at| at.parse().ok()))
+}
+
 /// Where a row stopped being readable, without quoting it: serde's own words
 /// name the value they tripped over.
 trait ClassifyWords {
@@ -291,6 +376,7 @@ impl ClassifyWords for serde_json::Error {
 
 #[cfg(test)]
 mod tests {
+    use super::super::manager::{Outcome, Undecided};
     use super::super::testing::{at, item};
     use super::super::{Class, SendState, State};
     use super::*;
@@ -375,6 +461,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_page_has_the_newest_first_and_says_how_many_there_are() {
+        let store = OwnerMessageStore::in_memory().unwrap();
+        let mut settled = message("settled", "2026-11-02T10:00:00Z");
+        settled.settle(State::Settled, "source", at("2026-11-02T10:30:00Z"));
+        let urgent = OwnerMessage::new(item("urgent", Class::Urgent), Class::Urgent, at("2026-11-02T11:00:00Z"));
+        store.write(vec![message("old", "2026-11-02T09:00:00Z"), settled, urgent]).await.unwrap();
+        let page = |shown: Shown, limit: u32| {
+            let store = store.clone();
+            async move {
+                let (messages, total) = store.page(shown, limit).await.unwrap();
+                (messages.into_iter().map(|m| m.item.key).collect::<Vec<_>>(), total)
+            }
+        };
+        let all = Shown::default();
+        assert_eq!(page(all, 2).await, (vec!["urgent".to_string(), "settled".into()], 3), "a settled one keeps its place");
+        assert_eq!(page(Shown { open: Some(true), ..all }, 9).await, (vec!["urgent".to_string(), "old".into()], 2));
+        assert_eq!(page(Shown { open: Some(false), ..all }, 9).await, (vec!["settled".to_string()], 1));
+        assert_eq!(page(Shown { class: Some(Class::Urgent), open: Some(true) }, 9).await, (vec!["urgent".to_string()], 1));
+        assert_eq!(page(Shown { class: Some(Class::Report), ..all }, 9).await, (vec![], 0));
+
+        // The manager had this one from before all others until after them:
+        // its first send is timed anew, and it is no newer for that.
+        let mut escalated = message("escalated", "2026-11-02T08:00:00Z");
+        escalated.give_to_manager(at("2026-11-02T08:00:00Z"));
+        escalated.end_turn(Outcome::Undecided { at: at("2026-11-02T12:00:00Z"), because: Undecided::TimeUp }, at("2026-11-02T12:00:00Z"));
+        assert_eq!(escalated.created_at, at("2026-11-02T12:00:00Z"));
+        store.write(vec![escalated]).await.unwrap();
+        assert_eq!(page(all, 9).await.0, ["urgent", "settled", "old", "escalated"]);
+    }
+
+    #[tokio::test]
+    async fn since_when_it_is_on_is_said_once_until_it_is_off() {
+        let store = OwnerMessageStore::in_memory().unwrap();
+        assert_eq!(store.on_since().await.unwrap(), None);
+        store.turned_on(at("2026-11-02T09:00:00Z")).await.unwrap();
+        store.turned_on(at("2026-11-02T10:00:00Z")).await.unwrap();
+        assert_eq!(store.on_since().await.unwrap(), Some(at("2026-11-02T09:00:00Z")));
+        store.turned_off().await.unwrap();
+        assert_eq!(store.on_since().await.unwrap(), None);
+        store.turned_on(at("2026-11-02T11:00:00Z")).await.unwrap();
+        assert_eq!(store.on_since().await.unwrap(), Some(at("2026-11-02T11:00:00Z")));
+    }
+
+    #[tokio::test]
     async fn a_send_tried_again_is_one_row_and_old_rows_go() {
         let store = OwnerMessageStore::in_memory().unwrap();
         let mut send = Send {
@@ -389,12 +519,20 @@ mod tests {
             state: SendState::Failed,
             instead_of: None,
             delivery: None,
+            late_at: None,
+            left_at: None,
             line: None,
         };
         store.record_send(send.clone()).await.unwrap();
         (send.state, send.at, send.channel_ids) = (SendState::Sent, at("2026-11-02T09:01:00Z"), vec!["77".into()]);
         store.record_send(send.clone()).await.unwrap();
-        assert_eq!(store.sends("phone", at("2026-11-02T00:00:00Z")).await.unwrap(), [send]);
+        assert_eq!(store.sends("phone", at("2026-11-02T00:00:00Z")).await.unwrap(), [send.clone()]);
+        let bundle = Send { id: "s2".into(), message_ids: vec!["b".into(), "a".into()], at: at("2026-11-02T08:00:00Z"), ..send.clone() };
+        store.record_send(bundle.clone()).await.unwrap();
+        assert_eq!(store.sends_of("a").await.unwrap(), [bundle.clone(), send.clone()], "alone and in a bundle, in order");
+        assert_eq!(store.sends_of("b").await.unwrap(), [bundle]);
+        assert!(store.sends_of("s1").await.unwrap().is_empty());
+        assert_eq!(store.sends_since(at("2026-11-02T09:00:00Z")).await.unwrap(), [send]);
         assert!(store.sends("mail", at("2026-11-02T00:00:00Z")).await.unwrap().is_empty());
 
         let mut old = message("old", "2026-11-02T09:00:00Z");
