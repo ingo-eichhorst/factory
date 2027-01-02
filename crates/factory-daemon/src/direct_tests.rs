@@ -700,3 +700,48 @@ async fn with_times_only_no_word_is_kept_anywhere() {
     let open = rig.open("demo/watcher", "MARKERTITLE").await;
     assert_eq!(rig.task(&open).await.title, "MARKERTITLE");
 }
+
+/// A budget (#471) holds new runs and stops one that costs too much. Work in an agent's own conversation is neither: it
+/// counts, and nothing ends or refuses it.
+#[tokio::test]
+async fn a_budget_counts_it_and_neither_holds_nor_stops_it() {
+    use factory_core::run::RunPatch;
+    use factory_core::usage::{RunUsage, UsageState};
+    use factory_kernel::{CostReport, Provide, SpendPrice, SpendQuery};
+
+    let rig = rig().await;
+    let limits = rig.root.join(".factory/budgets/limits.yaml");
+    std::fs::create_dir_all(limits.parent().unwrap()).unwrap();
+    std::fs::write(limits, "version: 1\nscopes: {scope-id: {monthly_usd: 10, on_exceeded: hold, run_usd: 1}}\n").unwrap();
+
+    let own = rig.open("demo/watcher", "costs a lot").await;
+    let mut usage = RunUsage::unknown("replaced below", 0);
+    (usage.state, usage.reason, usage.cost_usd) = (UsageState::Known, None, Some(50.0));
+    let patch = RunPatch { usage: Some(usage), ..Default::default() };
+    rig.engine.l4.store.update_run(&rig.run(&own).await.id, &patch).await.unwrap();
+
+    let l4 = rig.engine.l4_service();
+    l4.check_run_costs().await;
+    l4.check_run_cost(&rig.run(&own).await).await;
+    let run = rig.run(&own).await;
+    assert_eq!((run.status, run.fail_kind, run.cost_warned_at), (RunStatus::Running, None, None));
+
+    // The budget is used up by it: a dispatched task waits, and the next conversation does not.
+    let new = NewTask { title: "dispatched".into(), scope: Some("demo".into()), agent: Some("script".into()), instructions: "true".into(), estimate_seconds: Some(60), ..Default::default() };
+    let task = match rig.owner(Request::TaskCreate(new)).await.unwrap() {
+        Payload::Task { task } => task,
+        other => panic!("unexpected answer: {other:?}"),
+    };
+    l4.start_run(&task.id, Trigger::Manual).await;
+    assert!(rig.task(&task.id).await.slot_wait.is_some_and(|wait| wait.budget.is_some()), "the budget holds dispatched work");
+    rig.open("demo/watcher#2", "starts all the same").await;
+    rig.conversation_goes_on("a budget was used up").await;
+
+    // At list price it has its cost; at the plan's price nobody knows it, and it is not free.
+    for (counts, usd, unknown) in [(SpendPrice::ApiPrice, 50.0, 0), (SpendPrice::PlanPrice, 0.0, 1)] {
+        let query = SpendQuery { counts, ..Default::default() };
+        let costs = crate::costs::measurement_provider(&rig.engine.l4, &rig.engine.factory_snapshot());
+        let total = Provide::<CostReport>::get(&costs, &query).await.unwrap().total;
+        assert_eq!((total.cost_usd, total.direct.cost_unknown, total.runs), (usd, unknown, 0), "{counts:?}");
+    }
+}

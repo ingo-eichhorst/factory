@@ -53,6 +53,7 @@ fn every_fact_is_in_l0_and_its_catalogue_producer_matches_its_type() {
     assert_producer::<StandingAgentObservationsFact, L3>("StandingAgentObservationsFact", "L3");
     assert_producer::<StandingAgentActionsFact, L3>("StandingAgentActionsFact", "L3");
     assert_producer::<StandingAgentUsageFact, L3>("StandingAgentUsageFact", "L3");
+    assert_producer::<GrantUseFact, L3>("GrantUseFact", "L3");
     assert_producer::<SessionUsageFact, L2>("SessionUsageFact", "L2");
     assert_producer::<ObservedSessionsFact, L2>("ObservedSessionsFact", "L2");
     assert_producer::<AccountStandingsFact, L2>("AccountStandingsFact", "L2");
@@ -71,6 +72,7 @@ fn every_fact_is_in_l0_and_its_catalogue_producer_matches_its_type() {
     assert_producer::<AttestedRun, L4>("AttestedRun", "L4");
     assert_producer::<ArtifactProvenance, L4>("ArtifactProvenance", "L4");
     assert_producer::<CostReport, L4>("CostReport", "L4");
+    assert_producer::<BudgetHoldsFact, L4>("BudgetHoldsFact", "L4");
     assert_producer::<GateFact, L5>("GateFact", "L5");
     assert_producer::<KnowledgeTags, L5>("KnowledgeTags", "L5");
     assert_producer::<ScopePageFact, L4>("ScopePageFact", "L4");
@@ -270,6 +272,7 @@ fn catalogue_is_complete_unique_and_has_readers() {
         "StandingAgentObservationsFact",
         "StandingAgentActionsFact",
         "StandingAgentUsageFact",
+        "GrantUseFact",
         "SessionUsageFact",
         "ObservedSessionsFact",
         "AccountStandingsFact",
@@ -288,6 +291,7 @@ fn catalogue_is_complete_unique_and_has_readers() {
         "AttestedRun",
         "ArtifactProvenance",
         "CostReport",
+        "BudgetHoldsFact",
         "GateFact",
         "KnowledgeTags",
         "ScopePageFact",

@@ -398,6 +398,7 @@ mod tests {
             turn_end_reason: None,
             turn_ended_session_id: None,
             timeout_warned_at: None,
+            cost_warned_at: None,
             required_steps: Vec::new(),
             usage: None,
             worktree_path: None,

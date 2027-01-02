@@ -129,6 +129,8 @@ pub struct L3State {
     /// Which session of each standing instance its owner was written on
     /// (`#468`), by instance. Lost on restart, and then written again.
     pub(crate) labelled: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// What agents did with the grants their role gives them (`#469`).
+    pub(crate) grant_use: factory_agents::grant_use::GrantUseStore,
     /// Which conversation each open chat is of, for a few seconds.
     pub(crate) chats: crate::agent_chat::Chats,
     /// One memory or skill write at a time (`#339`): each is a read, a
@@ -153,6 +155,8 @@ pub struct L4State {
     pub(crate) standing_usage_cursor: tokio::sync::Mutex<u64>,
     /// What standing agents used, booked beside the runs -- see `standing_usage`.
     pub(crate) standing_usage: factory_process::standing_usage::store::StandingUsageStore,
+    /// What people released, and the spend new runs are held against -- see `budget_hold`.
+    pub(crate) budgets: crate::budget_hold::BudgetState,
     pub(crate) workflows: crate::workflows::WorkflowStore,
     pub(crate) workflow_edit: tokio::sync::Mutex<()>,
     /// L4 owns run-step evidence and immutable artifact provenance separately

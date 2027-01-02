@@ -318,6 +318,7 @@ impl<'a> Writer<'a> {
             om::KIND_BACKUP => self.pick("A backup", "Ein Backup"),
             om::KIND_INTAKE => self.pick("New intake", "Ein neuer Eingang"),
             om::KIND_BRIDGE => self.pick("A channel's bridge that did not work", "Die Brücke eines Kanals, die nicht arbeitete"),
+            om::KIND_BUDGET => self.pick("A budget that was nearly or fully used", "Ein Budget, das fast oder ganz verbraucht war"),
             "harness_unhealthy" => self.pick("An agent program that did not work", "Ein Agentenprogramm, das nicht lief"),
             "sandbox_not_ready" | "sandbox_image_stale" => self.pick("A sandbox that was not ready", "Eine Sandbox, die nicht bereit war"),
             "credential_expiring" => self.pick("A credential about to expire", "Ein Zugang, der bald abläuft"),
@@ -989,8 +990,12 @@ impl<'a> Writer<'a> {
                 } else {
                     let over = if over { self.pick(", over the limit", ", über dem Limit") } else { "" };
                     let part = if limit > 0.0 { format!(" ({:.0}{})", b.spent.cost_usd / limit * 100.0, self.pick("%", " %")) } else { String::new() };
-                    format!("{}: {} {} {}{part}{over}", b.scope, self.money(b.spent.cost_usd), self.pick("of", "von"), self.money(limit))
+                    let least = if b.assessment.lower_bound { self.pick("at least ", "mindestens ") } else { "" };
+                    format!("{}: {least}{} {} {}{part}{over}", b.scope, self.money(b.spent.cost_usd), self.pick("of", "von"), self.money(limit))
                 };
+                let held = b.hold.as_ref().is_some_and(|hold| hold.released.is_none());
+                let held = if held { self.pick("; no new run starts", "; es startet kein neuer Lauf") } else { "" };
+                let title = format!("{title}{held}");
                 blocks.push(Block::Entry(Entry { title, link: self.page(Some(&b.scope), "dir/budget"), lines: Vec::new() }));
             }
             blocks.extend(self.more(left, self.page(None, "dir/budget")));

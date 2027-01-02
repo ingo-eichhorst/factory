@@ -1,6 +1,7 @@
 //! Requests served by L4 Process. The arms are moved verbatim from the single
 //! `dispatch_request` match; `Request::level` decides which file a request lands in.
 use crate::access::Caller;
+use crate::budget_hold::Releasing;
 use crate::engine::*;
 use crate::operations::Answer;
 use factory_core::protocol::ShowMessages;
@@ -145,6 +146,14 @@ impl Engine {
             }
             Request::Rules => Ok(Payload::Rules { rules: self.l4_service().standing_rules()? }),
             Request::RuleWithdraw { id } => Ok(Payload::Rules { rules: self.l4_service().withdraw_rule(&id, &caller.describe()).await? }),
+            Request::BudgetRelease { scope, task, reason } => {
+                let what = match (scope, task) {
+                    (Some(scope), None) => Releasing::Budget(scope),
+                    (None, Some(task)) => Releasing::Task(task),
+                    _ => return Err(FactoryError::BadRequest("release one task or the budget of one scope".into())),
+                };
+                Ok(Payload::BudgetReleased { release: self.l4_service().release_budget(what, reason, &caller.describe()).await? })
+            }
             // `#463`: what the owner wrote where a bridge reads along.
             Request::ChannelReply { channel, text, in_reply_to, channel_id, at, after } => Ok(Payload::ChannelReplied {
                 outcome: {
@@ -314,6 +323,15 @@ impl Engine {
                 // only spawn a second hold attempt on the same wait, and the
                 // journal would say so twice for no reason.
                 if let Some(wait) = &task.slot_wait {
+                    if let Some(budget) = &wait.budget {
+                        return Err(FactoryError::BadRequest(format!(
+                            "this task is held by the budget of {} since {}; new runs start again at {}. To run it in \
+                             spite of that, a person releases it: factory budget release --task {id}",
+                            budget.scope,
+                            wait.since.to_rfc3339(),
+                            budget.until.to_rfc3339(),
+                        )));
+                    }
                     let next = match &wait.stuck {
                         Some(why) => format!("this will not clear by itself: {why}"),
                         None => "cancel or close it, or wait for a slot to open".into(),
@@ -354,14 +372,14 @@ impl Engine {
                         Some(kind) if kind.is_infrastructure() => {
                             kind != FailKind::DispatchFailed || prev.last_session.is_some()
                         }
-                        Some(FailKind::BlockedTimeout) => true,
+                        Some(FailKind::BlockedTimeout | FailKind::CostLimit) => true,
                         _ => false,
                     };
                     if !infra {
                         return Err(FactoryError::BadRequest(format!(
                             "attempt {} of this task ended {}, which is not an infrastructure failure; \
-                             --continue is only for an ack timeout, a run timeout, a session gone, a \
-                             blocked timeout, or a dispatch failure after a session had already come up",
+                             --continue is only for an ack timeout, a run timeout, a cost limit, a \
+                             session gone, a blocked timeout, or a dispatch failure after a session had already come up",
                             prev.attempt,
                             prev.fail_kind.map_or(prev.status.as_str(), FailKind::as_str),
                         )));

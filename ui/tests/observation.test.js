@@ -33,7 +33,7 @@ test("the tab is in Environment, has its own view and is served", () => {
   assert.match(page, /id="view-observation"/);
   assert.match(read("../js/app.js"), /env: \[[^\]]*"observation"\]/);
   const served = read("../../crates/factory-daemon/src/ui.rs");
-  for (const file of ["observation.js", "observation-model.js"]) assert.ok(served.includes(`"js/${file}"`), file);
+  for (const file of ["observation.js", "observation-model.js", "agent-access-model.js"]) assert.ok(served.includes(`"js/${file}"`), file);
 });
 
 test("a live row names agent, run, state with its reason and time, and who said each figure", () => {

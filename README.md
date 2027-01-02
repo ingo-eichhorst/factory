@@ -1779,8 +1779,8 @@ notifications:
 | Class | For what | Goes by default |
 |---|---|---|
 | `urgent` | a CRA deadline that is near or past, a production server that is down | at once, at night too, again every hour up to three times |
-| `question` | an agent's question, an approval, a run that failed for good, a harness or sandbox that does not work, a credential about to expire, a date in its last day, a backup that failed or is overdue, a possible security report | at once, or when the quiet hours end |
-| `update` | a schedule that was late or missed, an agent that went silent, a date further off, a server outside production, a proposed skill change, new intake | bundled at 12:00 and 18:00 |
+| `question` | an agent's question, an approval, a budget that holds new runs (#471), a run that failed for good, a harness or sandbox that does not work, a credential about to expire, a date in its last day, a backup that failed or is overdue, a possible security report | at once, or when the quiet hours end |
+| `update` | a schedule that was late or missed, an agent that went silent, a date further off, a server outside production, a proposed skill change, new intake, a step a budget reached | bundled at 12:00 and 18:00 |
 | `report` | what only has to be on record, such as a run that is getting old | with the daily report |
 
 - **Routes.** `question` is the one route that must be there. A class without
@@ -1795,12 +1795,12 @@ notifications:
   the scopes nested below it) and `source` all match decides the class, up or
   down. A `kind` is one of the Inbox's (`blocked`, `failed_exhausted`,
   `schedule_missed`, ...) or `approval`, `deadline`, `date`, `server`,
-  `skill_proposal`, `backup`, `intake`, `notify`, `bridge`; a `source` is
-  `operations`, `clock`, `dates`, `environments`, `skills`, `backup`, `intake`,
-  `notify` or `bridge`.
+  `skill_proposal`, `backup`, `intake`, `notify`, `bridge`, `budget`; a
+  `source` is `operations`, `clock`, `dates`, `environments`, `skills`,
+  `backup`, `intake`, `notify`, `bridge` or `budget`.
   A word it does not know is refused with the list.
 - **One thing is one message.** The outbox looks every 15 seconds (servers,
-  dates, deadlines, backups and skill changes every minute) and recognises
+  dates, deadlines, backups, budgets and skill changes every minute) and recognises
   what it has seen.
   What has settled before its bundle goes is not in it; settling also stops
   the reminders. A source that cannot be read settles nothing.
@@ -1928,8 +1928,8 @@ becomes one task for the orchestrator, "the owner has decided: carry it out";
 the message is answered, and nothing more is sent about it. It needs an
 orchestrator and a scope that is not kept from it. An approval is not
 answered this way: `factory run approve`, `reject` and `rework` are. Nor is
-what `factory notify owner` sent, and that a bridge is silent: only a person
-starts one.
+what `factory notify owner` sent, that a bridge is silent, and that a budget is
+used up: only a person starts the one and releases the other.
 
 **On the phone** it is the same. The message says so, "Reply to this message
 with what is to be done, and the manager carries it out", and the line that
@@ -2431,6 +2431,52 @@ page or the CLI, at most once a minute each.
 any other terminal is not listed, and the page says so. Since when a state
 lasts is kept in memory: after a daemon restart, or when nobody could look for
 90 seconds, it says "at least".
+
+### Access
+
+The third tab, **Access** (#469), puts side by side for every declared agent
+what is **enforced**, and by whom, and what actually **happened**. Only the two
+together say whether an agent may do more than it needs. `factory observe
+--access [--scope S]` prints it and `GET /api/observe/access?scope=` answers it.
+Every agent may read it.
+
+| | happened | did not happen | nobody saw |
+|---|---|---|---|
+| **allowed, limited** | in order | more allowed than needed | unknown |
+| **forbidden, enforced** | attempt refused: look at it | quiet | unknown: the limit holds |
+| **nothing enforced** | gap | open risk | blind |
+
+There is a row per agent and area, and one more where part of an area is allowed
+and the rest is not. A limit nobody can tell Factory about is "unknown" in every
+column.
+
+- **Network.** In an OpenShell sandbox the sandbox enforces its policy, and its
+  log says what was reached and what was refused, as counts of entries and of
+  different hosts. Such a log is never complete, so what is not in it is unknown
+  and never "not used". Outside a sandbox the limit is "nobody".
+- **Files, databases, secrets.** What the sandbox enforces, or nobody. For files
+  outside a sandbox it is the mode of the agent's own program, as far as its
+  arguments name one: `--permission-mode` of Claude Code, `--sandbox` and
+  `--ask-for-approval` of Codex. A program started without one goes by its own
+  settings, which Factory does not read, and the row says that.
+- **Tools.** The mode of the agent's own program, the same way. Inside a sandbox
+  too, since a sandbox limits no tool.
+- **Factory grants.** Factory's role check sees every request that carries an
+  agent's token, so here "not used" can be said. It counts each answer per agent
+  and grant, allowed and refused, as one counter a day on the instance's
+  database, and keeps 30 days. Reads need no grant and are not counted, and
+  neither is the owner. A grant nobody used is called so only when the agent has
+  held it for the whole 30 days, as far as Factory has seen. It looks at start
+  and once an hour, so the first suggestions come 30 days after the release that
+  has this. After more than a day without a look, because the daemon was off or
+  ran in an older version, the counts start over. A role is a guard rail and no wall: a request without a token counts
+  as the owner's, whoever sent it.
+
+What agents did with files, databases, secrets and tools nobody tells Factory
+yet, so it stays unknown. The page names no host, file, database or secret, only
+how many. A **suggestion** is a text with its evidence: which grants were not
+used, who else with that role used them, and where the role is written. Factory
+changes no right itself.
 
 ## Knowledge
 
@@ -6015,7 +6061,7 @@ Budget and Scenario measurements do not depend on that future API.
 
 ### Monthly budgets (#164)
 
-L6 Direction's read-only **Budget** tab shows month-to-date spend per scope,
+L6 Direction's **Budget** tab shows month-to-date spend per scope,
 agent, issue, workflow or provider account. Author limits in the instance
 root's `.factory/budgets/limits.yaml`, using stable scope **ids** from
 the scope's `.factory/config.yaml` (`scope.id`), not names or paths. The
@@ -6064,6 +6110,82 @@ Like the existing cost read this is read-only, with an explicit authorization
 arm; it does not create a new role grant or imply agent roles are a security
 boundary. Authored budgets are included byte-for-byte in backup snapshots,
 loader verification and restore, not treated as daemon-owned runtime state.
+
+#### A budget that holds new work (#471)
+
+A budget only reports. Each of these is optional, off when it is left out, and
+a file without them means what it always did:
+
+```yaml
+version: 1
+scopes:
+  project-stable-id:
+    monthly_usd: 75
+    on_exceeded: hold      # report (default) | hold
+    counts: api_price      # api_price (default) | plan_price
+    warn_at: [50, 80, 100] # percent; each is said to the owner once a month
+    run_usd: 5             # what one run may cost
+exempt_tasks: [backup-task-id, alert-task-id]
+```
+
+- **`on_exceeded: hold`.** Once the known spend of the month reaches
+  `monthly_usd`, no new run starts in the scope or in one below it, whoever or
+  whatever asks for it: a schedule, a retry, a workflow or a person. Runs that are
+  going finish. So that they can, what Factory starts itself for them still runs:
+  the review of a run, the orchestrator's decision on a question, and what the
+  owner told it to carry out. An approved run goes on, too: it exists already. A
+  held task is `pending` and waits like one that waits for a slot: it says which
+  budget holds it, since when and until when, journaled once as `budget_held`. It
+  starts by itself when the month (UTC) is over, the limit is raised or it is
+  released; a schedule that came due several times meanwhile starts one run
+  (`budget_slots_passed`), and a `--continue` still goes on with its attempt.
+  `task run` on a task that is held is refused with the reason, and so is an answer
+  that needs a new attempt, so that no answer is lost. Spend is read at most every
+  30 seconds, so a limit can be passed by the runs that start meanwhile and by
+  those that are going. Standing agents are neither held nor stopped.
+- **Unknown never holds.** Only what is known is compared with the limit. Where
+  runs or standing agents without a known cost are at least one in twenty of those
+  that used a model, the spend is shown as "at least": a lower bound.
+- **Release.** `factory budget release --task <id>` lets one task run in spite of
+  every budget, `--scope <scope>` lets that budget go, both for the rest of the
+  month and only by the owner, with an optional `--reason`. The Budget tab and a
+  held task have a button for it. A release is recorded in the task's journal, or
+  for a budget under `factory task log factory:budgets`; there is no taking it
+  back, but `exempt_tasks` and the limits are read afresh every time. A released
+  task still may not cost more than `run_usd`.
+- **`run_usd`.** Every two minutes the daemon reads what each running run under
+  such a limit has cost so far. At 80% it types one message into the session: save
+  your work and report (`cost_warning`, as with the warning before a timeout).
+  Over the limit it stops the run as a timeout does, as failed with `cost_limit`.
+  It is not retried, because a retry would cost the same again; `task run
+  --continue` resumes it. A run whose cost is unknown is never stopped. With
+  several limits over one run, the tightest counts.
+- **`counts`** says what the figures are. `api_price` is the API list price of
+  the tokens, also for work on a subscription, which is therefore never free.
+  `plan_price` counts work on a subscription as its share of what the plan costs:
+  the part of the weekly rate-limit window a run is known to have used, times the
+  plan's price for a week. It needs the account's price,
+  `infrastructure.providers[].plan_monthly_usd`. Work on an API key counts at its
+  price either way. Where the share or the price is not known, the run is
+  unknown, never free: with several runs at once on one account shares often
+  are, and a standing agent's on a subscription always is. Every place that shows
+  a limit says which of the two it counts.
+- **`warn_at`.** The highest step a budget has reached goes to the owner through
+  the channels of [the outbox](#messages-to-the-owner-the-outbox-463) as kind `budget`, each
+  step once a month. A budget that holds is a `question`, whether or not
+  `warn_at` names 100, until it is released.
+- **`exempt_tasks`** are never held and never stopped for what they cost: a
+  backup, an alert, whatever protects the instance. What they cost still counts.
+  The ids are the full ones of `factory task show`; one that no task has is a
+  finding in the Budget tab.
+
+Nothing here stops work by being broken. A limits file that cannot be read holds
+no new task and releases none that waits; spend or releases that cannot be read
+hold nothing.
+
+L6 owns the limits and never learns of a run; L4 reads them as authored data,
+compares its own spend with them at dispatch, and answers `BudgetHoldsFact` for
+the Budget tab.
 
 ### Budget policy and measured Scenario costs
 
@@ -6620,6 +6742,9 @@ Three timeouts catch the rest:
   policy never retries: the task stays blocked on that attempt until someone
   acts on it.
 
+What a run costs can end it as well, where its budget has a `run_usd`: see
+[A budget that holds new work](#a-budget-that-holds-new-work-471).
+
 A run gets one warning before `task_timeout_seconds` ends it. Once it has used
 80% of that time, on the same clock, the daemon types a message into its session:
 save your work and report now. It is sent once per run, a restart of the daemon
@@ -6840,8 +6965,8 @@ discovery, and finds codex on the same augmented `PATH` the other probes use.
 socket and HTTP interfaces) resumes a task's newest run instead of starting a
 fresh one. It is refused outright unless that run is terminal and ended on an
 infrastructure failure -- `FailKind::AckTimeout`, `RunTimeout`, `SessionGone`,
-or `DispatchFailed` after a session had already come up -- never on an
-ordinary application failure. Workflow feedback automatically uses the same
+or `DispatchFailed` after a session had already come up -- or was stopped as
+`BlockedTimeout` or `CostLimit`, never on an ordinary application failure. Workflow feedback automatically uses the same
 resume mechanism; ordinary retries stay fresh. Everything below that gate is a
 fallback, never an error: a `--continue` that cannot actually resume still
 dispatches, exactly as a plain `task run` would, with a `continue_fallback`
@@ -7296,6 +7421,7 @@ infrastructure:
       vendor: anthropic
       kind: subscription
       plan: Max 20x
+      plan_monthly_usd: 100      # optional: what it costs, for a budget with `counts: plan_price`
       harnesses: [claude-code]
     - name: openrouter
       vendor: openrouter
@@ -7328,9 +7454,10 @@ synthesized foreman is bound like any other agent, by its harness.
 Refused when the config loads, naming what is wrong: a `provider:` that names
 no declared provider (also refused by the Roster before it writes the file), two
 providers claiming the same harness, the same provider name twice, `env:` on a
-`subscription`, a `kind` other than `subscription` or `api-key`, a provider
-claiming `shell` or a shell agent naming one, and an `infrastructure:` block in
-a nested scope's own file -- only the root's is read.
+`subscription`, `plan_monthly_usd:` on an `api-key` or below zero, a `kind`
+other than `subscription` or `api-key`, a provider claiming `shell` or a shell
+agent naming one, and an `infrastructure:` block in a nested scope's own file --
+only the root's is read.
 
 The provider cards also show the latest 5-hour and weekly rate-limit windows,
 when each resets, freshness and attribution quality, a snapshot-derived
@@ -7756,7 +7883,7 @@ every instance, plus `instance` for one), `POST /api/agents/stop-check` and
 `POST /api/agents/attach` (`{id}`; see "Task agents and standing agents"
 above), `POST /api/agents/harness` (`{id, harness, model, force}`, or `{id}`
 alone for the config's), `GET /api/harness-models?harness=`,
-`GET /api/agent-runtime`, `GET /api/environment`, `GET /api/observe?scope=&wait=`, `GET /api/infrastructure`,
+`GET /api/agent-runtime`, `GET /api/environment`, `GET /api/observe?scope=&wait=`, `GET /api/observe/access?scope=`, `GET /api/infrastructure`,
 `GET /api/backup`, `POST /api/backup/run`, `POST /api/backup/verify?snapshot=`,
 `GET`/`PUT /api/notifications`, `GET /api/owner-messages?show=&class=&limit=`,
 `GET /api/owner-messages/{id}`,
@@ -8226,7 +8353,7 @@ overlay.
 The rest of L5 and L6 are tabbed by question. **Goals**: objectives (map
 with the progress over time, roadmap, orbit or table), strategy, findings.
 **Budget**: limits (one row of spent, limit, remaining and month-end pace per
-scope) and spend. **Policies**: the list, deadlines, coverage, templates,
+scope, what it counts, and the release of one that holds) and spend. **Policies**: the list, deadlines, coverage, templates,
 enforcement and findings; a policy and its controls open over it. **Scenarios**: board, compare, drivers, policy what-if,
 signposts and findings. **Quality** leads with the heatmap. **Knowledge**:
 graph, pages, tags, documents, gaps and findings. **Suggestions** tabs open,
@@ -8655,6 +8782,8 @@ reads it through `Facts<L6>`, never an Engine callback or precomputed spend.
 The plain `SpendQuery` is shared L0 data with canonical legacy re-exports.
 At the exact month boundary, an empty window remains known empty without a
 provider read. This completes Budget's request path, not the six-service split.
+What L4 does about a budget that holds (#471) is L4's own `BudgetHoldsFact`,
+asked only about budgets that say `hold`; L6 never decides whether a run starts.
 
 L6's live Goals service now owns catalogue reads, cycle selection, scope
 filtering, scoring, label context and manual check-in validation/history. It

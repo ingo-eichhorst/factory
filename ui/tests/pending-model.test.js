@@ -63,6 +63,15 @@ test("a task waiting for a slot says which agent and since when (#179)", () => {
   assert.match(note, /max_sessions/);
 });
 
+test("a task a budget holds names it, since when and how it goes on (#471)", () => {
+  const budget = { id: "b", scope: "work", until: "2026-10-01T00:00:00Z" };
+  const note = notStartedNote({ ...waiting, slot_wait: { ...slotWait, budget } });
+  assert.match(note, /^Held by the budget of work since /);
+  assert.match(note, /starts by itself on .*person releases/);
+  assert.doesNotMatch(note, /slot|max_sessions/);
+  assert.equal(notStarted([{ ...waiting, slot_wait: { ...slotWait, budget } }], NOW).waiting.length, 1);
+});
+
 test("a task whose slots are all standing sessions does not promise that one opens", () => {
   const stuck = "codex's 2 standing instances hold all of its max_sessions (2), so no task of it can start";
   const note = notStartedNote({ ...waiting, slot_wait: { ...slotWait, stuck } });

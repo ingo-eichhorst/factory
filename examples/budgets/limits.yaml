@@ -4,9 +4,17 @@
 # Each cap covers its subtree; parent and child caps are independent and
 # their spend overlaps. USD, UTC calendar months. Zero is a real limit;
 # absent means unconfigured, never an inferred provider plan allowance.
+# A budget only reports unless it says otherwise; the commented lines are
+# what it can say (README, "A budget that holds new work").
 version: 1
 scopes:
   company-stable-id:
     monthly_usd: 500
   project-stable-id:
     monthly_usd: 75
+    # on_exceeded: hold      # no new run starts once the limit is reached
+    # counts: plan_price     # default: api_price
+    # warn_at: [50, 80, 100] # percent, each said to the owner once a month
+    # run_usd: 5             # a run that costs more is stopped
+# Tasks no budget holds or stops, such as backups and alerts, by task id:
+# exempt_tasks: []
