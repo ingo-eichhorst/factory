@@ -10,16 +10,17 @@ use crate::{
         MetricsWindow,
     },
     quality::{self, ScenarioStatus},
-    quality_inputs, reported,
+    owner_message_metrics, quality_inputs, reported,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use factory_kernel::{
     Attestation, AttestedRun, BackupFact, CostReport, EnvironmentMetricFact, FactoryError, Facts,
-    KnowledgeTags, ProcessMetricFact, ProductionBin, ProductionBucket, ProductionFact, Provide,
+    KnowledgeTags, OwnerMessagesFact, ProcessMetricFact, ProductionBin, ProductionBucket, ProductionFact, Provide,
     Result, ScopeNode, ScopeTree, WebTrafficFact, L5,
 };
 use factory_process::{
     measurements::{AttestedQuery, ProcessMetricsQuery, ProductionQuery},
+    owner_messages::counts::Span,
     usage::SpendQuery,
 };
 use std::{
@@ -66,7 +67,14 @@ pub trait Ports: evidence::Ports {
         Value = Vec<WebTrafficFact>,
         Error = FactoryError,
     >;
+    type OwnerMessages: Provide<
+        OwnerMessagesFact,
+        Query = Span,
+        Value = OwnerMessagesFact,
+        Error = FactoryError,
+    >;
     fn web_traffic(&self) -> &Self::WebTraffic;
+    fn owner_messages(&self) -> &Self::OwnerMessages;
     fn production(&self) -> &Self::Production;
     fn process(&self) -> &Self::Process;
     fn environments(&self) -> &Self::Environments;
@@ -688,6 +696,18 @@ impl<'a, P: Ports> Service<'a, P> {
         } else {
             None
         };
+        let owner_messages = if computing.iter().any(|(id, result)| {
+            result.is_ok() && owner_message_metrics::is_one(id.as_str())
+        }) {
+            let span = owner_message_metrics::span(now, window);
+            Some(
+                facts
+                    .get::<OwnerMessagesFact, _>(self.evidence.ports.owner_messages(), &span)
+                    .await?,
+            )
+        } else {
+            None
+        };
         let reported_sources = ReportedSources {
             catalogue: &plan.catalogue,
             docs: &reported_docs,
@@ -702,6 +722,7 @@ impl<'a, P: Ports> Service<'a, P> {
             backup: backup_fact.as_ref(),
             environments: environments.as_ref(),
             web_traffic: web_traffic.as_ref(),
+            owner_messages: owner_messages.as_ref(),
             reported: reported_sources,
         };
         let mut computed: BTreeMap<MetricId, MetricValue> = BTreeMap::new();
@@ -978,6 +999,9 @@ impl<'a, P: Ports> Service<'a, P> {
                     None,
                 ),
             }
+        } else if owner_message_metrics::is_one(id.as_str()) {
+            let fact = sources.owner_messages.expect("owner messages requested");
+            (owner_message_metrics::value(id, fact, now, window), None)
         } else if let Some((name, env)) = environment_metric(id.as_str()) {
             (
                 environment_value(
@@ -1499,6 +1523,7 @@ struct ComputeSources<'a> {
     backup: Option<&'a factory_kernel::BackupFact>,
     environments: Option<&'a BTreeMap<String, EnvironmentMetricFact>>,
     web_traffic: Option<&'a WebTotals>,
+    owner_messages: Option<&'a OwnerMessagesFact>,
     /// `#158`: `attested_runs`'s finished runs, shared by
     /// `conformance_rate.<category>` and `gate_fail_rate`.
     attested: Option<&'a [crate::conformance::AttestedRun]>,

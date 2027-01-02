@@ -692,6 +692,7 @@ impl L4Service<'_> {
         let by = on.map_or_else(|| via.by.clone(), |channel| format!("{} on {channel}", via.by));
         message.state = State::Answered;
         message.settled_by = Some(by.clone());
+        message.answered_at = Some(now);
         message.due_at = None;
         self.state.outbox.store.write(vec![message.clone()]).await?;
         let mut data = facts(&message);

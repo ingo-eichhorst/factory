@@ -48,6 +48,7 @@ fn every_fact_is_in_l0_and_its_catalogue_producer_matches_its_type() {
     assert_producer::<TaskSnapshotFact, L4>("TaskSnapshotFact", "L4");
     assert_producer::<RunSnapshotFact, L4>("RunSnapshotFact", "L4");
     assert_producer::<AgentReportedFact, L4>("AgentReportedFact", "L4");
+    assert_producer::<OwnerMessagesFact, L4>("OwnerMessagesFact", "L4");
     assert_producer::<EffectiveRoleFact, L3>("EffectiveRoleFact", "L3");
     assert_producer::<StandingAgentObservationsFact, L3>("StandingAgentObservationsFact", "L3");
     assert_producer::<StandingAgentActionsFact, L3>("StandingAgentActionsFact", "L3");
@@ -259,6 +260,7 @@ fn catalogue_is_complete_unique_and_has_readers() {
         "TaskSnapshotFact",
         "RunSnapshotFact",
         "AgentReportedFact",
+        "OwnerMessagesFact",
         "EffectiveRoleFact",
         "StandingAgentObservationsFact",
         "StandingAgentActionsFact",

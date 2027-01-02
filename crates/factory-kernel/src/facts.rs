@@ -3,7 +3,7 @@
 //! and behavior. Provide defines live ports; Below enforces reader direction.
 
 use crate::fact_vocabulary::*;
-use crate::{ArtifactProvenance, CostReport, ProductionFact, ProcessMetricFact, BenchResolutionFact, MetricValuesFact, CheckEvaluationFact, CheckComparisonFact, CompiledPlanFact, WorkflowBlueprintFact, SandboxServiceEvidenceFact, ChannelDeliveriesFact};
+use crate::{ArtifactProvenance, CostReport, ProductionFact, ProcessMetricFact, BenchResolutionFact, MetricValuesFact, CheckEvaluationFact, CheckComparisonFact, CompiledPlanFact, WorkflowBlueprintFact, SandboxServiceEvidenceFact, ChannelDeliveriesFact, OwnerMessagesFact};
 use crate::{WorkflowPreviewFact, WorkflowTargetsFact};
 use crate::ScopeMemory;
 use chrono::{DateTime, Utc};
@@ -219,6 +219,9 @@ impl Fact for SandboxServiceEvidenceFact {
 }
 impl Fact for ChannelDeliveriesFact {
     type Producer = L2;
+}
+impl Fact for OwnerMessagesFact {
+    type Producer = L4;
 }
 
 // ============================================================ daemon (L1)
@@ -1265,6 +1268,13 @@ pub const FACT_CATALOGUE: &[FactCatalogueEntry] = &[
         readers: &["L5 bench (a failed run's own report or its gate decides the verdict)"],
         lives_in_kernel: true,
         note: "selective: whether the agent reported the run's outcome; no journal entries leave L4",
+    },
+    FactCatalogueEntry {
+        fact: "OwnerMessagesFact",
+        producer: "L4",
+        readers: &["L5 metrics (how the messages to the owner went)"],
+        lives_in_kernel: true,
+        note: "counts and times over one stretch of the outbox (`#463`), never a title, a text, an answer or a recipient",
     },
     FactCatalogueEntry {
         fact: "RunSnapshotFact",

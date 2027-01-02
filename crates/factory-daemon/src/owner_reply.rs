@@ -324,6 +324,8 @@ impl L4Service<'_> {
             state,
             instead_of: None,
             delivery,
+            late_at: None,
+            left_at: None,
             line: Some(kind),
         };
         self.state.outbox.store.record_send(send).await?;

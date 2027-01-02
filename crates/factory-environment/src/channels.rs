@@ -113,6 +113,22 @@ impl ChannelKind {
             Self::Imessage => true,
         }
     }
+
+    /// A message on it may come with files.
+    pub fn carries_files(self) -> bool {
+        match self {
+            Self::Telegram => true,
+            Self::Imessage => false,
+        }
+    }
+
+    /// Buttons can stand under a message on it.
+    pub fn has_buttons(self) -> bool {
+        match self {
+            Self::Telegram => true,
+            Self::Imessage => false,
+        }
+    }
 }
 
 /// What a channel may carry of a scope the owner marked sensitive
@@ -174,6 +190,12 @@ impl ChannelDecl {
             // Encrypted from one end to the other.
             ChannelKind::Imessage => Sensitive::Full,
         })
+    }
+
+    /// Pressing a button under a message on this channel does something: the
+    /// gateway that takes its messages in answers it.
+    pub fn has_buttons(&self) -> bool {
+        self.kind.has_buttons() && self.inbound.is_some()
     }
 
     /// What the owner writes back on this channel reaches Factory.

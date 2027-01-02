@@ -41,6 +41,10 @@ pub(super) fn pages_provider(engine: &Engine) -> factory_process::pages::Provide
     )
 }
 
+pub(super) fn owner_messages_provider(engine: &Engine) -> factory_process::owner_messages::counts::Provider {
+    engine.owner_message_counts()
+}
+
 /// Capture current scope identities for each read; no hub enters the owner.
 pub(super) fn measurement_provider(
     engine: &Engine,
