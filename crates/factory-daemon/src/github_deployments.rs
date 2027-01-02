@@ -111,7 +111,7 @@ impl Engine {
         approval: &str,
         gh: &Path,
     ) -> Result<DeploymentMirrorFact> {
-        self.authorize(
+        self.check(
             caller,
             &factory_core::protocol::Request::DeployPublish {
                 id: id.into(),
@@ -171,7 +171,7 @@ impl Engine {
         caller: &Caller,
         plan: &DeploymentMirrorPlan,
     ) -> Result<()> {
-        self.authorize(
+        self.check(
             caller,
             &factory_core::protocol::Request::DeployPublish {
                 id: plan.deployment.clone(),

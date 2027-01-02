@@ -1277,6 +1277,15 @@ pub trait Agent: Send + Sync {
         crate::harness::ModelSource::Unknown
     }
 
+    /// What this harness's own permission settings limit when it is started
+    /// with `declared` after its own arguments (`#469`). For a page that shows
+    /// it: nothing is allowed or refused on it. The default, and what a plugin
+    /// gets, is that Factory does not know.
+    fn own_limits(&self, declared: &[String]) -> crate::harness::OwnLimits {
+        let _ = declared;
+        Default::default()
+    }
+
     /// How to pick a harness's own conversation back up by its session id
     /// (`#178`, `factory task run --continue`), declared the same way as
     /// `health_probe` -- never run, only asked. `None`, the default and what

@@ -352,6 +352,7 @@ impl Engine {
             | Request::SiteFootprint
             | Request::Environment
             | Request::Observe { .. }
+            | Request::ObserveAccess { .. }
             | Request::Dependencies { .. }
             | Request::DependenciesVex { .. }
             | Request::Doctor
@@ -525,8 +526,33 @@ impl Engine {
         })
     }
 
-    /// Say no before anything happens, with a reason a person can act on.
+    /// What a request needs a grant for, as it is counted (`#469`): `None` is
+    /// what only the owner may do. Nothing for a read.
+    pub(crate) fn grants_needed(request: &Request) -> Vec<Option<Grant>> {
+        let first = match Self::needs(request) {
+            Needs::Nothing => return Vec::new(),
+            Needs::Owner => None,
+            Needs::Grant(grant) => Some(grant),
+        };
+        match request {
+            Request::IntakeDecide { decision: factory_core::intake::Decision::Ready { run: true }, .. } => {
+                vec![first, Some(Grant::TaskRun)]
+            }
+            _ => vec![first],
+        }
+    }
+
+    /// Say no before anything happens, with a reason a person can act on. The
+    /// answer is counted for the agent that asked, and is the same either way.
     pub async fn authorize(&self, caller: &Caller, request: &Request) -> Result<()> {
+        let answer = self.check(caller, request).await;
+        self.count_answer(caller, request, &answer).await;
+        answer
+    }
+
+    /// `authorize` without the count, for asking once more about a request
+    /// that was let in already.
+    pub(crate) async fn check(&self, caller: &Caller, request: &Request) -> Result<()> {
         let Caller::Agent {
             scope,
             name,

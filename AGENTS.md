@@ -27,6 +27,8 @@ A daemon that gives tasks to coding agents and watches what happens.
     crates/factory-daemon/src/channel_bridge.rs  L2: the queue of a channel with a bridge, its claims and its reports
     crates/factory-daemon/src/session_watch.rs    L2: the one loop that looks at this host's sessions (#468), and who is asked what they used
     crates/factory-daemon/src/observation_page.rs the page that says whose each session is; putting it together is factory-composition/src/observation.rs
+    crates/factory-daemon/src/access_page.rs  the page that puts what is enforced beside what happened (#469); the rows and their assessment are factory-composition/src/agent_access.rs
+    crates/factory-daemon/src/grant_use.rs    L3: counts each answer of `access.rs` per agent and grant, and since when a grant is held; the tables are factory-agents/src/grant_use.rs
     crates/factory-cli       the `factory` binary
     crates/factory-cli/src/bridge/  `factory bridge imessage` (#463): Messages and its database, read-only; the state file other programs read is taken.rs
     ui/                      the web UI, compiled into the daemon
@@ -57,6 +59,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/js/theme-boot.js                                          the theme, applied before the first paint; a file so the UI's CSP needs no inline script
     ui/js/{sandboxes,secrets,dependencies}.js                    three of L2's tabs
     ui/js/{observation,observation-model}.js                     L2's Agent observation tab: Live and Unassigned (#468), and the pure half
+    ui/js/agent-access-model.js                                  its Access section (#469): a row in words, and the section's markup
     ui/js/secrets-model.js                                       the Secrets tab's declared catalogue (#244), pure
     ui/js/dependencies-model.js                                  Dependencies' pure shaping logic
     ui/js/service-observations-model.js                           Dependencies' partial enforcement evidence and endpoint joins (#157), pure

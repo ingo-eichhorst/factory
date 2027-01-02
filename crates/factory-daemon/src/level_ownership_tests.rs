@@ -75,6 +75,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("agent_rows.rs", L3),
     ("dispatch_port.rs", L3),
     ("l3_service.rs", L3),
+    ("grant_use.rs", L3), // what agents did with the grants their role gives them (#469)
     ("agents.rs", L3),
     ("agent_chat.rs", L3), // a standing agent's conversation, read and spoken into
     ("roles.rs", L3),
@@ -154,6 +155,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("router/l6.rs", L6),
     ("router/mod.rs", Wiring), // request routing: the entry point
     ("router/own.rs", Wiring), // routing for requests no level owns
+    ("access_page.rs", Wiring), // L2's and L3's limits with L3's counts and L2's sandbox logs, and the count of each answer (#469)
     ("observation_page.rs", Wiring), // L2's sessions with L3's standing agents and L4's open runs (#468)
     ("scope_views.rs", Wiring), // scope read views over L3 agents and L4 tasks
     ("runtime_events.rs", Wiring), // L2 runtime push events fanned to L3 agents and L4 runs
@@ -213,6 +215,9 @@ const ARC_ENGINE_BASELINE: &[(&str, usize)] = &[
 const PAGE_BASELINE: &[(&str, &str, usize)] = &[
     ("access.rs", "reach", 21),
     ("access.rs", "services", 6),
+    ("access_page.rs", "people", 1),
+    ("access_page.rs", "reach", 1),
+    ("access_page.rs", "services", 1),
     ("commands.rs", "people", 1),
     ("commands.rs", "providers", 2),
     ("commands.rs", "reach", 2),

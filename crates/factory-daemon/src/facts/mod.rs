@@ -400,6 +400,13 @@ port!(
     l3::service_provider
 );
 port!(
+    GrantUseFact,
+    crate::l3_service::ServiceProvider<'a>,
+    (),
+    GrantUseFact,
+    l3::service_provider
+);
+port!(
     SessionUsageFact,
     factory_environment::observer::Provider,
     factory_core::task::SessionRef,
@@ -925,6 +932,7 @@ mod tests {
         registered::<StandingAgentObservationsFact>();
         registered::<StandingAgentActionsFact>();
         registered::<StandingAgentUsageFact>();
+        registered::<GrantUseFact>();
         registered::<SessionUsageFact>();
         registered::<ObservedSessionsFact>();
         registered::<AccountStandingsFact>();

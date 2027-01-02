@@ -129,6 +129,8 @@ pub struct L3State {
     /// Which session of each standing instance its owner was written on
     /// (`#468`), by instance. Lost on restart, and then written again.
     pub(crate) labelled: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// What agents did with the grants their role gives them (`#469`).
+    pub(crate) grant_use: factory_agents::grant_use::GrantUseStore,
     /// Which conversation each open chat is of, for a few seconds.
     pub(crate) chats: crate::agent_chat::Chats,
     /// One memory or skill write at a time (`#339`): each is a read, a
