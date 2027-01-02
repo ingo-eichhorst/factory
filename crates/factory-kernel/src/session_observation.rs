@@ -114,12 +114,29 @@ pub struct ObservedSession {
     /// The folder it works in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// The other folders the programs it started are in right now, the newest
+    /// program's first (#493). An agent that works in a checkout of its own
+    /// mostly stays in `cwd`, and only its programs go there. Folders, never
+    /// what runs in them; empty also when the observer cannot tell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs_in: Vec<String>,
     /// Who the session says it belongs to. A label, so a hint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<SessionOwner>,
     /// What another program says of it in labels. Hints as well.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hints: Option<SessionHints>,
+}
+
+impl ObservedSession {
+    /// What it is doing and since when: as the program that watches it wrote
+    /// on it, and as the observer sees it where nobody did.
+    pub fn doing(&self) -> (ObservedState, Option<StateSince>) {
+        match self.hints.as_ref().and_then(|hints| Some((hints.state?, hints.since))) {
+            Some((state, since)) => (state, since.map(|at| StateSince { at, at_least: false })),
+            None => (self.state, self.since),
+        }
+    }
 }
 
 /// Since when a session is in its state.

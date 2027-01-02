@@ -375,7 +375,7 @@ impl Engine {
         let live: std::collections::HashSet<String> =
             scopes.iter().map(|s| s.name.clone()).collect();
         self.shared.site_memory.lock().unwrap().retain(|k, _| live.contains(k));
-        Ok(SiteFootprint { scopes, runs: worksite.runs })
+        Ok(SiteFootprint { scopes, runs: worksite.runs, instances: worksite.instances })
     }
 
     /// One scope's size, walked at most every `WALK_TTL`. One
@@ -806,10 +806,11 @@ mod tests {
         assert_eq!(after.cues.beacon, Beacon::Off);
         assert_eq!(after.shape, idle.shape);
         // It stays on the plan for a moment, for the trip back.
-        let served = engine.site_footprint().await.unwrap().runs;
+        let plan = engine.site_footprint().await.unwrap();
+        let served = plan.runs;
         assert_eq!(served.len(), 1);
         assert_eq!((served[0].status, served[0].requested_by.as_deref()), (RunStatus::Done, None));
-        assert!(served[0].ended_at.is_some() && served[0].changes.is_none());
+        assert!(served[0].ended_at.is_some() && plan.instances.iter().all(|one| one.run.is_none()));
     }
 
     /// The kind comes from the files unless the scope names one, and a name

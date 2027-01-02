@@ -27,9 +27,11 @@ use factory_core::adapter::observer::{
 use factory_core::error::{FactoryError, Result};
 use factory_core::task::SessionRef;
 use factory_core::usage::SessionUsage;
+use factory_environment::process_folders;
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
@@ -42,10 +44,17 @@ const USAGE_ACTION: &str = "usage";
 /// How far back `plugin.log.list` is read for the invocation's own entry.
 /// Concurrent reads from other runs interleave there; this is generous.
 const USAGE_LOG_WINDOW: u32 = 200;
+/// How long asking herdr for the processes of new panes may take, and how many
+/// are asked at once. Without them the sessions are still worth telling.
+const PROGRAMS_WITHIN: Duration = Duration::from_secs(1);
+const PANES_AT_ONCE: usize = 8;
 
 pub struct HerdrObserver {
     api: Arc<HerdrApi>,
     events: Arc<HerdrEvents>,
+    /// The process each pane was opened with. It stays the same for as long
+    /// as the pane is there, so each is asked for once.
+    shells: Mutex<BTreeMap<String, u32>>,
 }
 
 impl HerdrObserver {
@@ -64,7 +73,7 @@ impl HerdrObserver {
     }
 
     fn on(events: Arc<HerdrEvents>) -> Self {
-        Self { api: events.api().clone(), events }
+        Self { api: events.api().clone(), events, shells: Mutex::default() }
     }
 
     /// Talk to this API socket rather than the one `herdr status` names.
@@ -108,6 +117,36 @@ impl HerdrObserver {
                 ),
             )),
         }
+    }
+
+    /// The folders of the programs each of `panes` has started, newest first.
+    async fn programs(&self, panes: &[&str]) -> BTreeMap<String, Vec<PathBuf>> {
+        let mut shells = self.shells.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        shells.retain(|pane, _| panes.contains(&pane.as_str()));
+        let mut unknown = panes.iter().filter(|pane| !shells.contains_key(**pane)).map(|pane| pane.to_string()).collect::<Vec<_>>();
+        let mut asked = tokio::task::JoinSet::new();
+        let until = tokio::time::Instant::now() + PROGRAMS_WITHIN;
+        loop {
+            while asked.len() < PANES_AT_ONCE {
+                let Some(pane) = unknown.pop() else { break };
+                let api = self.api.clone();
+                asked.spawn(async move {
+                    let told = api.call("pane.process_info", json!({ "pane_id": pane })).await.ok()?;
+                    let pid = told.pointer("/process_info/shell_pid").and_then(Value::as_u64)?;
+                    Some((pane, u32::try_from(pid).ok()?))
+                });
+            }
+            // One that does not answer in time holds up nobody else, and the
+            // ones that did are known the next time.
+            let Ok(Some(told)) = tokio::time::timeout_at(until, asked.join_next()).await else { break };
+            shells.extend(told.ok().flatten());
+        }
+        let pids: Vec<u32> = shells.values().copied().collect();
+        let found = tokio::task::spawn_blocking(move || process_folders::below(&pids)).await.unwrap_or_default();
+        // One that is not running any more is asked for again the next time.
+        shells.retain(|_, pid| found.contains_key(pid));
+        *self.shells.lock().unwrap_or_else(|p| p.into_inner()) = shells.clone();
+        shells.into_iter().filter_map(|(pane, pid)| Some((pane, found.get(&pid)?.clone()))).collect()
     }
 
     /// Invoke `usage` for one pane and wait for what it printed.
@@ -205,6 +244,7 @@ fn observed(pane: &Value) -> Option<ObservedSession> {
         },
         since: None,
         cwd: text("/foreground_cwd").or_else(|| text("/cwd")),
+        programs_in: Vec::new(),
         owner,
         hints: hints(pane),
     })
@@ -285,7 +325,21 @@ impl Observer for HerdrObserver {
     }
 
     async fn sessions(&self) -> Result<Option<Vec<ObservedSession>>> {
-        Ok(Some(self.api.panes().await?.iter().filter_map(observed).collect()))
+        let mut sessions: Vec<ObservedSession> = self.api.panes().await?.iter().filter_map(observed).collect();
+        let panes: Vec<&str> = sessions.iter().map(|session| session.handle.as_str()).collect();
+        let programs = self.programs(&panes).await;
+        for session in &mut sessions {
+            let mut seen: BTreeSet<&PathBuf> = BTreeSet::new();
+            let own = session.cwd.as_ref().map(PathBuf::from);
+            session.programs_in = programs
+                .get(&session.handle)
+                .into_iter()
+                .flatten()
+                .filter(|folder| Some(*folder) != own.as_ref() && seen.insert(folder))
+                .map(|folder| folder.to_string_lossy().into_owned())
+                .collect();
+        }
+        Ok(Some(sessions))
     }
 
     fn sees(&self) -> Option<&str> {
@@ -496,6 +550,9 @@ mod tests {
     #[tokio::test]
     async fn sessions_are_the_panes_with_an_agent_or_an_owner_and_carry_no_title() {
         let fake = fake_herdr(|method, _| {
+            if method == "pane.process_info" {
+                return ok(json!({ "type": "pane_process_info", "process_info": { "pane_id": "w1:p1" } }));
+            }
             assert_eq!(method, "pane.list");
             ok(json!({ "type": "pane_list", "panes": [
                 { "pane_id": "w1:p1", "agent": "claude", "agent_status": "working", "cwd": "/a", "foreground_cwd": "/a/b",
@@ -517,6 +574,82 @@ mod tests {
         assert_eq!(seen[1].owner, None);
         let kept = serde_json::to_string(&seen).unwrap();
         assert!(!kept.contains("about") && !kept.contains("same") && !kept.contains("free text"), "{kept}");
+    }
+
+    /// A session that stays where it was started, with a program in a folder
+    /// of its own. Its pane is asked for its process once, and again only when
+    /// that process is gone.
+    #[tokio::test]
+    async fn a_session_says_which_folders_its_programs_are_in() {
+        let folder = std::env::temp_dir().join(format!("factory-pane-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.canonicalize().unwrap();
+        let mut shell = std::process::Command::new("sh")
+            .args(["-c", "(cd \"$1\" && exec sleep 30) & wait", "sh"])
+            .arg(&folder)
+            .current_dir("/")
+            .spawn()
+            .unwrap();
+        let pid = shell.id();
+        let fake = fake_herdr(move |method, _| match method {
+            "pane.list" => ok(json!({ "type": "pane_list", "panes": [
+                { "pane_id": "w1:p1", "agent": "claude", "agent_status": "working", "cwd": "/" },
+            ] })),
+            "pane.process_info" => ok(json!({ "type": "pane_process_info", "process_info": {
+                "pane_id": "w1:p1", "shell_pid": pid,
+                "foreground_processes": [{ "pid": pid, "name": "sh", "cmdline": "sh -c open-sesame" }],
+            } })),
+            _ => panic!("{method}"),
+        });
+        let observer = observer_on(&fake);
+        let wanted = folder.to_string_lossy().into_owned();
+        let mut seen = Vec::new();
+        for _ in 0..500 {
+            seen = observer.sessions().await.unwrap().unwrap();
+            if seen[0].programs_in == [wanted.clone()] {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _ = std::process::Command::new("pkill").args(["-P", &pid.to_string()]).status();
+        let _ = shell.kill();
+        let _ = shell.wait();
+        std::fs::remove_dir_all(&folder).ok();
+        assert_eq!(seen[0].programs_in, [wanted], "the folder, and not the session's own");
+        assert!(!serde_json::to_string(&seen).unwrap().contains("sesame"));
+        let asked = || fake.seen.lock().unwrap().iter().filter(|r| r["method"] == "pane.process_info").count();
+        assert_eq!(asked(), 1);
+        for _ in 0..2 {
+            assert!(observer.sessions().await.unwrap().unwrap()[0].programs_in.is_empty());
+        }
+        assert!(asked() > 1, "its process is gone, so the pane may have another by now");
+    }
+
+    /// One pane that does not answer holds up nobody else, and what the others
+    /// said is kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pane_that_does_not_answer_hides_no_others_programs() {
+        let mut shell = std::process::Command::new("sleep").arg("60").current_dir("/").spawn().unwrap();
+        let pid = shell.id();
+        let pane = |n: usize| format!("w1:p{n}");
+        let fake = fake_herdr(move |method, params| match method {
+            "pane.list" => ok(json!({ "type": "pane_list", "panes": (0..12).map(|n| json!(
+                { "pane_id": pane(n), "agent": "claude", "agent_status": "working", "cwd": "/" }
+            )).collect::<Vec<_>>() })),
+            "pane.process_info" => {
+                if params["pane_id"] == "w1:p11" {
+                    std::thread::sleep(Duration::from_secs(4));
+                }
+                ok(json!({ "type": "pane_process_info", "process_info": { "shell_pid": pid } }))
+            }
+            _ => panic!("{method}"),
+        });
+        let observer = observer_on(&fake);
+        let seen = observer.sessions().await.unwrap().unwrap();
+        let known = observer.shells.lock().unwrap().len();
+        let _ = shell.kill();
+        let _ = shell.wait();
+        assert_eq!((seen.len(), known), (12, 11));
     }
 
     #[test]

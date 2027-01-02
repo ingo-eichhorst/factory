@@ -128,6 +128,7 @@ mod workflow_preview_tests;
 mod ui;
 mod verification;
 mod waiting;
+mod workplaces;
 mod worksite;
 mod worktree;
 mod workspace_lifecycle;
@@ -594,6 +595,9 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     // What permanent agents use (`#467`). Its own loop, so that asking every
     // session now and then is never the scheduler's to wait for.
     let standing = tokio::spawn(standing_usage::run(engine.l4_spawner(), shutdown_rx.clone()));
+    // Where everybody works, for the site plan (`#493`). Its own loop, so
+    // that a page is never what git is waited for.
+    let places = tokio::spawn(workplaces::run(engine.l4_spawner(), shutdown_rx.clone()));
 
     engine.shared.bus.publish(Event::DaemonStarted {
         at: chrono::Utc::now(),
@@ -638,6 +642,7 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     provisioning.abort();
     sessions.abort();
     grants.abort();
+    places.abort();
     recovery_receipts.abort();
     important_dates.abort();
     curation.abort();

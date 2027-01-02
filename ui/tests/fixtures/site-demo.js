@@ -2,13 +2,15 @@
 //! shapes `/api/site`, `/api/agents`, `/api/operations` and the task snapshot
 //! serve. No name here is anybody's: a root with a yard of its own, an area of
 //! two buildings, an area of eight with a further area and yard inside it, and
-//! one building of every kind. `demoSite("quiet" | "busy" | "trouble")`.
+//! one building of every kind. `demoSite("quiet" | "busy" | "trouble" |
+//! "crowd")`; a crowd is 22 scopes with 30 sessions (#493), and `crowdIn` puts
+//! any number of instances into one scope.
 
 const ROOT = "/demo/meadowbrook";
 const NOW = Date.parse("2030-03-04T14:00:00Z");
 
 // name, folder under the root, files, width_tenths, floors, kind, extras
-const SCOPES = [
+const SMALL = [
   ["meadowbrook", "", 240, 46, 3, "office"],
   ["studio", "studio", 3, 30, 1, "office"],
   ["storefront", "studio/storefront", 1800, 66, 5, "studio"],
@@ -27,6 +29,16 @@ const SCOPES = [
   ["archive", "engineering/field/archive", 0, 40, 2, "office", { unreadable: true }],
 ];
 
+/// What only the crowd has.
+const MORE = [
+  ["orchard", "orchard", 30, 36, 2, "office"],
+  ["press", "orchard/press", 900, 54, 4, "printshop", { authored: true }],
+  ["cellar", "orchard/cellar", 5200, 68, 5, "warehouse", { authored: true }],
+  ["tasting", "orchard/tasting", 210, 42, 3, "clubhouse", { authored: true }],
+  ["signals", "engineering/signals", 640, 50, 4, "observatory", { authored: true }],
+  ["atelier", "studio/atelier", 1500, 60, 5, "workshop"],
+];
+
 const FOLDERS = [
   "src", "docs", "tests", "web", "scripts", "data", "assets", "config", "tools", "examples", "benches", "api",
   "server", "client", "styles", "fixtures", "reports", "drafts", "notes", "templates", "vendor-notes", "ops", "spec",
@@ -39,6 +51,7 @@ function foldersFor(index, files) {
 }
 
 const AGENTS = {
+  orchard: ["steward"], press: ["setter"], cellar: ["cooper"], tasting: ["host"], signals: ["listener"], atelier: ["maker"],
   meadowbrook: ["foreman", "planner", "reviewer", "scribe", "scout", "keeper"],
   studio: [],
   storefront: ["builder", "tester"],
@@ -70,9 +83,55 @@ const TROUBLE_RUNS = [
   ["run-5", "ledger", "bookkeeper", "Close the quarter", "blocked", "manual", null, 131, ["data"]],
 ];
 
-export const STATES = ["quiet", "busy", "trouble"];
+/// The crowd's standing instances: scope, agent, how many, and what each does:
+/// its state, the folder it works in, and whether that is only the last known.
+const STANDING = [
+  ["meadowbrook", "foreman", [["working", "docs"]]],
+  ["meadowbrook", "planner", [["resting", "docs", true], ["working", "src"]]],
+  ["meadowbrook", "scribe", [["resting", null]]],
+  ["meadowbrook", "scout", [["waiting", "tests", false, null, "Compare two calendars"]]],
+  // A folder that is only in a worktree so far.
+  ["meadowbrook", "keeper", [["working", "ops"], ["resting", "ops", true], ["failed", null]]],
+  ["core", "builder", [["working", "src"], ["working", "tests"], ["resting", "src", true]]],
+  ["core", "reviewer", [["resting", null]]],
+  ["storefront", "tester", [["working", "web"]]],
+  ["brand", "designer", [["resting", "assets", true], ["lost", null]]],
+  ["pipeline", "operator", [["working", "scripts"]]],
+  ["research-lab", "analyst", [["working", null, false, "shared"], ["working", null, false, "shared"]]],
+  ["telemetry", "watcher", [["resting", "data", true]]],
+  ["uptime", "watcher", [["resting", null]]],
+  ["outreach", "writer", [["working", "drafts"]]],
+  ["orchard", "steward", [["working", "docs", false, null, "Plan the harvest"]]],
+  ["press", "setter", [["resting", "docs", true]]],
+  ["cellar", "cooper", [["working", "data"]]],
+  ["tasting", "host", [["resting", null]]],
+  ["signals", "listener", [["up", "src"]]],
+  ["atelier", "maker", [["working", "src"], ["down", null]]],
+];
+
+const idOf = (scope, agent, n) => `${scope}/${agent}${n > 1 ? `#${n}` : ""}`;
+
+/// `count` instances of a few agents in one scope, spread over its folders.
+export function crowdIn(scope, folders, count, now = NOW) {
+  const names = ["builder", "reviewer", "documentation-writer", "release-manager", "tester"];
+  const doing = ["working", "resting", "working", "waiting", "resting", "working", "failed"];
+  return Array.from({ length: count }, (_, i) => {
+    const n = Math.floor(i / names.length) + 1, does = doing[i % doing.length];
+    const place = does !== "failed" && i % 6 !== 5;
+    return {
+      id: idOf(scope, names[i % names.length], n), scope, agent: names[i % names.length], instance: n, doing: does,
+      since: { at: new Date(now - i * 60000).toISOString() },
+      ...(place ? { place: { folder: folders[(i * 3) % folders.length], at: new Date(now - i * 30000).toISOString(), ...(does === "resting" ? { last: true } : {}) } }
+        : does === "failed" ? { error: "the harness did not start" } : { no_place: "shared" }),
+    };
+  });
+}
+
+export const STATES = ["quiet", "busy", "trouble", "crowd"];
 
 export function demoSite(state = "quiet", now = NOW) {
+  const crowd = state === "crowd";
+  const SCOPES = crowd ? [...SMALL, ...MORE] : SMALL;
   const ago = (minutes) => new Date(now - minutes * 60000).toISOString();
   const ahead = (minutes) => ago(-minutes);
   const runs = state === "quiet" ? [] : state === "busy" ? RUNS : [...RUNS, ...TROUBLE_RUNS];
@@ -112,8 +171,9 @@ export function demoSite(state = "quiet", now = NOW) {
         deletable: false, active: [],
       }, ...(AGENTS[name] || []).map((agent) => {
         const failed = trouble && name === "telemetry";
-        // Two standing agents: one in the root's yard, one in a building.
-        const standing = agent === "foreman" || name === "telemetry";
+        // Two standing agents: one in the root's yard, one in a building. In
+        // a crowd most of them are.
+        const standing = agent === "foreman" || name === "telemetry" || (crowd && STANDING.some((s) => s[0] === name && s[1] === agent));
         return {
           name: agent, adapter: "claude-code", description: "", source: "builtin",
           lifetime: standing ? "permanent" : "task", role: "worker", sandbox: "none", autostart: standing,
@@ -150,8 +210,27 @@ export function demoSite(state = "quiet", now = NOW) {
     runs: runs.map((r) => ({
       run_id: r[0], task_id: runTask.get(r[0]), task_title: r[3], scope: r[1], agent: r[2], status: r[4], trigger: r[5],
       started_at: ago(r[7]), ...(r[6] ? { requested_by: r[6] } : {}),
-      changes: { folders: r[8].map((name, i) => ({ name, files: 4 - i, changed_at: ago(2 + i) })) },
     })),
+    instances: [
+      ...(crowd ? STANDING : [
+        ["meadowbrook", "foreman", [["resting", "docs", true]]],
+        ["telemetry", "watcher", [trouble ? ["failed", null] : ["resting", null]]],
+      ]).flatMap(([scope, agent, each]) => each.map(([doing, folder, last, why, own], i) => ({
+        id: idOf(scope, agent, i + 1), scope, agent, instance: i + 1, doing,
+        ...(["failed", "lost", "down"].includes(doing) ? {} : { since: { at: ago(4 + i), ...(i ? { at_least: true } : {}) } }),
+        ...(doing === "failed" ? { error: "the harness did not start" } : {}),
+        // A task it opened for itself (#476): no van, and no run of `runs`.
+        ...(own ? { run: { run_id: `own-${scope}-${agent}`, task_id: task(scope, own, "running"), task_title: own, status: "running" } } : {}),
+        ...(folder ? { place: { folder, at: ago(last ? 47 : 1), ...(last ? { last: true } : {}) } } : {}),
+        ...(!folder && ["resting", "working", "up"].includes(doing) ? { no_place: why || "none_seen" } : {}),
+      }))),
+      ...runs.map((r) => ({
+        id: r[0], scope: r[1], agent: r[2],
+        run: { run_id: r[0], task_id: runTask.get(r[0]), task_title: r[3], status: r[4] },
+        doing: { running: "working", blocked: "waiting", verifying: "checking" }[r[4]],
+        since: { at: ago(r[7]) }, place: { folder: r[8][0], at: ago(2) }, touched: r[8].slice(1),
+      })),
+    ],
   };
 
   const exception = (kind, scope, minutes, extra) => ({

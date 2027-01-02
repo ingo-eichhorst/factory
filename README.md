@@ -8353,12 +8353,37 @@ tasks -- is in its **yard**, an open plot beside its buildings. Streets join
 every door to the main gate.
 
 Open a building (click it, its label, or its row in the panel) to look inside:
-a room for each of its largest folders, goods in (tasks due or waiting for a
-slot), goods out (finished today), a red bay (out of retries), and a figure
-for each agent at work, in the room of the folder its run changed last. A
-folder comes from the run's git worktree; a run without one stands at the
-front desk and says its place is not recorded. Rooms are only roughly to
-scale.
+a room for each of its largest folders, a common room, goods in (tasks due or
+waiting for a slot), goods out (finished today), a red bay (out of retries),
+and the agents. Rooms are only roughly to scale.
+
+**Every instance is a figure** (`#493`): each open run, and each instance of a
+standing agent that is up, at work or not. Two instances of one agent are two
+figures (`keeper`, `keeper #2`); an instance and the task it is at are one, also
+a task it opened for itself (`#476`). An instance that should be up and is not
+is there too, in red. One that was stopped on purpose, and a task agent without
+a run, are only in the panel. A room shows up to five figures and `+N` for the
+rest; the panel lists all. Picking a figure opens the instance on its agent's
+page, or the task of a run in a session of its own.
+
+A figure stands where its instance works, the first of these that is known:
+
+1. the folder changed last in the git checkout its session works in, also when
+   the agent made that worktree itself;
+2. the folder its session is in, when that is below the scope's own;
+3. the last place known for this session, with its age.
+
+Which checkout that is comes from the session observer: the folder of the
+session and those of the programs it runs, never a conversation or a terminal.
+Git is asked for folder names only, and at most every ten seconds while
+somebody looks at the plan, every minute otherwise. When several sessions are
+at work in one checkout, a change is given to none of them, unless only one
+can have made it. What a worktree held before a session came there is not its
+work, unless it made that worktree. Whoever has no place is in the common room, and the panel
+says why: nothing changed yet, others work in the same folder, or the session
+cannot be seen. A free instance stays, in grey, where it worked last. Places
+are kept in memory, so after a restart of the daemon they are found again with
+the next change.
 
 A **van** is one open run: it drives the streets from the scope that asked for
 it (or the main gate) to the scope doing it, halts while the run waits for a
@@ -8949,6 +8974,7 @@ the command ladder between them are in place (#193); see Architecture.
     crates/factory-plugins   built-in adapters, the plugin host, the registry
     crates/factory-daemon    the six level services, the pages that compose them, the router, scheduler, interfaces, the binary
     crates/factory-daemon/src/session_watch.rs    L2: the one loop that looks at this host's sessions (#468), and who is asked what they used
+    crates/factory-daemon/src/workplaces.rs  L4: where each instance works (#493), for the site plan; the rules are pure in factory-process/src/workplaces.rs
     crates/factory-daemon/src/observation_page.rs the page that says whose each session is; putting it together is factory-composition/src/observation.rs
     crates/factory-cli       the `factory` binary
     ui/                      the web UI, compiled into the daemon

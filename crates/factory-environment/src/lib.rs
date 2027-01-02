@@ -17,6 +17,7 @@ pub mod mail;
 pub mod observed_sessions;
 pub mod observer;
 pub mod openshell;
+pub mod process_folders;
 pub mod provision;
 #[cfg(test)]
 mod provider_tests;

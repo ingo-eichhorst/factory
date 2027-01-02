@@ -214,7 +214,7 @@ let open = null;
 
 const PANE = { now: "Now", tasks: "Tasks", setup: "Setup", chat: "Chat", terminal: "Terminal" };
 /// The ones that are about one instance, which their address then names.
-const OF_ONE = ["chat", "terminal"];
+const OF_ONE = ["now", "chat", "terminal"];
 
 function openAgentLayer(args) {
   const at = readAgentLayer(args);
@@ -326,7 +326,7 @@ function nowHtml(scope, a, instances, several, tasks) {
   else if (!instances.length && isLive(a)) rows.push(["Session", `up and waiting${a.started_at ? " · " + since(a.started_at) : ""}`]);
   if (pending) rows.push(["Queued", `${pending} task${pending === 1 ? "" : "s"} not started`]);
   const lines = several ? `<h3 class="m-h">Instances</h3>${scalerHtml(scope, a)}<div class="instances">${instances.map((i) => `
-    <div class="instance">
+    <div class="instance${i.instance === open.instance ? " on" : ""}">
       <div class="line">
         <span class="sub" title="${esc(i.id)}">#${esc(String(i.instance))}</span>
         ${instanceState(i)}

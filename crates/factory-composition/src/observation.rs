@@ -348,24 +348,16 @@ fn row(session: &ObservedSession, given: &Given, observer: &str) -> SessionRow {
             .and_then(|folder| scope_of(Path::new(folder), given.folders));
     }
 
-    let hints = session.hints.as_ref();
-    match hints.and_then(|h| Some((h, h.state?))) {
-        Some((hints, state)) => {
-            row.state = state;
+    (row.state, row.since) = session.doing();
+    match session.hints.as_ref().filter(|hints| hints.state.is_some()) {
+        Some(hints) => {
             row.reason = hints.reason.clone();
-            row.since = hints.since.map(|at| StateSince {
-                at,
-                at_least: false,
-            });
             row.from.insert("state".into(), hints.by.clone());
         }
-        None => {
-            row.state = session.state;
-            row.since = session.since;
-            if session.state != ObservedState::Unknown {
-                row.from.insert("state".into(), observer.into());
-            }
+        None if row.state != ObservedState::Unknown => {
+            row.from.insert("state".into(), observer.into());
         }
+        None => {}
     }
     usage(&mut row, session, given);
     row

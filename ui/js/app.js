@@ -876,7 +876,9 @@ function onEvent(ev) {
   // `task_entry`, which is one event per line an agent writes: the journal
   // says nothing about how full a hall is.
   if (ev.type.startsWith("run_") || ev.type.startsWith("agent_")
-      || ev.type === "task_created" || ev.type === "task_updated" || ev.type === "task_deleted") {
+      || ev.type === "task_created" || ev.type === "task_updated" || ev.type === "task_deleted"
+      // Somebody works, rests or moved to another folder (#493).
+      || ev.type === "sessions_observed") {
     refresh.site.soon();
   }
   // A run reaching a terminal state is the one event that can change what

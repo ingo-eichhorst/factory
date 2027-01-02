@@ -1,27 +1,26 @@
 //! What L4 tells the site plan (#413): how much is open in each scope, the
 //! runs that are open or only just ended, which scope asked for each, and
-//! which folders a run's worktree has changed. `site.rs` calls
+//! every instance with where it works (`workplaces`). `site.rs` calls
 //! `Engine::worksite` once per request and reads nothing of L4's itself.
 //!
-//! Everything is read live. Where nothing is on record the answer is absent --
-//! no requester, no changes -- and never a guess: nothing here looks at a
-//! terminal.
+//! Where nothing is on record the answer is absent -- no requester, no place
+//! -- and never a guess: nothing here looks at a terminal.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use factory_core::error::Result;
-use factory_core::protocol::{ChangedFolder, RunChanges, SiteRun};
+use factory_core::protocol::{SiteInstance, SiteRun};
 use factory_core::run::{Run, RunStatus, Trigger};
 use factory_core::task::{Task, TaskEntry, TaskStatus};
+use factory_process::workplaces::{ChangedFolder, Question};
 
 use crate::engine::Engine;
 use crate::l4_service::L4Service;
 use crate::operations::RUN_REQUESTED_KIND;
 use crate::site::{ROOT_FILES_AREA, SKIP};
-use crate::worktree;
 
 /// The journal kind written when an agent creates a task, so that a run nobody
 /// asked for by hand can still be traced to the scope that wanted the work.
@@ -29,13 +28,10 @@ pub(crate) const CREATED_BY_KIND: &str = "created_by";
 
 /// How long a run stays on the plan after it ended.
 const ENDED_FOR: chrono::Duration = chrono::Duration::minutes(5);
-/// All of git's work for one worktree. Past this the answer is "not recorded".
+/// All of git's work for one checkout. Past this there is no answer.
 const GIT_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long one worktree's answer stands. The page asks on every event.
-const CHANGES_TTL: Duration = Duration::from_secs(10);
-/// How many changed files are asked for their modification time. Every file
-/// is counted; a checkout that changed more than this dates its folders from
-/// the first of them.
+/// How many changed files are asked for their modification time. A checkout
+/// that changed more than this dates its folders from the first of them.
 const STAT_CAP: usize = 5_000;
 
 /// Open work in one scope, as counts.
@@ -51,6 +47,7 @@ pub(crate) struct Open {
 pub(crate) struct Worksite {
     pub open: BTreeMap<String, Open>,
     pub runs: Vec<SiteRun>,
+    pub instances: Vec<SiteInstance>,
 }
 
 impl Engine {
@@ -85,7 +82,8 @@ impl L4Service<'_> {
                 .or_default()
                 .queued_tasks += 1;
         }
-        for agent in self.state.store.agents().await? {
+        let agents = self.state.store.agents().await?;
+        for agent in &agents {
             let counts = open
                 .entry(factory.canonical_scope_name(&agent.scope))
                 .or_default();
@@ -103,27 +101,15 @@ impl L4Service<'_> {
         ended.retain(|r| {
             !open_ids.contains(&r.id) && r.ended_at.is_some_and(|at| at >= now - ENDED_FOR)
         });
-        self.state
-            .changes
-            .lock()
-            .unwrap()
-            .retain(|id, _| open_ids.contains(id));
 
-        let changes = futures_util::future::join_all(active.iter().map(|run| {
-            let scope_path = by_id
-                .get(run.task_id.as_str())
-                .and_then(|task| factory.scope_path(&task.scope).ok());
-            self.run_changes(run, scope_path)
-        }))
-        .await;
+        // A standing instance's own work (#476) drives no van, but is its task.
+        let direct = self.state.store.open_direct_runs().await?;
+        let known: Vec<(&Run, &Task)> =
+            active.iter().chain(&direct).filter_map(|run| Some((run, *by_id.get(run.task_id.as_str())?))).collect();
+        let instances = self.instances(&known, &agents).await;
 
         let mut runs = Vec::new();
-        let ended_changes = ended.iter().map(|_| None);
-        for (run, changes) in active
-            .iter()
-            .zip(changes)
-            .chain(ended.iter().zip(ended_changes))
-        {
+        for run in active.iter().chain(&ended) {
             let Some(task) = by_id.get(run.task_id.as_str()) else {
                 continue;
             };
@@ -140,35 +126,9 @@ impl L4Service<'_> {
                 ended_at: run.ended_at,
                 requested_by: requester(run, task, &own, &by_id)
                     .map(|scope| factory.canonical_scope_name(&scope)),
-                changes,
             });
         }
-        Ok(Worksite { open, runs })
-    }
-
-    /// The folders one open run has changed, from the cache when it is fresh.
-    async fn run_changes(&self, run: &Run, scope_path: Option<PathBuf>) -> Option<RunChanges> {
-        let root = PathBuf::from(run.worktree_path.as_deref()?);
-        let branch = run.worktree_branch.as_deref()?;
-        if let Some((at, changes)) = self.state.changes.lock().unwrap().get(&run.id) {
-            if at.elapsed() < CHANGES_TTL {
-                return changes.clone();
-            }
-        }
-        let scope_path = scope_path?;
-        let changes = tokio::time::timeout(GIT_TIMEOUT, async {
-            let prefix = worktree::scope_prefix(&scope_path).await.ok()?;
-            worktree_changes(&root, branch, &prefix).await
-        })
-        .await
-        .ok()
-        .flatten();
-        self.state
-            .changes
-            .lock()
-            .unwrap()
-            .insert(run.id.clone(), (Instant::now(), changes.clone()));
-        changes
+        Ok(Worksite { open, runs, instances })
     }
 }
 
@@ -282,10 +242,24 @@ async fn shared_with_default(root: &Path) -> Option<String> {
     None
 }
 
-/// What a worktree changed since `diff_base`: committed, uncommitted and
-/// untracked (not ignored), under the scope's own folder only.
-async fn worktree_changes(root: &Path, branch: &str, prefix: &Path) -> Option<RunChanges> {
-    let base = diff_base(root, branch).await?;
+/// What changed in a scope's own folder of a checkout, committed, uncommitted
+/// and untracked (not ignored): since `diff_base` in a worktree, and in the
+/// repository's own checkout since the last commit. `None` when git cannot
+/// say, or not in time.
+pub(crate) async fn scope_changes(asked: &Question) -> Option<Vec<ChangedFolder>> {
+    tokio::time::timeout(GIT_TIMEOUT, changes_of(asked)).await.ok().flatten()
+}
+
+async fn changes_of(asked: &Question) -> Option<Vec<ChangedFolder>> {
+    let (root, prefix) = (asked.checkout.as_path(), asked.scope.as_path());
+    let base = match &asked.branch {
+        Some(branch) => diff_base(root, branch).await?,
+        None if asked.linked => match git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await {
+            Some(branch) => diff_base(root, String::from_utf8(branch).ok()?.trim()).await?,
+            None => shared_with_default(root).await?,
+        },
+        None => "HEAD".to_string(),
+    };
     let spec = if prefix.as_os_str().is_empty() {
         ".".to_string()
     } else {
@@ -320,9 +294,9 @@ async fn worktree_changes(root: &Path, branch: &str, prefix: &Path) -> Option<Ru
         .ok()
 }
 
-fn folders_of(root: &Path, prefix: &Path, names: &[u8]) -> RunChanges {
+fn folders_of(root: &Path, prefix: &Path, names: &[u8]) -> Vec<ChangedFolder> {
     let mut seen: HashSet<&[u8]> = HashSet::new();
-    let mut folders: BTreeMap<String, (u64, Option<DateTime<Utc>>)> = BTreeMap::new();
+    let mut folders: BTreeMap<String, Option<DateTime<Utc>>> = BTreeMap::new();
     let mut asked = 0usize;
     for name in names.split(|b| *b == 0).filter(|name| !name.is_empty()) {
         if !seen.insert(name) {
@@ -344,29 +318,15 @@ fn folders_of(root: &Path, prefix: &Path, names: &[u8]) -> RunChanges {
             ROOT_FILES_AREA.to_string()
         };
         let entry = folders.entry(folder).or_default();
-        entry.0 += 1;
         if asked < STAT_CAP {
             asked += 1;
             let modified = std::fs::symlink_metadata(root.join(&path))
                 .and_then(|m| m.modified())
                 .ok();
-            entry.1 = entry.1.max(modified.map(DateTime::<Utc>::from));
+            *entry = (*entry).max(modified.map(DateTime::<Utc>::from));
         }
     }
-    let mut folders: Vec<ChangedFolder> = folders
-        .into_iter()
-        .map(|(name, (files, changed_at))| ChangedFolder {
-            name,
-            files,
-            changed_at,
-        })
-        .collect();
-    folders.sort_by(|a, b| {
-        b.changed_at
-            .cmp(&a.changed_at)
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    RunChanges { folders }
+    folders.into_iter().map(|(name, changed_at)| ChangedFolder { name, changed_at }).collect()
 }
 
 #[cfg(test)]
@@ -389,6 +349,22 @@ mod tests {
         let path = dir.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    /// What changed in `scope` of the worktree at `root`, for the run whose
+    /// branch is `branch`; without one, since whatever is checked out was cut.
+    async fn since_cut(root: &Path, branch: Option<&str>, scope: &str) -> Option<Vec<ChangedFolder>> {
+        let question = Question {
+            checkout: root.to_path_buf(),
+            scope: scope.into(),
+            branch: branch.map(String::from),
+            linked: true,
+        };
+        changes_of(&question).await
+    }
+
+    fn names(folders: Vec<ChangedFolder>) -> Vec<String> {
+        folders.into_iter().map(|folder| folder.name).collect()
     }
 
     /// Committed, renamed, uncommitted and untracked files of a scope that is
@@ -424,13 +400,8 @@ mod tests {
             ],
         );
 
-        let prefix = Path::new("app");
-        let quiet = worktree_changes(&tree, "task", prefix).await.unwrap();
-        assert_eq!(
-            quiet.folders,
-            vec![],
-            "nothing changed is an answer, not unknown"
-        );
+        let quiet = since_cut(&tree, Some("task"), "app").await.unwrap();
+        assert_eq!(quiet, [], "nothing changed is an answer, not unknown");
 
         run_git(
             &tree,
@@ -443,25 +414,25 @@ mod tests {
         write(&tree, "app/web/ignored.log", "x");
         write(&tree, "other/o.rs", "changed");
 
-        let changes = worktree_changes(&tree, "task", prefix).await.unwrap();
-        let mut got: Vec<(&str, u64)> = changes
-            .folders
-            .iter()
-            .map(|f| (f.name.as_str(), f.files))
-            .collect();
-        got.sort();
-        assert_eq!(
-            got,
-            vec![("(files)", 1), ("docs", 1), ("src", 1), ("tests", 1)]
-        );
-        assert!(changes.folders.iter().all(|f| f.changed_at.is_some()));
+        let changes = since_cut(&tree, Some("task"), "app").await.unwrap();
+        assert!(changes.iter().all(|folder| folder.changed_at.is_some()));
+        assert_eq!(names(changes.clone()), ["(files)", "docs", "src", "tests"]);
+        // A worktree nobody recorded: its own branch says when it was cut.
+        assert_eq!(since_cut(&tree, None, "app").await.unwrap(), changes);
+        run_git(&tree, &["checkout", "-q", "--detach"]);
+        assert_eq!(since_cut(&tree, None, "app").await.unwrap(), changes);
 
-        assert!(worktree_changes(&tree, "no-such-branch", prefix)
-            .await
-            .is_none());
-        assert!(worktree_changes(&base.join("gone"), "task", prefix)
-            .await
-            .is_none());
+        assert!(since_cut(&tree, Some("no-such-branch"), "app").await.is_none());
+        assert!(since_cut(&base.join("gone"), Some("task"), "app").await.is_none());
+
+        // The repository's own checkout has no beginning: what is committed
+        // is done, and what is not is what changed.
+        write(&repo, "app/web/w.js", "changed");
+        write(&repo, "app/docs/done.md", "done");
+        run_git(&repo, &["add", "app/docs"]);
+        run_git(&repo, &["commit", "-qm", "done"]);
+        let own = Question { checkout: repo.clone(), scope: "app".into(), branch: None, linked: false };
+        assert_eq!(names(changes_of(&own).await.unwrap()), ["web"]);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -556,18 +527,15 @@ mod tests {
             run_git(&origin, &["commit", "-qm", "theirs"]);
             run_git(&repo, &["fetch", "-q"]);
 
-            let names = |changes: RunChanges| {
-                changes.folders.into_iter().map(|f| f.name).collect::<Vec<_>>()
-            };
             // Fetched but not taken in: still only the run's own.
-            let before = worktree_changes(&tree, "task", Path::new("")).await.unwrap();
+            let before = since_cut(&tree, Some("task"), "").await.unwrap();
             assert_eq!(names(before), ["mine"], "{how}");
             if how == "merge" {
                 run_git(&tree, &["merge", "-q", "--no-edit", "origin/main"]);
             } else {
                 run_git(&tree, &["rebase", "-q", "origin/main"]);
             }
-            let after = worktree_changes(&tree, "task", Path::new("")).await.unwrap();
+            let after = since_cut(&tree, Some("task"), "").await.unwrap();
             assert_eq!(names(after), ["mine"], "{how}");
             let _ = std::fs::remove_dir_all(&base);
         }

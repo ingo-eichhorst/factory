@@ -63,6 +63,11 @@ impl L4Spawner {
         self.engine.l4_service().book_standing_usage(ask_live).await;
     }
 
+    /// Keep looking where everybody works (`workplaces`).
+    pub(crate) async fn follow_workplaces(&self) {
+        self.engine.l4_service().follow_workplaces().await;
+    }
+
     /// Wait until a standing agent has opened or closed a task for its own work (#476), and then read its session.
     pub(crate) async fn own_work_to_read(&self) {
         self.engine.l4.direct.wanted.notified().await;

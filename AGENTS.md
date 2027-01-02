@@ -28,6 +28,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     crates/factory-daemon/src/owner_reply.rs  L4: what the owner writes back on a channel (#463), from the bridge and from Telegram; the reading is pure in factory-process/src/owner_messages/replies.rs
     crates/factory-daemon/src/channel_bridge.rs  L2: the queue of a channel with a bridge, its claims and its reports
     crates/factory-daemon/src/session_watch.rs    L2: the one loop that looks at this host's sessions (#468), and who is asked what they used
+    crates/factory-daemon/src/workplaces.rs  L4: where each instance works (#493), for the site plan; the rules are pure in factory-process/src/workplaces.rs
     crates/factory-daemon/src/observation_page.rs the page that says whose each session is; putting it together is factory-composition/src/observation.rs
     crates/factory-daemon/src/private_scopes.rs  what an agent from outside a private scope may not name and is not shown; called by `access.rs`, the entry point and the event stream
     crates/factory-daemon/src/access_page.rs  the page that puts what is enforced beside what happened (#469); the rows and their assessment are factory-composition/src/agent_access.rs

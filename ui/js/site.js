@@ -9,11 +9,10 @@
 //! says it in words.
 //!
 //! Where the facts come from:
-//!   - `/api/agents`: the scopes, their paths and agents, and the runs those
-//!     agents have in flight;
+//!   - `/api/agents`: the scopes, their paths and the agents they declare;
 //!   - `/api/site`: how big each scope is, what its repository is made of,
-//!     which building it is drawn as, and the open runs with who asked for
-//!     each and which folders it has changed;
+//!     which building it is drawn as, the open runs with who asked for each,
+//!     and every instance of every agent: what it does and where (#493);
 //!   - `/api/operations`: the attention list, the same rows the Inbox shows,
 //!     so the plan and the Inbox cannot disagree about what is wrong;
 //!   - `state.tasks`: what has not started yet and what finished today.
@@ -27,8 +26,8 @@ import { inboxItems } from "./operations-model.js";
 import { layoutSite, modelScopes, huesOf, joinAttention, stageAspect } from "./site-model.js";
 import { createScene } from "./site-scene.js";
 import {
-  waitingOf, finishedToday, troubleLine, worstTone, roomList, occupants, vansOf, vanText, workingAt, ageText,
-  sentence,
+  waitingOf, finishedToday, troubleLine, worstTone, roomList, vansOf, vanText, workingAt, ageText, foldersOf, namesOf,
+  sentence, whereOf,
 } from "./site-work.js";
 import { stripHtml, drawerHtml, agentsHere, aboutHtml, siteAboutHtml, layerOfRow } from "./site-panel.js";
 import { onMore, relPath, setHtml } from "./ui.js";
@@ -37,6 +36,7 @@ import { agentLayer, pickTab, tabsHtml, taskLayer } from "./ui-model.js";
 /// Every scope's `/api/site` answer by name, and `null` until one has come.
 let footprint = null;
 let openRuns = [];         // `/api/site`'s runs, open and only just ended
+let people = [];           // its instances, every one of every agent
 const seen = new Map();    // ended run -> when this page first saw it
 let ticking = null;
 let report = null, reportAt = 0;
@@ -70,6 +70,7 @@ export async function loadFootprint() {
   if (site.status === "fulfilled") {
     footprint = new Map(site.value.footprint.scopes.map((s) => [s.name, s]));
     openRuns = site.value.footprint.runs || [];
+    people = site.value.footprint.instances || [];
   }
   if (operations.status === "fulfilled") {
     report = operations.value.report;
@@ -80,9 +81,10 @@ export async function loadFootprint() {
 
 const age = (iso) => ageText((Date.now() - Date.parse(iso)) / 1000);
 const tasksOf = (scope) => [...state.tasks.values()].filter((t) => t.scope === scope);
-/// How often the facts are asked for again while something runs: an agent
-/// moving to another folder announces itself to nobody.
-const TICK_MS = 10000;
+/// How often the facts are asked for again while anybody is up. Who moves is
+/// announced, but only for as long as somebody has asked for the plan lately
+/// (`workplaces.rs`); and ages go on.
+const TICK_MS = 30000;
 
 /// Lay the site out again from what is known now. Only scopes, their sizes and
 /// whether they have anything of their own reach the layout.
@@ -125,11 +127,11 @@ function labelItems({ site, attention }) {
   });
   const rowsAt = (id) => attention.at.get(id) || [];
   for (const b of site.buildings) {
-    const rows = rowsAt(b.id), runs = workingAt(openRuns, b.id).size;
+    const rows = rowsAt(b.id), runs = workingAt(people, b.id).length;
     place("building", b.id, b.id, `${b.id}, ${kindOf(b.id)} building${runs ? `, ${runs} working` : ""}`, rows, [rows.length, runs, b.w * b.h]);
   }
   for (const y of site.yards) {
-    const rows = rowsAt(y.id), runs = workingAt(openRuns, y.id).size;
+    const rows = rowsAt(y.id), runs = workingAt(people, y.id).length;
     place("yard", y.id, `${y.id} · yard`, `${y.id}, yard: the area's own work${runs ? `, ${runs} working` : ""}`, rows, [rows.length, runs, y.w * y.h]);
   }
   for (const a of site.areas) {
@@ -157,8 +159,8 @@ function floorInputs({ site, attention }) {
       yard,
       areas: figures?.areas || [],
       areasKnown: !!figures?.metrics.known,
-      runs: openRuns.filter((r) => r.scope === name),
-      scope: scopeNamed(name),
+      people: people.filter((one) => one.scope === name),
+      staffed: !!scopeNamed(name)?.agents.some((a) => a.declared),
       waiting: waitingOf(tasks, now),
       done: finishedToday(tasks, now).length,
       failed: (attention.at.get(name) || []).filter((r) => r.kind === "failed_exhausted").length,
@@ -180,11 +182,20 @@ async function ensureScene() {
     onSelect: (key) => (key == null ? closeDrawer() : openDrawer(key)),
     onLabel: pressLabel,
     onVan: (run) => showLayer(taskLayer(run.task_id, run.run_id)),
-    onAgent: (scope, name) => showLayer(agentLayer(scope, name)),
+    onAgent: openPerson,
+    onCrowd: (key) => openDrawer(key, { tab: "agents" }),
   });
   scene = await loading;
   if (!scene) sceneFailed = true;
   else scene.setView(view, { animate: false });
+}
+
+/// An instance: a standing one on its agent's page, which says which run it is
+/// carrying out, and a run in a session of its own as that run.
+function openPerson(id) {
+  const one = people.find((p) => p.id === id);
+  if (!one) return;
+  showLayer(one.instance == null && one.run ? taskLayer(one.run.task_id, one.run.run_id) : agentLayer(one.scope, one.agent, "now", one.instance));
 }
 
 /// A label or the diamond on it. With one problem it opens what is stuck, and
@@ -273,10 +284,11 @@ function select(id, focus = false) {
 }
 
 /// `quiet` is for what the page does by itself: it neither pushes an address
-/// nor takes the focus.
-function openDrawer(key, { quiet = false } = {}) {
+/// nor takes the focus. `tab` is the one to show, where that is asked for.
+function openDrawer(key, { quiet = false, tab = null } = {}) {
   const was = at;
   if ((key ?? "site") !== at) chosenTab = shownTab = null;
+  if (tab) chosenTab = shownTab = tab;
   at = key ?? "site";
   select(at === "site" ? null : at, true);
   renderDrawer();
@@ -307,7 +319,7 @@ function closeDrawer({ quiet = false } = {}) {
 function renderStrip() {
   if (!model) return;
   setHtml($("site-strip"), stripHtml(model.rows, model.known, keyFor));
-  setHtml($("site-say"), esc(sentence(openRuns, model.rows, model.known)));
+  setHtml($("site-say"), esc(sentence(people, model.rows, model.known)));
   $("site-say").setAttribute("aria-expanded", String(at === "site"));
 }
 
@@ -338,21 +350,23 @@ function renderDrawer() {
   const now = Date.now();
   const within = !name ? null : at[0] === "a" ? scopesUnder(name) : new Set([name]);
   const here = (other) => !within || within.has(other);
-  const runs = openRuns.filter((r) => here(r.scope));
+  const mine = people.filter((one) => here(one.scope));
+  const names = namesOf(people);
+  // The same rooms as on the floor, so that both say the same place.
+  const rooms = new Map([...new Set(mine.map((one) => one.scope))].map((other) =>
+    [other, roomList(footprint.get(other)?.areas, foldersOf(people.filter((one) => one.scope === other)))]));
+  const named = mine.map((one) => ({ one, name: names.get(one.id), note: whereOf(one, rooms.get(one.scope), now).note }));
   const tasks = [...state.tasks.values()].filter((t) => here(t.scope));
   const rows = model.rows.filter((r) => !name || (r.scope != null && here(r.scope)));
   const listed = new Set(rows.map((r) => r.task_id).filter(Boolean));
   const facts = {
     name,
-    runs,
     rows,
     // What needs attention is listed once, at the top.
-    at: runs.filter((r) => !listed.has(r.task_id))
-      .flatMap((r) => occupants([r], roomList(footprint.get(r.scope)?.areas, (r.changes?.folders || []).map((f) => f.name)))),
+    at: named.filter(({ one }) => ["starting", "working", "checking", "waiting"].includes(one.doing) && !listed.has(one.run?.task_id)),
     waiting: waitingOf(tasks, now),
     done: finishedToday(tasks, now),
-    agents: agentsHere(state.scopes, openRuns, within),
-    open: openRuns,
+    agents: agentsHere(state.scopes, named, within),
     keyFor,
     about: name ? aboutHtml(footprint.get(name), at[0] === "b") : siteAboutHtml(model.site),
   };
@@ -502,7 +516,7 @@ export async function showSite() {
   draw();
   followRail();
   ticking ||= setInterval(async () => {
-    if (document.hidden || !openRuns.length) return;
+    if (document.hidden || people.every((one) => one.doing === "down")) return;
     await loadFootprint();
     refreshSite();
   }, TICK_MS);

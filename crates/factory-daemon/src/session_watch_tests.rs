@@ -11,6 +11,7 @@ fn seen(handle: &str, state: ObservedState) -> ObservedSession {
         state,
         since: None,
         cwd: None,
+        programs_in: Vec::new(),
         owner: None,
         hints: None,
     }
