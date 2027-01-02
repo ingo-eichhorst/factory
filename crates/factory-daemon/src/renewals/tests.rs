@@ -87,9 +87,16 @@ fn fixture() -> Fixture {
 fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
-fn script(path: &Path, text: &str) {
-    write(path, text);
+/// A fake program that has already run once. macOS checks a new executable on
+/// its first exec, in one queue for the whole host, and on a busy host that
+/// check alone outlasts the 3 to 10 s the probes give a tool. The first run
+/// stops at the added line, so it leaves no trace of `text`.
+pub(super) fn script(path: &Path, text: &str) {
+    let body = text.strip_prefix("#!/bin/sh\n").unwrap();
+    write(path, &format!("#!/bin/sh\n[ -n \"$FACTORY_FAKE_WARMUP\" ] && exit 0\n{body}"));
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let warm = std::process::Command::new(path).env("FACTORY_FAKE_WARMUP", "1").status().unwrap();
+    assert!(warm.success(), "the fake runs at all");
 }
 fn dated(id: &str, expiry: DateTime<Utc>) -> ExpiryObservation {
     let mut item = probes::observation(
@@ -668,14 +675,16 @@ async fn default_discovery_reads_real_public_tls_notafter_and_only_stats_claude_
         }
     }
     let mut server = Server(server);
-    for _ in 0..100 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+    let mut serving = false;
+    for _ in 0..1500 {
+        serving = std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+        if serving || server.0.try_wait().unwrap().is_some() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(
-        server.0.try_wait().unwrap().is_none(),
+        serving && server.0.try_wait().unwrap().is_none(),
         "fixture TLS server failed to start"
     );
     let openssl = f.root.join("openssl-fixture");

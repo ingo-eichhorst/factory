@@ -19,6 +19,11 @@ use std::process::{Command, Output};
 
 const STUCK_ATTR: &str = "com.factory.test.stuck";
 
+/// The script's patience in these tests, in seconds. The copy it makes is a
+/// new executable, and macOS checks those on their first exec, in one queue
+/// for the whole host: more than 5 s on a busy one.
+const PATIENCE: &str = "20";
+
 fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/repair-harness")
 }
@@ -27,6 +32,14 @@ fn write_exe(path: &Path, body: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, body).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A harness, or its companion, that has already run once, so that first exec
+/// is not what the script waits for: only a stall is.
+fn write_program(path: &Path, body: &str) {
+    write_exe(path, &format!("#!/bin/sh\n[ -n \"$FACTORY_FAKE_WARMUP\" ] && exit 0\n{body}"));
+    let warm = Command::new(path).env("FACTORY_FAKE_WARMUP", "1").status().unwrap();
+    assert!(warm.success(), "the fake runs at all");
 }
 
 struct Fixture {
@@ -45,10 +58,10 @@ impl Fixture {
         let f = Self::cask(name, "codex", "0.157.0", "bin/codex");
         // The companion stalls the same way, and answers `--help` rather than
         // `--version`.
-        write_exe(
+        write_program(
             &f.folder.join("bin/codex-code-mode-host"),
             &format!(
-                "#!/bin/sh\nif xattr -p {STUCK_ATTR} \"$0\" >/dev/null 2>&1; then sleep 30; fi\n[ \"$1\" = --help ] || exit 2\necho 'Usage: codex-code-mode-host [OPTIONS]'\n"
+                "if xattr -p {STUCK_ATTR} \"$0\" >/dev/null 2>&1; then exec sleep 600; fi\n[ \"$1\" = --help ] || exit 2\necho 'Usage: codex-code-mode-host [OPTIONS]'\n"
             ),
         );
         std::fs::write(f.folder.join("codex-package.json"), "{}").unwrap();
@@ -62,10 +75,10 @@ impl Fixture {
         let folder = dir.join("Caskroom").join(cask).join(version);
         let binary = folder.join(inside);
         let program = binary.file_name().unwrap().to_str().unwrap().to_string();
-        write_exe(
+        write_program(
             &binary,
             &format!(
-                "#!/bin/sh\nif xattr -p {STUCK_ATTR} \"$0\" >/dev/null 2>&1; then sleep 30; fi\necho '{program} {version}'\n"
+                "if xattr -p {STUCK_ATTR} \"$0\" >/dev/null 2>&1; then exec sleep 600; fi\necho '{program} {version}'\n"
             ),
         );
         let bin_dir = dir.join("bin");
@@ -110,7 +123,7 @@ impl Fixture {
             .env("PATH", path)
             .env("HOME", &self.dir)
             .env("TMPDIR", &self.dir)
-            .env("REPAIR_HARNESS_TIMEOUT", "5");
+            .env("REPAIR_HARNESS_TIMEOUT", PATIENCE);
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -283,17 +296,22 @@ const CASK_AGENTS: [(&str, &str, &str, &str, &str); 3] = [
 
 #[test]
 fn the_other_cask_agents_are_repaired_from_where_their_cask_puts_them() {
-    for (program, cask, version, inside, team) in CASK_AGENTS {
-        let f = Fixture::cask(program, cask, version, inside);
-        f.stick_one(inside);
-        let out = f.run(&[program], true, &[("FAKE_TEAM", team)]);
-        let said = text(&out);
-        assert!(out.status.success(), "{program}: {said}");
-        assert!(said.contains(&format!("team {team}")) && said.contains("repaired"), "{program}: {said}");
-        assert_eq!(f.versions(), vec![version.to_string(), format!("{version}.stuck")], "{program}");
-        let fresh = Command::new(f.bin_dir.join(program)).arg("--version").output().unwrap();
-        assert!(fresh.status.success(), "{program} in place starts");
-    }
+    // Side by side: each waits out a stall.
+    std::thread::scope(|all| {
+        for (program, cask, version, inside, team) in CASK_AGENTS {
+            all.spawn(move || {
+                let f = Fixture::cask(program, cask, version, inside);
+                f.stick_one(inside);
+                let out = f.run(&[program], true, &[("FAKE_TEAM", team)]);
+                let said = text(&out);
+                assert!(out.status.success(), "{program}: {said}");
+                assert!(said.contains(&format!("team {team}")) && said.contains("repaired"), "{program}: {said}");
+                assert_eq!(f.versions(), vec![version.to_string(), format!("{version}.stuck")], "{program}");
+                let fresh = Command::new(f.bin_dir.join(program)).arg("--version").output().unwrap();
+                assert!(fresh.status.success(), "{program} in place starts");
+            });
+        }
+    });
 }
 
 #[test]
@@ -325,8 +343,12 @@ fn a_repair_says_when_another_hard_link_still_names_the_old_file() {
     let said = text(&out);
     assert!(out.status.success() && said.contains("repaired"), "{said}");
     assert!(said.contains("1 other hard link"), "{said}");
+}
 
-    // Without one there is nothing to say.
+/// Without one there is nothing to say.
+#[test]
+fn a_repair_says_nothing_of_hard_links_when_there_are_none() {
+    let (program, cask, version, inside, team) = CASK_AGENTS[1];
     let f = Fixture::cask("unpinned", cask, version, inside);
     f.stick_one(inside);
     let said = text(&f.run(&[program], true, &[("FAKE_TEAM", team)]));

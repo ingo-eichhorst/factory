@@ -1575,6 +1575,26 @@ mod tests {
         panic!("run {run_id} is still verifying");
     }
 
+    /// Why the run is blocked. The run is blocked first and the reason
+    /// journaled after that.
+    async fn block_reason(engine: &Arc<Engine>, run_id: &str) -> String {
+        for _ in 0..400 {
+            let entries = engine.l4.store.run_entries(run_id, 100).await.unwrap();
+            if let Some(entry) = entries.into_iter().rev().find(|e| e.kind == "blocked") {
+                return entry.message;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("no block reason for {run_id}");
+    }
+
+    /// Whether a run that was just started is there to report on or decide.
+    /// Admission reserves its row first; its required steps, and its session
+    /// or its hold, follow. A report in between is held to no step at all.
+    fn dispatched(run: &Run) -> bool {
+        run.session.is_some() || run.status == RunStatus::Blocked
+    }
+
     async fn review_task(engine: &Arc<Engine>, subject_run: &str) -> Task {
         for _ in 0..400 {
             if let Some(task) = engine
@@ -1698,6 +1718,10 @@ mod tests {
     #[tokio::test]
     async fn a_harness_failure_after_approval_settles_the_held_run() {
         let (engine, work) = engine("      - { applies_to: [feature], step: approval, by: person }");
+        // The harness has to answer a probe of 10 s first. Run it once before:
+        // macOS checks a new executable on its first exec, in one queue for
+        // the whole host, and that alone can take longer on a busy one.
+        assert!(std::process::Command::new(work.join("fake-harness")).output().unwrap().status.success());
         let task = engine
             .l4_service()
             .create(NewTask {
@@ -2032,8 +2056,7 @@ mod tests {
         assert_eq!(blocked.status, RunStatus::Blocked);
         assert_eq!(blocked.blocked_source, Some(BlockSource::Verification));
         assert!(blocked.session.is_some(), "the session stays, so the agent can be answered");
-        let entries = engine.l4.store.run_entries(&run.id, 100).await.unwrap();
-        let reason = entries.iter().rev().find(|e| e.kind == "blocked").expect("a block reason").message.clone();
+        let reason = block_reason(&engine, &run.id).await;
         assert!(reason.contains("tests exit 1"), "{reason}");
         assert!(reason.contains("house/tested"), "{reason}");
 
@@ -2132,8 +2155,7 @@ mod tests {
         let run = report_done(&engine, &task.id).await;
         let blocked = settled(&engine, &run.id).await;
         assert_eq!(blocked.status, RunStatus::Blocked);
-        let entries = engine.l4.store.run_entries(&run.id, 100).await.unwrap();
-        let reason = &entries.iter().rev().find(|e| e.kind == "blocked").unwrap().message;
+        let reason = block_reason(&engine, &run.id).await;
         assert!(reason.contains("no evidence for: sbom"), "{reason}");
         assert!(engine.l4_service().run_attestations(&run.id).await.unwrap().is_empty(), "nothing ran, nothing is attested");
     }
@@ -2203,7 +2225,7 @@ mod tests {
                     .and_then(|item| item.task_id.as_ref())
                 {
                     let task = engine.l4_service().require(task_id).await.unwrap();
-                    if let Some(run) = engine.l4.store.active_run(task_id).await.unwrap() {
+                    if let Some(run) = engine.l4.store.active_run(task_id).await.unwrap().filter(dispatched) {
                         return (workflow, task, run);
                     }
                 }
@@ -2385,7 +2407,7 @@ mod tests {
         let a_task = loop {
             let run = engine.l4_service().workflow_run(&wf.id).await.unwrap();
             if let Some(id) = run.nodes.iter().find(|n| n.node_id == "a").and_then(|n| n.task_id.clone()) {
-                if engine.l4.store.active_run(&id).await.unwrap().is_some() {
+                if engine.l4.store.active_run(&id).await.unwrap().is_some_and(|run| dispatched(&run)) {
                     break id;
                 }
             }
@@ -2431,7 +2453,7 @@ mod tests {
         let first_task = loop {
             let run = engine.l4_service().workflow_run(&wf.id).await.unwrap();
             if let Some(id) = run.nodes.iter().find(|n| n.node_id == "a").and_then(|n| n.task_id.clone()) {
-                if engine.l4.store.active_run(&id).await.unwrap().is_some() {
+                if engine.l4.store.active_run(&id).await.unwrap().is_some_and(|run| dispatched(&run)) {
                     break id;
                 }
             }
@@ -2489,7 +2511,7 @@ mod tests {
                 .find(|n| n.node_id == "a")
                 .and_then(|n| n.task_id.clone())
             {
-                if engine.l4.store.active_run(&id).await.unwrap().is_some() {
+                if engine.l4.store.active_run(&id).await.unwrap().is_some_and(|run| dispatched(&run)) {
                     break id;
                 }
             }

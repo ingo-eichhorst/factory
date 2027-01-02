@@ -913,7 +913,8 @@ async fn a_run_that_blocks_is_passed_on_once_and_answered_when_it_ends() {
 
 impl Rig {
     /// A task of the rig's own in `demo` -- not one a message became --
-    /// running, and its run's token.
+    /// running, and its run's token. The run has its token before its session
+    /// is recorded, and an answer in between finds no session to type into.
     async fn running_task(&self, title: &str) -> (Task, String) {
         let task = self
             .engine
@@ -932,7 +933,7 @@ impl Rig {
         assert!(matches!(self.ask(run, None).await, Response::Ok { .. }));
         for _ in 0..300 {
             if let Some(run) = self.engine.l4.store.active_run(&task.id).await.unwrap() {
-                if let Some(token) = run.token.clone() {
+                if let (Some(token), Some(_)) = (run.token.clone(), &run.session) {
                     return (task, token);
                 }
             }
