@@ -1166,7 +1166,7 @@ fieldset.seg { margin: 0; padding: 0; min-width: 0; }
 }
 .blk.run { z-index: 2; background: color-mix(in srgb, var(--c) 30%, var(--panel)); }
 .blk.run:hover, .blk.run:focus-visible { background: color-mix(in srgb, var(--c) 42%, var(--panel)); }
-.blk.running, .k-running { --c: var(--st-running); }
+.blk.running, .blk.pending, .k-running { --c: var(--st-running); }
 .blk.done, .k-done { --c: var(--st-done); }
 .blk.waits, .k-waits { --c: var(--st-blocked); }
 .blk.failed, .k-failed { --c: var(--st-failed); }

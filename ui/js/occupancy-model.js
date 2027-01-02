@@ -86,8 +86,10 @@ export function concurrency(row) {
 /// One run as the chart draws it, in epoch milliseconds (#476): where its bar
 /// begins and ends -- `now` while it is open -- the stretches it waited for a
 /// person, where its estimate was used up (`passed`, `null` while it is not),
-/// and the `outline` of what it was still expected to take. The daemon worked
-/// the last two out: an estimate is working time, so waiting moves them.
+/// and the `outline` of what it is still expected to take, which a run past its
+/// estimate has again once its agent gave a new one. The daemon worked the last
+/// two out: a standing agent's own work is estimated in working time, so
+/// waiting moves them; any other run's estimate is time on the clock.
 export function barOf(block, now) {
   const at = (t) => (t ? new Date(t).getTime() : null);
   const from = at(block.from);
@@ -104,7 +106,7 @@ export function barOf(block, now) {
   return {
     from, to, waits,
     passed: passed !== null && passed > from && passed < to ? passed : null,
-    outline: passed === null && expected !== null && expected > to ? { from: to, to: expected } : null,
+    outline: !block.to && expected !== null && expected > to ? { from: to, to: expected } : null,
   };
 }
 
@@ -137,12 +139,16 @@ export function cardOf(block, agent, now, { words, when }) {
   const idle = !block.to && state === "running" && block.idle_since ? new Date(block.idle_since).getTime() : null;
   const doing = idle === null ? STATE_WORDS[state] || state : `open, and nobody has worked on it since ${when(idle)}`;
   const rows = [];
-  const worked = Number.isFinite(block.worked_seconds) ? words(block.worked_seconds) : "";
+  // Working time where it is measured, which is a standing agent's own work;
+  // time on the clock for any other run.
+  const own = Number.isFinite(block.worked_seconds);
+  const took = words(own ? block.worked_seconds : (bar.to - bar.from) / 1000);
   const estimate = Number.isFinite(block.estimate_seconds) ? words(block.estimate_seconds) : "";
-  if (worked) rows.push(["Worked", estimate ? `${worked}, estimated ${estimate}` : worked]);
-  else if (estimate) rows.push(["Estimated", estimate]);
-  if (bar.outline && !block.to) rows.push(["Expected", state === "waits" ? `${when(bar.outline.to)}, if it goes on now` : when(bar.outline.to)]);
-  if (Number(block.waited_seconds) > 0) rows.push(["Waited for you", words(block.waited_seconds)]);
+  const compared = [took, estimate && `estimated ${estimate}`, bar.passed !== null && "which is used up"].filter(Boolean);
+  rows.push([own ? "Worked" : block.to ? "Took" : "So far", block.to ? compared.slice(0, 2).join(", ") : compared.join(", ")]);
+  if (bar.outline) rows.push(["Expected end", own && state === "waits" ? `${when(bar.outline.to)}, if it goes on now` : when(bar.outline.to)]);
+  const waited = bar.waits.reduce((sum, wait) => sum + wait.to - wait.from, 0);
+  if (waited > 0) rows.push(["Waited for you", words(waited / 1000)]);
   rows.push(["Time", block.to ? `${when(bar.from)} – ${when(bar.to)}` : `since ${when(bar.from)}`]);
   if (block.attempt > 1) rows.push(["Attempt", String(block.attempt)]);
   if (block.result) rows.push([block.status === "done" ? "Result" : "Reason", block.result]);
