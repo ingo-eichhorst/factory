@@ -5061,18 +5061,22 @@ read too -- so a parent shows its children's work:
   approval hold with no session yet does not spend one. A task held on
   either cap counts in `queue_depth` as an ordinary queued item, aged from
   when the hold began.
-- `aging` -- every run in progress with its age against the p50/p70/p85/p95
-  of the scope's finished runs, and its pace. The pace is judged against the
+- `aging` -- every run in progress with its age, the time it has worked
+  (`worked_s`: its age less the time it was blocked), and that time against the
+  p50/p70/p85/p95 of the scope's finished runs, counted the same way. The pace
+  is judged by the time worked, against the
   estimate somebody gave for it, the agent's own first (late past the high
   bound, badly late past 1.5 times that), else the same task's finished runs
   (five or more), else those of the same agent in the same scope (five or
   more), else the value Factory filled in from history or the table, else "not
   enough history" and no colour at all. Never against the whole scope: one gate that
   ends in seconds and fires all day would make every coding run look late.
+  A run that is late and still gives signs of life has a `note` here and is no
+  exception.
 - `health` -- over the window and the one before it: throughput per day,
   cycle time p50/p85, first-pass yield, rework, scrap and fail rates,
-  scrap by `fail_kind`, time to recover, queue wait, and interventions per
-  100 runs. A figure that cannot be computed says why instead of reading
+  scrap by `fail_kind`, time to recover, queue wait, interventions per
+  100 runs, and how many slots the schedules missed (`missed_slots`). A figure that cannot be computed says why instead of reading
   zero, and one read off a fact older runs do not record says from when it
   is on record.
   With `detail=charts` (the tab asks; the Inbox and `factory stats` do
@@ -5083,33 +5087,50 @@ read too -- so a parent shows its children's work:
   newest 2000 runs that finished in it with each done run's cycle time: the
   tab's small multiples, cumulative flow diagram and cycle-time scatter.
 - `schedules` -- every scheduled task: due, late, missed or paused, with its
-  timezone.
+  timezone, and in `missed` every slot it passed over in the health window,
+  whether that is over or not.
 
 It reads runs overlapping the last 60 days (or two windows, if longer) --
 open runs included, plus the newest run of any failed task none of whose
 runs fall in that span, so a task that failed with no retry left stays in
 the queue however long ago it failed -- open runs' own journals for their last word and a
-blocked run's reason, `schedule_skipped` entries from the last day, and
+blocked run's reason, every `schedule_skipped` and `slots_seen` entry however
+old (`TaskStore::slot_gap_entries`, by an index of their own), and
 answers and run requests over both windows (`TaskStore::entries_of_kinds`,
 one query rather than a walk over every journal; a store that cannot search
 returns nothing). Operations never gathers signposts. The Dashboard reads
 their separate L5 fact; signpost evaluation and its short cache do not belong
 to process attention.
 
-**Exceptions.** Only what a person can act on:
+**Exceptions.** Only what a person can act on, and only what is still true: an
+entry leaves the list because the thing is over, never because time has passed.
+The Inbox, the site plan, `factory stats`, the daily report and the messages to
+the owner all read this one list:
 
 | kind | when | severity |
 |---|---|---|
 | `blocked` | the run is `Blocked`, said by its agent or a lifecycle hook; the reason is its own words | high |
 | `suspected_stuck` | the runtime suspects the run is waiting, or it has said nothing past the p95 line of its pace -- always marked a **suspicion**, never a status | medium |
 | `failed_exhausted` | the newest run failed and no retry is left; a failing run that will be retried is a `retrying` count in Flow instead. If its agent's last word was a `blocked` question nobody answered, the reason leads with that question and **Answer** is offered first | high |
-| `aging` | running past the p85 (medium) or p95 (high) of its history, or with an estimate past its high bound (medium) or 1.5 times that (high) | medium/high |
+| `aging` | worked past the p95 of its history, or 1.5 times the high bound of its estimate. Past the p85 or the high bound alone it is a `note` in `aging.items`; beside a suspicion it is one of that entry's `also` | high |
 | `schedule_late` | a slot passed two ticks ago and nothing was dispatched | medium |
-| `schedule_missed` | slots the scheduler passed over (`schedule_skipped`) in the last day | medium |
+| `schedule_missed` | slots the scheduler passed over (`schedule_skipped`), until the schedule has worked again or the owner has seen them | medium |
 | `liveness_lost` | a **permanent** agent's session is gone -- never judged on being quiet | high |
 
 A run appears once, as its most severe kind, with any other kinds it matched
 in `also`. Each exception lists the actions it allows.
+
+**When missed slots are over** (`#492`). A gap ends when a slot after its last
+one was kept: the run for that slot started on time -- within two minutes, or
+two ticks where that is longer -- and ended done. The run that catches up is for
+an earlier slot and a retry or a manual run is for none, so none of them ends a
+gap, and a schedule that fires and fails stays listed. The owner can take a gap
+off the list before that with **Mark as seen**; the next gap is shown again.
+Either way it stays on record in `schedules[].missed` and `health.missed_slots`.
+The entry's reason says why the slots passed: the previous run was still going,
+a run was waiting for a capacity slot, the daemon was not running (it started
+after the slot), or it was running and behind, which is also what a host that
+was asleep looks like. Entries from before Factory told those two apart say so.
 
 **Actions.** Each is an existing request, or a narrow one beside it, and
 each is journaled with who asked (`source: owner` or `agent`, `data.by`) and
@@ -5121,6 +5142,7 @@ factory task cancel <id> --reason "..."       # journals cancel_requested; count
 factory task close <id> --reason not_planned --note "..."   # task.close; journals closed
 factory task edit <id> --pause-schedule --reason "stop the line"
 factory task skip-next <id> --reason "..."    # task.skip_next; journals slot_skipped
+factory task slots-seen <id> --reason "..."   # task.slots_seen; journals slots_seen; the owner's alone
 factory task answer <id> "text" [--reason "..."]   # task.answer: typed, or resumed
 factory task answer <id> --pick 1,3 ["a note"]     # from the options the question offers
 factory run answer <run-id> "text" --reason "..."   # run.answer
@@ -5171,11 +5193,13 @@ text off the record. The run stays blocked until its agent reports
 otherwise; an agent that unblocks itself in the moment between the check
 and the typing gets the answer in whatever it is doing next. Over HTTP: `POST /api/tasks/{id}/run`, `.../cancel` and
 `.../skip-next` take an optional `{"reason": ...}` body (skip-next also
-`slot`), `PATCH
+`slot`), `.../slots-seen` `{reason?, through?}` with the `since` of the entry it
+is about, so that a gap recorded after the list was read stays, `PATCH
 /api/tasks/{id}` a `reason` beside the patch's fields, `POST
 /api/tasks/{id}/answer` `{text, reason?}` or `{picked: [0, 2], asked?, text?, reason?}`, and `POST /api/runs/{id}/answer`
 `{text, reason}`. Skipping is `task.edit`, like pausing; answering, either
-way, is `run.input`, with the same reach -- no new grants.
+way, is `run.input`, with the same reach -- no new grants. Saying that missed
+slots have been seen is the owner's alone.
 
 **Interventions** are what the record shows the owner doing: a manual run
 of a task whose previous attempt failed or was cancelled, a cancel by the
@@ -5866,8 +5890,9 @@ Resuming counts the next firing from the moment of resuming, so the slots
 that passed while paused are not caught up in a burst. The same holds for
 slots that pass while the task's previous run is still going, or while the
 daemon is down: the overdue slot fires once, late, and the journal records the
-ones after it as a single `schedule_skipped` entry with how many, the first
-and the last.
+ones after it as a single `schedule_skipped` entry with how many, the first,
+the last and why: the previous run was still going, it was queued, the daemon
+was not running, or it was running and behind.
 
 ```sh
 factory task run <id>          # a retry is just another run
@@ -7929,7 +7954,8 @@ L5 Quality attributes tab under `GET /api/quality?scope=` and a scenario's
 remediation task under `POST /api/quality/remediate` (see "Quality
 attributes" above),
 L4 Line tab under `GET /api/operations?scope=&window=`, skipping a
-schedule's next slot under `POST /api/tasks/{id}/skip-next` and answering
+schedule's next slot under `POST /api/tasks/{id}/skip-next`, marking missed slots
+as seen under `POST /api/tasks/{id}/slots-seen` and answering
 a blocked run under `POST /api/runs/{id}/answer` (see "Line" above),
 the Operations tab under `GET /api/environments?scope=` and its Web analysis
 under `GET /api/web-analysis?scope=`, a deployment's
@@ -8318,14 +8344,17 @@ scale.
 
 A **van** is one open run: it drives the streets from the scope that asked for
 it (or the main gate) to the scope doing it, halts while the run waits for a
-person, and drives back when it ends. Its label says agent, task, route and
-age. Tasks that are not due, or that nobody started, move nothing and leave no
+person or has not picked up the answer yet, and drives back when it ends. Its
+label says agent, task, route and age. Tasks that are not due, or that nobody started, move nothing and leave no
 crate; the panel counts them.
 
 **What is wrong** is the Inbox's own attention list, so the two cannot
 disagree: a strip above the drawing, and on each place a frame, a diamond and
-the reason in words. Amber waits for a person, red is broken, and nothing else
-on the page is either colour. With nothing selected the panel summarises the
+the reason in words. Amber waits for a person or is late, red is broken, and
+nothing else on the page is either colour. A question that was answered reads
+"answered, not picked up yet" and counts as waiting for nobody. A run that takes
+longer than expected is said beside the run and is no problem until it is silent
+as well or far past it. With nothing selected the panel summarises the
 site; with a place selected it shows that place's problems, work, queue,
 agents and size.
 

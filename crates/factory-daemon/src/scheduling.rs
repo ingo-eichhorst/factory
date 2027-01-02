@@ -45,7 +45,7 @@ impl L4Service<'_> {
                     &task.id,
                     TaskEntry::new(
                         "scheduler",
-                        "schedule_skipped",
+                        factory_process::slot_gaps::SKIPPED_KIND,
                         format!(
                             "{} slot{} between {} and {} passed without firing ({}); \
                              firing once for {} instead of catching up",
@@ -64,6 +64,8 @@ impl L4Service<'_> {
                         "capped": skipped.capped,
                         "fired_slot": slot,
                         "reason": reason.as_str(),
+                        // What decides between the daemon's two reasons.
+                        "daemon_started_at": self.wiring.booted_at(),
                     })),
                 )
                 .await;
@@ -96,13 +98,12 @@ impl L4Service<'_> {
         due
     }
     /// Why the slots from `first` on passed without firing: the task's own
-    /// previous run was still going at `first`, or it was not -- in which
-    /// case the daemon was not there to fire it (asleep, stopped, or its
-    /// tick running late). Read off the newest run's own times, the only
-    /// record either way.
+    /// previous run was still going at `first`, read off the newest run's own
+    /// times, or the daemon did not fire it -- because it was not running, or
+    /// because it was behind, which its own start time tells apart.
     async fn skip_reason(&self, task: &Task, first: chrono::DateTime<Utc>) -> SkipReason {
         let newest = self.state.store.runs(&task.id, 1).await.ok().and_then(|r| r.into_iter().next());
-        skip_reason_of(newest.as_ref(), first)
+        skip_reason_of(newest.as_ref(), first, self.wiring.booted_at())
     }
     /// Move a queued retry's task back onto the regular slot its streak is
     /// standing in front of, before dispatching the retry attempt itself --

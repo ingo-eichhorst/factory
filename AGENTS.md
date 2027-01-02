@@ -281,6 +281,11 @@ something impossible.
   and outcomes belong to the run. The task mirrors its newest run so lists stay
   cheap -- if you add a field to that mirror, clear it too, or a successful
   retry will show the previous attempt's error.
+- The attention list (`factory-composition/src/operations.rs`) holds what is true
+  now and what somebody can act on. An entry leaves it because the thing is
+  over, never because time has passed (#492), and what is no problem yet is a
+  note beside the thing. Every page, `factory stats` and the messages to the
+  owner read this one list: decide there, never in a page.
 - A scope owns only its `.factory/config.yaml` and its own authored
   policies, `<scope>/.factory/policies/<framework>.yaml` (#390): a policy
   belongs to the scope it is written in, nothing is inherited down the

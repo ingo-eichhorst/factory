@@ -13,7 +13,7 @@ import { kindLabel } from "./operations-model.js";
 
 // -------------------------------------------------------------------- trouble
 
-/// Waiting on a person is amber; broken is red. Nothing else on the page is
+/// Waiting or late is amber; broken is red. Nothing else on the page is
 /// either colour.
 const WAITING = new Set(["blocked", "suspected_stuck", "aging", "schedule_late"]);
 const WORDS = {
@@ -48,7 +48,9 @@ export function ageText(secs) {
 }
 
 export const toneOf = (row) => (WAITING.has(row.kind) ? "warn" : "fault");
-export const wordsOf = (row) => WORDS[row.kind] || kindLabel(row.kind);
+/// A question that was answered waits for nobody: it is the agent's turn.
+const ANSWERED = "answered, not picked up yet";
+export const wordsOf = (row) => (row.answered_at ? ANSWERED : WORDS[row.kind] || kindLabel(row.kind));
 
 /// The worst of a place's rows in a few words, and how many more there are.
 export function troubleLine(rows) {
@@ -58,6 +60,18 @@ export function troubleLine(rows) {
 }
 
 export const worstTone = (rows) => (rows.some((r) => toneOf(r) === "fault") ? "fault" : "warn");
+
+/// `/api/site`'s runs with what only the attention report knows of them
+/// (#492): when a blocked run's question was answered, and that a run takes
+/// longer than expected.
+export function withReport(runs, report) {
+  const answered = new Map((report?.attention || []).filter((r) => r.run_id && r.answered_at).map((r) => [r.run_id, r.answered_at]));
+  const notes = new Map((report?.aging?.items || []).filter((it) => it.run_id && it.note).map((it) => [it.run_id, it.note]));
+  return runs.map((run) => ({ ...run, answered_at: answered.get(run.run_id), late: notes.get(run.run_id) }));
+}
+
+const isBlocked = (run) => !run.ended_at && run.status === "blocked";
+const waitsForYou = (run) => isBlocked(run) && !run.answered_at;
 
 // ---------------------------------------------------------------- the waiting
 
@@ -157,10 +171,12 @@ export function workingAt(runs, scope) {
 }
 
 /// What one declared (or running) agent is doing: working, waiting for a
-/// person, not starting, up and free, or started when there is work.
+/// person, answered and not yet on with it, not starting, up and free, or
+/// started when there is work.
 export function agentState(agent, scope, runs) {
   if (workingAt(runs, scope).has(agent.name)) return "working";
-  if (runs.some((r) => r.scope === scope && r.agent === agent.name && !r.ended_at && r.status === "blocked")) return "waits for you";
+  const held = runs.filter((r) => r.scope === scope && r.agent === agent.name && isBlocked(r));
+  if (held.length) return held.some(waitsForYou) ? "waits for you" : ANSWERED;
   if (agent.error || agent.state === "failed") return "does not start";
   return agent.lifetime !== "task" && agent.state === "ready" ? "free" : "starts when needed";
 }
@@ -245,7 +261,7 @@ export function floorPlan({ inner, yard = false, areas, areasKnown = true, runs,
     const list = inPlace.get(key) || [];
     list.push(one);
     inPlace.set(key, list);
-    plan.figures.push({ ...one, key, base, slot: list.length - 1, tone: one.run.status === "blocked" ? "warn" : null });
+    plan.figures.push({ ...one, key, base, slot: list.length - 1, tone: waitsForYou(one.run) ? "warn" : null });
   }
   // Those who share a spot stand side by side, and are named together.
   for (const figure of plan.figures) {
@@ -356,7 +372,8 @@ export function vansOf(site, runs, now, seen) {
       van.state = "leaving";
     } else {
       seen.delete(run.run_id);
-      van.state = run.status === "blocked" ? "waiting" : run.status === "running" || run.status === "verifying" ? "working" : "arriving";
+      van.state = run.status === "blocked" ? (run.answered_at ? "answered" : "waiting")
+        : run.status === "running" || run.status === "verifying" ? "working" : "arriving";
     }
     vans.push(van);
   }
@@ -365,6 +382,9 @@ export function vansOf(site, runs, now, seen) {
 
 /// Where the trip out ends.
 export const endOf = (van) => (van.self ? van.length : Math.max(0, van.length - HALT));
+
+/// Nothing is going on in these: the van stands at the door.
+const PARKED = new Set(["waiting", "answered"]);
 
 /// Where one van is at `now`. `moving` is whether it will be somewhere else a
 /// frame later. `still` (reduced motion) parks every van at its door and
@@ -376,7 +396,7 @@ function place(van, now, still, queued, space) {
     const s = ((now - van.ended) / 1000) * SPEED;
     return still || s >= van.backLength ? null : { path: van.back, s, moving: true };
   }
-  if (still || van.state === "waiting") return atDoor();
+  if (still || PARKED.has(van.state)) return atDoor();
   const age = Math.max(0, (now - Date.parse(van.run.started_at)) / 1000);
   const trip = end / SPEED;
   if (van.state === "arriving") return age < trip ? { path: van.out, s: age * SPEED, moving: true } : atDoor();
@@ -397,9 +417,9 @@ export function poses(vans, now, still = false, scale = 1) {
   const queues = new Map();
   const out = [];
   const placed = [];
-  const order = vans.slice().sort((a, b) => (a.state === "waiting" ? 0 : 1) - (b.state === "waiting" ? 0 : 1));
+  const order = vans.slice().sort((a, b) => (PARKED.has(a.state) ? 0 : 1) - (PARKED.has(b.state) ? 0 : 1));
   for (const van of order) {
-    const parks = still || van.state === "waiting" || (van.state === "arriving" && (now - Date.parse(van.run.started_at)) / 1000 >= endOf(van) / SPEED);
+    const parks = still || PARKED.has(van.state) || (van.state === "arriving" && (now - Date.parse(van.run.started_at)) / 1000 >= endOf(van) / SPEED);
     let queued = 0;
     if (parks && van.state !== "leaving") {
       queued = queues.get(van.to) || 0;
@@ -429,7 +449,7 @@ export function vanText(van, sinceText) {
   const { run } = van;
   const from = van.self ? `${run.scope} itself` : van.from ?? "the main gate";
   const what = van.state === "leaving" ? (van.failed ? "failed, going back" : "done, going back")
-    : van.state === "waiting" ? "waiting for you" : van.state === "arriving" ? "on its way" : "working";
+    : van.state === "waiting" ? "waiting for you" : van.state === "answered" ? ANSWERED : van.state === "arriving" ? "on its way" : "working";
   return `${run.agent} · ${run.task_title} · from ${from} to ${run.scope} · ${what} · since ${sinceText}`;
 }
 
@@ -442,7 +462,8 @@ export function sentence(runs, rows, known = true) {
   const working = [...new Set(runs.map((r) => r.scope))].reduce((n, scope) => n + workingAt(runs, scope).size, 0);
   const first = working ? `${count(working, "agent is", "agents are")} working.` : "Nobody is working.";
   if (!known) return `${first} What is stuck could not be read.`;
-  const waits = rows.filter((r) => r.kind === "blocked").length;
+  const blocked = rows.filter((r) => r.kind === "blocked");
+  const answered = blocked.filter((r) => r.answered_at).length, waits = blocked.length - answered;
   const down = rows.filter((r) => r.kind === "harness_unhealthy").length;
   const stuck = rows.filter((r) => r.kind === "failed_exhausted").length;
   // Everything else is named too, as the strip names it (#415).
@@ -452,6 +473,7 @@ export function sentence(runs, rows, known = true) {
   }
   const parts = [
     waits ? count(waits, "task waits for you", "tasks wait for you") : "",
+    answered ? count(answered, "answer is not picked up yet", "answers are not picked up yet") : "",
     stuck ? count(stuck, "task is stuck", "tasks are stuck") : "",
     down ? count(down, "agent does not start", "agents do not start") : "",
     ...[...rest].map(([kind, n]) => (SAID[kind] ? count(n, ...SAID[kind]) : `${n} × ${kindLabel(kind)}`)),

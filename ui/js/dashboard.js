@@ -77,7 +77,7 @@
 
 import { $, esc, api, state } from "./core.js";
 import { inScope, routeHref, scopeLabel } from "./scopes.js";
-import { ACTION_LABELS, actionRequest, capGroups, fmtAge, groupByReason, inboxItems } from "./operations-model.js";
+import { ACTION_LABELS, actionRequest, capGroups, entryOf, exceptionKey, fmtAge, groupByReason, inboxItems } from "./operations-model.js";
 import { ANSWERED, openActionDialog, itemRow, groupedRows, hint, pickRows } from "./operations.js";
 import { choiceOf, pickHint, pickKey, pickProblem, sendLabel, withPick } from "./choice-model.js";
 import { inboxClockRows } from "./clock-model.js";
@@ -1226,7 +1226,7 @@ export async function loadInbox() {
 /// same dialog the Operations tab does: a blocked run's question, or one a
 /// failed run was still waiting on, is answered where it is seen. `run_again`
 /// opens its confirmation there too, as it spends a model call.
-const INBOX_ACTIONS = ["answer", "run_again", "approve", "reject", "accept_rework"];
+const INBOX_ACTIONS = ["answer", "run_again", "approve", "reject", "accept_rework", "mark_seen"];
 
 /// What is ticked under each question with several answers (#463), by the run
 /// and the question: a live update redraws the list, and must not untick
@@ -1275,7 +1275,7 @@ function inboxItemRow(it, grouped) {
         : href ? `<a class="ref" href="${esc(href)}">${esc(who)}</a>` : esc(who);
   return itemRow({
     cls: "inbox-item",
-    attrs: `${open.trim()}${it.task_id || href ? ' tabindex="0"' : ""}`,
+    attrs: `data-key="${esc(exceptionKey(it))}" ${open.trim()}${it.task_id || href ? ' tabindex="0"' : ""}`,
     tone: it.tone,
     titleHtml: title,
     label: grouped ? "" : it.label,
@@ -1303,7 +1303,7 @@ async function inboxAct(row, action, option, button) {
   let req;
   if (action === "option") {
     // One of a question's options: the answer, in one press.
-    const item = items().find(it => it.run_id === row?.dataset.run);
+    const item = entryOf(items(), row?.dataset);
     if (!item?.options?.[Number(option)]) return false;
     req = actionRequest("answer", item, { picked: [Number(option)] });
   } else if (action === "pick") {
@@ -1322,7 +1322,7 @@ async function inboxAct(row, action, option, button) {
     if (action === "reject_skill" && !reason) return false;
     req = skillActionRequest(action, row.dataset.proposal, { reason });
   } else {
-    const item = items().find(it => it.run_id === row?.dataset.run);
+    const item = entryOf(items(), row?.dataset);
     if (!item) return false;
     if (action === "answer" || action === "run_again") {
       // With what is ticked in the row: the dialog is where a note goes with it.

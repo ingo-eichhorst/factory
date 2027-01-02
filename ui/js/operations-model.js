@@ -44,6 +44,7 @@ export const ACTION_LABELS = {
   answer: "Answer",
   run_now: "Run now",
   skip_next: "Skip next",
+  mark_seen: "Mark as seen",
   pause_schedule: "Pause schedule",
   resume_schedule: "Resume schedule",
   approve: "Approve",
@@ -159,6 +160,14 @@ const SEVERITY_TONE = { high: "fault", medium: "wait", low: "idle" };
 export function exceptionKey(e) {
   const who = e.run_id || e.task_id || e.agent || e.title || "";
   return `${e.kind}|${who}|${e.since}`;
+}
+
+/// The one entry a row in the Inbox stands for, by what the row was drawn
+/// with: its run, or for one without a run its key. Two entries without a run
+/// look alike by run, and an act on one must never land on the other.
+export function entryOf(items, { run, key } = {}) {
+  if (run) return (items || []).find((e) => e.run_id === run);
+  return key ? (items || []).find((e) => !e.run_id && exceptionKey(e) === key) : undefined;
 }
 
 /// The attention queue as the page draws it: ages carried forward by
@@ -278,6 +287,9 @@ export function actionRequest(action, row, { reason, text, picked, always } = {}
       // The firing the person was shown, so a schedule that moved on in the
       // meantime is refused rather than skipping a slot nobody chose.
       return { path: `/api/tasks/${task}/skip-next`, method: "POST", body: { ...withReason, ...(row.next_run_at ? { slot: row.next_run_at } : {}) } };
+    case "mark_seen":
+      // Up to the newest gap the person was shown: one recorded since stays.
+      return { path: `/api/tasks/${task}/slots-seen`, method: "POST", body: { ...withReason, ...(row.since || row.skipped_at ? { through: row.since || row.skipped_at } : {}) } };
     case "pause_schedule":
       return { path: `/api/tasks/${task}`, method: "PATCH", body: { schedule_paused: true, ...withReason } };
     case "resume_schedule":
@@ -330,6 +342,8 @@ export function actionConsequence(action, row) {
       return `Cancels the running attempt of ${what}. A cancelled run counts as scrap.`;
     case "skip_next":
       return `Passes over the next firing of ${what}${row.next_run_at ? `, due ${utcStamp(row.next_run_at)}` : ""}. If a retry is queued, the retry is that firing: skipping it ends the streak and the regular slot comes back. If the schedule has moved on since this page read it, the skip is refused.`;
+    case "mark_seen":
+      return `Takes the missed slots of ${what} off the list. They come back only if it misses more; what was missed stays in the history.`;
     case "pause_schedule":
       return `Stops the line for ${what}: nothing fires until the schedule is resumed. The schedule itself is kept.`;
     case "resume_schedule":
@@ -481,13 +495,12 @@ export function spreadLabels(ys, gap) {
 /// history or its agent's, never these scope lines, and the dot's title
 /// says which.
 ///
-/// An item carries its age as of the report, not a start time, so
-/// `elapsedS` -- how long ago the report was generated -- is added to keep
-/// a dot rising between two fetches rather than frozen at the last one.
+/// A dot stands at the time its run worked (`workedNow`), which is what the
+/// lines are made of and its colour is judged by.
 export function agingGeometry(items, lines, elapsedS = 0, { width = 600, height = 240 } = {}) {
   const pad = 14;
   const colW = width / STAGES.length;
-  const ages = items.map((it) => it.age_s + Math.max(0, elapsedS));
+  const ages = items.map((it) => workedNow(it, elapsedS));
   const lineVals = lines ? [lines.p50, lines.p70, lines.p85, lines.p95] : [];
   const scale = logScale([...ages, ...lineVals], height, pad);
   const dots = items.map((it, i) => {
@@ -502,6 +515,16 @@ export function agingGeometry(items, lines, elapsedS = 0, { width = 600, height 
   pLines.forEach((l, i) => { l.labelY = labelY[i]; });
   const columns = STAGES.map((s, i) => ({ stage: s, x: i * colW, w: colW, cx: (i + 0.5) * colW }));
   return { width, height, dots, lines: pLines, ticks: scale.ticks, columns };
+}
+
+/// How long a run has worked: its age less the time it was blocked (#492).
+/// An item carries it as of the report, so `elapsedS` -- how long ago that
+/// was generated -- is added, but not while the run waits. What has no run
+/// yet has only its age.
+export function workedNow(item, elapsedS = 0) {
+  const since = Math.max(0, elapsedS);
+  if (item.worked_s === undefined || item.worked_s === null) return item.age_s + since;
+  return item.worked_s + (item.stage === "blocked" ? 0 : since);
 }
 
 /// The chart's items grouped by scope -- one chart each, since each scope
@@ -685,7 +708,14 @@ export function scheduleRows(schedules, inScope) {
 /// skip; it can only be resumed.
 export function scheduleActions(row) {
   if (row.state === "paused") return ["resume_schedule"];
-  return ["run_now", "skip_next", "pause_schedule"];
+  return ["run_now", ...(row.state === "missed" ? ["mark_seen"] : []), "skip_next", "pause_schedule"];
+}
+
+/// What a schedule missed in the health window, over or not: how many slots
+/// and when the last one was. Empty when it missed none.
+export function missedText(missed, timeOf) {
+  if (!missed) return "";
+  return `${missed.count} slot${missed.count === 1 ? "" : "s"} missed, ${missed.count === 1 ? "" : "the last "}${timeOf(missed.last)}`;
 }
 
 /// Workflow nodes that are blocked, and so hold back the rest of their
@@ -708,6 +738,7 @@ export const ENTRY_KINDS = {
   cancel_requested: "cancel requested",
   slot_skipped: "slot skipped",
   schedule_skipped: "slots missed",
+  slots_seen: "missed slots seen",
   schedule_paused: "schedule paused",
   schedule_resumed: "schedule resumed",
   schedule_pause_cleared: "pause cleared",

@@ -32,9 +32,12 @@
 //!   between a slot and its dispatch, whatever the cause. Reported apart
 //!   from queue wait ([`ScheduleRow::last_late_s`]), never folded into it.
 //! * **age** -- how long a run in progress has been going: `now -
-//!   started_at`, the same clock cycle time uses, so an age and a
-//!   percentile of cycle times can be compared honestly. A task that is
-//!   due but not dispatched yet ages from its slot (`next_run_at`).
+//!   started_at`. A task that is due but not dispatched yet ages from its
+//!   slot (`next_run_at`).
+//! * **working time** -- a run's length, or its age, less the time it was
+//!   blocked ([`worked`]). Only this is paced: an estimate says how long
+//!   the work takes, and the finished runs it is otherwise compared with
+//!   are counted the same way (#492).
 //! * **recovery** -- from the end of the first failed run of a failure
 //!   streak to the end of the same task's next run that ended `done`.
 //!   Cancelled runs neither start nor end a streak.
@@ -104,6 +107,14 @@
 //! whether its session is there, never on being quiet, and is never
 //! `aging`. Each run appears at most once, as its most severe exception,
 //! with any other kind it also matched listed in [`Exception::also`].
+//!
+//! An entry leaves it because the thing is over, never because time has
+//! passed (#492). Missed slots stay until a later slot was kept
+//! ([`factory_process::slot_gaps`]) or the owner has seen them; what was
+//! missed stays on record in [`ScheduleRow::missed`] and
+//! [`Health::missed_slots`]. A run past its estimate that still gives signs
+//! of life is no entry but a note beside the run ([`AgingItem::note`]),
+//! until it is silent as well or past the p95 line.
 
 use chrono::{DateTime, Duration, Utc};
 use factory_agents::agent::{AgentSession, AgentState, Lifetime};
@@ -116,6 +127,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use factory_process::operations::*;
+pub use factory_process::slot_gaps::{SkippedSlots, SlotGaps};
+use factory_process::slot_gaps::{last_kept_slot, on_time, reason_words};
 
 /// How long past its slot a due task may sit undispatched before it counts
 /// as late, when the caller names nothing -- two scheduler ticks at the
@@ -126,21 +139,6 @@ pub const DEFAULT_LATE_AFTER_SECONDS: i64 = 120;
 
 
 // ================================================================= input
-
-/// A `schedule_skipped` journal entry, as the daemon read it back: when it
-/// was written, and the slots it names.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SkippedSlots {
-    pub task_id: String,
-    /// When the entry was written -- the late firing that passed them over.
-    pub at: DateTime<Utc>,
-    pub count: u32,
-    pub first: DateTime<Utc>,
-    pub last: DateTime<Utc>,
-    /// `still_active` or `not_running`, as the entry recorded it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
 
 /// A scenario signpost that is past its threshold -- `ScenariosReport`'s
 /// triggered list, handed over as it stands.
@@ -210,8 +208,9 @@ pub struct OperationsInput<'a> {
     /// When each open run last said anything, by run id: its newest
     /// journal entry. Silence past the p95 of its pace basis is a suspicion.
     pub last_progress: BTreeMap<String, DateTime<Utc>>,
-    /// `schedule_skipped` entries recent enough to still need a look.
-    pub skipped: Vec<SkippedSlots>,
+    /// The gaps in every schedule, however old, and which of them somebody
+    /// has seen. Whether one is over is worked out here, from `runs`.
+    pub gaps: SlotGaps,
     pub signposts: Vec<TriggeredSignpost>,
     /// When the owner answered a blocked run (`run.answer`, journaled as
     /// `answer` by the owner) -- see "intervention" in the module doc.
@@ -410,9 +409,17 @@ pub struct AgingItem {
     pub scope: String,
     pub stage: Stage,
     pub age_s: f64,
+    /// How long the run has worked, which its pace is judged by: its age less
+    /// the time it was blocked ([`worked`]). `None` without a run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worked_s: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pace: Option<Pace>,
     pub basis: PaceBasis,
+    /// Said beside the run and counted nowhere: it is past its estimate, or
+    /// past what such runs usually take, and still gives signs of life.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -450,6 +457,10 @@ pub struct Health {
     pub queue_wait_p95: Figure,
     pub interventions: u32,
     pub interventions_per_100: Figure,
+    /// Slots the schedules passed over in the window, each gap counted at its
+    /// last slot. A gap that is over counts as much as one that is not.
+    #[serde(default)]
+    pub missed_slots: u32,
     /// The window cut into 24-hour steps from its start, oldest first -- the
     /// small multiples' lines and the cumulative flow diagram. Only with
     /// [`OperationsInput::detail`]. Steps, not
@@ -484,6 +495,9 @@ pub struct HealthDay {
     pub failed: u32,
     pub reworked: u32,
     pub first_pass: u32,
+    /// The step's part of [`Health::missed_slots`].
+    #[serde(default)]
+    pub missed_slots: u32,
     /// Queued and not yet started at `to` -- only a run that records
     /// `queued_at` can say it was. The step ending now counts the queue
     /// instead ([`Flow::queue_depth`]): a run exists only once dispatched,
@@ -521,7 +535,7 @@ pub enum ScheduleState {
     Due,
     /// The slot passed and it has not been dispatched.
     Late,
-    /// Slots were recently passed over without firing.
+    /// Slots were passed over without firing, and it has not worked since.
     Missed,
     Paused,
 }
@@ -540,9 +554,17 @@ pub struct ScheduleRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_run_at: Option<DateTime<Utc>>,
     pub state: ScheduleState,
-    /// Slots passed over in the entries handed in.
+    /// Slots passed over in the gaps still open: what its `schedule_missed`
+    /// exception counts.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub skipped: u32,
+    /// When the newest of those gaps was recorded, the `since` of that
+    /// exception: how far somebody who marks them as seen has seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped_at: Option<DateTime<Utc>>,
+    /// Every slot passed over in the health window, over or not, seen or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed: Option<MissedSlots>,
     /// How late its newest scheduled firing started (`started_at -
     /// scheduled_for`); `None` before slots were recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -550,6 +572,25 @@ pub struct ScheduleRow {
     /// A retry is queued and will fire first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retrying: bool,
+}
+
+/// How many slots a schedule passed over, and between when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MissedSlots {
+    pub count: u32,
+    pub first: DateTime<Utc>,
+    pub last: DateTime<Utc>,
+}
+
+impl MissedSlots {
+    /// All of `gaps` as one; `None` when there is none.
+    fn of<'a>(gaps: impl IntoIterator<Item = &'a SkippedSlots>) -> Option<Self> {
+        gaps.into_iter().map(|gap| Self { count: gap.count, first: gap.first, last: gap.last }).reduce(|all, gap| Self {
+            count: all.count + gap.count,
+            first: all.first.min(gap.first),
+            last: all.last.max(gap.last),
+        })
+    }
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -608,8 +649,10 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
     let mut task_cycles: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
     let mut agent_cycles: BTreeMap<(String, &str), Vec<f64>> = BTreeMap::new();
     let mut scope_cycles: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    // The time each finished run worked, like the age of the open ones below:
+    // the two are only ever compared with each other.
     for run in &runs {
-        if let Some(ct) = cycle_time(run) {
+        if let Some(ct) = cycle_time(run).map(|_| worked(run, now)) {
             task_cycles
                 .entry(run.task_id.as_str())
                 .or_default()
@@ -713,17 +756,20 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
         flow.insert(scope.clone(), f);
 
         let age = seconds(now - run.started_at);
+        let working = worked(run, now);
         let (basis, lines) = basis_for(run, task.copied());
-        aging_items.push(AgingItem {
+        let mut item = AgingItem {
             run_id: Some(run.id.clone()),
             task_id: run.task_id.clone(),
             title: title.clone(),
             scope: scope.clone(),
             stage,
             age_s: age,
-            pace: lines.as_ref().map(|l| pace(age, l)),
+            worked_s: Some(working),
+            pace: lines.as_ref().map(|l| pace(working, l)),
             basis,
-        });
+            note: None,
+        };
 
         // Every exception this run matches, most severe kept.
         let mut found: Vec<Exception> = Vec::new();
@@ -809,26 +855,33 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 }
             }
             if let Some(lines) = lines.as_ref() {
-                let severity = match pace(age, lines) {
-                    Pace::AboveP95 => Some((Severity::High, p95_words(basis), lines.p95)),
-                    Pace::P85ToP95 => Some((Severity::Medium, p85_words(basis), lines.p85)),
-                    _ => None,
+                let past = |line: String, value: f64| {
+                    let blocked = age - working;
+                    let without = if blocked < 60.0 { String::new() } else { format!(" without the {} it was blocked", human(blocked)) };
+                    format!("running for {}{without}, past {line} ({})", human(working), human(value))
                 };
-                if let Some((severity, line, value)) = severity {
-                    found.push(base(
+                match pace(working, lines) {
+                    Pace::AboveP95 => found.push(base(
                         ExceptionKind::Aging,
-                        severity,
+                        Severity::High,
                         run.started_at,
-                        format!(
-                            "running for {}, past {line} ({})",
-                            human(age),
-                            human(value)
-                        ),
+                        past(p95_words(basis), lines.p95),
                         vec![Action::Cancel],
-                    ));
+                    )),
+                    // Late and at work: nothing for anybody to do yet. With a
+                    // suspicion beside it, the suspicion is the problem.
+                    Pace::P85ToP95 => {
+                        let note = past(p85_words(basis), lines.p85);
+                        if !found.is_empty() {
+                            found.push(base(ExceptionKind::Aging, Severity::Medium, run.started_at, note.clone(), vec![Action::Cancel]));
+                        }
+                        item.note = Some(note);
+                    }
+                    _ => {}
                 }
             }
         }
+        aging_items.push(item);
         if let Some(e) = keep_worst(found) {
             attention.push(e);
         }
@@ -842,15 +895,13 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             *slot = run;
         }
     }
-    let mut skipped_by_task: BTreeMap<&str, Vec<&SkippedSlots>> = BTreeMap::new();
-    for s in &input.skipped {
-        if tasks.contains_key(s.task_id.as_str()) {
-            skipped_by_task
-                .entry(s.task_id.as_str())
-                .or_default()
-                .push(s);
-        }
+    let mut runs_of: BTreeMap<&str, Vec<&Run>> = BTreeMap::new();
+    for &run in &runs {
+        runs_of.entry(run.task_id.as_str()).or_default().push(run);
     }
+    let current = Window::trailing(now, input.window.days());
+    // The gaps of tasks this report covers.
+    let gaps: Vec<&SkippedSlots> = input.gaps.skipped.iter().filter(|gap| tasks.contains_key(gap.task_id.as_str())).collect();
     let mut last_late: BTreeMap<&str, (DateTime<Utc>, f64)> = BTreeMap::new();
     for run in &runs {
         if let Some(slot) = run.scheduled_for {
@@ -893,8 +944,10 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 scope: task.scope.clone(),
                 stage: Stage::Queued,
                 age_s: seconds(now - wait.since),
+                worked_s: None,
                 pace: None,
                 basis: PaceBasis::NotPaced,
+                note: None,
             });
         } else {
             // Due and not dispatched: the queue.
@@ -918,8 +971,10 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                         scope: task.scope.clone(),
                         stage: Stage::Queued,
                         age_s: seconds(now - at),
+                        worked_s: None,
                         pace: None,
                         basis: PaceBasis::NotPaced,
+                        note: None,
                     });
                 }
             }
@@ -985,16 +1040,16 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
         let Some(schedule) = &task.schedule else {
             continue;
         };
-        let skipped = skipped_by_task.get(task.id.as_str());
-        let skipped_count: u32 = skipped
-            .map(|v| v.iter().map(|s| s.count).sum())
-            .unwrap_or(0);
+        let kept = last_kept_slot(runs_of.get(task.id.as_str()).into_iter().flatten().copied(), on_time(late_after));
+        let open: Vec<&SkippedSlots> = input.gaps.open(&task.id, kept).collect();
+        let missed = MissedSlots::of(open.iter().copied());
+        let newest = open.iter().map(|gap| gap.at).max();
         let late_at = task.next_run_at.filter(|at| *at + late_after < now);
         let state = if task.schedule_paused {
             ScheduleState::Paused
         } else if late_at.is_some() {
             ScheduleState::Late
-        } else if skipped_count > 0 {
+        } else if missed.is_some() {
             ScheduleState::Missed
         } else {
             ScheduleState::Due
@@ -1008,7 +1063,9 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             timezone,
             next_run_at: task.next_run_at,
             state,
-            skipped: skipped_count,
+            skipped: missed.map_or(0, |m| m.count),
+            skipped_at: newest,
+            missed: MissedSlots::of(gaps.iter().copied().filter(|gap| gap.task_id == task.id && current.contains(gap.last))),
             last_late_s: last_late.get(task.id.as_str()).map(|(_, late)| *late),
             retrying: task.pending_retry.is_some(),
         });
@@ -1072,21 +1129,13 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 multi: false, min: None, max: None, asked: None, answered_at: None,
             });
         }
-        if let Some(entries) = skipped.filter(|_| skipped_count > 0) {
-            let first = entries.iter().map(|s| s.first).min().expect("non-empty");
-            let last = entries.iter().map(|s| s.last).max().expect("non-empty");
-            let at = entries.iter().map(|s| s.at).max().expect("non-empty");
+        if let (Some(MissedSlots { count, first, last }), Some(at)) = (missed, newest) {
             // Counted per reason rather than letting one entry's reason
             // speak for all of them: a night of downtime and one long run
             // are different stories, and a person should see both.
             let mut by_reason: BTreeMap<&str, u32> = BTreeMap::new();
-            for s in entries.iter() {
-                let why = match s.reason.as_deref() {
-                    Some("still_active") => "the previous run was still going",
-                    Some("not_running") => "nothing was running to fire them",
-                    _ => "no reason recorded",
-                };
-                *by_reason.entry(why).or_default() += s.count;
+            for s in &open {
+                *by_reason.entry(reason_words(s.reason.as_deref())).or_default() += s.count;
             }
             let why = if by_reason.len() == 1 {
                 by_reason.keys().next().expect("non-empty").to_string()
@@ -1109,12 +1158,16 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 since: at,
                 age_s: seconds(now - at),
                 reason: format!(
-                    "{skipped_count} slot{} between {} and {} never fired: {why}",
-                    if skipped_count == 1 { "" } else { "s" },
+                    "{count} slot{} between {} and {} never fired: {why}",
+                    if count == 1 { "" } else { "s" },
                     first.to_rfc3339(),
                     last.to_rfc3339()
                 ),
-                actions: schedule_actions(active),
+                actions: {
+                    let mut actions = schedule_actions(active);
+                    actions.push(Action::MarkSeen);
+                    actions
+                },
                 suspicion: false,
                 observation: false,
                 also: Vec::new(),
@@ -1357,7 +1410,6 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
 
     // -- health and the flow's waits ---------------------------------------
     let since = recorded_since(&owned);
-    let current = Window::trailing(now, input.window.days());
     let mut waits_by_scope: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     for run in owned.iter().filter(|r| current.contains(r.started_at)) {
         if let (Some(wait), Some(scope)) = (queue_wait(run), scope_of(&run.task_id)) {
@@ -1373,8 +1425,18 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             Figure::percentile_of(&waits, 0.95, METRIC_EMPTY_NO_WAIT).recorded(&current, since);
     }
 
-    let charts = input.detail;
     let prev_runs = predecessors(&owned);
+    let missed_in = |window: &Window| gaps.iter().filter(|gap| window.contains(gap.last)).map(|gap| gap.count).sum::<u32>();
+    let steps = |window: &Window| {
+        let mut days = health_days(&owned, window, &prev_runs);
+        let mut from = window.from;
+        for day in &mut days {
+            day.missed_slots = missed_in(&Window { from, to: day.to });
+            from = day.to;
+        }
+        days
+    };
+    let charts = input.detail;
     let queued_now: u32 = flow.iter().map(|f| f.wip.queued).sum();
 
     let percentiles = scope_lines
@@ -1395,7 +1457,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             window: input.window,
             current: Health {
                 days: if charts {
-                    let mut days = health_days(&owned, &current, &prev_runs);
+                    let mut days = steps(&current);
                     // The step ending now: a run is only made at dispatch,
                     // so nothing on record is "queued and not started" at
                     // this instant -- what is waiting now is the queue,
@@ -1413,16 +1475,18 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 } else {
                     Vec::new()
                 },
+                missed_slots: missed_in(&current),
                 ..health(&owned, &current, since, &input.answers, &input.agent_runs)
             },
             // The ghost gets its steps for the lines; a ghost of a scatter
             // is noise, so it gets no runs, and none are computed for it.
             previous: Health {
                 days: if charts {
-                    health_days(&owned, &current.previous(), &prev_runs)
+                    steps(&current.previous())
                 } else {
                     Vec::new()
                 },
+                missed_slots: missed_in(&current.previous()),
                 ..health(
                     &owned,
                     &current.previous(),
@@ -1501,6 +1565,7 @@ pub fn health(
             n,
             METRIC_EMPTY_NO_FINISHED,
         ),
+        missed_slots: 0,
         days: Vec::new(),
         finished_runs: Vec::new(),
     }
@@ -1528,6 +1593,7 @@ pub fn health_days(runs: &[Run], window: &Window, prev: &Predecessors<'_>) -> Ve
             failed: count(&is_failed),
             reworked: count(&|r| is_reworked(r, prev)),
             first_pass: count(&|r| is_first_pass(r, prev)),
+            missed_slots: 0,
             waiting: runs
                 .iter()
                 .filter(|r| r.queued_at.is_some_and(|q| q <= to) && r.started_at > to && open_at(r))
@@ -2062,6 +2128,12 @@ mod tests {
         assert!(r.attention.is_empty(), "{:?}", r.attention);
     }
 
+    /// What is said of the run `live`: its exceptions, and the note beside it.
+    fn said_of_live(r: &OperationsReport) -> (Vec<(ExceptionKind, Severity, String)>, Option<String>) {
+        let of_live = r.attention.iter().filter(|e| e.run_id.as_deref() == Some("live"));
+        (of_live.map(|e| (e.kind, e.severity, e.reason.clone())).collect(), live(r).note.clone())
+    }
+
     #[test]
     fn a_value_the_daemon_filled_in_gives_way_to_finished_runs_and_the_agents_own_wins_over_both() {
         let filled = |from| {
@@ -2089,33 +2161,66 @@ mod tests {
     }
 
     #[test]
-    fn a_run_past_its_estimate_is_aging_and_far_past_it_is_severe() {
+    fn a_run_past_its_estimate_has_a_note_and_far_past_it_is_a_problem() {
         // High bound 5h: late from there, badly late from 7.5h.
         let tasks = vec![estimated(task("t", "demo"), 9000, 13_500, 18_000)];
-        let aging_at = |mins: i64| {
-            let runs = vec![run("live", "t", 1, RunStatus::Running, mins, None)];
-            let r = report(&input(&tasks, &runs));
-            r.attention
-                .into_iter()
-                .find(|e| e.kind == ExceptionKind::Aging)
-                .map(|e| (e.severity, e.reason))
+        let aging_at = |mins: i64| said_of_live(&report(&input(&tasks, &[run("live", "t", 1, RunStatus::Running, mins, None)])));
+        assert_eq!(aging_at(300), (vec![], None), "on the bound is not past it");
+        assert_eq!(aging_at(330), (vec![], Some("running for 5.5h, past the high bound of its task's estimate (5.0h)".into())));
+        let far = "running for 8.0h, past 1.5 times the high bound of its task's estimate (7.5h)";
+        assert_eq!(aging_at(480), (vec![(ExceptionKind::Aging, Severity::High, far.into())], None));
+    }
+
+    #[test]
+    fn a_run_past_its_estimate_that_may_be_stuck_is_a_problem() {
+        let tasks = vec![estimated(task("t", "demo"), 1800, 2700, 3600)];
+        let mut stuck = run("live", "t", 1, RunStatus::Running, 70, None);
+        stuck.block_suspected_since = Some(ago(5));
+        let runs = [stuck];
+        let r = report(&input(&tasks, &runs));
+        assert_eq!(r.attention.len(), 1);
+        assert_eq!((r.attention[0].kind, r.attention[0].also.as_slice()), (ExceptionKind::SuspectedStuck, &[ExceptionKind::Aging][..]));
+        assert!(live(&r).note.is_some(), "and it is still past its estimate");
+    }
+
+    #[test]
+    fn the_time_a_run_was_blocked_is_not_time_it_worked() {
+        let tasks = vec![estimated(task("t", "demo"), 1800, 2700, 3600)];
+        let said = |blocked_mins: u64, age: i64| {
+            let mut live = run("live", "t", 1, RunStatus::Running, age, None);
+            live.blocked_secs = blocked_mins * 60;
+            said_of_live(&report(&input(&tasks, &[live])))
         };
-        assert_eq!(aging_at(300), None, "on the bound is not past it");
-        assert_eq!(
-            aging_at(330),
-            Some((
-                Severity::Medium,
-                "running for 5.5h, past the high bound of its task's estimate (5.0h)".into()
-            ))
-        );
-        assert_eq!(
-            aging_at(480),
-            Some((
-                Severity::High,
-                "running for 8.0h, past 1.5 times the high bound of its task's estimate (7.5h)"
-                    .into()
-            ))
-        );
+        assert_eq!(said(40, 70), (vec![], None), "30 minutes of work against an hour");
+        let (problems, note) = said(40, 110);
+        assert!(problems.is_empty());
+        assert_eq!(note.as_deref(), Some("running for 70m without the 40m it was blocked, past the high bound of its task's estimate (60m)"));
+        assert!(said(0, 70).1.is_some(), "never blocked, it is past it");
+
+        // Blocked now: that wait is no work either, and the run has no note.
+        let mut waiting = run("live", "t", 1, RunStatus::Blocked, 200, None);
+        waiting.blocked_since = Some(ago(150));
+        let runs = [waiting];
+        let r = report(&input(&tasks, &runs));
+        assert_eq!((live(&r).age_s, live(&r).worked_s), (200.0 * 60.0, Some(50.0 * 60.0)));
+        assert_eq!((live(&r).pace, &live(&r).note), (Some(Pace::P50ToP70), &None));
+    }
+
+    #[test]
+    fn a_history_is_the_time_its_runs_worked() {
+        // Five runs of 60 minutes that waited 50 of them for an answer.
+        let tasks = vec![task("t", "demo")];
+        let mut runs = history("t", 5, &[60]);
+        for run in &mut runs {
+            run.blocked_secs = 50 * 60;
+        }
+        runs.push(run("live", "t", 6, RunStatus::Running, 30, None));
+        let r = report(&input(&tasks, &runs));
+        let lines = r.aging.percentiles[0].lines.expect("five runs are enough");
+        assert_eq!((lines.p50, lines.p95), (600.0, 600.0));
+        let (problems, _) = said_of_live(&r);
+        assert_eq!(problems.iter().map(|(kind, ..)| *kind).collect::<Vec<_>>(), [ExceptionKind::Aging], "30 minutes of work against 10");
+        assert_eq!(r.health.current.cycle_p50.value, Some(3600.0), "the cycle time stays what it is");
     }
 
     #[test]
@@ -2124,15 +2229,12 @@ mod tests {
         let mut t = task("t", "demo");
         t.estimate_seconds = Some(3600);
         let tasks = vec![t];
-        for (mins, severity) in [
-            (59, None),
-            (70, Some(Severity::Medium)),
-            (100, Some(Severity::High)),
-        ] {
+        for (mins, problem, noted) in [(59, false, false), (70, false, true), (100, true, false)] {
             let runs = vec![run("live", "t", 1, RunStatus::Running, mins, None)];
             let r = report(&input(&tasks, &runs));
             assert_eq!(live(&r).basis, PaceBasis::Estimate);
-            assert_eq!(r.attention.first().map(|e| e.severity), severity, "{mins}m");
+            let (problems, note) = said_of_live(&r);
+            assert_eq!((!problems.is_empty(), note.is_some()), (problem, noted), "{mins}m");
         }
     }
 
@@ -2230,20 +2332,16 @@ mod tests {
     }
 
     #[test]
-    fn past_p85_but_not_p95_is_a_medium_aging_warning() {
+    fn past_p85_but_not_p95_is_a_note_beside_the_run() {
         let tasks = vec![task("t", "demo")];
         // Cycle times 1..=20 minutes: p85 is 17m (index round(.85*19)=16),
         // p95 is 19m (index 18).
         let lens: Vec<i64> = (1..=20).collect();
         let mut runs = history("t", 20, &lens);
         runs.push(run("live", "t", 21, RunStatus::Running, 18, None));
-        let r = report(&input(&tasks, &runs));
-        let aging = r
-            .attention
-            .iter()
-            .find(|e| e.kind == ExceptionKind::Aging)
-            .unwrap();
-        assert_eq!(aging.severity, Severity::Medium);
+        let (problems, note) = said_of_live(&report(&input(&tasks, &runs)));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(note.as_deref(), Some("running for 18m, past the p85 of this task's finished runs (17m)"));
     }
 
     // -- exceptions -----------------------------------------------------------
@@ -2427,14 +2525,7 @@ mod tests {
             t.status = status;
             let tasks = vec![t];
             let mut inp = input(&tasks, &[]);
-            inp.skipped = vec![SkippedSlots {
-                task_id: "t".into(),
-                at: ago(50),
-                count: 2,
-                first: ago(120),
-                last: ago(60),
-                reason: Some("not_running".into()),
-            }];
+            inp.gaps.skipped = vec![gap("t", 50, 2, 120, 60, Some("daemon_down"))];
             report(&inp)
         };
         let open = report_for(TaskStatus::Pending);
@@ -2636,26 +2727,96 @@ mod tests {
         assert_eq!(e.slot, Some(ago(10)));
     }
 
+    /// `count` slots of `task`, missed between `first` and `last` minutes ago
+    /// and recorded `at` minutes ago.
+    fn gap(task: &str, at: i64, count: u32, first: i64, last: i64, reason: Option<&str>) -> SkippedSlots {
+        SkippedSlots { task_id: task.into(), at: ago(at), count, first: ago(first), last: ago(last), reason: reason.map(Into::into) }
+    }
+
+    /// A run for the slot `slot` minutes ago that started `late` minutes after it.
+    fn for_slot(id: &str, task: &str, attempt: u32, status: RunStatus, slot: i64, late: i64) -> Run {
+        let ended = (!matches!(status, RunStatus::Running | RunStatus::Blocked)).then_some(slot - late);
+        let mut run = run(id, task, attempt, status, slot - late, ended);
+        run.scheduled_for = Some(ago(slot));
+        run
+    }
+
     #[test]
     fn missed_slots_with_one_reason_say_it_plainly() {
         let tasks = vec![scheduled(task("t", "demo"), ago(-60))];
+        let said = |reason: &str| {
+            let mut inp = input(&tasks, &[]);
+            inp.gaps.skipped = vec![gap("t", 50, 2, 120, 60, Some(reason))];
+            report(&inp).attention[0].reason.clone()
+        };
+        assert!(said("daemon_down").ends_with("never fired: the daemon was not running"), "{}", said("daemon_down"));
+        assert!(said("daemon_behind").contains("never fired: the daemon was running and behind"), "{}", said("daemon_behind"));
+        assert!(said("not_running").ends_with("which is not recorded"), "{}", said("not_running"));
+    }
+
+    #[test]
+    fn missed_slots_stay_until_a_later_slot_was_kept_and_not_for_a_day() {
+        // Every 15 minutes, five slots missed between two days and 47 hours ago.
+        let day = 24 * 60;
+        let tasks = vec![scheduled(task("t", "demo"), ago(-5))];
+        let missed = |runs: &[Run]| {
+            let mut inp = input(&tasks, runs);
+            inp.gaps.skipped = vec![gap("t", 2 * day - 80, 5, 2 * day - 15, 2 * day - 75, Some("daemon_behind"))];
+            let r = report(&inp);
+            let row = &r.schedules[0];
+            assert_eq!(row.missed, Some(MissedSlots { count: 5, first: ago(2 * day - 15), last: ago(2 * day - 75) }), "on record either way");
+            assert_eq!(r.health.current.missed_slots, 5);
+            assert_eq!(row.skipped > 0, row.state == ScheduleState::Missed);
+            let entry = r.attention.iter().find(|e| e.kind == ExceptionKind::ScheduleMissed);
+            (row.skipped, entry.map(|e| e.actions.contains(&Action::MarkSeen)))
+        };
+        let there = (5, Some(true));
+        assert_eq!(missed(&[]), there, "two days later, and nothing has run");
+        let catch_up = for_slot("a", "t", 1, RunStatus::Done, 2 * day, 80);
+        assert_eq!(missed(&[catch_up.clone()]), there, "the run that caught up");
+        let next = |status, late| vec![catch_up.clone(), for_slot("b", "t", 2, status, 60, late)];
+        assert_eq!(missed(&next(RunStatus::Failed, 0)), there, "the next one failed");
+        assert_eq!(missed(&next(RunStatus::Done, 30)), there, "the next one started late");
+        assert_eq!(missed(&next(RunStatus::Running, 0)), there, "the next one is not over");
+        assert_eq!(missed(&next(RunStatus::Done, 1)), (0, None), "and now it ended well");
+    }
+
+    #[test]
+    fn seen_slots_come_back_only_for_a_new_gap() {
+        let tasks = vec![scheduled(task("t", "demo"), ago(-60))];
         let mut inp = input(&tasks, &[]);
-        inp.skipped = vec![SkippedSlots {
-            task_id: "t".into(),
-            at: ago(50),
-            count: 2,
-            first: ago(120),
-            last: ago(60),
-            reason: Some("not_running".into()),
-        }];
+        inp.gaps.skipped = vec![gap("t", 300, 4, 360, 310, None)];
+        inp.gaps.seen.insert("t".into(), ago(300));
         let r = report(&inp);
-        assert!(
-            r.attention[0]
-                .reason
-                .ends_with("never fired: nothing was running to fire them"),
-            "{}",
-            r.attention[0].reason
-        );
+        assert!(r.attention.is_empty(), "{:?}", r.attention);
+        assert_eq!((r.schedules[0].state, r.schedules[0].skipped), (ScheduleState::Due, 0));
+        assert_eq!(r.schedules[0].missed.map(|m| m.count), Some(4), "still on record");
+        inp.gaps.skipped.push(gap("t", 50, 1, 60, 60, None));
+        let r = report(&inp);
+        assert!(r.attention[0].reason.starts_with("1 slot "), "{}", r.attention[0].reason);
+        assert_eq!((r.attention[0].since, r.schedules[0].skipped_at), (ago(50), Some(ago(50))), "either place marks the same gaps as seen");
+        assert_eq!(r.attention[0].slot, Some(ago(60)));
+    }
+
+    #[test]
+    fn health_counts_missed_slots_where_they_were_missed() {
+        let day = 24 * 60;
+        let tasks = vec![scheduled(task("t", "demo"), ago(-60)), scheduled(task("u", "other"), ago(-60))];
+        let mut inp = input(&tasks, &[]);
+        inp.detail = true;
+        inp.gaps.skipped = vec![
+            gap("t", 30, 2, 90, 45, None),
+            gap("t", 3 * day, 3, 3 * day + 90, 3 * day + 10, None),
+            gap("u", 9 * day, 7, 9 * day + 5, 9 * day + 5, None),
+            gap("gone", 30, 100, 90, 45, None),
+        ];
+        let counts = |r: &OperationsReport| (r.health.current.missed_slots, r.health.previous.missed_slots);
+        let r = report(&inp);
+        assert_eq!(counts(&r), (5, 7));
+        let days: Vec<u32> = r.health.current.days.iter().map(|d| d.missed_slots).collect();
+        assert_eq!(days, [0, 0, 0, 3, 0, 0, 2]);
+        inp.scope = Some(ScopeFilter::exactly("other"));
+        assert_eq!(counts(&report(&inp)), (0, 7));
     }
 
     #[test]
@@ -2799,31 +2960,10 @@ mod tests {
     fn skipped_slots_become_one_missed_exception_per_task() {
         let tasks = vec![scheduled(task("t", "demo"), ago(-60))];
         let mut inp = input(&tasks, &[]);
-        inp.skipped = vec![
-            SkippedSlots {
-                task_id: "t".into(),
-                at: ago(100),
-                count: 2,
-                first: ago(300),
-                last: ago(240),
-                reason: Some("not_running".into()),
-            },
-            SkippedSlots {
-                task_id: "t".into(),
-                at: ago(50),
-                count: 1,
-                first: ago(120),
-                last: ago(120),
-                reason: Some("still_active".into()),
-            },
-            SkippedSlots {
-                task_id: "gone".into(),
-                at: ago(50),
-                count: 1,
-                first: ago(120),
-                last: ago(120),
-                reason: None,
-            },
+        inp.gaps.skipped = vec![
+            gap("t", 100, 2, 300, 240, Some("daemon_down")),
+            gap("t", 50, 1, 120, 120, Some("still_active")),
+            gap("gone", 50, 1, 120, 120, None),
         ];
         let r = report(&inp);
         assert_eq!(r.attention.len(), 1);
@@ -2838,7 +2978,7 @@ mod tests {
             e.reason
         );
         assert!(
-            e.reason.contains("2 as nothing was running to fire them"),
+            e.reason.contains("2 as the daemon was not running"),
             "{}",
             e.reason
         );

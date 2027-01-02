@@ -63,7 +63,7 @@ export function drawerHtml(tab, { name, runs, rows, at, waiting, done, agents, o
       r.reason ? `<div class="why ${toneOf(r)}">${fold(r.reason, 3, `why:${r.key}`, { scope: r.scope })}</div>` : ""}`).join("");
     const working = at.map(({ run, note }) => row(keyFor(run.scope),
       taskLink(run.task_id, run.run_id, { label: run.task_title, scope: run.scope }),
-      `${statusBadge(run.status)} ${agentLink(run.scope, run.agent)} · ${here(run.scope)}${esc(note)} · ${ageText((Date.now() - Date.parse(run.started_at)) / 1000)}`)).join("");
+      `${statusBadge(run.status)} ${agentLink(run.scope, run.agent)} · ${here(run.scope)}${esc(note)} · ${ageText((Date.now() - Date.parse(run.started_at)) / 1000)}${run.late ? `<br>${esc(run.late)}` : ""}`)).join("");
     return section("Needs attention", trouble) + (section("Working now", working) || (trouble ? "" : none("Nothing is running here.")));
   }
   if (tab === "waiting") {
@@ -90,7 +90,7 @@ export function drawerHtml(tab, { name, runs, rows, at, waiting, done, agents, o
 
 /// The order agents are listed in: what needs a look, then who is at work.
 export function agentsHere(scopes, open, within) {
-  const rank = { "does not start": 0, "waits for you": 1, working: 2, free: 3, "starts when needed": 4 };
+  const rank = { "does not start": 0, "waits for you": 1, "answered, not picked up yet": 2, working: 3, free: 4, "starts when needed": 5 };
   return scopes.filter((s) => !within || within.has(s.name))
     // The bare default harness is shown only while it is actually working.
     .flatMap((s) => s.agents

@@ -291,6 +291,16 @@ impl TaskStore for ScopedStores {
         self.ledger.entries_of_kinds(kinds, since).await
     }
 
+    // The trait's defaults for these two would read the whole journal and
+    // every run of the task.
+    async fn slot_gap_entries(&self) -> Result<Vec<(String, TaskEntry)>> {
+        self.ledger.slot_gap_entries().await
+    }
+
+    async fn last_kept_slot(&self, task_id: &str, on_time: chrono::Duration) -> Result<Option<DateTime<Utc>>> {
+        self.ledger.last_kept_slot(task_id, on_time).await
+    }
+
     async fn append_status(&self, change: &StatusChange) -> Result<()> {
         self.ledger.append_status(change).await
     }
@@ -414,6 +424,26 @@ mod tests {
         let mut by_scope = HashMap::new();
         by_scope.insert("b".to_string(), b);
         ScopedStores::new(ledger, by_scope)
+    }
+
+    /// A default of the trait compiles here as well and answers nothing, or
+    /// answers it slowly (`#492`): every method is delegated by hand.
+    #[test]
+    fn no_method_is_left_to_the_traits_default() {
+        let source = include_str!("../../factory-process/src/store.rs");
+        let methods: Vec<&str> = source
+            .split_once("pub trait TaskStore")
+            .unwrap()
+            .1
+            .lines()
+            .take_while(|line| *line != "}")
+            .filter_map(|line| line.trim_start_matches("    ").strip_prefix("async fn "))
+            .map(|rest| rest.split('(').next().unwrap())
+            .collect();
+        assert!(methods.len() > 20, "{methods:?}");
+        let here = include_str!("stores.rs").split("#[cfg(test)]").next().unwrap();
+        let left: Vec<_> = methods.iter().filter(|name| !here.contains(&format!("async fn {name}("))).collect();
+        assert!(left.is_empty(), "left to the trait's default: {left:?}");
     }
 
     #[tokio::test]

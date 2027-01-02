@@ -61,6 +61,7 @@ import {
   fmtAge,
   groupByReason,
   kindLabel,
+  missedText,
   multipleGeometry,
   readSeen,
   scatterGeometry,
@@ -71,6 +72,7 @@ import {
   serverNow,
   sinceLastLooked,
   trend,
+  workedNow,
   utcStamp,
 } from "./operations-model.js";
 import { choiceOf, pickHint, pickProblem } from "./choice-model.js";
@@ -289,7 +291,7 @@ export function groupedRows(groups, row) {
 
 /// The rarer actions, and cancel (which is scrap), sit in the row's menu --
 /// as does everything after the first: a row has one button (#415).
-const RARE = ["cancel", "skip_next", "pause_schedule"];
+const RARE = ["cancel", "skip_next", "pause_schedule", "mark_seen"];
 
 function actionButtons(row, actions) {
   // A phone has room for the line and its menu only.
@@ -456,7 +458,7 @@ function agingChartHtml(group, elapsed) {
   const lineLabels = g.lines.map((l) => `<span class="ops-plabel" style="top:${l.labelY.toFixed(1)}px">${esc(l.name)} ${esc(fmtAge(l.v))}</span>`).join("");
   const dots = g.dots.map((d) => {
     const pace = d.pace ? PACE_LABELS[d.pace] : "no pace";
-    const title = `${d.title} · ${d.stage} ${fmtAge(d.age)} · ${pace} (${basisText(d.basis)})`;
+    const title = `${d.title} · ${d.stage} ${fmtAge(d.age)} · ${pace} (${basisText(d.basis)})${d.note ? ` · ${d.note}` : ""}`;
     return dot(`ops-dot ${d.paceClass}`, d, title);
   }).join("");
   const xLabels = g.columns.map((c) => `<span style="left:${c.cx}%">${esc(c.stage)}</span>`).join("");
@@ -480,16 +482,23 @@ function agingHtml() {
   const legend = PACES.map((p) => `<span><i class="pace-${p}"></i>${esc(PACE_LABELS[p])}</span>`).join("")
     + `<span><i class="pace-none"></i>no pace</span>`;
   const all = groups.flatMap((g) => g.items);
-  const table = tableBlock("Aging WIP as a table", ["Task", "Scope", "Stage", "Age", "Pace", "Judged"],
-    all.map((it) => [taskLink(it.task_id, it.run_id, { label: it.title, scope: it.scope }), scopeLink(it.scope), esc(it.stage), esc(fmtAge(it.age_s + since)), esc(it.pace ? PACE_LABELS[it.pace] : "—"), esc(basisText(it.basis))]));
+  const table = tableBlock("Aging WIP as a table", ["Task", "Scope", "Stage", "Age", "Worked", "Pace", "Judged"],
+    all.map((it) => [taskLink(it.task_id, it.run_id, { label: it.title, scope: it.scope }), scopeLink(it.scope), esc(it.stage), esc(fmtAge(it.age_s + since)), esc(it.run_id ? fmtAge(workedNow(it, since)) : "—"), esc(it.pace ? PACE_LABELS[it.pace] : "—"), esc(basisText(it.basis))]));
   if (!groups.length) return `<section class="dcard ops-card ops-idle"><h3>Aging WIP<span class="r">Nothing is in progress.</span></h3></section>`;
   // The scopes with the most in progress first, four at a time: fifteen
   // charts in a column are not read (#415).
+  // Late and still at work (#492): said here, beside the run, and not among
+  // the problems.
+  const late = all.filter((it) => it.note);
+  const notes = late.length ? `<div class="stngrp">Later than expected, and still at work</div>
+    ${late.map((it) => `<div class="ops-wf"><span>${taskLink(it.task_id, it.run_id, { label: it.title, scope: it.scope })}</span>
+      <span class="sub">${scopeLink(it.scope)} · ${esc(it.note)}</span></div>`).join("")}` : "";
   const list = paged("aging", [...groups].sort((a, b) => b.items.length - a.items.length), 4);
   return `<section class="dcard ops-card">
-    <h3>Aging WIP${hint("Age of work still in progress against past cycle times, on a log scale. Dashed lines are the scope's p50, p70, p85 and p95 cycle times. A dot's colour is judged against its task's estimate when it has one, else the task's own history once it has five finished runs, else its agent's in this scope — hover a dot to see which. Click one to open its run.")}</h3>
+    <h3>Aging WIP${hint("How long the work still in progress has taken against what past runs took, on a log scale; time a run was blocked does not count. Dashed lines are the scope's p50, p70, p85 and p95. A dot's colour is judged against its task's estimate when it has one, else the task's own history once it has five finished runs, else its agent's in this scope — hover a dot to see which. Click one to open its run.")}</h3>
     <div class="chleg">${legend}</div><div class="ops-aging-grid">${list.rows.map((g) => agingChartHtml(g, since)).join("")}</div>
     ${list.more}
+    ${notes}
     ${table}
   </section>`;
 }
@@ -582,7 +591,7 @@ function healthHtml() {
     ${head}
     <div class="ops-mults">${MULTIPLES.map((m) => multipleHtml(m, cur, prev)).join("")}${TILES.map((t) => tileHtml(t, cur, prev)).join("")}</div>
     <div class="chleg"><span><i class="l-cur"></i>this ${esc(windowKey)}</span><span><i class="l-ghost"></i>the ${esc(windowKey)} before</span>
-      <span>${cur.finished} finished · ${cur.interventions} intervention${cur.interventions === 1 ? "" : "s"} by a person</span></div>
+      <span>${cur.finished} finished · ${cur.interventions} intervention${cur.interventions === 1 ? "" : "s"} by a person · ${cur.missed_slots || 0} slot${cur.missed_slots === 1 ? "" : "s"} missed by schedules (${prev.missed_slots || 0} before)</span></div>
     ${multTable}
     <div class="stngrp">Failed or cancelled, by why</div>
     ${kindHtml}
@@ -606,7 +615,8 @@ function schedulesHtml() {
       <tbody>${list.rows.map((r) => {
         const row = { ...r, key: `sched|${r.task_id}` };
         const late = r.last_late_s !== undefined && r.last_late_s !== null ? `last start ${fmtAge(r.last_late_s)} after its slot` : "";
-        const extra = [r.skipped ? `${r.skipped} slot${r.skipped === 1 ? "" : "s"} passed over` : "", r.retrying ? "a retry fires first" : ""].filter(Boolean).join(" · ");
+        // One whose slots were missed longer ago than the window still says so.
+        const extra = [missedText(r.missed, formatTime) || (r.skipped ? `${r.skipped} slot${r.skipped === 1 ? "" : "s"} missed` : ""), r.retrying ? "a retry fires first" : ""].filter(Boolean).join(" · ");
         return `<tr class="row" data-open="${esc(JSON.stringify(taskLayer(r.task_id)))}">
           <td>${taskLink(r.task_id, null, { label: r.title, scope: r.scope })} <span class="sub">${scopeLink(r.scope)}</span></td>
           <td><span class="ops-state st-${esc(r.state)}" title="${esc([extra, late].filter(Boolean).join(" · "))}">${esc(r.state)}</span>${extra ? ` <span class="sub">${esc(extra)}</span>` : ""}</td>
@@ -621,7 +631,7 @@ function schedulesHtml() {
     ${nodes.map((t) => { const o = describeWorkflowOrigin(t.workflow_origin); return `<div class="ops-wf"><span>${taskLink(t)}</span>
       <span class="sub">${scopeLink(t.scope)} · <a href="${esc(o.href)}">${esc(o.label)}</a></span></div>`; }).join("")}` : "";
   return `<section class="dcard ops-card">
-    <h3>Schedules${hint("Late, missed and paused first. Times are yours; the cron's own zone is in each schedule's tooltip.")}${filter}</h3>
+    <h3>Schedules${hint("Late, missed and paused first. Missed means it has not worked on time since; what it missed in the health window stays beside it. Times are yours; the cron's own zone is in each schedule's tooltip.")}${filter}</h3>
     ${body}
     ${wf}
   </section>`;

@@ -102,6 +102,21 @@ pub trait TaskStore: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Every entry about slots a schedule passed over, and about somebody
+    /// having seen them, oldest first, each with the id of its task: however
+    /// old, because a gap is over when the schedule works again and not after
+    /// a time (`slot_gaps`, `#492`).
+    async fn slot_gap_entries(&self) -> Result<Vec<(String, TaskEntry)>> {
+        self.entries_of_kinds(&[crate::slot_gaps::SKIPPED_KIND, crate::slot_gaps::SEEN_KIND], chrono::DateTime::UNIX_EPOCH).await
+    }
+
+    /// The newest slot of this task that was kept (`slot_gaps::last_kept_slot`),
+    /// however many runs ago: what ended a gap may be older than every run the
+    /// report reads.
+    async fn last_kept_slot(&self, task_id: &str, on_time: chrono::Duration) -> Result<Option<chrono::DateTime<chrono::Utc>>> {
+        Ok(crate::slot_gaps::last_kept_slot(&self.runs(task_id, u32::MAX).await?, on_time))
+    }
+
     /// Tasks whose `next_run_at` has come.
     async fn due(&self, now: chrono::DateTime<chrono::Utc>) -> Result<Vec<Task>>;
 

@@ -218,6 +218,8 @@ impl Engine {
             // Moving a schedule's next slot is editing the task, exactly as
             // pausing it through `task.update` is (`#106`).
             Request::TaskSkipNext { .. } => Grant::TaskEdit,
+            // What the owner has looked at is the owner's word (`#492`).
+            Request::TaskSlotsSeen { .. } => return Needs::Owner,
             // The harness saying a turn ended is a report on the run in
             // everything but who is speaking: same token, same authority.
             // An orchestrator's decision is its decision task's report.
@@ -1569,6 +1571,18 @@ mod tests {
         assert!(!allowed(&e, &wearing("everything"), request.clone()).await);
         assert!(!allowed(&e, &foreman(), request.clone()).await);
         assert!(!allowed(&e, &worker("w"), request).await);
+    }
+
+    /// What the owner has looked at is not an agent's to say (#492).
+    #[tokio::test]
+    async fn marking_missed_slots_as_seen_is_the_owners_alone() {
+        let e = engine_with_roles("roles:\n  everything:\n    grants: ['*']\n    reach: scope\n");
+        task_in(&e, "here", "demo", "w").await;
+        let seen = || Request::TaskSlotsSeen { id: "here".into(), reason: None, through: None };
+        assert!(allowed(&e, &Caller::Owner, seen()).await);
+        for caller in [wearing("everything"), foreman(), worker("w")] {
+            assert!(!allowed(&e, &caller, seen()).await, "{caller:?}");
+        }
     }
 
     /// Cleaning is the owner's alone, of one agent as of the whole run: no

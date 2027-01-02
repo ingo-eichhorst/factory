@@ -20,12 +20,13 @@
 //!   a blocked run's newest `blocked` entry is its reason, in its agent's
 //!   own words (or the runtime's, for a block a lifecycle hook reported).
 //! * **Journal-only facts**: one `TaskStore::entries_of_kinds` query for
-//!   `schedule_skipped`, `answer` and `run_requested` entries (the owner's
-//!   answers count as interventions; an agent's run requests are left out
-//!   of them), so nothing walks every task's
-//!   whole journal, transcripts and all. A passed-over slot needs a look
-//!   for [`MISSED_LOOKBACK_HOURS`]; after that it is history, and the
-//!   journal still has it.
+//!   `answer` and `run_requested` entries (the owner's answers count as
+//!   interventions; an agent's run requests are left out of them), so
+//!   nothing walks every task's whole journal, transcripts and all.
+//! * **Missed slots**: every `schedule_skipped` and `slots_seen` entry there
+//!   is (`TaskStore::slot_gap_entries`), because a gap ends when the schedule
+//!   works again and not when it is old ([`slot_gaps`], `#492`). For a gap
+//!   from before the history above, its task's newest runs are read too.
 //! * **Standing agents** as the store has them; the model judges only a
 //!   permanent agent, and only on whether its session is there.
 //! Scenario signposts are not a process input. The Dashboard reads L5's
@@ -51,7 +52,8 @@
 //! narrow one beside it, and each is journaled with who asked and why
 //! ([`Asked`]): run again (`task.run`), cancel (`task.cancel`), pause and
 //! resume (`task.update`'s `schedule_paused`), skip the next slot
-//! (`task.skip_next`, [`Engine::skip_next`]), answer a blocked run
+//! (`task.skip_next`, [`Engine::skip_next`]), say that missed slots have been
+//! seen (`task.slots_seen`, [`Engine::slots_seen`], `#492`), answer a blocked run
 //! (`run.answer`, [`Engine::answer_run`]), and close a task with a reason
 //! or reopen it (`task.close`/`task.reopen`, [`Engine::close_task`],
 //! `#122`). Nothing here starts, stops or
@@ -62,9 +64,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Duration, Utc};
 use factory_core::error::{FactoryError, Result};
 use factory_core::operations::{
-    self, HealthWindow, OperationsInput, OperationsReport, ScopeFilter, SkippedSlots,
+    self, HealthWindow, OperationsInput, OperationsReport, ScopeFilter, SlotGaps,
 };
+use factory_core::slot_gaps;
 use factory_core::adapter::agent::UpstreamOutput;
+use factory_core::adapter::TaskStore;
 use factory_core::choice::{self, Waiting};
 use factory_core::adapter::runtime::RuntimeStatus;
 use factory_core::run::{FailKind, RunStatus};
@@ -79,9 +83,6 @@ use crate::schedule;
 /// less: the pace percentiles and the dead set want more history than a
 /// seven-day window and its predecessor hold.
 const HISTORY_DAYS: i64 = 60;
-
-/// How long a passed-over slot stays in the attention queue.
-const MISSED_LOOKBACK_HOURS: i64 = 24;
 
 /// How much of an open run's journal is read for its last word and its
 /// block reason. An open run has not written its transcript yet, and a
@@ -289,6 +290,44 @@ impl L4Service<'_> {
         .await;
         self.wiring.bus().publish(factory_core::event::Event::TaskUpdated { task: updated.clone() });
         Ok(updated)
+    }
+
+    /// `Request::TaskSlotsSeen` (`#492`): the owner has seen that this task
+    /// missed slots. Its entry leaves the attention queue and comes back only
+    /// for a gap recorded later; the history keeps all of them.
+    ///
+    /// `through`, when given, is the `since` of the entry the caller was
+    /// looking at: a gap recorded after it stays, because they have not seen it.
+    pub(crate) async fn slots_seen(&self, id: &str, through: Option<DateTime<Utc>>, asked: &Asked) -> Result<Task> {
+        let task = self.require(id).await?;
+        let entries = self.state.store.slot_gap_entries().await?;
+        let gaps = SlotGaps::read(entries.iter().map(|(task, entry)| (task.as_str(), entry)));
+        let kept = self.state.store.last_kept_slot(id, on_time(self.wiring.snapshot().config.daemon.tick_seconds)).await?;
+        let open: Vec<_> = gaps.open(id, kept).filter(|gap| through.is_none_or(|at| gap.at <= at)).collect();
+        let (Some(first), Some(last), Some(recorded)) =
+            (open.iter().map(|gap| gap.first).min(), open.iter().map(|gap| gap.last).max(), open.iter().map(|gap| gap.at).max())
+        else {
+            return Err(FactoryError::BadRequest(
+                "no missed slots of this task are waiting to be looked at: they are over, or were marked as seen before".into(),
+            ));
+        };
+        let count: u32 = open.iter().map(|gap| gap.count).sum();
+        let entry = asked.entry(
+            slot_gaps::SEEN_KIND,
+            format!(
+                "{count} missed slot{} between {} and {} marked as seen {}",
+                if count == 1 { "" } else { "s" },
+                first.to_rfc3339(),
+                last.to_rfc3339(),
+                asked.words(),
+            ),
+            serde_json::json!({ "through": recorded, "count": count, "first": first, "last": last }),
+        );
+        // Not `self.entry`, which only warns: this entry is the whole effect.
+        self.state.store.append_entry(id, &entry).await?;
+        self.wiring.bus().publish(factory_core::event::Event::TaskEntry { id: id.to_string(), entry });
+        self.wiring.bus().publish(factory_core::event::Event::TaskUpdated { task: task.clone() });
+        Ok(task)
     }
 
     /// `Request::TaskClose` (`#122`): dispose of a task on purpose, with a
@@ -743,6 +782,33 @@ impl Composed {
     }
 }
 
+/// How late a run may start and still have kept its slot, on an instance that
+/// ticks every `tick_seconds`.
+fn on_time(tick_seconds: u64) -> Duration {
+    slot_gaps::on_time(late_after(tick_seconds))
+}
+
+/// Two ticks: a slot the next tick is about to fire is not late.
+fn late_after(tick_seconds: u64) -> Duration {
+    Duration::seconds(2 * tick_seconds as i64)
+}
+
+/// Every gap on record but those that were over before `runs_from`, where
+/// `runs`, the report's history, begins: it could not see that they are.
+async fn slot_gaps_on_record(store: &dyn TaskStore, runs: &[factory_core::run::Run], runs_from: DateTime<Utc>, tick_seconds: u64) -> Result<SlotGaps> {
+    let entries = store.slot_gap_entries().await?;
+    let mut gaps = SlotGaps::read(entries.iter().map(|(task, entry)| (task.as_str(), entry)));
+    let older: BTreeSet<String> = gaps.skipped.iter().filter(|gap| gap.last < runs_from).map(|gap| gap.task_id.clone()).collect();
+    for task in older {
+        let mut kept = slot_gaps::last_kept_slot(runs.iter().filter(|run| run.task_id == task), on_time(tick_seconds));
+        if kept.is_none() {
+            kept = store.last_kept_slot(&task, on_time(tick_seconds)).await?;
+        }
+        gaps.skipped.retain(|gap| gap.task_id != task || gap.last >= runs_from || !gap.is_over(kept));
+    }
+    Ok(gaps)
+}
+
 /// What `answer_task` did with an answer, or left for its caller to start.
 pub(crate) enum Answered {
     /// Typed into this attempt's open session.
@@ -750,22 +816,6 @@ pub(crate) enum Answered {
     /// The session is gone: start an attempt that resumes `prev`'s
     /// conversation, with `note` carrying the question and the answer.
     Resume { prev: Box<factory_core::run::Run>, note: UpstreamOutput, picked: Option<Picked> },
-}
-
-/// A `schedule_skipped` entry read back into the model's shape. One the
-/// scheduler wrote without its data -- none should exist -- is left out
-/// rather than guessed at.
-fn skipped_slots(task_id: String, entry: &TaskEntry) -> Option<SkippedSlots> {
-    let data = entry.data.as_ref()?;
-    let time = |key: &str| data.get(key).and_then(|v| serde_json::from_value::<DateTime<Utc>>(v.clone()).ok());
-    Some(SkippedSlots {
-        task_id,
-        at: entry.at,
-        count: data.get("count")?.as_u64()? as u32,
-        first: time("first")?,
-        last: time("last")?,
-        reason: data.get("reason").and_then(|v| v.as_str()).map(str::to_string),
-    })
 }
 
 
@@ -1135,6 +1185,139 @@ mod tests {
         assert_eq!(of(&missed.id), vec![ExceptionKind::ScheduleMissed]);
         let row = report.schedules.iter().find(|r| r.task_id == missed.id).unwrap();
         assert!(row.skipped > 0);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A scheduled task whose newest gap, `hours` ago, was written down.
+    async fn with_gap(engine: &Engine, title: &str, hours: i64) -> Task {
+        let task = task_in(engine, "demo", title, Some(Schedule::Every { seconds: 3600 })).await;
+        gap_of(engine, &task.id, hours).await;
+        task
+    }
+
+    async fn gap_of(engine: &Engine, task_id: &str, hours: i64) {
+        let slot = Utc::now() - Duration::hours(hours);
+        let mut entry = TaskEntry::new("scheduler", slot_gaps::SKIPPED_KIND, "2 slots passed")
+            .with_data(serde_json::json!({ "count": 2, "first": slot - Duration::hours(1), "last": slot, "reason": "daemon_down" }));
+        entry.at = slot + Duration::minutes(1);
+        engine.l4.store.append_entry(task_id, &entry).await.unwrap();
+    }
+
+    /// A run that starts now, for a slot `late` ago or for none.
+    async fn run_for_slot(engine: &Engine, task_id: &str, late: Option<Duration>, status: RunStatus) {
+        let new = NewRun {
+            task_id: task_id.into(),
+            trigger: Trigger::Schedule,
+            agent: "shell".into(),
+            adapter: "shell".into(),
+            runtime: "quiet".into(),
+            token: "tok".into(),
+            queued_at: Some(Utc::now()),
+            scheduled_for: late.map(|late| Utc::now() - late),
+        };
+        let run = engine.l4.store.create_run(&new).await.unwrap();
+        let patch = RunPatch { status: Some(status), ended_at: Some(Utc::now()), ..Default::default() };
+        engine.l4.store.update_run(&run.id, &patch).await.unwrap();
+    }
+
+    async fn says_missed(engine: &Engine, task_id: &str) -> bool {
+        let report = engine.operations_report(None, HealthWindow::Week, false).await.unwrap();
+        report.attention.iter().any(|e| e.kind == ExceptionKind::ScheduleMissed && e.task_id.as_deref() == Some(task_id))
+    }
+
+    /// Issue #492: gone because the schedule works again, and for no other
+    /// reason -- not the day that passed, the run that caught up, one that
+    /// failed, or one somebody started.
+    #[tokio::test]
+    async fn missed_slots_stay_listed_until_a_later_slot_is_kept() {
+        let (engine, _, root) = test_engine();
+        let task = with_gap(&engine, "nightly import", 30).await;
+        assert!(says_missed(&engine, &task.id).await, "more than a day ago, and still not kept");
+
+        run_for_slot(&engine, &task.id, Some(Duration::hours(30)), RunStatus::Done).await;
+        assert!(says_missed(&engine, &task.id).await, "the run that caught up");
+        run_for_slot(&engine, &task.id, Some(Duration::minutes(10)), RunStatus::Done).await;
+        assert!(says_missed(&engine, &task.id).await, "a later slot, ten minutes late");
+        run_for_slot(&engine, &task.id, None, RunStatus::Done).await;
+        assert!(says_missed(&engine, &task.id).await, "for no slot");
+        run_for_slot(&engine, &task.id, Some(Duration::seconds(30)), RunStatus::Failed).await;
+        assert!(says_missed(&engine, &task.id).await, "on time, and failed");
+
+        run_for_slot(&engine, &task.id, Some(Duration::seconds(30)), RunStatus::Done).await;
+        assert!(!says_missed(&engine, &task.id).await, "on time and done");
+        // What was missed stays on record.
+        let report = engine.operations_report(None, HealthWindow::Week, false).await.unwrap();
+        assert_eq!(report.health.current.missed_slots, 2);
+        let row = report.schedules.iter().find(|r| r.task_id == task.id).unwrap();
+        assert_eq!((row.skipped, row.missed.map(|m| m.count)), (0, Some(2)));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_gap_older_than_the_history_goes_only_by_the_runs_of_its_task() {
+        let (engine, _, root) = test_engine();
+        let (broken, fixed) = (with_gap(&engine, "never again", 24 * 200).await, with_gap(&engine, "works again", 24 * 200).await);
+        run_for_slot(&engine, &fixed.id, Some(Duration::seconds(5)), RunStatus::Done).await;
+        assert!(says_missed(&engine, &broken.id).await);
+        assert!(!says_missed(&engine, &fixed.id).await);
+
+        // However many runs have failed since it worked again.
+        for _ in 0..30 {
+            run_for_slot(&engine, &fixed.id, Some(Duration::seconds(5)), RunStatus::Failed).await;
+        }
+        // The run that ended it is not among those the report was given.
+        let store = &*engine.l4.store;
+        let gaps = slot_gaps_on_record(store, &[], Utc::now() - Duration::days(60), 5).await.unwrap();
+        assert_eq!(gaps.skipped.iter().map(|g| g.task_id.as_str()).collect::<Vec<_>>(), vec![broken.id.as_str()]);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Issue #492: seen is the owner's word about the gaps there are, and
+    /// says nothing about the next one.
+    #[tokio::test]
+    async fn missed_slots_marked_as_seen_come_back_only_for_a_new_gap() {
+        let (engine, _, root) = test_engine();
+        let task = with_gap(&engine, "nightly import", 30).await;
+        let shown = engine.operations_report(None, HealthWindow::Week, false).await.unwrap();
+        let entry = shown.attention.iter().find(|e| e.kind == ExceptionKind::ScheduleMissed).unwrap();
+        assert!(entry.actions.contains(&operations::Action::MarkSeen));
+        gap_of(&engine, &task.id, 3).await;
+
+        // One that was written down after the list was read is not seen.
+        engine.l4_service().slots_seen(&task.id, Some(entry.since), &owner("the host was being moved")).await.unwrap();
+        assert!(says_missed(&engine, &task.id).await);
+        engine.l4_service().slots_seen(&task.id, None, &Asked::new(&Caller::Owner, None)).await.unwrap();
+        assert!(!says_missed(&engine, &task.id).await);
+
+        let entries = engine.l4.store.entries(&task.id, 50).await.unwrap();
+        let seen: Vec<_> = entries.iter().filter(|e| e.kind == slot_gaps::SEEN_KIND).collect();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].message.contains("2 missed slots") && seen[0].message.contains("by the owner: the host was being moved"), "{}", seen[0].message);
+        assert_eq!(seen[0].data.as_ref().unwrap()["count"], 2);
+
+        let again = engine.l4_service().slots_seen(&task.id, None, &owner("twice")).await.unwrap_err();
+        assert!(again.to_string().contains("no missed slots"), "{again}");
+        gap_of(&engine, &task.id, 1).await;
+        assert!(says_missed(&engine, &task.id).await, "a new gap");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The entry is all that marking does, so one that was not written is an
+    /// error to whoever asked and not a line in the log.
+    #[tokio::test]
+    async fn slots_are_not_said_to_be_seen_when_that_could_not_be_written() {
+        let (engine, _, root) = test_engine_with(|root| Arc::new(SqliteStore::open(&root.join("test.sqlite")).unwrap()));
+        let task = with_gap(&engine, "nightly import", 30).await;
+        rusqlite::Connection::open(root.join("test.sqlite"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON task_entries WHEN json_extract(NEW.data, '$.kind') = 'slots_seen'
+                 BEGIN SELECT RAISE(FAIL, 'the disk is full'); END;",
+            )
+            .unwrap();
+        let refused = engine.l4_service().slots_seen(&task.id, None, &owner("seen")).await.unwrap_err();
+        assert!(refused.to_string().contains("the disk is full"), "{refused}");
+        assert!(says_missed(&engine, &task.id).await);
         std::fs::remove_dir_all(root).ok();
     }
 

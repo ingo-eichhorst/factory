@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { layoutSite, modelScopes, nodeOf } from "../js/site-model.js";
+import { joinAttention, layoutSite, modelScopes, nodeOf } from "../js/site-model.js";
 import {
   toneOf, troubleLine, waitingOf, quietWaiting, finishedToday, roomList, roomFor, cutRooms, occupants, floorPlan,
-  vansOf, poses, pointAt, endOf, sentence, vanText, MAX_ROOMS, SPEED, VAN, ageText, workingAt, agentState, NAME_STRIP,
+  vansOf, poses, pointAt, endOf, sentence, vanText, MAX_ROOMS, SPEED, VAN, ageText, workingAt, agentState, NAME_STRIP, withReport,
 } from "../js/site-work.js";
-import { inboxItems } from "../js/operations-model.js";
+import { attentionRows, inboxItems } from "../js/operations-model.js";
 import { demoSite } from "./fixtures/site-demo.js";
 
 const NOW = Date.parse("2030-03-04T14:00:00Z");
@@ -175,6 +175,61 @@ test("the site in a sentence", () => {
     "5 agents are working. 1 task waits for you, 2 tasks are stuck, 1 agent does not start.");
   assert.equal(sentence([], []), "Nobody is working. Nothing is stuck.");
   assert.equal(sentence([], [], false), "Nobody is working. What is stuck could not be read.");
+});
+
+/// Issue #492: a question that was answered is the agent's to pick up, and
+/// every place on the page says so.
+test("an answered question waits for nobody", () => {
+  const d = demoSite("trouble");
+  const question = d.operations.attention.find((e) => e.kind === "blocked");
+  question.answered_at = new Date(NOW - 60000).toISOString();
+  const rows = inboxItems(d.operations);
+  const runs = withReport(d.site.runs, d.operations);
+  assert.equal(sentence(runs, rows),
+    "5 agents are working. 1 answer is not picked up yet, 2 tasks are stuck, 1 agent does not start.");
+  assert.equal(troubleLine(rows.filter((r) => r.scope === "ledger")), "answered, not picked up yet, 2\u00a0h");
+
+  const held = runs.find((r) => r.run_id === question.run_id);
+  assert.equal(agentState({ name: held.agent, declared: true, state: "ready" }, held.scope, runs), "answered, not picked up yet");
+  const [van] = vansOf(layout(d), [held], NOW, new Map());
+  assert.equal(van.state, "answered");
+  assert.match(vanText(van, "2 h"), /answered, not picked up yet/);
+  assert.equal(poses([van], NOW)[0].moving, false, "nobody is at work on it");
+  const inside = floorPlan({ inner: INNER, areas: areasOf(d, held.scope), runs: [held], scope: scopeOf(d, held.scope), waiting: nothing, done: 0, failed: 0 });
+  assert.equal(inside.figures[0].tone, null);
+  // Without the answer it waits for a person, in all of them.
+  const [asked] = withReport([held], { attention: [] });
+  assert.equal(vansOf(layout(d), [asked], NOW, new Map())[0].state, "waiting");
+  assert.equal(floorPlan({ inner: INNER, areas: [], runs: [asked], scope: scopeOf(d, held.scope), waiting: nothing, done: 0, failed: 0 }).figures[0].tone, "warn");
+});
+
+/// Issue #492: one report, one number of problems, wherever it is counted.
+test("the strip, the signs, the sentence, the Inbox and Operations count the same entries", () => {
+  const d = demoSite("trouble");
+  const now = new Date(NOW).toISOString();
+  const more = (kind, scope, extra) => ({ kind, severity: "medium", scope, since: now, age_s: 60, actions: [], reason: "", ...extra });
+  d.operations.attention.push(
+    more("schedule_missed", "handbook", { task_id: "t-missed", title: "Rebuild the index" }),
+    more("suspected_stuck", "core", { task_id: "t-quiet", run_id: "r-quiet", title: "Sort the parcels", also: ["aging"] }),
+  );
+  // Late and at work: said beside its run, and no problem anywhere.
+  const late = d.site.runs.find((r) => r.status === "running");
+  d.operations.aging.items = [{ run_id: late.run_id, task_id: late.task_id, title: late.task_title, scope: late.scope, stage: "running", age_s: 9000, worked_s: 9000, note: "running for 2.5h, past the high bound of its estimate (2h)" }];
+
+  const rows = inboxItems(d.operations);
+  const count = d.operations.attention.length;
+  assert.equal(rows.length, count, "the Inbox, and the strip above the plan");
+  assert.equal(attentionRows(d.operations).length, count, "Operations");
+  const signs = joinAttention(layout(d), rows);
+  const onPlaces = [...signs.at.values()].flat().length;
+  assert.equal(onPlaces + signs.elsewhere.length, count, "the signs on the places");
+  assert.equal(signs.within.get("meadowbrook") + signs.elsewhere.length, count, "the area that holds them all");
+  const said = sentence(d.site.runs, rows).split(". ")[1].match(/\d+/g).map(Number);
+  assert.equal(said.reduce((a, b) => a + b, 0), count, "the sentence");
+
+  const shown = withReport(d.site.runs, d.operations);
+  assert.match(shown.find((r) => r.run_id === late.run_id).late, /past the high bound/);
+  assert.equal(shown.filter((r) => r.late).length, 1);
 });
 
 test("ages are whole units, spelled", () => {

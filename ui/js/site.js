@@ -28,7 +28,7 @@ import { layoutSite, modelScopes, huesOf, joinAttention, stageAspect } from "./s
 import { createScene } from "./site-scene.js";
 import {
   waitingOf, finishedToday, troubleLine, worstTone, roomList, occupants, vansOf, vanText, workingAt, ageText,
-  sentence,
+  sentence, withReport,
 } from "./site-work.js";
 import { stripHtml, drawerHtml, agentsHere, aboutHtml, siteAboutHtml, layerOfRow } from "./site-panel.js";
 import { onMore, relPath, setHtml } from "./ui.js";
@@ -36,7 +36,8 @@ import { agentLayer, pickTab, tabsHtml, taskLayer } from "./ui-model.js";
 
 /// Every scope's `/api/site` answer by name, and `null` until one has come.
 let footprint = null;
-let openRuns = [];         // `/api/site`'s runs, open and only just ended
+let served = [];           // `/api/site`'s runs, open and only just ended
+let openRuns = [];         // the same with what the attention report says of them
 const seen = new Map();    // ended run -> when this page first saw it
 let ticking = null;
 let report = null, reportAt = 0;
@@ -69,12 +70,13 @@ export async function loadFootprint() {
   const [site, operations] = await Promise.allSettled([api("/api/site"), api("/api/operations")]);
   if (site.status === "fulfilled") {
     footprint = new Map(site.value.footprint.scopes.map((s) => [s.name, s]));
-    openRuns = site.value.footprint.runs || [];
+    served = site.value.footprint.runs || [];
   }
   if (operations.status === "fulfilled") {
     report = operations.value.report;
     reportAt = Date.now();
   }
+  openRuns = withReport(served, report);
   $("site-loading").hidden = true;
 }
 

@@ -77,6 +77,15 @@ pub fn cycle_time(run: &Run) -> Option<f64> {
     }
 }
 
+/// How long the run has worked: from its start to its end, or to `now`, less
+/// the time it was blocked. What its pace is judged by (#492): an estimate
+/// says how long the work takes, not how long an answer does.
+pub fn worked(run: &Run, now: DateTime<Utc>) -> f64 {
+    let end = run.ended_at.unwrap_or(now);
+    let waiting = run.blocked_since.map_or(0.0, |since| seconds(end - since));
+    (seconds(end - run.started_at) - run.blocked_secs as f64 - waiting).max(0.0)
+}
+
 /// How long the run waited to be dispatched; `None` for a run from before
 /// `queued_at` was recorded -- unknown, not zero.
 pub fn queue_wait(run: &Run) -> Option<f64> {
@@ -430,13 +439,14 @@ pub enum ExceptionKind {
     /// run replaces it, so how far back a failure can surface here is the
     /// history the daemon chooses to hand over.
     FailedExhausted,
-    /// Running past the p85 (medium) or p95 (high) of its pace basis --
-    /// with an estimate, past its high bound or [`ESTIMATE_OVERRUN`] times
-    /// that.
+    /// Worked past the p95 of its pace basis -- with an estimate, past
+    /// [`ESTIMATE_OVERRUN`] times its high bound. Past the p85 or the high
+    /// bound alone it is a note beside the run, and not in the queue (#492).
     Aging,
     /// A slot passed and the task was not dispatched.
     ScheduleLate,
-    /// Slots passed over without firing -- `schedule_skipped`.
+    /// Slots passed over without firing (`schedule_skipped`), and the
+    /// schedule has not worked again since -- see [`crate::slot_gaps`].
     ScheduleMissed,
     /// A permanent agent's session is gone.
     LivenessLost,
@@ -497,8 +507,8 @@ impl ExceptionKind {
 
 /// What a person may do about an exception from where it is shown. Each
 /// maps onto a request (`task.run`, `task.cancel`, `run.answer`,
-/// `task.skip_next`, or `task.update`'s `schedule_paused`); none of them is
-/// taken here.
+/// `task.skip_next`, `task.slots_seen`, or `task.update`'s
+/// `schedule_paused`); none of them is taken here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
@@ -513,6 +523,9 @@ pub enum Action {
     RunNow,
     /// `task.skip_next`: pass over the schedule's next slot.
     SkipNext,
+    /// `task.slots_seen`: the owner has seen these missed slots. The entry
+    /// goes, and comes back only for a new gap.
+    MarkSeen,
     PauseSchedule,
     ResumeSchedule,
     Approve,
