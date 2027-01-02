@@ -509,26 +509,48 @@ pub enum Request {
     /// config and use it from the next send on; nothing else in the file
     /// moves. `null` takes it out; to leave it unsaid is refused, so that a
     /// request somebody forgot to finish does not switch the messages off.
+    /// With `replaces`, the [`NotificationsView::version`] the writer began
+    /// from, it is refused when somebody else has changed the block since.
     #[serde(rename = "notifications.set")]
     NotificationsSet {
         #[serde(deserialize_with = "said")]
         notifications: Option<factory_process::owner_messages::config::Notifications>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaces: Option<String>,
     },
     /// What the next bundle of each class would say if it went now.
     #[serde(rename = "notifications.preview")]
     NotificationsPreview,
-    /// Send a test to the channel of `class`, now.
+    /// Send a test as `class`, now: to the channel its route names, or to
+    /// `channel`.
     #[serde(rename = "notifications.test")]
-    NotificationsTest { class: factory_process::owner_messages::Class },
+    NotificationsTest {
+        class: factory_process::owner_messages::Class,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+    },
+    /// How far a test came that a channel's bridge took into its queue:
+    /// `delivery` is what [`NotificationsTested::delivery`] named.
+    #[serde(rename = "notifications.tested")]
+    NotificationsTested { delivery: String },
     /// The outbox: the owner's open messages, and with `open_only: false` the
-    /// settled ones after them, without their words.
+    /// settled ones after them, without their words. With `show` the newest
+    /// of those first, whether open or settled, `class` narrows them, and the
+    /// answer says how many there are in all.
     #[serde(rename = "owner_messages")]
     OwnerMessages {
         #[serde(default)]
         open_only: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        show: Option<ShowMessages>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        class: Option<factory_process::owner_messages::Class>,
     },
+    /// One of them, with everything that was sent of it.
+    #[serde(rename = "owner_message")]
+    OwnerMessage { id: String },
     /// `#463`: the owner's word on the owner message `id`, whole or its first
     /// characters. A run's question is answered as [`Request::TaskAnswer`]
     /// does. Anything else becomes one task for the orchestrator, which
@@ -1868,7 +1890,9 @@ impl Request {
             Request::NotificationsSet { .. } |
             Request::NotificationsPreview |
             Request::NotificationsTest { .. } |
+            Request::NotificationsTested { .. } |
             Request::OwnerMessages { .. } |
+            Request::OwnerMessage { .. } |
             Request::OwnerMessageAnswer { .. } |
             Request::Rules |
             Request::RuleWithdraw { .. } |
@@ -2206,8 +2230,22 @@ pub enum Payload {
     NotificationsTest {
         test: NotificationsTested,
     },
+    /// The answer to `Request::NotificationsTested`; `null` for one nobody
+    /// knows, or knows any more.
+    NotificationsTested {
+        delivery: Option<factory_kernel::ChannelDelivery>,
+    },
     OwnerMessages {
         messages: Vec<factory_process::owner_messages::OwnerMessage>,
+        /// How many there are of what was asked for, when `show` was.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total: Option<u64>,
+    },
+    /// The answer to `Request::OwnerMessage`.
+    OwnerMessage {
+        message: Box<factory_process::owner_messages::OwnerMessage>,
+        /// Everything that carried it, oldest first.
+        sends: Vec<factory_process::owner_messages::Send>,
     },
     /// The answer to `Request::Rules` and `Request::RuleWithdraw` (`#463`).
     Rules {
@@ -3204,6 +3242,15 @@ pub fn said<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(from: D) -> s
     Deserialize::deserialize(from)
 }
 
+/// Which of the owner's messages a page asks for (`#463`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowMessages {
+    All,
+    Open,
+    Settled,
+}
+
 /// `notifications:` as it stands (`#463`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NotificationsView {
@@ -3222,6 +3269,34 @@ pub struct NotificationsView {
     /// Parts of the block that are read and that nothing acts on yet.
     #[serde(default)]
     pub without_effect: Vec<String>,
+    /// Names the block as it stands, whatever is in it: see
+    /// [`Request::NotificationsSet`].
+    #[serde(default)]
+    pub version: String,
+    /// What a form needs besides to offer every setting there is.
+    #[serde(default)]
+    pub choices: NotificationChoices,
+}
+
+/// What a `notifications:` block can say, and what leaving it out means.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NotificationChoices {
+    /// Every class's route when it names a channel only; `channel` is empty.
+    pub defaults: Vec<RouteView>,
+    pub burst: u32,
+    /// How long updates are collected for the manager.
+    pub batch: String,
+    /// The scopes that are sensitive when the block names none: those the
+    /// orchestrator is kept out of.
+    #[serde(default)]
+    pub sensitive: Vec<String>,
+    /// What a rule can look at.
+    pub kinds: Vec<String>,
+    pub sources: Vec<String>,
+    /// The agent `manager_first:` gives a message to. `None` without an
+    /// orchestrator, and then the setting does nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<String>,
 }
 
 /// One class's route in effect.
@@ -3252,6 +3327,15 @@ pub struct ChannelView {
     /// An answer written on it reaches Factory.
     pub inbound: bool,
     pub sensitive: factory_environment::channels::Sensitive,
+    /// A question's options stand under it as buttons.
+    #[serde(default)]
+    pub buttons: bool,
+    /// `factory notify` can send files on it.
+    #[serde(default)]
+    pub files: bool,
+    /// The program that carries its messages, for a channel that needs one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<factory_kernel::ChannelBridge>,
 }
 
 /// What would go out next.
@@ -3295,6 +3379,25 @@ pub struct ReportPreview {
     /// The same as a web page, for a mail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html: Option<String>,
+    /// How many messages are kept for it.
+    #[serde(default)]
+    pub waiting: usize,
+    /// The one before it, while the owner does not have that: what the `note`
+    /// says, for a reader with words of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<LastReport>,
+}
+
+/// A daily report that did not arrive, or of which nobody knows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LastReport {
+    pub day: chrono::NaiveDate,
+    pub state: factory_process::owner_messages::report::State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    /// Why, as the channel reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// What became of a test.
@@ -3306,6 +3409,9 @@ pub struct NotificationsTested {
     /// It is in the queue of the channel's bridge, and has not gone yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub queued: bool,
+    /// What that queue calls it, for [`Request::NotificationsTested`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
     /// Why it did not go, as the channel reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,

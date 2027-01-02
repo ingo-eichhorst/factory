@@ -105,6 +105,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("estimates.rs", L4), // no task without an estimate (#476): L4Service over its own tasks and runs
     ("outbox.rs", L4), // every message to the owner (#463): L4Service over its own two tables
     ("outbox_manager.rs", L4), // the orchestrator's turn before the owner's (#463): the outbox's rows, the decision tasks and the policy file's standing rules
+    ("outbox_page.rs", L4), // what the Notifications page reads and tries out (#463): L4Service over the outbox's tables and L2's deliveries fact
     ("outbox_report.rs", L4), // when the daily report goes, and its rows
     ("outbox_report_tests.rs", L4),
     ("daily_report.rs", Wiring), // what the daily report is made of: L4's runs, tasks and decisions, the dates, the L6 policies, goals and limits

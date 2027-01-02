@@ -67,6 +67,12 @@ impl Engine {
             }
             ids.sort();
         }
+        // #463: there is one outbox, and it is the company's.
+        if at_root && snapshot.config.notifications.is_some() {
+            ids.extend(factory_assurance::owner_message_metrics::ids());
+            ids.sort();
+            ids.dedup();
+        }
         let metrics = if ids.is_empty() {
             Metrics {
                 values: Vec::new(),

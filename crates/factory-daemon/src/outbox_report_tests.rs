@@ -205,8 +205,13 @@ async fn a_failed_one_is_tried_again_and_the_next_says_that_it_did_not_arrive() 
     }
     let failed = |journal: Vec<TaskEntry>| journal.iter().filter(|e| e.kind == "daily_report_failed").count();
     assert_eq!(failed(rig.outbox_journal().await), 4);
-    let note = rig.preview(at("2026-11-02T07:00:00Z")).await.report.note.unwrap();
+    let preview = rig.preview(at("2026-11-02T07:00:00Z")).await.report;
+    let note = preview.note.unwrap();
     assert!(note.contains("2026-11-02, was not sent") && note.contains("554"), "{note}");
+    // The same for the page, which has words of its own.
+    let last = preview.last.unwrap();
+    assert_eq!((last.day.to_string().as_str(), last.state, last.channel.as_deref(), preview.waiting), ("2026-11-02", om::report::State::Failed, Some("mail"), 1));
+    assert!(last.error.unwrap().contains("554"));
     rig.server.mode(Mode::Takes);
     rig.report("2026-11-02T12:00:00Z").await;
     assert!(rig.reports().is_empty(), "given up is given up until the next morning");
@@ -337,7 +342,7 @@ async fn without_a_daily_report_in_the_block_there_is_none_and_switched_on_again
         struct File {
             notifications: om::config::Notifications,
         }
-        let request = Request::NotificationsSet { notifications: Some(serde_yaml_ng::from_str::<File>(text).unwrap().notifications) };
+        let request = Request::NotificationsSet { notifications: Some(serde_yaml_ng::from_str::<File>(text).unwrap().notifications), replaces: None };
         let engine = rig.engine.clone();
         async move { engine.handle(factory_core::protocol::Envelope { request, token: None }).await }
     };
@@ -346,6 +351,7 @@ async fn without_a_daily_report_in_the_block_there_is_none_and_switched_on_again
     rig.report("2026-11-02T06:30:00Z").await;
     let preview = rig.preview(at("2026-11-02T06:30:00Z")).await.report;
     assert!(!preview.built && preview.note.unwrap().contains("no daily_report:"));
+    assert!(preview.last.is_none() && preview.waiting == 0);
     let _ = set(&rig, BLOCK).await;
     rig.report("2026-11-09T12:00:00Z").await;
     assert!(rig.reports().is_empty(), "not for the days between");
@@ -504,7 +510,7 @@ async fn one_that_waits_for_a_bridge_goes_the_new_way_when_the_channel_is_change
     let Payload::Notifications { notifications } = rig.owner(Request::Notifications).await else { panic!() };
     let mut block = notifications.notifications.unwrap();
     block.daily_report.as_mut().unwrap().channel = "mail".into();
-    rig.owner(Request::NotificationsSet { notifications: Some(block.clone()) }).await;
+    rig.owner(Request::NotificationsSet { notifications: Some(block.clone()), replaces: None }).await;
     rig.report("2026-11-02T06:31:00Z").await;
     rig.report("2026-11-02T06:31:15Z").await;
     assert_eq!(rig.reports().len(), 1);
@@ -512,10 +518,10 @@ async fn one_that_waits_for_a_bridge_goes_the_new_way_when_the_channel_is_change
 
     // And switched off, nothing of it is left for the bridge.
     block.daily_report.as_mut().unwrap().channel = "mac".into();
-    rig.owner(Request::NotificationsSet { notifications: Some(block.clone()) }).await;
+    rig.owner(Request::NotificationsSet { notifications: Some(block.clone()), replaces: None }).await;
     rig.report("2026-11-03T06:30:00Z").await;
     block.daily_report = None;
-    rig.owner(Request::NotificationsSet { notifications: Some(block) }).await;
+    rig.owner(Request::NotificationsSet { notifications: Some(block), replaces: None }).await;
     rig.report("2026-11-03T06:30:15Z").await;
     assert!(rig.claim().await.is_none());
 }
@@ -605,7 +611,7 @@ async fn one_that_ends_after_it_was_switched_off_leaves_no_row() {
     // As the settings do it, which do not wait for the server either.
     let Payload::Notifications { notifications } = rig.owner(Request::Notifications).await else { panic!() };
     let block = om::config::Notifications { daily_report: None, ..notifications.notifications.unwrap() };
-    rig.owner(Request::NotificationsSet { notifications: Some(block) }).await;
+    rig.owner(Request::NotificationsSet { notifications: Some(block), replaces: None }).await;
     rig.report("2026-11-02T06:30:30Z").await;
     assert!(!sending.is_finished());
     rig.server.hang_up();

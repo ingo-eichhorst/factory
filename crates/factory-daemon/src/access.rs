@@ -503,7 +503,9 @@ impl Engine {
             | Request::NotificationsSet { .. }
             | Request::NotificationsPreview
             | Request::NotificationsTest { .. }
+            | Request::NotificationsTested { .. }
             | Request::OwnerMessages { .. }
+            | Request::OwnerMessage { .. }
             // What the owner decided, and the rules the orchestrator decides
             // by in their name.
             | Request::OwnerMessageAnswer { .. }

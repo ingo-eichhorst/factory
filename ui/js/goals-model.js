@@ -401,7 +401,7 @@ export function seriesIndex(metricsAnswer) {
 }
 
 /// `{value, as_of, reason}` -> a plain number string per `Unit`
-/// (`ratio`/`count`/`per_week`/`seconds`/`hours`/`days`/`usd`), or an em dash
+/// (`ratio`/`count`/`per_week`/`per_day`/`seconds`/`hours`/`days`/`usd`), or an em dash
 /// for `null` -- display only, never used in a computation. `unit` is `null`
 /// for a manual key result (no registry entry backs it) or when the registry
 /// has not answered yet; either way this falls back to a trimmed plain
@@ -421,6 +421,8 @@ export function formatUnitValue(value, unit) {
       return Number.isInteger(value) ? String(value) : value.toFixed(1);
     case "per_week":
       return `${value.toFixed(1)}/wk`;
+    case "per_day":
+      return `${value.toFixed(1)}/day`;
     case "seconds":
       return formatSeconds(value);
     case "hours":
@@ -442,6 +444,7 @@ export function exactUnitValue(value, unit) {
   switch (unit) {
     case "ratio": return `${n(value * 100)}%`;
     case "per_week": return `${n(value)}/wk`;
+    case "per_day": return `${n(value)}/day`;
     case "seconds": return `${n(value)}s`;
     case "hours": return `${n(value)}h`;
     case "days": return `${n(value)}d`;

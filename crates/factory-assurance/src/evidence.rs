@@ -882,7 +882,18 @@ mod tests {
             Ok(Vec::new())
         }
     }
+    #[async_trait]
+    impl Provide<factory_kernel::OwnerMessagesFact> for Process {
+        type Query = factory_process::owner_messages::counts::Span;
+        type Value = factory_kernel::OwnerMessagesFact;
+        type Error = FactoryError;
+        async fn get(&self, span: &Self::Query) -> Result<Self::Value> {
+            self.0.record("owner_messages", vec![(span.until - span.from).num_days().to_string()])?;
+            Ok(factory_kernel::OwnerMessagesFact { known_from: Some(span.from), asked_twice: 3, ..Default::default() })
+        }
+    }
     impl crate::metrics_service::Ports for Inputs {
+        capability!(OwnerMessages, owner_messages, process, Process);
         capability!(WebTraffic, web_traffic, infrastructure, Infrastructure);
         capability!(Production, production, process, Process);
         capability!(Process, process, process, Process);
@@ -1045,6 +1056,25 @@ mod tests {
         assert!(
             matches!(metrics.gather(&production, None, time(), None).await, Err(FactoryError::BadRequest(message)) if message == "production unavailable")
         );
+    }
+
+    /// `#463`: the outbox is read once for all of its metrics, and not at all
+    /// for a question about something else.
+    #[tokio::test]
+    async fn metrics_owner_reads_the_outbox_once_and_only_for_its_own_metrics() {
+        let recorder = Arc::new(Recorder::default());
+        let bench = BenchStore::in_memory().unwrap();
+        let evidence = service(&recorder, &bench);
+        let other = metric_plan(&evidence, &["throughput_week"], None).await;
+        let owners = metric_plan(&evidence, &["owner_questions_twice", "owner_messages_per_day.question"], None).await;
+        let metrics = crate::metrics_service::Service::new(evidence);
+        metrics.gather(&other, None, time(), None).await.unwrap();
+        assert!(recorder.calls("owner_messages").is_empty());
+        let gathered = metrics.gather(&owners, None, time(), None).await.unwrap();
+        let output = metrics.finish(&owners, gathered, &Ok(BTreeMap::new()), time(), None).await.unwrap();
+        assert_eq!(recorder.calls("owner_messages"), [["28"]]);
+        let values: BTreeMap<_, _> = output.values.iter().map(|v| (v.id.as_str(), v.value)).collect();
+        assert_eq!((values["owner_questions_twice"], values["owner_messages_per_day.question"]), (Some(3.0), Some(0.0)));
     }
 
     /// `#278`'s own "computed on read" promise, proven directly against the
