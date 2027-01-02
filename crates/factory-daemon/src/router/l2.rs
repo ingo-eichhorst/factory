@@ -23,6 +23,9 @@ impl Engine {
                     secret_changes,
                 })
             }
+            Request::Observe { scope, wait } => Ok(Payload::Observation {
+                report: Box::pin(self.observation(scope.as_deref(), wait)).await?,
+            }),
             Request::SecretSet { name, metadata } => Ok(Payload::Secret {
                 secret: Box::pin(self.set_secret(caller, &name, metadata)).await?,
             }),

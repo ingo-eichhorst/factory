@@ -27,6 +27,8 @@ import { showSite, hideSite, refreshSite, siteMode, setSiteMode, loadFootprint }
 import { loadEnvironment, renderSandboxes, sandboxTabs } from "./sandboxes.js";
 import { onSecretSaved, renderSecrets, secretTabs } from "./secrets.js";
 import { dependencyTabs, loadDependencies, wireDependencies } from "./dependencies.js";
+import { loadObservation, observationTabs, wireObservation } from "./observation.js";
+import { touchesSessions } from "./observation-model.js";
 import { benchTail, loadBenchmarks, readBenchTail, renderBenchmarks, wireBenchmarkSegments } from "./benchmarks.js";
 import { loadDatasets, openDataset, renderDatasetsSegment, wireDatasets } from "./datasets.js";
 import { acceptBenchRunEvent, loadBenchRuns, openBenchRun, renderBenchRunsSegment } from "./bench-runs.js";
@@ -141,6 +143,7 @@ const VIEWS = {
   sandboxes: { onShow: startEnvironment, onHide: stopAgentPoll, tail: sandboxTabs.tail() },
   secrets: { onShow: startEnvironment, onHide: stopAgentPoll, tail: secretTabs.tail() },
   dependencies: { onShow: startDependencies, onHide: stopAgentPoll, tail: dependencyTabs.tail() },
+  observation: { onShow: startObservation, onHide: stopAgentPoll, tail: observationTabs.tail() },
   benchmarks: {
     onShow: startBenchmarks,
     onHide: stopAgentPoll,
@@ -253,7 +256,7 @@ const LEVEL_VIEWS = {
   // became of the work, running in public (`#431`; its facts are L1's).
   proc: ["tasks", "intake", "workflows", "line", "environments"],
   harn: ["occupancy", "roster", "agent-runtime", "roles"],
-  env: ["sandboxes", "secrets", "dependencies"],
+  env: ["sandboxes", "secrets", "dependencies", "observation"],
   // Quality closes the row: benchmarks and knowledge are how the work gets
   // better, quality attributes whether it has got good enough. Suggestions
   // (`#275`) follows: where the next round of "better" comes from. Metrics
@@ -389,6 +392,7 @@ function rerender(route) {
   else if (state.tab === "sandboxes") renderSandboxes();
   else if (state.tab === "secrets") renderSecrets();
   else if (state.tab === "dependencies") loadDependencies();
+  else if (state.tab === "observation") loadObservation();
   else if (state.tab === "benchmarks") {
     // Every benchmark is for one scope, so the rail narrows all three lists.
     // They redraw from whatever they already hold -- no view here answers to
@@ -516,6 +520,13 @@ function startDependencies() {
   stopAgentPoll();
   refresh.dependencies.now();
   state.agentPoll = setInterval(refresh.dependencies.soon, 30000);
+}
+
+/// The poll is also what tells the daemon that somebody still looks (`#468`).
+function startObservation() {
+  stopAgentPoll();
+  refresh.observation.now();
+  state.agentPoll = setInterval(refresh.observation.soon, 30000);
 }
 
 // L5's two tabs each read their own answer and neither needs a poll: a
@@ -666,6 +677,7 @@ async function boot() {
   $("secrets-refresh").onclick = () => refreshEnvironment();
   onSecretSaved(() => refreshEnvironment().catch(error => console.warn("Environment refresh failed", error)));
   wireDependencies();
+  wireObservation();
   $("benchmarks-refresh").onclick = () => {
     loadBenchmarks();
     loadDatasets();
@@ -964,6 +976,7 @@ function onEvent(ev) {
   // An item handed in, triaged, decided or deleted; a triage run moving.
   if (touchesIntake(ev)) refreshIntake();
   if (ev.type === "task_entry" || ev.type === "run_updated") refresh.dependencies.soon();
+  if (touchesSessions(ev)) refresh.observation.soon();
   // `#275`: a fresh filing from any run, anywhere -- `file_suggestion`
   // journals it as a `task_entry` of kind `suggestion`. Dismiss/done/ask/
   // task-creation redraw themselves from their own response, the same
@@ -990,6 +1003,7 @@ const refresh = {
   site: refresher(refreshScopesThenSite, { wanted: onTab("site") }),
   doctor: refresher(refreshDoctor, { wanted: onTab("doctor") }),
   dependencies: refresher(loadDependencies, { wanted: onTab("dependencies") }),
+  observation: refresher(loadObservation, { wanted: onTab("observation") }),
   quality: refresher(loadQuality, { wanted: onTab("quality") }),
   notifications: refresher(loadNotifications, { wanted: () => state.tab === "notifications" || state.layer?.kind === "message" }),
 };

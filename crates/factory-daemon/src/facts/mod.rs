@@ -404,28 +404,28 @@ port!(
     factory_environment::observer::Provider,
     factory_core::task::SessionRef,
     SessionUsageFact,
-    l2::observer_provider
+    crate::session_watch::provider
 );
 port!(
     ObservedSessionsFact,
     factory_environment::observer::Provider,
     (),
     ObservedSessionsFact,
-    l2::observer_provider
+    crate::session_watch::provider
 );
 port!(
     AccountStandingsFact,
     factory_environment::observer::Provider,
     (),
     AccountStandingsFact,
-    l2::observer_provider
+    crate::session_watch::provider
 );
 port!(
     SessionAccessFact,
     factory_environment::observer::Provider,
     factory_core::task::SessionRef,
     SessionAccessFact,
-    l2::observer_provider
+    crate::session_watch::provider
 );
 port!(
     SessionStatusFact,

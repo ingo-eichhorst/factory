@@ -278,6 +278,7 @@ impl Engine {
                 channels: crate::channels::ChannelState::new(
                     factory_environment::channel_ledger::ChannelLedger::in_memory().expect("channel ledger should open"),
                 ),
+                sessions: Default::default(),
             },
             l3: crate::state::L3State {
                 harness: crate::harness_health::HarnessHealth::new(),
@@ -285,6 +286,7 @@ impl Engine {
                 liveness: Default::default(),
                 attention: Default::default(),
                 lifecycle: Default::default(),
+                labelled: Default::default(),
                 chats: Default::default(),
                 learning: Default::default(),
             },

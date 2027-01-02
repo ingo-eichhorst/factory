@@ -86,7 +86,7 @@ pub struct StandingAgentUsageFact {
 }
 
 /// One agent session on this host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObservedSession {
     /// The runtime it is in and that runtime's handle for it, as `SessionRef`
     /// has them.
@@ -97,12 +97,53 @@ pub struct ObservedSession {
     pub harness: Option<String>,
     #[serde(default)]
     pub state: ObservedState,
+    /// Since when it is in that state. An observer need not know: L2
+    /// remembers what it was told before (#468).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<StateSince>,
     /// The folder it works in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     /// Who the session says it belongs to. A label, so a hint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<SessionOwner>,
+    /// What another program says of it in labels. Hints as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hints: Option<SessionHints>,
+}
+
+/// Since when a session is in its state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StateSince {
+    pub at: DateTime<Utc>,
+    /// It already was when it was first seen, so it is at least that long.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub at_least: bool,
+}
+
+/// What a program that watches sessions, such as Irrlicht, wrote on one
+/// (#468): figures, states and short codes. Any local program can write such
+/// a label, so they are for display, and nothing is booked on them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionHints {
+    /// Whose labels these are.
+    pub by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ObservedState>,
+    /// Why it is in that state: a fixed code, never a sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// How much of its account's tightest window is used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_used_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_resets_at: Option<DateTime<Utc>>,
 }
 
 /// What a session is doing, as the observer sees it.
@@ -132,6 +173,11 @@ pub struct SessionOwner {
     pub agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+}
+
+impl SessionOwner {
+    /// Factory's word for itself in `system`.
+    pub const FACTORY: &'static str = "factory";
 }
 
 /// One AI account's plan windows, as its provider reports them.
