@@ -350,6 +350,8 @@ async fn a_failed_run_is_not_due_until_its_retry_is_settled() {
     until("the run to have failed", || async { rig.runs(&hourly).await[0].status.is_terminal() }).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(rig.engine.l4_service().due_now().await.unwrap().is_empty(), "its slot would fire now and after the retry");
+    let seen = rig.engine.l4.store.get(&hourly.id).await.unwrap().unwrap();
+    assert!(seen.failure.is_none() && seen.pending_retry.is_none(), "the task changed while something was firing");
     drop(firing);
     failing.await.unwrap();
 
