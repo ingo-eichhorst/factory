@@ -6,6 +6,7 @@ use crate::engine::Engine;
 use chrono::{DateTime, Duration, Utc};
 use factory_core::adapter::runtime::RuntimeStatus;
 use factory_core::direct::{TrackWork, TurnEvent, WorkAnswer, WorkCall, CLOSE_AFTER_HOURS, NEUTRAL_RESULT, NEUTRAL_TITLE};
+use factory_core::occupancy::{Doing, OccupancyRow, OccupancySession, Tracking};
 use factory_core::protocol::{Envelope, Payload, Request, Response};
 use factory_core::run::{FailKind, NewRun, Run, RunStatus, Trigger};
 use factory_core::task::{CronSchedule, EstimateFrom, NewTask, Schedule, Task, TaskPatch, TaskReport, TaskStatus};
@@ -111,6 +112,15 @@ impl Rig {
         let (_, name, _) = SESSIONS.into_iter().find(|(s, ..)| *s == id).unwrap();
         let change = factory_core::occupancy::StatusChange { subject: id.into(), scope: "demo".into(), agent: name.into(), status, at };
         self.engine.l4.store.append_status(&change).await.unwrap();
+    }
+
+    /// The agent's row of the chart, as the page asks for it.
+    async fn chart(&self, agent: &str) -> OccupancyRow {
+        let Ok(Payload::Occupancy { occupancy }) = self.owner(Request::Occupancy { minutes: Some(60), from: None, to: None }).await else {
+            panic!("no chart")
+        };
+        let rows = occupancy.scopes.into_iter().flat_map(|scope| scope.rows);
+        rows.into_iter().find(|row| row.agent == agent).unwrap_or_else(|| panic!("no row for {agent}"))
     }
 
     /// The conversation is untouched: no session stopped or started, nothing typed, and the agent still there.
@@ -617,4 +627,118 @@ async fn with_times_only_no_word_is_kept_anywhere() {
     // The same words do arrive where the whole of it is kept, so the search above can find them.
     let open = rig.open("demo/watcher", "MARKERTITLE").await;
     assert_eq!(rig.task(&open).await.title, "MARKERTITLE");
+}
+
+/// Each step of a task of its own is on the chart, in the lane of the session it happened in.
+#[tokio::test]
+async fn the_chart_follows_it_step_by_step_in_its_sessions_lane() {
+    let rig = rig().await;
+    let lane = |row: &OccupancyRow, subject: &str| -> OccupancySession {
+        row.sessions.iter().find(|s| s.subject == subject).unwrap_or_else(|| panic!("no lane for {subject}: {row:?}")).clone()
+    };
+    let (first, second) = ("demo/watcher", "demo/watcher#2");
+    rig.seen(first, RuntimeStatus::Working, Utc::now() - Duration::minutes(10)).await;
+    let before = lane(&rig.chart("watcher").await, first);
+    assert_eq!((before.doing, before.blocks.len(), before.untracked.len()), (Some(Doing::Working), 0, 1));
+    assert!(before.untracked[0].to.is_none(), "work without a task, and it goes on");
+
+    let id = rig.open(first, "Sort the post").await;
+    let row = rig.chart("watcher").await;
+    let now = lane(&row, first);
+    let bar = &now.blocks[0];
+    assert_eq!((bar.title.as_str(), bar.status.as_str(), bar.trigger.as_str()), ("Sort the post", "running", "direct"));
+    assert_eq!((bar.task_id.as_str(), bar.estimate_seconds, bar.to), (id.as_str(), Some(2400), None));
+    let left = bar.expected_end.unwrap() - Utc::now();
+    assert!((39..=40).contains(&left.num_minutes()), "{left}");
+    assert!(now.untracked[0].to.is_some(), "from here on it is the task's");
+    assert!(row.blocks.is_empty() && row.busy_seconds == 0 && row.live == 0, "it is no run beside the conversation");
+    assert_eq!(row.slots.as_ref().unwrap().in_use, 2, "the two sessions, and nothing for the task");
+
+    rig.say(first, waiting("Which pile?")).await.unwrap();
+    let now = lane(&rig.chart("watcher").await, first);
+    assert_eq!((now.doing, now.blocks[0].segments[0].status.as_str(), now.blocks[0].segments[0].to), (Some(Doing::Waiting), "waiting", None));
+
+    // The other session of the same agent has its own.
+    rig.open(second, "Write the list").await;
+    let row = rig.chart("watcher").await;
+    assert_eq!(lane(&row, second).blocks.iter().map(|b| b.title.as_str()).collect::<Vec<_>>(), ["Write the list"]);
+    assert_eq!(lane(&row, first).blocks.len(), 1);
+
+    rig.say(first, progress("the left one")).await.unwrap();
+    let now = lane(&rig.chart("watcher").await, first);
+    assert_eq!((now.doing, now.blocks[0].segments[0].to.is_some()), (Some(Doing::Working), true));
+
+    rig.say(first, done("Three letters are left.")).await.unwrap();
+    let row = rig.chart("watcher").await;
+    let bar = lane(&row, first).blocks.remove(0);
+    assert_eq!((bar.status.as_str(), bar.result.as_deref()), ("done", Some("Three letters are left.")));
+    assert!(bar.to.is_some() && bar.worked_seconds.is_some() && bar.expected_end.is_none());
+    assert_eq!(row.track, Some(Tracking::Full));
+    assert!(row.working_seconds >= 600 && row.tracked_seconds < 60, "ten minutes before it had no task: {row:?}");
+}
+
+/// What may not be kept is not on the chart either, and an agent nobody tracks is not held to having tasks.
+#[tokio::test]
+async fn the_chart_says_no_more_of_it_than_is_kept() {
+    let rig = rig().await;
+    rig.seen("demo/silent", RuntimeStatus::Working, Utc::now() - Duration::minutes(10)).await;
+    let silent = rig.chart("silent").await;
+    assert_eq!((silent.track, silent.working_seconds), (Some(Tracking::Off), 0));
+    assert!(silent.sessions[0].untracked.is_empty() && silent.sessions[0].blocks.is_empty(), "{silent:?}");
+    assert_eq!(silent.sessions[0].doing, Some(Doing::Working), "that it is busy is known anyway");
+
+    rig.open("demo/private", "Answer the notary").await;
+    rig.say("demo/private", done("He agreed.")).await.unwrap();
+    let private = rig.chart("private").await;
+    let bar = &private.sessions[0].blocks[0];
+    assert_eq!((private.track, bar.title.as_str(), bar.result.as_deref()), (Some(Tracking::Times), NEUTRAL_TITLE, None));
+}
+
+/// The figures have it on its own, and in none of the others.
+#[tokio::test]
+async fn it_has_figures_of_its_own_and_is_in_no_other() {
+    let rig = rig().await;
+    let figures = |scope: Option<&str>| {
+        let (engine, scope) = (rig.engine.clone(), scope.map(String::from));
+        async move {
+            let report = ask(&engine, Request::Operations { scope, window: Default::default(), detail: false }).await;
+            let Ok(Payload::Operations { report }) = report else { panic!("{report:?}") };
+            report
+        }
+    };
+    let metric = |id: &'static str| {
+        let engine = rig.engine.clone();
+        async move {
+            let ids = vec![factory_core::metrics::MetricId::new(id).unwrap()];
+            let Ok(Payload::Metrics { values, .. }) = ask(&engine, Request::Metrics { ids, scope: None, window: None }).await else { panic!("{id}") };
+            values[0].clone()
+        }
+    };
+    assert!(figures(None).await.direct.is_empty());
+    let none = metric("tracked_work_share").await;
+    assert!(none.value.is_none() && none.reason.as_deref().unwrap().contains("was seen working"), "{none:?}");
+
+    let ago = |minutes| Utc::now() - Duration::minutes(minutes);
+    rig.seen("demo/watcher", RuntimeStatus::Working, ago(30)).await;
+    rig.seen("demo/watcher", RuntimeStatus::Idle, ago(20)).await;
+    // Nobody's lapse: its work is not to have tasks.
+    rig.seen("demo/silent", RuntimeStatus::Working, ago(30)).await;
+    rig.open("demo/watcher", "Sort the post").await;
+    rig.say("demo/watcher", done("Sorted.")).await.unwrap();
+    rig.open("demo/watcher#2", "Write the list").await;
+    rig.say("demo/watcher#2", waiting("Which one?")).await.unwrap();
+
+    let report = figures(Some("demo")).await;
+    let direct = &report.direct;
+    assert_eq!((direct.open, direct.waiting, direct.done, direct.failed), (1, 1, 1, 0));
+    assert_eq!((direct.estimated, direct.within_estimate), (1, 0), "done in no time, against forty minutes");
+    assert!((590..=610).contains(&direct.untracked_seconds), "{direct:?}");
+    assert_eq!(report.health.current.finished, 0, "no run finished");
+    assert!(report.aging.items.is_empty() && report.flow.iter().all(|flow| flow.sessions_in_use == 0), "{report:?}");
+
+    assert_eq!(metric("estimate_accuracy.direct").await.value, Some(0.0));
+    assert!(metric("tracked_work_share").await.value.is_some_and(|share| share < 0.1));
+    for id in ["estimate_accuracy", "throughput_week", "agent_hours", "tokens_per_run"] {
+        assert!(metric(id).await.value.unwrap_or(0.0) == 0.0, "{id} has it in it");
+    }
 }
