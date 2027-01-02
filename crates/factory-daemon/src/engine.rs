@@ -315,6 +315,7 @@ impl Engine {
                 capacity_release_rx: std::sync::Mutex::new(Some(capacity_release_rx)),
                 workspaces,
                 run_lifecycle_locks: Default::default(),
+                report_locks: Default::default(),
                 deployment_mirror_busy: tokio::sync::Mutex::new(()),
                 seen_status: Default::default(),
                 worktree_caps: Default::default(),
@@ -2156,6 +2157,8 @@ mod tests {
                 .await
                 .unwrap();
             let mut runs = Vec::new();
+            // When each agent was given its task: what its patience counts from.
+            let mut given = std::collections::HashMap::new();
             for t in [&slow, &quick, &hurried] {
                 engine.l4_service().start_run(&t.id, Trigger::Manual).await;
                 let run = engine
@@ -2166,10 +2169,12 @@ mod tests {
                     .unwrap()
                     .expect("dispatched");
                 assert_eq!(run.status, RunStatus::Dispatching, "{}", t.title);
+                let journal = engine.l4.store.run_entries(&run.id, 50).await.unwrap();
+                given.insert(run.id.clone(), journal.iter().find(|e| e.kind == "dispatched").unwrap().at);
                 runs.push(run);
             }
             let [slow_run, quick_run, hurried_run] = runs.try_into().unwrap();
-            let after = |run: &Run, secs: i64| run.started_at + chrono::Duration::seconds(secs);
+            let after = |run: &Run, secs: i64| given[&run.id] + chrono::Duration::seconds(secs);
 
             assert!(
                 !engine
@@ -6074,6 +6079,172 @@ mod tests {
             assert!(final_run.session.is_none(), "no late launch reattaches a pane after completion");
             engine.l4_service().fail_run(&cancelled.id, FailKind::DispatchFailed, "late submit failed").await;
             assert_eq!(engine.l4_service().require_run(&cancelled.id).await.unwrap().status, RunStatus::Cancelled);
+            std::fs::remove_dir_all(scope_dir).ok();
+        }
+
+        /// The daemon's own patience, as the watchdog is handed it.
+        const PATIENCE: crate::scheduler::Patience = crate::scheduler::Patience { ack: 180, timeout: 3600, blocked: 86_400 };
+
+        /// The watchdog's look at `run` -- the row as its tick listed it --
+        /// `secs` after the run started. It never has to wait for anybody,
+        /// or one run would hold up the whole tick.
+        async fn fails_at(engine: &Arc<Engine>, run: &Run, secs: i64) -> bool {
+            let now = run.started_at + chrono::Duration::seconds(secs);
+            tokio::time::timeout(Duration::from_secs(60), engine.l4_service().fail_if_overdue(run, now, PATIENCE))
+                .await
+                .expect("the watchdog waited for somebody else's work on the run")
+        }
+
+        /// A run that exists and is being set up: nothing was launched yet.
+        async fn run_being_set_up(engine: &Arc<Engine>) -> Run {
+            let task = task_for(engine, false).await;
+            let new = NewRun {
+                task_id: task.id.clone(),
+                trigger: Trigger::Manual,
+                agent: "recording".into(),
+                adapter: "recording".into(),
+                runtime: "stub-run".into(),
+                token: factory_core::new_token(),
+                queued_at: None,
+                scheduled_for: None,
+            };
+            engine.l4.store.create_run(&new).await.unwrap()
+        }
+
+        async fn says(engine: &Arc<Engine>, run: &Run, status: RunStatus) -> Result<Run> {
+            let report = TaskReport {
+                artifacts: Vec::new(),
+                status: Some(status),
+                message: Some("the agent's own words".into()),
+                result: None,
+                send_to: None,
+                error: None,
+                choice: None,
+                token: run.token.clone(),
+            };
+            engine.l4_service().report(&run.task_id, report).await
+        }
+
+        async fn stored(engine: &Arc<Engine>, run: &Run) -> Run {
+            engine.l4_service().require_run(&run.id).await.unwrap()
+        }
+
+        #[tokio::test]
+        async fn a_slow_setup_leaves_the_agent_its_whole_ack_timeout() {
+            let scope_dir = temp_dir("slow-setup");
+            let (engine, _runtime) = continue_engine(scope_dir.clone(), true, RuntimeStatus::Idle);
+            let (prompt, silent) = (run_being_set_up(&engine).await, run_being_set_up(&engine).await);
+            for run in [&prompt, &silent] {
+                assert!(!fails_at(&engine, run, 329).await, "nobody has the task yet, so nobody is late");
+                let mut given = TaskEntry::new("daemon", "dispatched", "handed to recording").in_run(&run.id);
+                given.at = run.started_at + chrono::Duration::seconds(330);
+                engine.l4.store.append_entry(&run.task_id, &given).await.unwrap();
+                assert!(!fails_at(&engine, run, 335).await, "it has had the task for five seconds");
+            }
+
+            let prompt = says(&engine, &prompt, RunStatus::Running).await.unwrap();
+            assert!(!fails_at(&engine, &prompt, 1000).await);
+            assert_eq!(stored(&engine, &prompt).await.status, RunStatus::Running);
+
+            // One that never answers still fails, as what it is.
+            assert!(!fails_at(&engine, &silent, 330 + 180).await);
+            assert!(fails_at(&engine, &silent, 330 + 181).await);
+            let failed = stored(&engine, &silent).await;
+            assert_eq!((failed.status, failed.fail_kind), (RunStatus::Failed, Some(FailKind::AckTimeout)));
+            std::fs::remove_dir_all(scope_dir).ok();
+        }
+
+        #[tokio::test]
+        async fn a_report_that_lands_during_the_tick_beats_what_the_tick_had_listed() {
+            let scope_dir = temp_dir("report-during-tick");
+            let (engine, _runtime) = continue_engine(scope_dir.clone(), true, RuntimeStatus::Idle);
+            let task = task_for(&engine, false).await;
+            let listed = engine.l4_service().dispatch(&task.id, Trigger::Manual, Due::now(), None).await.unwrap();
+            assert_eq!(listed.status, RunStatus::Dispatching);
+
+            says(&engine, &listed, RunStatus::Running).await.unwrap();
+            assert!(!fails_at(&engine, &listed, 300).await, "it has acknowledged the task since");
+            assert_eq!(stored(&engine, &listed).await.status, RunStatus::Running);
+
+            // The run timeout and the blocked timeout read the run again, too.
+            let listed = stored(&engine, &listed).await;
+            says(&engine, &listed, RunStatus::Blocked).await.unwrap();
+            assert!(!fails_at(&engine, &listed, 3601).await, "it is waiting for a person since");
+            let listed = stored(&engine, &listed).await;
+            says(&engine, &listed, RunStatus::Verifying).await.unwrap_err();
+            says(&engine, &listed, RunStatus::Done).await.unwrap();
+            assert!(!fails_at(&engine, &listed, 90_000).await, "it is done since");
+            assert_eq!(stored(&engine, &listed).await.status, RunStatus::Done);
+            std::fs::remove_dir_all(scope_dir).ok();
+        }
+
+        #[tokio::test]
+        async fn a_report_being_written_down_holds_the_verdict_off_and_one_after_it_revives_nothing() {
+            let scope_dir = temp_dir("report-in-flight");
+            let (engine, _runtime) = continue_engine(scope_dir.clone(), true, RuntimeStatus::Idle);
+            let task = task_for(&engine, false).await;
+            let run = engine.l4_service().dispatch(&task.id, Trigger::Manual, Due::now(), None).await.unwrap();
+
+            let reporting = engine.l4_service().report_lock(&task.id);
+            let taken = reporting.read().await;
+            assert!(!fails_at(&engine, &run, 300).await, "the report under way decides");
+            drop(taken);
+
+            // The verdict under way: a report has to wait for it, and then
+            // has no run to report on.
+            let judging = reporting.write().await;
+            let late = { let (engine, run) = (engine.clone(), run.clone());
+                tokio::spawn(async move { says(&engine, &run, RunStatus::Running).await }) };
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!late.is_finished());
+            engine.l4_service().fail_run(&run.id, FailKind::AckTimeout, "never acknowledged").await;
+            drop(judging);
+            let refused = late.await.unwrap().unwrap_err().to_string();
+            assert!(refused.contains("no run in progress"), "{refused}");
+            assert_eq!(stored(&engine, &run).await.status, RunStatus::Failed);
+            std::fs::remove_dir_all(scope_dir).ok();
+        }
+
+        #[tokio::test]
+        async fn a_setup_that_hangs_before_the_launch_is_failed_by_the_watchdog() {
+            let scope_dir = temp_dir("setup-hangs");
+            let (engine, _runtime) = continue_engine(scope_dir.clone(), true, RuntimeStatus::Idle);
+            let run = run_being_set_up(&engine).await;
+            let limit = crate::scheduler::SETUP_LIMIT.as_secs() as i64;
+            assert!(!fails_at(&engine, &run, limit).await);
+            assert!(fails_at(&engine, &run, limit + 1).await);
+            let failed = stored(&engine, &run).await;
+            assert_eq!(failed.fail_kind, Some(FailKind::DispatchFailed));
+            let why = failed.error.unwrap();
+            assert!(why.contains("the task never reached the agent"), "{why}");
+            std::fs::remove_dir_all(scope_dir).ok();
+        }
+
+        #[tokio::test]
+        async fn a_launch_that_never_returns_ends_its_run_and_never_holds_up_the_watchdog() {
+            let scope_dir = temp_dir("launch-hangs");
+            let (engine, runtime) = continue_engine(scope_dir.clone(), true, RuntimeStatus::Idle);
+            let task = task_for(&engine, false).await;
+            *runtime.launch_pause.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
+            let launching = { let engine = engine.clone(); let id = task.id.clone();
+                tokio::spawn(async move { engine.l4_service().start_run(&id, Trigger::Manual).await }) };
+            while runtime.starts.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let run = engine.l4.store.active_run(&task.id).await.unwrap().unwrap();
+            let limit = crate::scheduler::SETUP_LIMIT;
+            assert!(!fails_at(&engine, &run, limit.as_secs() as i64 + 1).await, "the launch has a limit of its own");
+
+            // Only the jump is on a stopped clock: what comes after it talks
+            // to the store and to git.
+            tokio::time::pause();
+            tokio::time::advance(limit + Duration::from_secs(1)).await;
+            tokio::time::resume();
+            launching.await.unwrap();
+            let failed = stored(&engine, &run).await;
+            assert_eq!((failed.status, failed.fail_kind), (RunStatus::Failed, Some(FailKind::DispatchFailed)));
+            let why = failed.error.unwrap();
+            assert!(why.contains("the session did not start within 2700s"), "{why}");
             std::fs::remove_dir_all(scope_dir).ok();
         }
 

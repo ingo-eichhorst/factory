@@ -202,6 +202,9 @@ pub struct L4State {
     pub(crate) admission_lock: tokio::sync::Mutex<()>,
     pub(crate) workspaces: worktree::Owner,
     pub(crate) run_lifecycle_locks: std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    /// By task: read-held while a report is taken, write-held while the
+    /// watchdog judges and fails that task's run -- see `report_lock`.
+    pub(crate) report_locks: std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<tokio::sync::RwLock<()>>>>,
     /// Serializes an intake receipt's identity lookup with its create
     /// (`#167`): whether an item with the same `(kind, provider, reference)`
     /// already exists, and minting a new one if not, all under one lock --
