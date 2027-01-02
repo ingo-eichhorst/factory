@@ -1912,11 +1912,23 @@ factory notifications test --class urgent   # a marked test, now
 
 `set` checks the whole instance first and writes only this block; the rest of
 the file stays as it is. Over HTTP: `GET` and `PUT /api/notifications` (`{"notifications":
-{...}}`, or `null` to remove it), `GET /api/owner-messages?open=true&limit=`,
-`GET /api/notifications/preview` and `POST /api/notifications/test`
-(`{"class": "urgent"}`). All of it is the owner's alone.
+{...}}`, or `null` to remove it), `GET /api/owner-messages?show=&class=&limit=`
+(`show` is `open`, `settled` or `all`; without it `?open=true` still answers
+as `factory notifications list` does), `GET /api/owner-messages/{id}` with
+every send of it, `GET /api/notifications/preview`, and `POST
+/api/notifications/test` (`{"class": "urgent"}`, and `"channel"` for another
+than the class's). A test on a channel with a bridge is answered with a
+`delivery`, and `GET /api/notifications/test/{delivery}` says what became of
+it. All of it is the owner's alone.
 
-**The daily report.** With `daily_report:` in the block the owner gets one
+A `GET` of the block has its `version`. A `PUT` that names it as `"replaces"`
+is refused when the block is another by then: changed by somebody else, or in
+the file since the daemon started. Without `replaces` the last one wins, as
+with `factory notifications set`.
+
+#### The daily report
+
+With `daily_report:` in the block the owner gets one
 message a day, at `at:` in the block's timezone, also after a quiet day: a
 missing one then means that something is wrong. It is made from Factory's own
 records, without a model and without asking anybody outside, in `language:`:
@@ -1980,6 +1992,61 @@ a failed run, is not repeated there.
   or anything loaded from elsewhere; on a chat it is the text.
 - Without `daily_report:` the `report` messages are kept and listed, and go
   nowhere.
+
+#### The Notifications page
+
+**Dashboard > Notifications** shows the same and changes it, without the file.
+It is about the whole instance, whatever the rail has selected:
+
+- **Messages**: every message, by when it was first reported and the newest
+  first, with its state in words ("with the manager until 12:40", "goes at
+  18:00", "tried twice, next try 12:05: ..."). "Not sent" is only what reached
+  nobody: one that had arrived before the outbox was switched off, or whose
+  reminder failed, is still "Sent" or "Read", and says what came after it.
+  The filter shows one class, or only what is open or settled. A click opens
+  what happened to it, step by step, with a link to what it is about. A settled
+  message has lost its words, so the page says what it was about from its kind.
+  Questions are answered in the Inbox. Above the list stand the few numbers
+  that tell whether it works (see below).
+- **Next**: the bundles that wait, as they would read, and when they go. Below
+  them the next daily report as it would read now: its time, and on a mail
+  channel its subject and the mail as it looks, beside its plain text. The
+  mail is in a frame that may run nothing and open nothing, so its links work
+  in the mail alone. On a chat it is the text. When the last report did not
+  arrive, that stands above it.
+- **Settings**: the block as a form. What the block does not say is shown as
+  the default and is not written. Nothing is sent before **Save**, and a
+  refusal stands at the setting it is about, with everything you typed still
+  there. When somebody else changes the block while you type, the page says
+  what, and asks whose goes on; it never overwrites it. Channels are picked
+  from those the config file declares, each with what it can do and whether its
+  bridge is there. Each class and channel, and the daily report, has **Send a
+  test**, which says what came of it. Without a block the page offers one with
+  the defaults on a channel you pick.
+- **Standing rules**: the rules made from answers, where their file is, and a
+  button to withdraw each. They are made from an answer, not here.
+
+#### Whether it works
+
+On **Improvement > Metrics** of the company's own scope, while the block is
+there, and with `factory metrics --ids`:
+
+| Metric | What it says |
+|---|---|
+| `owner_messages_per_day.<class>` | messages of this class that reached a channel, per day, with the daily report or on their own; for `question` this is how often the owner was asked. A reminder is no second one, and the daily report itself is none |
+| `owner_manager_share` | of the messages the manager had first, the share it settled or answered |
+| `owner_questions_twice` | questions that came again as another message within seven days, in the same words about the same thing |
+| `owner_answer_time_p50` | the median time from the first send to the owner's answer, in seconds, nights included |
+| `owner_delivery_gaps` | sends that did not go as their route says: the fallback stood in, every try failed, or a bridge took longer than `fallback_after:`. And days without the daily report: every try failed, or Factory was down the whole day |
+
+They are worked out from the outbox's own rows, as counts and times: no
+title, text, recipient or answer leaves it. They cover 28 days, or `--window`.
+The rows are kept for 90 days and begin when the block was switched on, so a
+window that reaches further back has no value and says why, never a 0. A daily
+report that nobody confirmed is no gap, as with any other message, and
+switching the report off forgets which ones did not go. What they cannot tell:
+whether an arrived message was seen (on Telegram nobody knows), whether a
+question was worth asking, and what the owner asked in other words.
 
 ### iMessage, through a bridge (#463)
 
@@ -4084,7 +4151,9 @@ For the selected scope and everything below it, the tab lists every metric
 read by an applicable policy control's `check: metric`, by a quality measure
 bound in that subtree, or — when the selection is the instance root, whose
 goals they are — by a key result of the current cycle, plus every
-`reported.*` metric a scope in it declares in `scope.metrics`. A scope
+`reported.*` metric a scope in it declares in `scope.metrics`. The instance
+root also lists how the messages to the owner went, while there is an outbox
+(see "Whether it works"). A scope
 nothing measures lists nothing; one with two such metrics lists exactly two
 rows. With every scope selected in the rail, the tab lists the scope that
 sits on the instance root. Each row shows:
@@ -7507,9 +7576,11 @@ above), `POST /api/agents/harness` (`{id, harness, model, force}`, or `{id}`
 alone for the config's), `GET /api/harness-models?harness=`,
 `GET /api/agent-runtime`, `GET /api/environment`, `GET /api/infrastructure`,
 `GET /api/backup`, `POST /api/backup/run`, `POST /api/backup/verify?snapshot=`,
-`GET`/`PUT /api/notifications`, `GET /api/owner-messages?open=&limit=`,
+`GET`/`PUT /api/notifications`, `GET /api/owner-messages?show=&class=&limit=`,
+`GET /api/owner-messages/{id}`,
 `POST /api/owner-messages/{id}/answer`, `GET /api/rules`, `DELETE /api/rules/{id}`,
-`GET /api/notifications/preview` and `POST /api/notifications/test` (see
+`GET /api/notifications/preview`, `POST /api/notifications/test` and
+`GET /api/notifications/test/{delivery}` (see
 "Messages to the owner" above),
 `GET /api/knowledge?scope=&own=`,
 `GET /api/knowledge/search?q=&tags=&scope=&limit=`,
@@ -7656,7 +7727,8 @@ wrapping. The scope list stays beside the view under the header and scrolls
 by itself when it is long.
 
 The views are **Dashboard**, **Pages** (`#343`, see "Scope pages"), **Site
-plan**, **Activity** and **Inbox**, then those of each level. Switching between
+plan**, **Activity**, **Inbox** and **Notifications** (`#463`, see "The
+Notifications page"), then those of each level. Switching between
 them is a small registry: one container shown, one tab lit, and whatever that
 view needs to start or stop doing while it is not the one on screen. A view is
 shown as soon as the daemon has said what the instance and its scopes are; the
@@ -8505,6 +8577,7 @@ the command ladder between them are in place (#193); see Architecture.
     ui/js/secrets-model.js                                       the Secrets tab's declared catalogue (#244), pure
     ui/js/dependencies-model.js                                  Dependencies' pure shaping logic
     ui/js/skills-model.js                                        the Inbox's proposed skill changes (#339), pure
+    ui/js/{notifications,notifications-model}.js                 the Notifications page (#463): messages, what goes next, the settings form, standing rules; and its pure half
     ui/js/{benchmarks,knowledge}.js                              L5's two tabs
     ui/js/knowledge-graph.js                                     the knowledge graph's pure layout, filter and tail logic
     ui/js/{backup,backup-model}.js                               the L1 Backup tab and its pure shaping logic

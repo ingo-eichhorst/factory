@@ -31,6 +31,7 @@ pub mod metrics;
 pub mod metrics_catalogue;
 pub mod metrics_service;
 pub mod metric_values;
+pub mod owner_message_metrics;
 pub mod reported;
 pub mod signposts;
 pub mod quality;

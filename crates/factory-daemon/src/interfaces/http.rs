@@ -6,6 +6,7 @@
 //! may ask at all is decided in front of the router, in `login.rs`.
 
 use async_trait::async_trait;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
 use axum::http::{header, StatusCode};
@@ -152,7 +153,9 @@ pub(super) fn router(engine: Arc<Engine>) -> Router {
         .route("/api/notifications", get(notifications).put(notifications_set))
         .route("/api/notifications/preview", get(notifications_preview))
         .route("/api/notifications/test", post(notifications_test))
+        .route("/api/notifications/test/{delivery}", get(notifications_tested))
         .route("/api/owner-messages", get(owner_messages))
+        .route("/api/owner-messages/{id}", get(owner_message))
         .route("/api/owner-messages/{id}/answer", post(owner_message_answer))
         .route("/api/rules", get(rules))
         .route("/api/rules/{id}", delete(rule_withdraw))
@@ -675,16 +678,24 @@ async fn notifications(State(engine): State<Arc<Engine>>) -> AxumResponse {
 }
 
 /// `PUT /api/notifications`'s body: `{"notifications": {...}}`, the whole
-/// block, or `null` to take it out.
+/// block, or `null` to take it out. `replaces` is the version it was made
+/// from.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NotificationsBody {
     #[serde(deserialize_with = "factory_core::protocol::said")]
     notifications: Option<factory_process::owner_messages::config::Notifications>,
+    #[serde(default)]
+    replaces: Option<String>,
 }
 
-async fn notifications_set(State(engine): State<Arc<Engine>>, Json(body): Json<NotificationsBody>) -> AxumResponse {
-    run(&engine, Request::NotificationsSet { notifications: body.notifications }).await
+/// A block that cannot be read is refused in the usual envelope, with the
+/// place in it: the form shows it there.
+async fn notifications_set(State(engine): State<Arc<Engine>>, body: Result<Json<NotificationsBody>, JsonRejection>) -> AxumResponse {
+    match body {
+        Ok(Json(body)) => run(&engine, Request::NotificationsSet { notifications: body.notifications, replaces: body.replaces }).await,
+        Err(why) => refused(why.body_text()),
+    }
 }
 
 async fn notifications_preview(State(engine): State<Arc<Engine>>) -> AxumResponse {
@@ -695,10 +706,16 @@ async fn notifications_preview(State(engine): State<Arc<Engine>>) -> AxumRespons
 #[serde(deny_unknown_fields)]
 struct NotificationsTestBody {
     class: factory_process::owner_messages::Class,
+    #[serde(default)]
+    channel: Option<String>,
 }
 
 async fn notifications_test(State(engine): State<Arc<Engine>>, Json(body): Json<NotificationsTestBody>) -> AxumResponse {
-    run(&engine, Request::NotificationsTest { class: body.class }).await
+    run(&engine, Request::NotificationsTest { class: body.class, channel: body.channel }).await
+}
+
+async fn notifications_tested(State(engine): State<Arc<Engine>>, Path(delivery): Path<String>) -> AxumResponse {
+    run(&engine, Request::NotificationsTested { delivery }).await
 }
 
 #[derive(serde::Deserialize)]
@@ -707,10 +724,17 @@ struct OwnerMessagesQuery {
     #[serde(default)]
     open: bool,
     limit: Option<u32>,
+    /// `show=all|open|settled`: a page of them, the newest first.
+    show: Option<factory_core::protocol::ShowMessages>,
+    class: Option<factory_process::owner_messages::Class>,
 }
 
 async fn owner_messages(State(engine): State<Arc<Engine>>, Query(q): Query<OwnerMessagesQuery>) -> AxumResponse {
-    run(&engine, Request::OwnerMessages { open_only: q.open, limit: q.limit }).await
+    run(&engine, Request::OwnerMessages { open_only: q.open, limit: q.limit, show: q.show, class: q.class }).await
+}
+
+async fn owner_message(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> AxumResponse {
+    run(&engine, Request::OwnerMessage { id }).await
 }
 
 /// `POST /api/owner-messages/{id}/answer`'s body: `{"text": "..."}` or
@@ -3217,7 +3241,7 @@ async fn ws_stream(engine: Arc<Engine>, access: Access, socket: WebSocket) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! The routes themselves, over a real socket: the router served on an
     //! ephemeral loopback port and spoken to in plain HTTP/1.1, so a route
     //! test needs no client crate beyond tokio. For the Operations routes
@@ -3282,7 +3306,7 @@ mod tests {
 
     /// Serve `router(engine)` once on an ephemeral port and send it one
     /// request; the status code and the JSON body back.
-    async fn request(engine: Arc<Engine>, method: &str, path: &str, body: Option<&str>) -> (u16, serde_json::Value) {
+    pub(crate) async fn request(engine: Arc<Engine>, method: &str, path: &str, body: Option<&str>) -> (u16, serde_json::Value) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app(engine)).await.unwrap() });

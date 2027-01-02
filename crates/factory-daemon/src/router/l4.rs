@@ -3,6 +3,7 @@
 use crate::access::Caller;
 use crate::engine::*;
 use crate::operations::Answer;
+use factory_core::protocol::ShowMessages;
 use super::misrouted;
 
 impl Engine {
@@ -107,21 +108,32 @@ impl Engine {
             Request::NotifyOwner { text, class, key } => Ok(Payload::Notified {
                 notified: self.l4_service().notify_owner(caller, text, class, key, Utc::now()).await?,
             }),
-            Request::Notifications => Ok(Payload::Notifications { notifications: self.l4_service().notifications() }),
-            Request::NotificationsSet { notifications } => {
-                self.write_notifications(notifications)?;
+            Request::Notifications => Ok(Payload::Notifications { notifications: self.l4_service().notifications(Utc::now()).await? }),
+            Request::NotificationsSet { notifications, replaces } => {
+                self.write_notifications(notifications, replaces.as_deref())?;
                 self.l4_service().notifications_changed(&caller.describe(), Utc::now()).await?;
-                Ok(Payload::Notifications { notifications: self.l4_service().notifications() })
+                Ok(Payload::Notifications { notifications: self.l4_service().notifications(Utc::now()).await? })
             }
             Request::NotificationsPreview => Ok(Payload::NotificationsPreview {
                 preview: self.notifications_preview(Utc::now()).await?,
             }),
-            Request::NotificationsTest { class } => Ok(Payload::NotificationsTest {
-                test: self.l4_service().notifications_test(class).await?,
+            Request::NotificationsTest { class, channel } => Ok(Payload::NotificationsTest {
+                test: self.l4_service().notifications_test(class, channel).await?,
             }),
-            Request::OwnerMessages { open_only, limit } => Ok(Payload::OwnerMessages {
-                messages: self.l4_service().owner_messages(open_only, limit).await?,
+            Request::NotificationsTested { delivery } => Ok(Payload::NotificationsTested {
+                delivery: self.l4_service().notifications_tested(&delivery, Utc::now()).await?,
             }),
+            Request::OwnerMessages { open_only, limit, show, class } => {
+                let Some(show) = show.or(class.map(|_| ShowMessages::All)) else {
+                    return Ok(Payload::OwnerMessages { messages: self.l4_service().owner_messages(open_only, limit).await?, total: None });
+                };
+                let (messages, total) = self.l4_service().owner_messages_page(show, class, limit).await?;
+                Ok(Payload::OwnerMessages { messages, total: Some(total) })
+            }
+            Request::OwnerMessage { id } => {
+                let (message, sends) = self.l4_service().owner_message(&id).await?;
+                Ok(Payload::OwnerMessage { message: Box::new(message), sends })
+            }
             Request::OwnerMessageAnswer { id, text, picked, always } => {
                 let by = crate::operations::Asked::new(caller, None);
                 let rule = match always {

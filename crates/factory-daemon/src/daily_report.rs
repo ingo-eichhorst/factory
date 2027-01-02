@@ -16,7 +16,7 @@ use crate::outbox_report::{Coming, Due, Job};
 use chrono::{DateTime, Utc};
 use factory_core::daily_report::{self as report, Day, DecisionKinds, Frame, Pull, Records, Seen};
 use factory_core::error::Result;
-use factory_core::protocol::{NotificationsPreview, ReportPreview};
+use factory_core::protocol::{LastReport, NotificationsPreview, ReportPreview};
 use factory_core::usage::SpendQuery;
 use factory_kernel::{CostGroupBy, CostReport, People};
 use factory_process::owner_messages::report::{Letter, State};
@@ -96,6 +96,8 @@ impl Engine {
             let last = last.filter(|r| matches!(r.state, State::Waiting | State::Failed | State::Unconfirmed | State::Queued));
             preview.report = ReportPreview {
                 built: true,
+                waiting: preview.report.waiting,
+                last: last.clone().map(|r| LastReport { day: r.day, state: r.state, channel: r.channel, error: r.error }),
                 note: last.map(|r| {
                     let said = match r.state {
                         State::Queued => {

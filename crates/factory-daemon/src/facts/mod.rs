@@ -547,6 +547,13 @@ port!(
     l4::measurement_provider
 );
 port!(
+    OwnerMessagesFact,
+    factory_process::owner_messages::counts::Provider,
+    factory_process::owner_messages::counts::Span,
+    OwnerMessagesFact,
+    l4::owner_messages_provider
+);
+port!(
     ConfirmedSecurityReport,
     factory_process::facts::Provider<'a>,
     Option<String>,
@@ -940,6 +947,7 @@ mod tests {
         registered::<KnowledgeTags>();
         registered::<CodexModelsFact>();
         registered::<ChannelDeliveriesFact>();
+        registered::<OwnerMessagesFact>();
         let source = include_str!("mod.rs").split("#[cfg(test)]").next().unwrap();
         let mut wired: Vec<_> = source
             .split("port!(")

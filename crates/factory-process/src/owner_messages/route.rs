@@ -385,6 +385,7 @@ pub fn went(message: &mut OwnerMessage, channel: &str, told: bool, now: DateTime
     message.rounds += 1;
     message.attempts = 0;
     message.tried_at = Some(now);
+    message.first_sent_at.get_or_insert(now);
     message.last_sent_at = Some(now);
     message.channel = Some(channel.to_string());
     message.error = None;
@@ -429,6 +430,7 @@ pub fn reported(message: &mut OwnerMessage, send: &Send, told: bool, error: Opti
             // One that waits again says something else by now.
             if state == SendState::Read && message.sends > 0 && matches!(message.state, State::Sent | State::Delivered | State::Failed) {
                 message.state = State::Read;
+                message.read_at.get_or_insert(now);
             }
             if matches!(state, SendState::Delivered | SendState::Read) && way.is_some() && told && message.item.source == SOURCE_NOTIFY {
                 message.settle(State::Settled, "delivered", now);
@@ -453,7 +455,7 @@ fn bounced(message: &mut OwnerMessage, way: OnItsWay, error: &str, config: &Noti
                 if message.state != State::Answered {
                     message.state = State::Waiting;
                 }
-                message.last_sent_at = None;
+                (message.first_sent_at, message.last_sent_at) = (None, None);
                 message.channel = None;
             }
         }
@@ -484,6 +486,7 @@ pub fn did_not_go(message: &mut OwnerMessage, error: &str, now: DateTime<Utc>) {
         // try; otherwise it stays in the list as failed.
         message.attempts = 0;
         message.rounds += 1;
+        message.given_up.push(now);
         if message.state != State::Answered {
             message.state = State::Failed;
         }
@@ -882,6 +885,8 @@ mod tests {
             state,
             instead_of: None,
             delivery: Some(way.delivery),
+            late_at: None,
+            left_at: None,
             line: None,
         }
     }

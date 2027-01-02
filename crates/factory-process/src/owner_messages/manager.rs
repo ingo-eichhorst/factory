@@ -165,6 +165,12 @@ impl Outcome {
         }
     }
 
+    pub fn at(&self) -> DateTime<Utc> {
+        match self {
+            Self::Answered { at } | Self::Settled { at, .. } | Self::Escalated { at, .. } | Self::Undecided { at, .. } => *at,
+        }
+    }
+
     fn blank(&mut self) {
         match self {
             Self::Settled { reason, .. } => reason.clear(),
