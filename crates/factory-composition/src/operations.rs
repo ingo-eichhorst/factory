@@ -855,7 +855,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             flow.insert(task.scope.clone(), f);
         }
 
-        // Waiting for a `max_sessions` slot (`#179`) or for a budget (`#471`): the queue, same as a
+        // Waiting for a `max_sessions` slot (`#179`), a budget (`#471`) or an account (`#470`): the queue, same as a
         // due-and-not-dispatched schedule below, but aged from when the
         // wait began rather than from a schedule slot -- a manual or
         // retried run has no slot to measure from anyway. Checked first and
@@ -1026,6 +1026,8 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 .and_then(|wait| wait.budget.as_ref())
             {
                 format!("{what} passed while the budget of {} held it", budget.scope)
+            } else if let Some(hold) = task.slot_wait.as_ref().and_then(|wait| wait.account.as_ref()) {
+                format!("{what} passed while it waited for the reset of the AI account {}", hold.account)
             } else if task.slot_wait.is_some() {
                 // `#179`: dispatch was tried and held on `max_sessions`, not
                 // skipped outright -- the Queued item beside this exception
@@ -2465,6 +2467,8 @@ mod tests {
             since: ago(30),
             stuck: None,
             budget: None,
+            account: None,
+            despite_account: None,
             continue_from: None,
         });
         let r = report(&input(&[t], &[]));
@@ -2496,6 +2500,8 @@ mod tests {
             since: ago(20),
             stuck: None,
             budget: None,
+            account: None,
+            despite_account: None,
             continue_from: None,
         });
         assert!(!t.fires());
@@ -2519,6 +2525,8 @@ mod tests {
             since: ago(20),
             stuck: None,
             budget: None,
+            account: None,
+            despite_account: None,
             continue_from: None,
         });
         let r = report(&input(&[t], &[]));
@@ -2551,6 +2559,8 @@ mod tests {
             since: ago(30),
             stuck: None,
             budget: None,
+            account: None,
+            despite_account: None,
             continue_from: None,
         });
         let r = report(&input(&[t], &[]));

@@ -52,7 +52,7 @@ pub fn run<'a>(
         Some(Billing::Plan { monthly_usd: None }) | None => (None, false),
     };
     let pricing_sources = match (cost_usd, account) {
-        (Some(_), Some(name)) => vec![format!("plan price of {name}")],
+        (Some(_), Some(name)) => vec![format!("plan price of {name}, worked out by Factory")],
         _ => Vec::new(),
     };
     Cow::Owned(RunUsage {
@@ -233,7 +233,7 @@ mod tests {
         );
         assert_eq!(
             run(&used, Some("plan"), SpendPrice::PlanPrice, &accounts()).pricing_sources,
-            ["plan price of plan"]
+            ["plan price of plan, worked out by Factory"]
         );
         assert_eq!(
             cost(

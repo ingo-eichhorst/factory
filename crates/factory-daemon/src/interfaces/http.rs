@@ -143,6 +143,7 @@ pub(super) fn router(engine: Arc<Engine>) -> Router {
         .route("/api/environment", get(environment))
         .route("/api/observe", get(observe))
         .route("/api/observe/access", get(observe_access))
+        .route("/api/observe/accounts", get(observe_accounts))
         .route("/api/secrets/{name}", put(secret_set))
         .route("/api/dependencies", get(dependencies))
         .route("/api/dependencies/documents/{id}", get(dependency_document))
@@ -560,6 +561,11 @@ async fn observe(State(engine): State<Arc<Engine>>, Query(q): Query<ObserveQuery
 /// `GET /api/observe/access?scope=` -- its Access section (`#469`).
 async fn observe_access(State(engine): State<Arc<Engine>>, Query(q): Query<EnvironmentsQuery>) -> AxumResponse {
     run(&engine, Request::ObserveAccess { scope: q.scope }).await
+}
+
+/// `GET /api/observe/accounts?scope=` -- its Accounts section (`#470`).
+async fn observe_accounts(State(engine): State<Arc<Engine>>, Query(q): Query<EnvironmentsQuery>) -> AxumResponse {
+    run(&engine, Request::ObserveAccounts { scope: q.scope }).await
 }
 
 /// `PUT /api/secrets/{name}` -- a declared secret's `expires`, `renew` and

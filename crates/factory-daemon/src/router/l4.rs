@@ -305,6 +305,9 @@ impl Engine {
                 // only spawn a second hold attempt on the same wait, and the
                 // journal would say so twice for no reason.
                 if let Some(wait) = &task.slot_wait {
+                    if let Some(hold) = &wait.account {
+                        return self.start_held(caller, &task, hold, override_wait, reason).await;
+                    }
                     if let Some(budget) = &wait.budget {
                         return Err(FactoryError::BadRequest(format!(
                             "this task is held by the budget of {} since {}; new runs start again at {}. To run it in \
@@ -752,5 +755,35 @@ impl Engine {
         let answer = Answer { text, picked, asked: Some(&asked) };
         let by = crate::operations::Asked::new(caller, Some(how));
         Ok(Payload::Text { text: self.answer_task(sent.task, answer, &by).await? })
+    }
+
+    /// `task.run` of a task that waits for the reset of an AI account
+    /// (`#470`): refused, unless a person says to start it anyway. Then it is
+    /// tried again as it was asked for, off the request's path.
+    async fn start_held(
+        self: &Arc<Self>,
+        caller: &Caller,
+        task: &Task,
+        hold: &factory_kernel::AccountHold,
+        anyway: bool,
+        reason: Option<String>,
+    ) -> Result<Payload> {
+        if !anyway {
+            return Err(FactoryError::BadRequest(format!(
+                "this task is {}: factory task run {} --override-wait --reason \"...\"",
+                FactoryError::AccountHeld(hold.clone()),
+                task.id
+            )));
+        }
+        if !matches!(caller, Caller::Owner) {
+            return Err(FactoryError::Denied(format!(
+                "{} may not start a run on an account that is held until its reset; only the owner may",
+                caller.describe()
+            )));
+        }
+        self.l4_service().start_despite(task, hold, crate::operations::Asked::new(caller, reason)).await?;
+        let (engine, id) = (self.clone(), task.id.clone());
+        tokio::spawn(async move { engine.l4_service().try_waiting(&id).await });
+        Ok(Payload::Ok)
     }
 }

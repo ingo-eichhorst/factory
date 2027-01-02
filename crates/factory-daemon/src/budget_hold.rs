@@ -16,7 +16,8 @@ use factory_core::error::{FactoryError, Result};
 use factory_core::run::{FailKind, Run, RunPatch, RunStatus, Trigger};
 use factory_core::task::{SlotWait, Task, TaskClosure, TaskEntry, TaskPatch, TaskStatus};
 use factory_core::usage::SnapshotPoint;
-use factory_kernel::{BudgetLimit, BudgetRelease, CostRow, Month, SpendPrice};
+use factory_kernel::{AccountHold, BudgetLimit, BudgetRelease, CostRow, Month, SpendPrice};
+use factory_process::account_wait::same_hold;
 use factory_process::budget_hold::{self, store::BudgetReleaseStore};
 use factory_process::creation::REVIEW_STEP_LABEL;
 use factory_process::task::BudgetWait;
@@ -77,8 +78,8 @@ impl Engine {
     }
 }
 
-/// Who asked for the run a budget holds back, kept until it may start.
-pub(crate) struct BudgetAsked {
+/// Who asked for a run that is held back, kept until it may start.
+pub(crate) struct HeldRun {
     pub(crate) trigger: Trigger,
     pub(crate) due: Due,
     /// The attempt it goes on from, by run id.
@@ -90,11 +91,58 @@ pub(crate) struct BudgetAsked {
 /// What Factory starts itself because running work or the owner needs it: the
 /// review of a run, the decision on a question an agent stopped with, and what
 /// the owner decided. Held back, a run that is going could not finish.
-fn serves_going_work(task: &Task) -> bool {
+pub(crate) fn serves_going_work(task: &Task) -> bool {
     [REVIEW_STEP_LABEL, CARRIES_OUT]
         .iter()
         .chain(&DECISION_LABELS)
         .any(|label| task.labels.contains_key(*label))
+}
+
+/// What holds new runs back until a moment that is known.
+#[derive(Clone)]
+pub(crate) enum Holder {
+    Budget(BudgetWait),
+    /// An AI account with a full window (`#470`).
+    Account(AccountHold),
+}
+
+impl Holder {
+    /// What the run of a task that waited was held by, if it was one of them.
+    pub(crate) fn of(wait: &SlotWait) -> Option<Self> {
+        let account = || wait.account.clone().map(Self::Account);
+        wait.budget.clone().map(Self::Budget).or_else(account)
+    }
+
+    /// Whether `wait` is for the same one, though perhaps for another time.
+    fn holds(&self, wait: &SlotWait) -> bool {
+        match self {
+            Self::Budget(budget) => wait.budget.as_ref().is_some_and(|held| held.id == budget.id),
+            Self::Account(hold) => wait.account.as_ref().is_some_and(|held| held.account == hold.account),
+        }
+    }
+
+    /// Whether `wait` says so already.
+    fn said_by(&self, wait: &SlotWait) -> bool {
+        match self {
+            Self::Budget(budget) => wait.budget.as_ref() == Some(budget),
+            Self::Account(hold) => wait.account.as_ref().is_some_and(|held| same_hold(hold, held)),
+        }
+    }
+
+    fn words(&self) -> String {
+        match self {
+            Self::Budget(budget) => format!("the budget of {}", budget.scope),
+            Self::Account(hold) => format!("the AI account {}", hold.account),
+        }
+    }
+
+    /// The journal's kinds for a task it holds, and for the slots that passed.
+    fn kinds(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Budget(_) => ("budget_held", "budget_slots_passed"),
+            Self::Account(_) => ("account_held", "account_slots_passed"),
+        }
+    }
 }
 
 /// What a person releases: one task from every budget, or one scope's budget.
@@ -196,30 +244,26 @@ impl L4Service<'_> {
         Ok(spent)
     }
 
-    /// The task waits for `budget`: `Pending`, with the wait on it, as one
+    /// The task waits for `holder`: `Pending`, with the wait on it, as one
     /// that waits for a slot. Said once; the sweep asks again on every tick.
-    pub(crate) async fn wait_for_budget(
+    pub(crate) async fn wait_for(
         &self,
         task_id: &str,
-        asked: BudgetAsked,
-        budget: BudgetWait,
+        asked: HeldRun,
+        holder: Holder,
         reason: String,
     ) {
         // Closing a task takes the same lock: what was closed while this was
         // on its way stays closed.
         let slot = self.state.schedule_lock.lock().await;
         if let Ok(Some(task)) = self.state.store.get(task_id).await {
-            let before = task.slot_wait.as_ref().filter(|wait| {
-                wait.budget
-                    .as_ref()
-                    .is_some_and(|held| held.id == budget.id)
-            });
+            let before = task.slot_wait.as_ref().filter(|wait| holder.holds(wait));
             if task.closure != asked.closure {
                 tracing::debug!(
                     task = task_id,
-                    "closed in the meantime, so it waits for no budget"
+                    "closed in the meantime, so it waits for nothing"
                 );
-            } else if before.is_some_and(|wait| wait.budget.as_ref() == Some(&budget)) {
+            } else if before.is_some_and(|wait| holder.said_by(wait)) {
                 tracing::debug!(task = task_id, "{reason}");
             } else {
                 tracing::info!(task = task_id, "{reason}");
@@ -227,6 +271,14 @@ impl L4Service<'_> {
                     .wiring
                     .resolve_agent(&task.scope, &task.agent)
                     .map_or_else(|_| task.agent.clone(), |(name, ..)| name);
+                let (budget, account) = match holder.clone() {
+                    Holder::Budget(budget) => (Some(budget), None),
+                    Holder::Account(hold) => (None, Some(hold)),
+                };
+                let data = match &holder {
+                    Holder::Budget(budget) => serde_json::json!({ "budget": budget.id, "scope": budget.scope, "until": budget.until }),
+                    Holder::Account(hold) => serde_json::json!(hold),
+                };
                 let wait = SlotWait {
                     agent,
                     scope: task.scope.clone(),
@@ -235,7 +287,9 @@ impl L4Service<'_> {
                     scheduled_for: asked.due.scheduled_for,
                     since: before.map_or_else(Utc::now, |wait| wait.since),
                     stuck: None,
-                    budget: Some(budget.clone()),
+                    budget,
+                    account,
+                    despite_account: task.slot_wait.as_ref().and_then(|wait| wait.despite_account.clone()),
                     continue_from: asked.continue_from,
                 };
                 let patch = TaskPatch {
@@ -244,10 +298,9 @@ impl L4Service<'_> {
                     ..Default::default()
                 };
                 let _ = self.state.store.update(task_id, &patch).await;
-                let data = serde_json::json!({ "budget": budget.id, "scope": budget.scope, "until": budget.until });
                 self.entry(
                     task_id,
-                    TaskEntry::new("daemon", "budget_held", reason).with_data(data),
+                    TaskEntry::new("daemon", holder.kinds().0, reason).with_data(data),
                 )
                 .await;
                 self.publish_task(task_id).await;
@@ -259,7 +312,7 @@ impl L4Service<'_> {
 
     /// The run of a task that was held has begun. The slots of its schedule
     /// that passed meanwhile are this one run, not another right after it.
-    pub(crate) async fn pass_held_slots(&self, task_id: &str, budget: &BudgetWait) {
+    pub(crate) async fn pass_held_slots(&self, task_id: &str, holder: &Holder) {
         // The lock the scheduler fires under, and the task as it is by now.
         let _slot = self.state.schedule_lock.lock().await;
         let Ok(Some(task)) = self.state.store.get(task_id).await else {
@@ -302,12 +355,12 @@ impl L4Service<'_> {
             return;
         }
         let said = format!(
-            "{passed} passed while the budget of {} held the task; it runs once",
-            budget.scope
+            "{passed} passed while {} held the task; it runs once",
+            holder.words()
         );
         self.entry(
             &task.id,
-            TaskEntry::new("scheduler", "budget_slots_passed", said),
+            TaskEntry::new("scheduler", holder.kinds().1, said),
         )
         .await;
         self.publish_task(&task.id).await;

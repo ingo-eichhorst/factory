@@ -7,7 +7,7 @@ import { state } from "../js/core.js";
 
 globalThis.document = { addEventListener() {}, getElementById: () => null };
 const { ASSESSMENTS, accessHTML, accessRow } = await import("../js/agent-access-model.js");
-const { loadAccess, observationTabs, observationTail } = await import("../js/observation.js");
+const { loadSection, observationTabs, observationTail } = await import("../js/observation.js");
 
 const AT = "2027-01-02T10:00:00Z";
 const row = (more) => ({ scope: "demo", agent: "builder", area: "network", limit: "allowed", by: "sandbox", what: "1 host and Factory itself", happened: "unknown", assessment: "unknown", ...more });
@@ -80,15 +80,15 @@ test("it is asked for only while it is open, and at most once a minute for one s
   };
   state.scope = "";
   observationTabs.open("live");
-  await loadAccess();
+  await loadSection();
   assert.equal(asked.length, 0, "another tab is open");
   observationTabs.open("access");
-  await loadAccess();
-  await loadAccess();
+  await loadSection();
+  await loadSection();
   assert.equal(asked.length, 1);
-  await loadAccess({ again: true });
+  await loadSection({ again: true });
   state.scope = "projects/demo";
-  await loadAccess();
+  await loadSection();
   assert.equal(asked.length, 3);
   assert.match(asked[2], /\/api\/observe\/access\?scope=projects%2Fdemo$/);
   state.scope = "library";
@@ -103,5 +103,5 @@ test("it is asked for only while it is open, and at most once a minute for one s
 test("the section is on the page and its notes do not mix with the sessions'", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
   assert.match(read("../index.html"), /<section id="observation-access" class="tab-off"><\/section>/);
-  assert.match(read("../app.css"), /#view-observation:has\(#observation-access:not\(\.tab-off\)\) #observation-missing/);
+  assert.match(read("../app.css"), /#view-observation:has\(#observation-access:not\(\.tab-off\), #observation-accounts:not\(\.tab-off\)\) #observation-missing/);
 });

@@ -107,6 +107,7 @@ pub(crate) fn copy_input_error(error: &FactoryError) -> FactoryError {
             scope: scope.clone(),
             until: *until,
         },
+        FactoryError::AccountHeld(hold) => FactoryError::AccountHeld(hold.clone()),
         FactoryError::DispatchSuperseded(message) => {
             FactoryError::DispatchSuperseded(message.clone())
         }

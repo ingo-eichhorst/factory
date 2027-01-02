@@ -332,6 +332,8 @@ mod tests {
             since: chrono::Utc::now(),
             stuck: None,
             budget: None,
+            account: None,
+            despite_account: None,
             continue_from: None,
         };
         engine

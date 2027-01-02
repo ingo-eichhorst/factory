@@ -20,7 +20,7 @@ use factory_core::task::{
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::budget_hold::BudgetAsked;
+use crate::budget_hold::{HeldRun, Holder};
 use crate::engine::{feedback_round_title, ContinueOutcome, Due};
 use crate::l4_service::L4Service;
 use factory_agents::dispatch::{Assignments, Environments};
@@ -123,7 +123,8 @@ impl L4Service<'_> {
             Err(ref held @ FactoryError::CapacityHeld { ref agent, ref stuck, .. }) => {
                 let reason = held.to_string();
                 if let Ok(Some(task)) = self.state.store.get(task_id).await {
-                    let this_wait = task.slot_wait.filter(|w| w.budget.is_none() && w.agent == *agent && w.scope == task.scope);
+                    let despite_account = task.slot_wait.as_ref().and_then(|w| w.despite_account.clone());
+                    let this_wait = task.slot_wait.filter(|w| w.for_a_slot() && w.agent == *agent && w.scope == task.scope);
                     // The tick sweep re-tries every waiting task every few
                     // seconds; only the first hold is worth an info line.
                     if this_wait.as_ref().is_some_and(|w| w.stuck == *stuck) {
@@ -140,6 +141,8 @@ impl L4Service<'_> {
                             since,
                             stuck: stuck.clone(),
                             budget: None,
+                            account: None,
+                            despite_account,
                             continue_from: continued,
                         };
                         // Forced to `Pending` even from `Blocked` (a
@@ -175,8 +178,14 @@ impl L4Service<'_> {
             // Held by a budget (`#471`): the same wait, for another reason.
             Err(ref held @ FactoryError::BudgetHeld { ref budget, ref scope, until }) => {
                 let budget = BudgetWait { id: budget.clone(), scope: scope.clone(), until };
-                let asked = BudgetAsked { trigger, due, continue_from: continued, closure };
-                self.wait_for_budget(task_id, asked, budget, held.to_string()).await;
+                let asked = HeldRun { trigger, due, continue_from: continued, closure };
+                self.wait_for(task_id, asked, Holder::Budget(budget), held.to_string()).await;
+                return;
+            }
+            // And by a full window of its AI account (`#470`).
+            Err(ref held @ FactoryError::AccountHeld(ref hold)) => {
+                let asked = HeldRun { trigger, due, continue_from: continued, closure };
+                self.wait_for(task_id, asked, Holder::Account(hold.clone()), held.to_string()).await;
                 return;
             }
             Err(e) => {
@@ -261,9 +270,17 @@ impl L4Service<'_> {
         // `#471`: a budget is asked at admission, below. A task that waits for
         // one already is tried again on every tick, so it is asked here first,
         // before everything else a dispatch looks up.
-        let asks_budget = extra_upstream.is_empty();
-        if asks_budget && task.slot_wait.as_ref().is_some_and(|wait| wait.budget.is_some()) {
+        let may_wait = extra_upstream.is_empty();
+        if may_wait && task.slot_wait.as_ref().is_some_and(|wait| wait.budget.is_some()) {
             self.budget_gate(&task).await?;
+        }
+        let factory = self.wiring.snapshot();
+        let provider_account = factory.config.infrastructure.provider_account(declaration.as_ref(), &adapter_name);
+        // `#470`: whether the account it would run on is too full for a new
+        // run. Not at admission, where others wait for the answer, and not of a
+        // run that is there already and only waited for its approval.
+        if may_wait && self.state.store.active_run(task_id).await?.is_none() {
+            self.account_gate(&task, provider_account.as_deref()).await?;
         }
         // Before anything else exists (`#131`): a harness that does not
         // start blocks the task here, with no run row and no session, rather
@@ -275,8 +292,6 @@ impl L4Service<'_> {
         // and the served list -- the task blocked with no run, not a TUI
         // sitting at an HTTP 400 on its first turn.
         self.wiring.l3().port().preflight(&task.scope, &agent_name, &adapter_name).await?;
-        let factory = self.wiring.snapshot();
-        let provider_account = factory.config.infrastructure.provider_account(declaration.as_ref(), &adapter_name);
         let scope_path = factory.scope_path(&task.scope)?;
         if !scope_path.is_dir() {
             return Err(FactoryError::BadRequest(format!(
@@ -428,7 +443,7 @@ impl L4Service<'_> {
             // `#471`: no new run while a budget holds. One that only waited for
             // its approval exists already and goes on, and whoever brings a note
             // along asked before giving it up, because a wait keeps none.
-            if !resumed && asks_budget {
+            if !resumed && may_wait {
                 self.budget_gate(&admitted_task).await?;
             }
             let agent_max = declaration.as_ref().and_then(|d| d.max_sessions);
@@ -461,8 +476,8 @@ impl L4Service<'_> {
                 ..Default::default()
             }).await?;
         }
-        if let Some(budget) = task.slot_wait.as_ref().and_then(|wait| wait.budget.as_ref()) {
-            self.pass_held_slots(task_id, budget).await;
+        if let Some(holder) = task.slot_wait.as_ref().and_then(Holder::of) {
+            self.pass_held_slots(task_id, &holder).await;
         }
         let mut initial_patch = RunPatch {
             original_estimate: task.effective_estimate(),
@@ -994,7 +1009,7 @@ impl L4Service<'_> {
     }
     /// Start a waiting task as it is now. It may have been closed or started
     /// since the list of them was read, and then it waits for nothing.
-    async fn try_waiting(&self, task_id: &str) {
+    pub(crate) async fn try_waiting(&self, task_id: &str) {
         let Ok(Some(task)) = self.state.store.get(task_id).await else { return };
         let Some(wait) = task.slot_wait else { return };
         let continue_from = match &wait.continue_from {

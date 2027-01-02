@@ -353,6 +353,7 @@ impl Engine {
             | Request::Environment
             | Request::Observe { .. }
             | Request::ObserveAccess { .. }
+            | Request::ObserveAccounts { .. }
             | Request::Dependencies { .. }
             | Request::DependenciesVex { .. }
             | Request::Doctor

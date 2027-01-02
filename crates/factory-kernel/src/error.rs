@@ -60,6 +60,15 @@ pub enum FactoryError {
         until: chrono::DateTime<chrono::Utc>,
     },
 
+    /// A window of the AI account the run would use is as full as its
+    /// declaration allows (#470). Like `BudgetHeld` it leaves the task
+    /// `Pending`: the window is reset, or a person starts the run anyway.
+    #[error(
+        "waiting for the AI account {}: {} of its {} are used; new runs on it start again at {}, or when a person starts one anyway",
+        .0.account, .0.used(), crate::window_name(.0.window_minutes), .0.until.format("%Y-%m-%d %H:%M UTC")
+    )]
+    AccountHeld(crate::AccountHold),
+
     /// Another dispatch already claimed this task or advanced its attempt.
     /// Not a failure of the winning run: callers must leave it alone.
     #[error("dispatch superseded: {0}")]
@@ -89,6 +98,7 @@ impl FactoryError {
             Self::HarnessUnhealthy(_) => "harness_unhealthy",
             Self::CapacityHeld { .. } => "capacity_held",
             Self::BudgetHeld { .. } => "budget_held",
+            Self::AccountHeld(_) => "account_held",
             Self::DispatchSuperseded(_) => "dispatch_superseded",
             Self::Other(_) => "internal",
         }

@@ -108,6 +108,7 @@ impl L4Service<'_> {
 
     async fn book_reading(&self, reading: &StandingAgentUsage) -> Result<()> {
         let provider = reading.provider_account.as_deref();
+        self.state.account_limits.note(provider, reading.usage.value.as_ref(), reading.at);
         // The lock a run's snapshots are stored under: none may land between
         // looking what runs read and moving the mark past it.
         let _guard = self.state.usage_edit.lock().await;

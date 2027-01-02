@@ -163,14 +163,17 @@ export function relationLabel(t, tasks) {
 /// exactly this) that is not closed already and not still in intake;
 /// Reopen is for a closed one, except intake's `wontfix`, which intake
 /// decides again. A task a budget holds (`#471`) is released, not run: a run
-/// would be refused.
+/// would be refused. One that waits for an AI account's reset (`#470`) can be
+/// started anyway.
 export function taskActions(t, activeRun) {
   const active = !!activeRun;
   const intakeWontfix = t?.intake?.stage === "wontfix";
   const held = !active && !!t?.slot_wait?.budget;
+  const anyway = !active && !!t?.slot_wait?.account;
   return {
-    run: !active && !held && t?.after == null,
+    run: !active && !held && !anyway && t?.after == null,
     release: held,
+    anyway,
     cancel: active,
     close: !active && !!t && !isClosed(t) && t.status !== "intake",
     reopen: !active && isClosed(t) && !intakeWontfix,

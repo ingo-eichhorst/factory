@@ -132,6 +132,7 @@ impl L4Service<'_> {
                 Err(e) => (None, Some(e.to_string())),
             }
         };
+        self.state.account_limits.note(run.provider_account.as_deref(), usage.as_ref(), at);
         let snapshot = UsageSnapshot {
             run_id: run.id.clone(),
             task_id: run.task_id.clone(),

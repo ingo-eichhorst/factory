@@ -7,6 +7,7 @@
 //! ```compile_fail
 //! use factory_core::task::Task;
 //! ```
+pub mod account_wait;
 pub mod assignment;
 pub mod budget_hold;
 pub mod choice;

@@ -6,7 +6,7 @@ use crate::fact_vocabulary::*;
 use crate::{ArtifactProvenance, BudgetHoldsFact, CostReport, ProductionFact, ProcessMetricFact, BenchResolutionFact, MetricValuesFact, CheckEvaluationFact, CheckComparisonFact, CompiledPlanFact, WorkflowBlueprintFact, SandboxServiceEvidenceFact, ChannelDeliveriesFact, OwnerMessagesFact};
 use crate::{WorkflowPreviewFact, WorkflowTargetsFact};
 use crate::ScopeMemory;
-use crate::{AccountStandingsFact, GrantUseFact, ObservedSessionsFact, SessionAccessFact, SessionUsageFact, StandingAgentUsageFact};
+use crate::{AccountReadingsFact, AccountStandingsFact, GrantUseFact, ObservedSessionsFact, SessionAccessFact, SessionUsageFact, StandingAgentUsageFact};
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -78,6 +78,10 @@ impl Fact for CostReport {
 }
 
 impl Fact for BudgetHoldsFact {
+    type Producer = L4;
+}
+
+impl Fact for AccountReadingsFact {
     type Producer = L4;
 }
 
@@ -1102,9 +1106,9 @@ pub const FACT_CATALOGUE: &[FactCatalogueEntry] = &[
         note: "the agent sessions on this host with their owner labels; a label is a hint and never authorises or bills",
     },
     FactCatalogueEntry {
-        fact: "AccountStandingsFact", producer: "L2", readers: &["People AI accounts (#470)"],
+        fact: "AccountStandingsFact", producer: "L2", readers: &["L4 admission (an account's reset, #470)", "People AI accounts (#470)"],
         lives_in_kernel: true,
-        note: "the plan windows of each AI account in use; not supported by the herdr observer yet",
+        note: "the plan windows of each AI account in use, with no address or number of one; not supported by the herdr observer yet",
     },
     FactCatalogueEntry {
         fact: "SessionAccessFact", producer: "L2", readers: &["People access (#469)"],
@@ -1192,6 +1196,13 @@ pub const FACT_CATALOGUE: &[FactCatalogueEntry] = &[
         readers: &["L6 Budget"],
         lives_in_kernel: true,
         note: "what L4 does about a budget that holds: who waits, since a person released it or not (#471)",
+    },
+    FactCatalogueEntry {
+        fact: "AccountReadingsFact",
+        producer: "L4",
+        readers: &["People AI accounts (#470)"],
+        lives_in_kernel: true,
+        note: "the limits runs and standing agents were last told of each declared account, and who waits for a reset",
     },
     FactCatalogueEntry {
         fact: "ArtifactProvenance",

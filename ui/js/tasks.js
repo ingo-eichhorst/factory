@@ -13,7 +13,7 @@ import { estimateComparisonView, newestRead, runUsageView, taskUsageLine } from 
 import { boardColumn, matchesFilter, closedAt, standing, taskActions, relationLabel, failKindLabel, CLOSE_REASONS, closeBody } from "./task-model.js";
 import { agentLink, confirmDialog, fold, menu, onMenu, promptDialog, refLinks, relPath, scopeLink, setHtml, shortId, timeText } from "./ui.js";
 import { readTaskLayer, taskLayer } from "./ui-model.js";
-import { notStartedNote, waitingLabel } from "./pending-model.js";
+import { accountWords, notStartedNote, waitingLabel } from "./pending-model.js";
 import { entryChoice, numbered, pickedLines, questionState } from "./choice-model.js";
 
 export { scheduleLabel };
@@ -106,6 +106,8 @@ function nowLine(t, column) {
     if (s) return { tone: "wait", html: esc(s.text) };
     // Standing instances hold every slot, so no slot opens until somebody acts.
     if (t.slot_wait?.budget) return { tone: "wait", html: `Held by the budget of ${esc(t.slot_wait.budget.scope)} since ${ago(t.slot_wait.since)}` };
+    const account = t.slot_wait?.account;
+    if (account) return { tone: "wait", html: `${esc(accountWords(account))}: starts after ${timeText(account.until)}`, title: notStartedNote(t) };
     if (t.slot_wait?.stuck) return { tone: "fault", html: `No slot will open by itself: ${esc(t.slot_wait.stuck)}`, title: t.slot_wait.stuck };
     if (t.slot_wait) return { tone: "wait", html: `Waiting for a free slot since ${ago(t.slot_wait.since)}` };
     return { tone: "wait", html: `Due ${ago(t.next_run_at)}` };
@@ -288,6 +290,7 @@ export async function openTask(id, runId, tab) {
   setHtml($("m-actions"), `
     <button class="btn" id="m-run">Run</button>
     <button class="btn primary" id="m-release" hidden>Release…</button>
+    <button class="btn" id="m-anyway" hidden>Start anyway…</button>
     <button class="btn" id="m-cancel">Cancel run</button>
     <button class="btn" id="m-reopen">Reopen</button>
     <button class="btn" id="m-edit">Edit</button>
@@ -320,6 +323,12 @@ export async function openTask(id, runId, tab) {
     if (!task) return;
     const reason = await promptDialog({ title: `Release “${task.title}” for the rest of the month?`, label: "Why (optional, recorded)", action: "Release" });
     if (reason !== null && state.open === task.id) act("/api/budget/release", "POST", { task: task.id, reason: reason || null });
+  };
+  $("m-anyway").onclick = async () => {
+    const task = state.tasks.get(state.open);
+    if (!task) return;
+    const reason = await promptDialog({ title: `Start “${task.title}” although its account is full?`, label: "Why (optional, recorded)", action: "Start anyway" });
+    if (reason !== null && state.open === task.id) act(`/api/tasks/${task.id}/run`, "POST", { override_wait: true, reason: reason || null });
   };
   $("m-cancel").onclick = () => act(`/api/tasks/${state.open}/cancel`);
   $("m-close-back").onclick = () => { $("m-close-form").hidden = true; };
@@ -528,7 +537,7 @@ export function renderModal() {
   if (!t) {
     // Said once the list is here: until then it may only not have arrived.
     if (!state.tasksLoading) view.head("No such task", `It was deleted, or the link is from another instance.`);
-    for (const id of ["m-run", "m-release", "m-cancel", "m-reopen", "m-edit"]) $(id).hidden = true;
+    for (const id of ["m-run", "m-release", "m-anyway", "m-cancel", "m-reopen", "m-edit"]) $(id).hidden = true;
     return;
   }
   view.head(`${refLinks(t.title, t.scope)} ${statusBadge(t.status)}`,
@@ -538,8 +547,9 @@ export function renderModal() {
   const can = taskActions(t, active);
   // Run or Cancel, whichever applies, is the one primary button; beside it
   // Reopen where that applies, else Edit. The rest is in the menu.
-  $("m-run").hidden = can.cancel || can.release;
+  $("m-run").hidden = can.cancel || can.release || can.anyway;
   $("m-release").hidden = !can.release;
+  $("m-anyway").hidden = !can.anyway;
   $("m-run").disabled = !can.run;
   $("m-run").className = "btn primary";
   $("m-cancel").hidden = !can.cancel;

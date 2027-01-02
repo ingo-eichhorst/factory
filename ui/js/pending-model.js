@@ -4,7 +4,7 @@
 //! an unscheduled task sits in `pending` until someone runs it. The
 //! exception is a task holding a `slot_wait` (`#179`): a declared
 //! `max_sessions` limit is already spent, or a budget that holds is (`#471`),
-//! and the daemon itself is holding
+//! or its AI account is full until the next reset (`#470`), and the daemon itself is holding
 //! it rather than waiting on a schedule or a person. So the one
 //! pile the dashboard used to call "Queued" is four different things, and
 //! this splits them. Pure: no DOM, no state, the clock passed in.
@@ -54,6 +54,18 @@ export function notStarted(tasks, now) {
   return out;
 }
 
+/// "The AI account x is at 97 % of its 5 hours": why new runs wait (#470).
+export function accountWords(account) {
+  return `The AI account ${account.account} is at ${account.used_percent} % of its ${windowName(account.window_minutes)}`;
+}
+
+/// "5 hours", "7 days", "90 minutes": how long a window of a plan is.
+export function windowName(minutes) {
+  if (!minutes) return "window";
+  const [n, unit] = minutes % 1440 === 0 ? [minutes / 1440, "day"] : minutes % 60 === 0 ? [minutes / 60, "hour"] : [minutes, "minute"];
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+
 /// What the task modal says about a task nobody has started, or null for any
 /// other task. The point is the first one: a manual task that reads as
 /// "waiting its turn" waits forever.
@@ -72,6 +84,10 @@ export function notStartedNote(t, tasks) {
   const budget = t.slot_wait?.budget;
   if (budget) {
     return `Held by the budget of ${budget.scope} since ${formatTime(t.slot_wait.since)}. It starts by itself on ${formatTime(budget.until)}, or as soon as the limit is raised or a person releases the task or the budget.`;
+  }
+  const account = t.slot_wait?.account;
+  if (account) {
+    return `${accountWords(account)}, so this has waited since ${formatTime(t.slot_wait.since)}. It starts by itself after the reset on ${formatTime(account.until)}. A person can start it anyway.`;
   }
   if (t.slot_wait?.stuck) {
     return `Waiting for a slot since ${formatTime(t.slot_wait.since)}, and this will not clear by itself: ${t.slot_wait.stuck}.`;

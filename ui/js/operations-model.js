@@ -721,6 +721,9 @@ export const ENTRY_KINDS = {
   budget_held: "held by a budget",
   budget_released: "released from a budget",
   budget_slots_passed: "slots passed while held",
+  account_held: "waiting for an account's reset",
+  account_overridden: "started anyway",
+  account_slots_passed: "slots passed while held",
   cost_warning: "near its cost limit",
 };
 
@@ -734,8 +737,8 @@ export function entryKindLabel(kind) {
 /// sitting on half a line.
 export function entryTone(entry) {
   if (entry.kind === "schedule_skipped") return "missed";
-  // The daemon's own, too: nobody asked for either (#471).
-  if (entry.kind === "budget_held" || entry.kind === "cost_warning") return "";
+  // The daemon's own, too: nobody asked for these (#471, #470).
+  if (["budget_held", "account_held", "cost_warning"].includes(entry.kind)) return "";
   if (entry.kind === "answer_unsent" || entry.kind === "harness_unhealthy") return "fault";
   // The daemon's own lines about a failure (#122), not somebody's ask.
   if (entry.kind === "blocked_on_failure") return "fault";
