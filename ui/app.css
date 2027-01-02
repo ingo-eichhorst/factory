@@ -3337,6 +3337,7 @@ td.mono, .ops-sched td.mono { font: 400 var(--fs-1)/1.5 var(--mono); white-space
 .budget-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .budget-table .muted { color: var(--muted); }
 .budget-scope { overflow-wrap: anywhere; }
+.budget-hold.is-held { color: var(--fault); }
 .budget-used { width: 22%; }
 .budget-used progress { display: block; width: 100%; height: 6px; border: 0; border-radius: var(--r-1); background: var(--sunk); -webkit-appearance: none; appearance: none; }
 .budget-used progress::-webkit-progress-bar { background: var(--sunk); border-radius: var(--r-1); }

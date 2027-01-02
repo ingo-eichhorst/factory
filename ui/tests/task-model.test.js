@@ -12,7 +12,7 @@ import { entryKindLabel, entryTone } from "../js/operations-model.js";
 const failure = (kind, attempt = 1) => ({ kind, run_id: "r1", attempt, at: "2026-09-25T10:00:00Z" });
 const FAIL_KINDS = [
   "agent_failed", "session_gone", "turn_ended", "stop_failure",
-  "ack_timeout", "run_timeout", "blocked_timeout", "dispatch_failed",
+  "ack_timeout", "run_timeout", "blocked_timeout", "cost_limit", "dispatch_failed",
 ];
 
 test("an upstream wait is scheduled even without a cron and cannot be run accidentally", () => {
@@ -23,6 +23,15 @@ test("an upstream wait is scheduled even without a cron and cannot be run accide
     assert.equal(taskActions(task, null).close, true);
   }
   assert.equal(taskActions({ status: "pending", after: null }, null).run, true);
+});
+
+test("a task a budget holds is released, not run", () => {
+  const held = { status: "pending", after: null, slot_wait: { budget: { id: "b", scope: "work", until: "2027-02-01T00:00:00Z" } } };
+  assert.deepEqual(taskActions(held, null), { run: false, release: true, cancel: false, close: true, reopen: false });
+  assert.equal(taskActions(held, { id: "r" }).release, false);
+  const slot = { status: "pending", after: null, slot_wait: { agent: "codex" } };
+  assert.equal(taskActions(slot, null).release, false, "a slot is not a person's to release");
+  assert.equal(taskActions(slot, null).run, true);
 });
 
 test("a task whose run failed sits in Blocked, never Closed, for every fail kind", () => {
@@ -95,10 +104,10 @@ test("a decomposition child waits in Scheduled and names its real parent relatio
 
 test("close works with no active run, reopen only on a closed task", () => {
   const failed = { status: "blocked", failure: failure("agent_failed") };
-  assert.deepEqual(taskActions(failed, null), { run: true, cancel: false, close: true, reopen: false });
-  assert.deepEqual(taskActions({ status: "pending" }, null), { run: true, cancel: false, close: true, reopen: false });
-  assert.deepEqual(taskActions({ status: "running" }, { id: "r" }), { run: false, cancel: true, close: false, reopen: false });
-  assert.deepEqual(taskActions({ status: "done" }, null), { run: true, cancel: false, close: false, reopen: true });
+  assert.deepEqual(taskActions(failed, null), { run: true, release: false, cancel: false, close: true, reopen: false });
+  assert.deepEqual(taskActions({ status: "pending" }, null), { run: true, release: false, cancel: false, close: true, reopen: false });
+  assert.deepEqual(taskActions({ status: "running" }, { id: "r" }), { run: false, release: false, cancel: true, close: false, reopen: false });
+  assert.deepEqual(taskActions({ status: "done" }, null), { run: true, release: false, cancel: false, close: false, reopen: true });
   assert.equal(taskActions({ status: "intake" }, null).close, false, "intake has its own wontfix");
   assert.equal(taskActions({ status: "cancelled", intake: { stage: "wontfix" } }, null).reopen, false);
 });

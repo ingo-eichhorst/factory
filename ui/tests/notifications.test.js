@@ -61,6 +61,7 @@ test("a settled message says in words what it was about, never its key and never
     intake: ["intake:t9:security", "An item in the intake that might have been a security report"],
     notify: ["notify:demo/1a2b", "A text from an agent"],
     bridge: ["bridge:mac", "The message bridge of mac was silent or could not do its work"],
+    budget: ["budget:6f1c:2027-01:80", "A budget that had used 80% of its limit"],
   };
   for (const [kind, [key, said]] of Object.entries(keys)) {
     const title = titleOf(settled("source", { item: { kind, key, agent: "radar" } }));

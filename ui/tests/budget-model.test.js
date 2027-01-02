@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { GROUPS, budgetUrl, usd, uncertainty, spendRows, budgetCard, isIdle, burnDown, budgetEvent } from "../js/budget-model.js";
+import { GROUPS, budgetUrl, usd, uncertainty, spendRows, budgetCard, countsText, holdState, isIdle, burnDown, budgetEvent } from "../js/budget-model.js";
 
 const month = { from: "2026-10-01T00:00:00Z", until: "2026-11-01T00:00:00Z", as_of: "2026-10-16T12:00:00Z" };
 const row = { key: "scope=work", runs: 1, runs_unknown: 0, runs_partial: 0, runs_cost_unknown: 0,
@@ -38,6 +38,29 @@ test("Cards use server verdicts, distinguish absent from zero, and warn about an
   assert.equal(unknown.remaining, "unknown"); assert.equal(unknown.usedPercent, null);
   assert.match(budgetCard({...card, relation: "ancestor"}).ancestorNote, /outside the selected subtree/);
   assert.equal(budgetCard({...card, assessment: {state: "over", used_fraction: 3}}).usedPercent, 100);
+});
+
+test("A figure with a noticeable unknown part is a lower bound, and every budget says what it counts (#471)", () => {
+  const least = budgetCard({...card, spent: {...row, runs: 4, runs_unknown: 2}, assessment: {...card.assessment, lower_bound: true}});
+  assert.equal(least.spentText, "at least $25.00");
+  assert.match(least.spentNote, /lower bound: 2 unmeasured/);
+  assert.match(budgetCard(card).countsText, /^API list price, also for work on a subscription/, "an older daemon says nothing");
+  assert.match(countsText("plan_price"), /^share of the plan price/);
+});
+
+test("A budget that holds says so, and is released only while it does (#471)", () => {
+  assert.equal(holdState(card), null, "it only reports");
+  assert.match(holdState({...card, run_usd: 2}).text, /^One run may cost \$2\.00/);
+  const holds = {...card, on_exceeded: "hold"};
+  assert.deepEqual([holdState(holds).tone, holdState(holds).canRelease], ["", false]);
+  const hold = {id: "stable-id", waiting: 1, until: "2026-11-01T00:00:00Z"};
+  const held = holdState({...holds, hold});
+  assert.deepEqual([held.tone, held.canRelease], ["held", true]);
+  assert.match(held.text, /No new run starts until .*what is running finishes\. 1 task waits\./);
+  assert.match(holdState({...holds, hold: {...hold, waiting: 0}}).text, /No task waits/);
+  const released = holdState({...holds, hold: {...hold, released: {by: "the owner", at: "2026-10-16T12:00:00Z", reason: "a deadline"}}});
+  assert.deepEqual([released.tone, released.canRelease], ["released", false]);
+  assert.match(released.text, /^Released by the owner on .*: a deadline\./);
 });
 
 test("Burn-down uses recorded daily spend, not an invented history or price", () => {

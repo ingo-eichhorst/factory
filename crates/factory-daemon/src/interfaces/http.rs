@@ -209,6 +209,7 @@ pub(super) fn router(engine: Arc<Engine>) -> Router {
         .route("/api/dashboard", get(dashboard).put(dashboard_set).delete(dashboard_reset))
         .route("/api/costs", get(costs))
         .route("/api/budget", get(budget))
+        .route("/api/budget/release", post(budget_release))
         .route("/api/goals", get(goals))
         .route("/api/goals/checkins", post(create_goals_checkin))
         .route("/api/scenarios", get(scenarios))
@@ -1263,6 +1264,29 @@ async fn budget(State(engine): State<Arc<Engine>>, Query(q): Query<BudgetQuery>)
         Err(e) => return (StatusCode::BAD_REQUEST, Json(Response::error("bad_request", e))).into_response(),
     };
     run(&engine, Request::Budget { scope: q.scope.filter(|s| !s.trim().is_empty()), group_by }).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BudgetReleaseBody {
+    scope: Option<String>,
+    task: Option<String>,
+    reason: Option<String>,
+}
+
+async fn budget_release(
+    State(engine): State<Arc<Engine>>,
+    Json(body): Json<BudgetReleaseBody>,
+) -> AxumResponse {
+    run(
+        &engine,
+        Request::BudgetRelease {
+            scope: body.scope,
+            task: body.task,
+            reason: body.reason,
+        },
+    )
+    .await
 }
 
 async fn run_usage(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> AxumResponse {

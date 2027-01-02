@@ -31,6 +31,7 @@ mod assignments;
 mod agents;
 mod backup;
 mod bench;
+mod budget_hold;
 mod budgets;
 mod channel_bridge;
 mod channels;
@@ -425,10 +426,12 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     let channel_queue = factory_environment::channel_queue::ChannelQueue::open(&factory.database_path())?;
     let owner_messages = factory_process::owner_messages::store::OwnerMessageStore::open(&factory.database_path())?;
     let standing_usage = factory_process::standing_usage::store::StandingUsageStore::open(&factory.database_path())?;
+    let budget_releases = factory_process::budget_hold::store::BudgetReleaseStore::open(&factory.database_path())?;
     let engine = Arc::new(
         Engine::new(factory.clone(), registry, store, factory_bin(), interface_names)
             .with_workflow_store(workflow_store)
             .with_standing_usage_store(standing_usage)
+            .with_budget_release_store(budget_releases)
             .with_bench_store(bench_store)
             .with_policy_store(policy_store)
             .with_suggestion_store(suggestion_store)

@@ -147,6 +147,8 @@ pub struct L4State {
     pub(crate) standing_usage_cursor: tokio::sync::Mutex<u64>,
     /// What standing agents used, booked beside the runs -- see `standing_usage`.
     pub(crate) standing_usage: factory_process::standing_usage::store::StandingUsageStore,
+    /// What people released, and the spend new runs are held against -- see `budget_hold`.
+    pub(crate) budgets: crate::budget_hold::BudgetState,
     pub(crate) workflows: crate::workflows::WorkflowStore,
     pub(crate) workflow_edit: tokio::sync::Mutex<()>,
     /// L4 owns run-step evidence and immutable artifact provenance separately

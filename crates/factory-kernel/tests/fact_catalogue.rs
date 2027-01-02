@@ -71,6 +71,7 @@ fn every_fact_is_in_l0_and_its_catalogue_producer_matches_its_type() {
     assert_producer::<AttestedRun, L4>("AttestedRun", "L4");
     assert_producer::<ArtifactProvenance, L4>("ArtifactProvenance", "L4");
     assert_producer::<CostReport, L4>("CostReport", "L4");
+    assert_producer::<BudgetHoldsFact, L4>("BudgetHoldsFact", "L4");
     assert_producer::<GateFact, L5>("GateFact", "L5");
     assert_producer::<KnowledgeTags, L5>("KnowledgeTags", "L5");
     assert_producer::<ScopePageFact, L4>("ScopePageFact", "L4");
@@ -288,6 +289,7 @@ fn catalogue_is_complete_unique_and_has_readers() {
         "AttestedRun",
         "ArtifactProvenance",
         "CostReport",
+        "BudgetHoldsFact",
         "GateFact",
         "KnowledgeTags",
         "ScopePageFact",

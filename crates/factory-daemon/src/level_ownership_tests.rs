@@ -95,6 +95,8 @@ const OWNERS: &[(&str, Owner)] = &[
     ("operations_report.rs", Wiring), // the Operations tab: L4 tasks and runs composed with L2/L3 attention
     ("operations.rs", L4),
     ("costs.rs", L4),
+    ("budget_hold.rs", L4), // what a budget holds back, what was released, and the limit for one run (#471)
+    ("budget_hold_tests.rs", L4),
     ("standing_usage.rs", L4), // what permanent agents used, booked beside the runs (#467)
     ("workspace_lifecycle.rs", L4),
     ("worktree.rs", L4),
@@ -109,7 +111,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("outbox_report_tests.rs", L4),
     ("daily_report.rs", Wiring), // what the daily report is made of: L4's runs, tasks and decisions, the dates, the L6 policies, goals and limits
     ("owner_reply.rs", L4), // what the owner answers on a channel (#463): L4Service over the outbox's tables and the run's own handlers
-    ("owner_items.rs", Wiring), // what the outbox says: L4 attention and intake with L1 environments and backup, L3 skills, the dates and the L6 clock
+    ("owner_items.rs", Wiring), // what the outbox says: L4 attention and intake with L1 environments and backup, L3 skills, the dates, the L6 clock and budgets
     ("pages.rs", L4), // `#343`: page publish, rollback and content -- L4Service over its own page store
     ("production.rs", Wiring), // the People-side production endpoint: reads L4's fact as a page
     ("recovery_journal.rs", L4),

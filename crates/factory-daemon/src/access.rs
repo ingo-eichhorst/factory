@@ -509,6 +509,9 @@ impl Engine {
             | Request::OwnerMessageAnswer { .. }
             | Request::Rules
             | Request::RuleWithdraw { .. } => return Needs::Owner,
+            // `#471`: work going on past a limit a person set is that
+            // person's decision, never that of whoever is held by it.
+            Request::BudgetRelease { .. } => return Needs::Owner,
             // A reply on the owner's channel answers in the owner's name;
             // only the owner's gateway relays one.
             Request::EscalationReply { .. } | Request::EscalationChoose { .. } | Request::EscalationPick { .. } => {

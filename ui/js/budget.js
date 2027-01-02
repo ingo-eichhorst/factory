@@ -1,8 +1,9 @@
-//! Read-only L6 authored limits plus the typed L4 spend port, via HTTP.
+//! L6's authored limits and L4's spend, via HTTP. The limits are read-only
+//! here; the one thing a person does is release a budget that holds (#471).
 import { $, api, esc, state } from "./core.js";
 import { GROUPS, budgetUrl, budgetCard, isIdle, spendRows, usd, uncertainty, burnDown } from "./budget-model.js";
 import { spendWho } from "./usage-model.js";
-import { pageHelp, timeText, pageTabs, scopeLink } from "./ui.js";
+import { pageHelp, promptDialog, timeText, toast, pageTabs, scopeLink } from "./ui.js";
 
 let asked = 0;
 let group = "scope";
@@ -27,16 +28,20 @@ function rowHtml(raw, month) {
   const limited = c.monthly_usd != null;
   const chart = limited ? chartHtml(raw, month) : "";
   const open = openCharts.has(c.id);
-  const mark = state === "over" ? '<span class="badge s-failed">Over limit</span>'
+  const mark = c.holdState?.tone === "held" ? '<span class="badge s-failed">Holds new runs</span>'
+    : state === "over" ? '<span class="badge s-failed">Over limit</span>'
     : limited && state === "unknown" ? '<span class="badge s-blocked">Unknown</span>' : "";
   const bar = c.usedPercent == null ? "" : `<progress max="100" value="${c.usedPercent}" aria-label="Monthly budget used"></progress>`;
   const why = limited && state !== "within" && c.assessment.reason ? `<div class="sub">${esc(c.assessment.reason)}</div>` : "";
+  const counts = limited ? `<div class="sub">Counts: ${esc(c.countsText)}</div>` : "";
+  const hold = c.holdState ? `<div class="sub budget-hold${c.holdState.tone ? ` is-${c.holdState.tone}` : ""}">${esc(c.holdState.text)}${
+    c.holdState.canRelease ? ` <button type="button" class="linklike" data-budget-release="${esc(c.scope)}">Release…</button>` : ""}</div>` : "";
   const ancestor = c.ancestorNote ? `<div class="sub">${esc(c.ancestorNote)}</div>` : "";
   const toggle = chart ? `<button type="button" class="linklike budget-trend" data-budget-trend="${esc(c.id)}" aria-expanded="${open}">Burn-down</button>` : "";
   const num = (label, text) => `<td class="num" data-label="${label}">${text}</td>`;
   const row = `<tr class="budget-row budget-${esc(state)}">
     <td class="budget-scope"><span class="title" title="${esc(c.id)}">${scopeLink(c.scope)}</span> ${mark}
-      ${c.path === "." ? "" : `<div class="sub">${esc(c.path)}</div>`}${why}${ancestor}</td>
+      ${c.path === "." ? "" : `<div class="sub">${esc(c.path)}</div>`}${why}${hold}${counts}${ancestor}</td>
     <td class="num" data-label="Spent"${c.spentNote ? ` title="${esc(c.spentNote)}"` : ""}>${esc(c.spentText)}</td>
     ${num("Limit", limited ? esc(c.limit) : '<span class="muted">no limit</span>')}
     ${num("Remaining", limited ? esc(c.remaining) : "—")}
@@ -66,7 +71,8 @@ function spendTableHtml(rows) {
 function render(report) {
   const month = report.month;
   $("budget-month").innerHTML = `${esc(month.from.slice(0, 7))} UTC · as of ${timeText(month.as_of)}`;
-  pageHelp("budget", `<p>${esc("USD · UTC calendar months · runs assigned to their start day, standing agents to when they were read. Each limit covers its subtree. Parent and child rows overlap; never sum them. Month-end pace is a linear estimate, not a guarantee. Limits are hand-authored; this view is read-only.")}</p>`
+  pageHelp("budget", `<p>${esc("USD · UTC calendar months · runs assigned to their start day, standing agents to when they were read. Each limit covers its subtree. Parent and child rows overlap; never sum them. Month-end pace is a linear estimate, not a guarantee. Limits are hand-authored; here they can only be released.")}</p>`
+    + `<p>A limit only reports unless it says <code>on_exceeded: hold</code>. Then no new run starts in its scopes once it is reached. What nobody measured never holds.</p>`
     + `<p>Authored limits: <code>${esc(report.catalogue)}</code>. Missing means no limit; provider plan allowances are not budgets.</p>`);
   $("budget-findings").textContent = report.findings.join(" · ");
   $("budget-findings").hidden = report.findings.length === 0;
@@ -110,11 +116,26 @@ export function reloadBudget() {
   }, 1500);
 }
 
+async function releaseBudget(scope) {
+  const reason = await promptDialog({ title: `Release the budget of ${scope} for the rest of the month?`, label: "Why (optional, recorded)", action: "Release" });
+  if (reason === null) return;
+  try {
+    await api("/api/budget/release", { method: "POST", body: JSON.stringify({ scope, reason: reason || null }) });
+  } catch (e) {
+    toast(e.message);
+    return;
+  }
+  toast(`Released the budget of ${scope}.`);
+  void loadBudget();
+}
+
 export function wireBudget() {
   $("budget-group").innerHTML = GROUPS.map(([id, name]) => `<option value="${id}">${name}</option>`).join("");
   $("budget-group").onchange = () => { group = $("budget-group").value; void loadBudget(); };
   $("budget-refresh").onclick = () => loadBudget();
   $("budget-cards").onclick = (e) => {
+    const release = e.target.closest?.("[data-budget-release]");
+    if (release) return void releaseBudget(release.dataset.budgetRelease);
     const button = e.target.closest?.("[data-budget-trend]");
     if (!button) return;
     const id = button.dataset.budgetTrend;

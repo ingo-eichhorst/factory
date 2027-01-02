@@ -421,6 +421,14 @@ something impossible.
   through `Facts<L6>` with the canonical L0 `SpendQuery`. Never pass Engine
   callbacks, precomputed spend or a budget verdict into the service. The exact
   first instant of a month is known empty and does not read the provider.
+  A budget that holds new work (#471) is L6's to author and L4's to act on:
+  the limits come down as plain `BudgetLimit`s through `intent.rs`, L4 compares
+  its own spend with them (`factory-process/src/budget_hold/`, at dispatch in
+  `factory-daemon/src/budget_hold.rs`) and answers `BudgetHoldsFact`. Holding is
+  opt-in per budget; an unknown figure, a broken file or a failed read must
+  never hold or stop anything; and a run that is going finishes unless a limit
+  for single runs stops it. `plan_price.rs` is the one place that prices
+  subscription work at the plan's price, and what it cannot price is unknown.
   L6's live Goals service owns catalogue reads, cycle selection, path filtering,
   scoring, label context and manual check-in validation/history. It reads
   `MetricValuesFact` through `Facts<L6>`; the physical L5 provider gathers and

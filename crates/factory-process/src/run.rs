@@ -312,6 +312,9 @@ pub struct Run {
     /// restart must not send a second.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_warned_at: Option<DateTime<Utc>>,
+    /// The same for what one run may cost (#471): warned once, and never again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_warned_at: Option<DateTime<Utc>>,
     /// The steps this run must pass before `done` counts, fixed at dispatch
     /// from its task's control plan (`#118`) -- a catalogue edited while the
     /// run works does not change what it is held to. Empty for a run with
@@ -453,6 +456,9 @@ pub struct RunPatch {
     /// See `Run::timeout_warned_at`. Never cleared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_warned_at: Option<DateTime<Utc>>,
+    /// See `Run::cost_warned_at`. Never cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_warned_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -528,6 +534,7 @@ mod tests {
         for kind in [
             FailKind::AckTimeout,
             FailKind::RunTimeout,
+            FailKind::CostLimit,
             FailKind::BlockedTimeout,
             FailKind::SessionGone,
             FailKind::DispatchFailed,
@@ -556,6 +563,7 @@ mod tests {
         }
         for kind in [
             FailKind::BlockedTimeout,
+            FailKind::CostLimit,
             FailKind::AgentFailed,
             FailKind::TurnEnded,
             FailKind::StopFailure,

@@ -1126,7 +1126,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             lower.budgets.lock().unwrap()[2][0].as_ref().unwrap().caps,
-            [("company".into(), 50.0), ("app".into(), 20.0)]
+            [("company", 50.0).into(), ("app", 20.0).into()]
         );
     }
 

@@ -1463,7 +1463,7 @@ pub use factory_environment::sandbox::Sandbox;
 /// `deny_unknown_fields`, on this and on `Provider`: `harness:` for
 /// `harnesses:` would otherwise bind nothing and parse clean, and every agent
 /// it meant to cover would quietly show up as unassigned.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Infrastructure {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1529,9 +1529,10 @@ impl CodexModelsConfig {
 ///       vendor: anthropic
 ///       kind: subscription
 ///       plan: Max 20x
+///       plan_monthly_usd: 100
 ///       harnesses: [claude-code]
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
     /// Unique across the instance. What an agent's `provider:` names.
@@ -1542,6 +1543,12 @@ pub struct Provider {
     /// Free text, shown as written: `Max 20x`, `pay as you go`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
+    /// What a subscription costs a month, before tax. Only a budget that
+    /// counts the plan's price asks for it (#471); without it, what ran on
+    /// the account has no such price. Refused on an api-key provider, which
+    /// is paid by use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_monthly_usd: Option<f64>,
     /// The *name* of the environment variable an api-key provider's key
     /// lives in. Shown, never read. Refused on a subscription, which has no
     /// key to point at.
@@ -1633,6 +1640,17 @@ impl Infrastructure {
             .map(|provider| provider.name.clone())
     }
 
+    /// How each account is paid for: what L4 counts a run at, when a budget
+    /// counts the plan's price (#471).
+    pub fn billing(&self) -> factory_process::plan_price::Accounts {
+        use factory_process::plan_price::Billing;
+        let billing = |provider: &Provider| match provider.kind {
+            ProviderKind::ApiKey => Billing::Key,
+            ProviderKind::Subscription => Billing::Plan { monthly_usd: provider.plan_monthly_usd },
+        };
+        self.providers.iter().map(|provider| (provider.name.clone(), billing(provider))).collect()
+    }
+
     /// The load-time refusals that concern the provider list alone:
     /// duplicate names, one harness claimed twice, an `env:` on a
     /// subscription, and a provider claiming `shell`. An unknown `kind` never
@@ -1661,6 +1679,20 @@ impl Infrastructure {
                         "provider {:?} is a subscription but names the environment variable {:?}. \
                          Only an api-key provider has a key to point at; remove `env:` or make it `kind: api-key`",
                         provider.name, env
+                    )));
+                }
+            }
+            if let Some(usd) = provider.plan_monthly_usd {
+                if provider.kind == ProviderKind::ApiKey {
+                    return Err(FactoryError::BadRequest(format!(
+                        "provider {:?} is paid by use but names a `plan_monthly_usd`. Only a subscription has one",
+                        provider.name
+                    )));
+                }
+                if !usd.is_finite() || usd < 0.0 {
+                    return Err(FactoryError::BadRequest(format!(
+                        "provider {:?}: plan_monthly_usd must be finite and nonnegative",
+                        provider.name
                     )));
                 }
             }
@@ -4337,6 +4369,23 @@ mod tests {
             "{e}"
         );
         assert!(e.contains("env"), "{e}");
+    }
+
+    /// `#471`: what a budget that counts the plan's price goes by.
+    #[test]
+    fn what_a_plan_costs_is_for_a_subscription_and_optional() {
+        use factory_process::plan_price::Billing;
+        let one = |kind: &str, more: &str| with_providers(&format!("\x20   - name: one\n      vendor: v\n      kind: {kind}\n{more}")).unwrap();
+        let billing = |c: &Config| c.infrastructure.billing().remove("one").unwrap();
+        let priced = one("subscription", "      plan_monthly_usd: 30\n");
+        priced.validate_instance().unwrap();
+        assert_eq!(billing(&priced), Billing::Plan { monthly_usd: Some(30.0) });
+        assert_eq!(billing(&one("subscription", "")), Billing::Plan { monthly_usd: None });
+        assert_eq!(billing(&one("api-key", "")), Billing::Key);
+        for (kind, usd) in [("api-key", "30"), ("subscription", "-1"), ("subscription", ".nan")] {
+            let e = one(kind, &format!("      plan_monthly_usd: {usd}\n")).validate_instance().unwrap_err().to_string();
+            assert!(e.contains("plan_monthly_usd") && e.contains("one"), "{e}");
+        }
     }
 
     #[test]

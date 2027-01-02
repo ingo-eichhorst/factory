@@ -30,6 +30,7 @@ const FAIL_KINDS = {
   ack_timeout: "never acknowledged",
   run_timeout: "ran past its timeout",
   blocked_timeout: "sat blocked with nobody answering",
+  cost_limit: "cost more than one run may",
   dispatch_failed: "dispatch failed",
 };
 
@@ -161,12 +162,15 @@ export function relationLabel(t, tasks) {
 /// active run as before; Close is for a task with none (a failure waits for
 /// exactly this) that is not closed already and not still in intake;
 /// Reopen is for a closed one, except intake's `wontfix`, which intake
-/// decides again.
+/// decides again. A task a budget holds (`#471`) is released, not run: a run
+/// would be refused.
 export function taskActions(t, activeRun) {
   const active = !!activeRun;
   const intakeWontfix = t?.intake?.stage === "wontfix";
+  const held = !active && !!t?.slot_wait?.budget;
   return {
-    run: !active && t?.after == null,
+    run: !active && !held && t?.after == null,
+    release: held,
     cancel: active,
     close: !active && !!t && !isClosed(t) && t.status !== "intake",
     reopen: !active && isClosed(t) && !intakeWontfix,
