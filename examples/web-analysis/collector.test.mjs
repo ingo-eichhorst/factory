@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -26,6 +27,20 @@ async function running(t, more = {}) {
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   t.after(() => server.close());
   const base = `http://127.0.0.1:${server.address().port}`;
+  // The bytes as they are: `fetch` tidies an address before it sends it. An error
+  // the listener lets out fails the test, as it would end the service.
+  const raw = (bytes) => new Promise((done) => {
+    let said = "";
+    const socket = connect(server.address().port, "127.0.0.1", () => socket.write(bytes, "latin1"));
+    socket.on("data", (part) => { said += part; }).on("error", () => {}).on("close", () => done(Number(said.split(" ")[1]) || "no answer"));
+    socket.setTimeout(3000, () => socket.destroy());
+  });
+  // Sends the start of a request and hangs up once the listener has it.
+  const cut = (bytes) => new Promise((done) => {
+    server.once("connection", (socket) => socket.once("close", () => setImmediate(done)));
+    server.once("request", () => setImmediate(() => socket.resetAndDestroy()));
+    const socket = connect(server.address().port, "127.0.0.1", () => socket.write(bytes, "latin1")).on("error", () => {});
+  });
   const hit = (kind, { page = "/", from = "", step = [], ip = "203.0.113.7", ua = CHROME, origin = SITE, headers = {} } = {}) =>
     fetch(`${base}/stats/hit`, {
       method: "POST", body: new URLSearchParams([["kind", kind], ["page", page], ["from", from], ...step.map((name) => ["step", name])]),
@@ -33,7 +48,7 @@ async function running(t, more = {}) {
     });
   const totals = async (query = "") => (await (await fetch(`${base}/stats/export${query}`, { headers: { Authorization: `Bearer ${TOKEN}` } })).json()).sites;
   const arrive = async (more) => { await hit("view", more); state.now += 4500; return hit("visit", more); };
-  return { base, dir, state, hit, arrive, totals, forget: listener.forget };
+  return { base, dir, state, store, raw, cut, hit, arrive, totals, forget: listener.forget };
 }
 
 test("an arrival counts one view, one visit and one visitor, with what the headers say", async (t) => {
@@ -183,6 +198,48 @@ test("other sites, localhost and broken requests are refused", async (t) => {
   assert.deepEqual((await totals())["example.org"].days, {});
 });
 
+test("no request ends the service, however broken its address, headers or body", async (t) => {
+  const { raw, hit, totals } = await running(t);
+  const ends = "Host: x\r\nConnection: close\r\n";
+  for (const target of ["//", "///", "//:99999999/../stats/hit", "//[", "//%", "/\\\\", "http://[/", "http://a:99999/"]) {
+    assert.equal(await raw(`GET ${target} HTTP/1.1\r\n${ends}\r\n`), 400, `GET ${target}`);
+    assert.equal(await raw(`POST ${target} HTTP/1.1\r\n${ends}Origin: ${SITE}\r\nContent-Length: 0\r\n\r\n`), 400, `POST ${target}`);
+  }
+  const post = (headers, body = "kind=view&page=/") => raw(`POST /stats/hit HTTP/1.1\r\n${ends}${headers}Content-Length: ${body.length}\r\n\r\n${body}`);
+  const who = `User-Agent: ${CHROME}\r\nX-Forwarded-For: 203.0.113.7\r\n`;
+  for (const origin of ["", "null", "http://[", "https://", `${SITE}, ${SITE}`]) assert.equal(await post(`${who}Origin: ${origin}\r\n`), 403, origin);
+  assert.equal(await post(`${who}Origin: ${SITE}/\xff\r\n`), 204);
+  for (const ip of ["", ",,,", "203.0.113.7:80", "[::1]"]) assert.equal(await post(`User-Agent: ${CHROME}\r\nX-Forwarded-For: ${ip}\r\nOrigin: ${SITE}\r\n`), 204, ip);
+  assert.equal(await post(`${who}Origin: ${SITE}\r\nAccept-Language: xx-\xff;q=\r\n`, "kind=visit&page=/%ff%&from=%00..&from"), 204);
+  assert.equal(await post(`${who}Origin: ${SITE}\r\n`, "%"), 400);
+  const key = `Authorization: Bearer ${TOKEN}\r\n`;
+  for (const query of ["from=%00%ff&to=9999-99-99%0a", "from&from=&&&=??", "from=0000-00-00&to=%F0"]) {
+    assert.equal(await raw(`GET /stats/export?${query} HTTP/1.1\r\n${ends}${key}\r\n`), 200, query);
+  }
+  assert.equal(await raw(`GET /stats/export HTTP/1.1\r\n${ends}Authorization: Bearer \xff\r\n\r\n`), 401);
+  assert.equal((await hit("view")).status, 204);
+  assert.deepEqual((await totals())["example.org"].days["2026-12-25"].views, { all: 2 });
+});
+
+test("a sender who hangs up half way does not end the service either", async (t) => {
+  const { base, cut, totals } = await running(t);
+  for (const [path, origin] of [["/stats/hit", SITE], ["/stats/hit", "https://evil.example"], ["/anything", SITE]]) {
+    await cut(`POST ${path} HTTP/1.1\r\nHost: x\r\nOrigin: ${origin}\r\nUser-Agent: ${CHROME}\r\nX-Forwarded-For: 203.0.113.7\r\nContent-Length: 500\r\n\r\nkind=view&page=/`);
+  }
+  assert.equal((await fetch(`${base}/stats/health`)).status, 200);
+  assert.deepEqual((await totals())["example.org"].days, {});
+});
+
+test("a database that fails is a 500, and neither the address nor the request is logged", async (t) => {
+  const { base, store, hit } = await running(t);
+  const said = t.mock.method(console, "error", () => {});
+  store.export = store.count = () => { throw Object.assign(new Error("locked: 203.0.113.7 /secret-page"), { code: "ERR_SQLITE_ERROR" }); };
+  assert.equal((await fetch(`${base}/stats/export`, { headers: { Authorization: `Bearer ${TOKEN}` } })).status, 500);
+  assert.equal((await hit("view", { page: "/secret-page" })).status, 500);
+  assert.deepEqual(said.mock.calls.map((call) => call.arguments), [["request failed: ERR_SQLITE_ERROR"], ["request failed: ERR_SQLITE_ERROR"]]);
+  assert.equal((await fetch(`${base}/stats/health`)).status, 200);
+});
+
 test("one sender cannot flood the totals", async (t) => {
   const { hit, totals } = await running(t);
   const answers = [];
@@ -223,6 +280,47 @@ test("browser, platform and device from the User-Agent", () => {
   assert.deepEqual(agent("Mozilla/5.0 (Linux; Android 15; CUBOT P80) AppleWebKit/537.36 Chrome/143.0 Mobile Safari/537.36"), { browser: "Chrome", platform: "Android", device: "Phone" });
   assert.deepEqual(agent(`${CHROME} Edg/143.0`), { browser: "Edge", platform: "Windows", device: "Computer" });
   for (const bot of ["", "curl/8.7", "Mozilla/5.0 HeadlessChrome/143", "facebookexternalhit bot/1", "PetalBot;"]) assert.equal(agent(bot), null, bot);
+});
+
+test("crawlers that run a page's scripts are bots, whatever browser they name", () => {
+  const chrome = "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0";
+  for (const bot of [
+    `Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) ${chrome} Mobile Safari/537.36 (compatible; Google-InspectionTool/1.0;)`,
+    `Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) ${chrome} Mobile Safari/537.36 (compatible; GoogleOther)`,
+    "GoogleOther-Image/1.0",
+    `Mozilla/5.0 (X11; Linux x86_64) ${chrome} Safari/537.36 GTmetrix`,
+    "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+    "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Googlebot/2.1; +http://www.google.com/bot.html) Chrome/149.0.0.0 Safari/537.36",
+    "AdsBot-Google (+http://www.google.com/adsbot.html)", "Mozilla/5.0 (compatible; my_bot_2)",
+  ]) assert.equal(agent(bot), null, bot);
+});
+
+test("no browser a person uses is taken for a bot", () => {
+  const ios = "AppleWebKit/605.1.15 (KHTML, like Gecko)";
+  const android = "AppleWebKit/537.36 (KHTML, like Gecko)";
+  for (const [ua, browser, device] of [
+    [CHROME, "Chrome", "Computer"], [IPHONE, "Safari", "Phone"],
+    [`Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ${ios} Version/26.1 Safari/605.1.15`, "Safari", "Computer"],
+    ["Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0", "Firefox", "Computer"],
+    ["Mozilla/5.0 (Android 15; Mobile; rv:146.0) Gecko/146.0 Firefox/146.0", "Firefox", "Phone"],
+    [`Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) ${ios} FxiOS/146.0 Mobile/15E148 Safari/605.1.15`, "Firefox", "Phone"],
+    [`Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) ${ios} CriOS/143.0.7499.92 Mobile/15E148 Safari/604.1`, "Chrome", "Phone"],
+    [`${CHROME} Edg/143.0.0.0`, "Edge", "Computer"],
+    [`Mozilla/5.0 (Linux; Android 10; HD1913) ${android} Chrome/143.0.7499.52 Mobile Safari/537.36 EdgA/143.0.3650.66`, "Edge", "Phone"],
+    [`Mozilla/5.0 (Linux; Android 10; K) ${android} SamsungBrowser/29.0 Chrome/136.0.0.0 Mobile Safari/537.36`, "Samsung", "Phone"],
+    // Opened from a post inside Facebook or Instagram.
+    [`Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) ${ios} Mobile/22H20 [FBAN/FBIOS;FBAV/542.0.0.44.92;FBBV/838274639;FBDV/iPhone14,5;FBMD/iPhone;FBSN/iOS;FBSV/18.7;FBSS/3;FBID/phone;FBLC/de_DE;FBOP/5;FBRV/840127301]`, "Unknown", "Phone"],
+    [`Mozilla/5.0 (Linux; Android 15; SM-S921B Build/AP3A.240905.015.A2; wv) ${android} Version/4.0 Chrome/143.0.7499.52 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/542.0.0.46.151;IABMV/1;]`, "Chrome", "Phone"],
+    [`Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) ${ios} Mobile/22H20 Instagram 410.0.0.29.70 (iPhone14,5; iOS 18_7; de_DE; de; scale=3.00; 1170x2532; 838274639; IABMV/1)`, "Unknown", "Phone"],
+    [`Mozilla/5.0 (Linux; Android 15; SM-S921B Build/AP3A.240905.015.A2; wv) ${android} Version/4.0 Chrome/143.0.7499.52 Mobile Safari/537.36 Instagram 410.0.0.53.71 Android (35/15; 480dpi; 1080x2116; samsung; SM-S921B; e1s; s5e9945; de_DE; 838274639; IABMV/1)`, "Chrome", "Phone"],
+    // Cubot's phones, as their makers write them.
+    [`Mozilla/5.0 (Linux; Android 6.0; CUBOT_NOTE_S Build/MRA58K) ${android} Chrome/106.0.0.0 Mobile Safari/537.36`, "Chrome", "Phone"],
+    [`Mozilla/5.0 (Linux; Android 13; CUBOT KINGKONG) ${android} Chrome/143.0.0.0 Mobile Safari/537.36`, "Chrome", "Phone"],
+  ]) {
+    const who = agent(ua);
+    assert.ok(who, ua);
+    assert.deepEqual([who.browser, who.device], [browser, device], ua);
+  }
 });
 
 test("the site comes from the Origin header, the language from the first tag", () => {
