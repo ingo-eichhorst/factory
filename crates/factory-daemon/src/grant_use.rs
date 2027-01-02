@@ -58,7 +58,10 @@ impl L3Service<'_> {
             Err(FactoryError::Denied(_)) => false,
             Err(_) => return,
         };
-        if let Err(e) = self.state.grant_use.count((scope.into(), name.into()), grants, allowed, Utc::now()).await {
+        // A task stored before scopes were named by their path still says the
+        // bare name, and its agent is the one the scope declares now.
+        let scope = self.wiring.snapshot().canonical_scope_name(scope);
+        if let Err(e) = self.state.grant_use.count((scope, name.into()), grants, allowed, Utc::now()).await {
             tracing::warn!("a request could not be counted: {e}");
         }
     }
@@ -105,7 +108,7 @@ impl L3Service<'_> {
             for grant in holding.grants {
                 lines.entry(Some(grant)).or_insert_with(|| unused(Some(grant))).held_since.get_or_insert(now);
             }
-            let grants = lines.into_values().filter(|line| line.held_since.is_some() || line.refused > 0).collect();
+            let grants = lines.into_values().filter(|line| line.held_since.is_some() || line.allowed + line.refused > 0).collect();
             let (scope, agent) = key;
             AgentGrantUse { scope, agent, role: holding.role, role_home: holding.home, watched_since, grants }
         });

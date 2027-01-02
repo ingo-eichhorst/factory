@@ -541,16 +541,28 @@ fn word(value: &str, words: &[&'static str]) -> OwnLimit {
     words.iter().find(|word| **word == value).map(|word| OwnLimit::Mode(*word)).unwrap_or_default()
 }
 
+/// Whether any of `flags` stands in `args`, with a value or without.
+fn given(args: &[&str], flags: &[&str]) -> bool {
+    args.iter().any(|arg| flags.contains(&arg.split('=').next().unwrap_or(arg)))
+}
+
+const TOOL_LIST: OwnLimit = OwnLimit::Mode("tool list");
+
 /// Claude Code's permission mode is over its tools, and its file tools are
-/// some of them.
+/// some of them. So is a list of the tools it gets, which holds without a mode
+/// too; what that leaves of the files depends on the list.
 fn claude_limits(args: &[&str]) -> OwnLimits {
     let mode = last_value(args, &["--permission-mode"]);
-    let limit = if args.contains(&"--dangerously-skip-permissions") || mode == Some("bypassPermissions") {
-        OwnLimit::Off
-    } else {
-        mode.map(|mode| word(mode, &["acceptEdits", "auto", "default", "dontAsk", "manual", "plan"])).unwrap_or_default()
-    };
-    OwnLimits { files: limit, tools: limit }
+    let listed = given(args, &["--disallowedTools", "--disallowed-tools"])
+        || last_value(args, &["--tools"]).is_some_and(|tools| tools != "default");
+    if args.contains(&"--dangerously-skip-permissions") || mode == Some("bypassPermissions") {
+        return match listed {
+            true => OwnLimits { files: OwnLimit::NotSaid, tools: TOOL_LIST },
+            false => OwnLimits { files: OwnLimit::Off, tools: OwnLimit::Off },
+        };
+    }
+    let limit = mode.map(|mode| word(mode, &["acceptEdits", "auto", "default", "dontAsk", "manual", "plan"])).unwrap_or_default();
+    OwnLimits { files: limit, tools: if listed && limit == OwnLimit::NotSaid { TOOL_LIST } else { limit } }
 }
 
 /// codex has two: a sandbox its commands run in, and whether it asks before
@@ -582,11 +594,13 @@ fn codex_limits(args: &[&str]) -> OwnLimits {
     OwnLimits { files, tools }
 }
 
-/// pi asks nobody. All it can be given is a list of its tools.
+/// pi asks nobody. All it can be given is a list of its tools, and one of
+/// `+names` only adds to them.
 fn pi_limits(args: &[&str]) -> OwnLimits {
-    let flags = ["--tools", "-t", "--exclude-tools", "-xt", "--no-tools", "-nt", "--no-builtin-tools", "-nbt"];
-    let listed = args.iter().any(|arg| flags.contains(&arg.split('=').next().unwrap_or(arg)));
-    OwnLimits { files: OwnLimit::Off, tools: if listed { OwnLimit::Mode("tool list") } else { OwnLimit::Off } }
+    let fewer = given(args, &["--exclude-tools", "-xt", "--no-tools", "-nt", "--no-builtin-tools", "-nbt"])
+        || last_value(args, &["--tools", "-t"]).is_some_and(|tools| tools.split(',').any(|tool| !tool.trim().starts_with('+')));
+    let tools = if fewer { TOOL_LIST } else { OwnLimit::Off };
+    OwnLimits { files: if fewer { OwnLimit::NotSaid } else { OwnLimit::Off }, tools }
 }
 
 /// Not an AI agent at all: runs the task's instructions as a shell command and
@@ -915,6 +929,10 @@ mod tests {
         assert_eq!(claude("--permission-mode=plan --permission-mode auto"), (Mode("auto"), Mode("auto")), "the last one holds");
         assert_eq!(claude("--permission-mode bypassPermissions"), (Off, Off));
         assert_eq!(claude("--permission-mode auto --dangerously-skip-permissions"), (Off, Off));
+        assert_eq!(claude("--dangerously-skip-permissions --tools Read"), (NotSaid, Mode("tool list")));
+        assert_eq!(claude("--dangerously-skip-permissions --disallowed-tools=Bash"), (NotSaid, Mode("tool list")));
+        assert_eq!(claude("--dangerously-skip-permissions --tools default"), (Off, Off), "the default set is every tool");
+        assert_eq!(claude("--tools Read --permission-mode plan"), (Mode("plan"), Mode("plan")));
 
         let codex = |args| own_limits(HarnessAgent::codex(), args);
         assert_eq!(codex("--model x"), (NotSaid, NotSaid));
@@ -927,7 +945,9 @@ mod tests {
 
         let pi = |args| own_limits(HarnessAgent::pi(), args);
         assert_eq!(pi("--model x"), (Off, Off));
-        assert_eq!(pi("--tools read,grep"), (Off, Mode("tool list")));
+        assert_eq!(pi("--tools read,grep"), (NotSaid, Mode("tool list")));
+        assert_eq!(pi("--tools +codemode"), (Off, Off), "one more than it has anyway");
+        assert_eq!(pi("-xt bash"), (NotSaid, Mode("tool list")));
         assert_eq!(own_limits(HarnessAgent::opencode(), ""), (NotSaid, NotSaid));
         assert_eq!(own_limits(HarnessAgent::claude_code().with_args(vec!["--permission-mode".into(), "plan".into()]), ""), (Mode("plan"), Mode("plan")));
     }

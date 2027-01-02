@@ -411,7 +411,7 @@ fn by_program(agent: &Declared, area: Area, of: impl Fn(&OwnLimits) -> OwnLimit)
                 OwnLimit::Mode(mode) => row(agent, area, Limit::Allowed, Enforcer::Program, format!("{harness} runs with `{mode}`")),
                 OwnLimit::Off => row(agent, area, Limit::Nothing, Enforcer::Nobody, format!("{harness} runs without a limit of its own")),
                 OwnLimit::NotSaid => {
-                    row(agent, area, Limit::NotKnown, Enforcer::Program, format!("Not known: the settings of {harness} decide, and Factory does not read them"))
+                    row(agent, area, Limit::NotKnown, Enforcer::Program, format!("Not known: that is up to the settings of {harness}, which Factory does not read"))
                 }
             };
             if differ {

@@ -7,7 +7,7 @@ import { state } from "../js/core.js";
 
 globalThis.document = { addEventListener() {}, getElementById: () => null };
 const { ASSESSMENTS, accessHTML, accessRow } = await import("../js/agent-access-model.js");
-const { loadAccess, observationTabs } = await import("../js/observation.js");
+const { loadAccess, observationTabs, observationTail } = await import("../js/observation.js");
 
 const AT = "2027-01-02T10:00:00Z";
 const row = (more) => ({ scope: "demo", agent: "builder", area: "network", limit: "allowed", by: "sandbox", what: "1 host and Factory itself", happened: "unknown", assessment: "unknown", ...more });
@@ -90,8 +90,13 @@ test("it is asked for only while it is open, and at most once a minute for one s
   await loadAccess();
   assert.equal(asked.length, 3);
   assert.match(asked[2], /\/api\/observe\/access\?scope=projects%2Fdemo$/);
+  state.scope = "library";
+  observationTail.read(["access"], true);
+  assert.equal(asked.length, 4, "Back, Forward and a link open it without a click");
+  observationTail.read([], true);
+  assert.equal(observationTabs.current, "live");
+  assert.deepEqual(observationTail.write(), []);
   state.scope = "";
-  observationTabs.open("live");
 });
 
 test("the section is on the page and its notes do not mix with the sessions'", () => {

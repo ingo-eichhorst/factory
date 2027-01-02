@@ -6,7 +6,7 @@ use crate::fact_vocabulary::*;
 use crate::{ArtifactProvenance, CostReport, ProductionFact, ProcessMetricFact, BenchResolutionFact, MetricValuesFact, CheckEvaluationFact, CheckComparisonFact, CompiledPlanFact, WorkflowBlueprintFact, SandboxServiceEvidenceFact, ChannelDeliveriesFact, OwnerMessagesFact};
 use crate::{WorkflowPreviewFact, WorkflowTargetsFact};
 use crate::ScopeMemory;
-use crate::{AccountStandingsFact, ObservedSessionsFact, SessionAccessFact, SessionUsageFact, StandingAgentUsageFact};
+use crate::{AccountStandingsFact, GrantUseFact, ObservedSessionsFact, SessionAccessFact, SessionUsageFact, StandingAgentUsageFact};
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -218,7 +218,7 @@ impl Fact for ScopeMemory { type Producer = L3; }
 /// What a session observer answered (#467); the schemas are in `session_observation.rs`.
 impl Fact for SessionUsageFact { type Producer = L2; }
 impl Fact for StandingAgentUsageFact { type Producer = L3; }
-impl Fact for crate::GrantUseFact { type Producer = L3; }
+impl Fact for GrantUseFact { type Producer = L3; }
 impl Fact for ObservedSessionsFact { type Producer = L2; }
 impl Fact for AccountStandingsFact { type Producer = L2; }
 impl Fact for SessionAccessFact { type Producer = L2; }

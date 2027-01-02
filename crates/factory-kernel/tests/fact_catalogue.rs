@@ -271,6 +271,7 @@ fn catalogue_is_complete_unique_and_has_readers() {
         "StandingAgentObservationsFact",
         "StandingAgentActionsFact",
         "StandingAgentUsageFact",
+        "GrantUseFact",
         "SessionUsageFact",
         "ObservedSessionsFact",
         "AccountStandingsFact",

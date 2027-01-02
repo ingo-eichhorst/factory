@@ -159,7 +159,7 @@ impl L4Service<'_> {
             if run.integration.is_some() || template.decomposition_part.is_some() {
                 template.depends_on = template.after.clone().unwrap_or_default();
             }
-            if let Err(error) = self.authorize_workflow_spawn(&caller, &template).await {
+            if let Err(error) = self.recheck_workflow_spawn(&caller, &template).await {
                 fail_materialization(run, index, error.to_string());
                 self.state.workflows.put_run(run).await?;
                 return Ok(());

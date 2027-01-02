@@ -51,7 +51,7 @@ pub struct AgentGrantUse {
     pub role_home: RoleHome,
     /// Since when its requests are counted.
     pub watched_since: DateTime<Utc>,
-    /// Every grant it holds, and every other one it was refused.
+    /// Every grant it holds, and every other one it used or was refused.
     pub grants: Vec<GrantUse>,
 }
 

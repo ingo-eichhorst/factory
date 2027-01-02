@@ -8,6 +8,7 @@ use factory_core::agent_access::{AccessReport, AccessRow, Area, Assessment, Enfo
 use factory_core::intake::Decision;
 use factory_core::protocol::{Envelope, Payload, Request, Response};
 use factory_core::role::{Grant, Role};
+use factory_core::task::NewTask;
 use factory_environment::sandbox_runtime::Teardown;
 use factory_environment::service_observations::{collect, save, CaptureContext};
 use std::path::Path;
@@ -180,6 +181,41 @@ async fn each_answer_to_an_agent_is_counted_once_for_every_grant_it_needed() {
 }
 
 #[tokio::test]
+async fn a_workflow_an_agent_starts_is_one_use_however_often_its_steps_are_looked_at_again() {
+    let (engine, _, root) = recording_engine(&SCOPE.replace("task.edit,", "task.edit, task.create,"));
+    let step = NewTask { title: "Sort the shelves".into(), scope: Some("demo".into()), ..Default::default() };
+    let l4 = engine.l4_service();
+    l4.authorize_workflow_spawn(&agent("keeper"), &step).await.unwrap();
+    for _ in 0..3 {
+        l4.recheck_workflow_spawn(&agent("keeper"), &step).await.unwrap();
+    }
+    assert_eq!(counted(&engine, "keeper").await, [(Some(Grant::TaskCreate), 1, 0), (Some(Grant::TaskRun), 1, 0)]);
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test]
+async fn a_task_that_still_says_its_scopes_old_name_counts_for_the_agent_of_today() {
+    let (engine, _, root) = recording_engine(&SCOPE.replace("name: demo\npath: .", "name: projects/demo\npath: projects/demo"));
+    engine.authorize(&agent("keeper"), &run_it("no-such-task")).await.unwrap();
+    let known = engine.l3.grant_use.known(Utc::now()).await.unwrap();
+    assert_eq!(known.grants.keys().collect::<Vec<_>>(), [&("projects/demo".to_string(), "keeper".to_string())]);
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test]
+async fn a_grant_that_was_used_and_then_taken_away_is_still_told() {
+    let (engine, _, root) = recording_engine(SCOPE);
+    let agent_of = |fact: factory_kernel::GrantUseFact| fact.agents.into_iter().find(|uses| uses.agent == "keeper").unwrap();
+    engine.l3.grant_use.count(("demo".into(), "keeper".into()), vec![Some(Grant::TaskCreate)], true, Utc::now()).await.unwrap();
+    let uses = agent_of(crate::facts::Facts::<factory_kernel::People>::new(&engine).get(&()).await.unwrap());
+    let create = uses.grants.iter().find(|line| line.grant == Some(Grant::TaskCreate)).expect("it is in the fact");
+    assert_eq!((create.allowed, create.held_since), (1, None));
+    let report = access(&engine).await;
+    assert!(of(&report, "keeper", Area::Grants).iter().all(|row| row.grants.iter().all(|line| line.grant != Some(Grant::TaskCreate))), "no row lists a right it does not have");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test]
 async fn a_request_with_the_agents_token_shows_on_the_page() {
     let (engine, _, root) = recording_engine(SCOPE);
     engine.l3_service().start_instance("demo", "keeper", 1).await.unwrap();
@@ -200,8 +236,10 @@ async fn a_request_with_the_agents_token_shows_on_the_page() {
 #[tokio::test]
 async fn a_grant_nobody_used_in_thirty_days_is_suggested_and_stays_where_it_is() {
     let (engine, _, root) = recording_engine(SCOPE);
-    engine.l3_service().note_held(Utc::now() - TimeDelta::days(31)).await.unwrap();
-    engine.l3_service().note_held(Utc::now()).await.unwrap();
+    // The daemon looks once an hour; twice a day is often enough here.
+    for hours in (0..=31 * 24).rev().step_by(12) {
+        engine.l3_service().note_held(Utc::now() - TimeDelta::hours(hours)).await.unwrap();
+    }
     engine.authorize(&agent("keeper"), &run_it("no-such-task")).await.unwrap();
     let report = access(&engine).await;
     let rows = of(&report, "keeper", Area::Grants);

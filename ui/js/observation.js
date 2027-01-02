@@ -89,6 +89,10 @@ export function observationHTML(report) {
   return { live, unassigned, missing };
 }
 
+/// The page's part of the address. Back and Forward change the tab without a
+/// click, and Access is asked for only once it is open.
+export const observationTail = observationTabs.tail({ write: () => [], read: (_, again) => { if (again) void loadAccess(); } });
+
 /// Ask for Access, unless it is not on screen or what is there is fresh.
 export async function loadAccess({ again = false } = {}) {
   const scope = state.scope || "";

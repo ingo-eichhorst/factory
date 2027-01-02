@@ -2394,7 +2394,8 @@ column.
   neither is the owner. A grant nobody used is called so only when the agent has
   held it for the whole 30 days, as far as Factory has seen. It looks at start
   and once an hour, so the first suggestions come 30 days after the release that
-  has this. A role is a guard rail and no wall: a request without a token counts
+  has this. After more than a day without a look, because the daemon was off or
+  ran in an older version, the counts start over. A role is a guard rail and no wall: a request without a token counts
   as the owner's, whoever sent it.
 
 What agents did with files, databases, secrets and tools nobody tells Factory
