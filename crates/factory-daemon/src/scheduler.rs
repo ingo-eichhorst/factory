@@ -37,6 +37,8 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
     // dispatched before its turn is given one there.
     let filling = engine.clone();
     tokio::spawn(async move { filling.l4_service().fill_open_estimates().await });
+    // And a direct task whose run was never written is closed: nobody would.
+    engine.l4_service().settle_direct_orphans().await;
     // How many ticks in a row each active run's session has read `Gone`.
     let mut gone_streaks: HashMap<String, u32> = HashMap::new();
 
@@ -148,6 +150,8 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
         // What the runtime says the working agents are doing. Nothing else
         // keeps this: herdr answers "now" and forgets.
         engine.l4_service().record_run_liveness().await;
+        // And what that says about work in a standing agent's conversation.
+        engine.l4_service().tend_direct_work(Utc::now()).await;
 
         // -- runs that stopped talking -----------------------------------
         let active = match engine.l4_service().active_runs().await {

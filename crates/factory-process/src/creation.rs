@@ -1,5 +1,6 @@
 //! L4 owns task creation: validation, persisted rows and creation journals.
 use crate::{
+    direct::DirectMark,
     estimates::{self, EstimateProposal, EstimateRule, Subject},
     store::TaskStore,
     task::{Estimate, EstimateOrigin, NewTask, Task, TaskEntry, TaskStatus, WorkflowOrigin},
@@ -38,6 +39,18 @@ pub struct Inputs {
     /// `deliver` may name.
     pub channels: Vec<String>,
 }
+/// What only Factory itself can put on a task it creates.
+#[derive(Default)]
+pub struct Internal {
+    pub workflow: Option<WorkflowOrigin>,
+    pub bench: Option<crate::origin::OriginRef>,
+    pub id: Option<String>,
+    pub intake: Option<crate::intake::Intake>,
+    /// A review the daemon asks for: it may carry the reserved labels.
+    pub review: bool,
+    /// A standing agent's own work (#476), which is under way already.
+    pub direct: Option<DirectMark>,
+}
 /// Lossy outward notifications only, never a fact or command route back up.
 pub trait Observer: Send + Sync {
     fn entry(&self, id: &str, entry: TaskEntry);
@@ -70,40 +83,35 @@ impl<P: Selection> TaskCommands for Service<'_, P> {
         let rule = EstimateRule::Filled {
             complexity: estimates::ORDINARY,
         };
-        self.create_extended(new, None, None, None, None, false, rule)
-            .await
+        self.create_extended(new, Internal::default(), rule).await
     }
 }
 impl<P: Selection> Service<'_, P> {
-    #[allow(clippy::too_many_arguments)]
     pub async fn create_extended(
         &self,
         new: NewTask,
-        workflow: Option<WorkflowOrigin>,
-        origin: Option<crate::origin::OriginRef>,
-        id: Option<String>,
-        intake: Option<crate::intake::Intake>,
-        review: bool,
+        internal: Internal,
         rule: EstimateRule,
     ) -> Result<TaskReceipt> {
-        let task = self
-            .persist(new, workflow, origin, id, intake, review, rule)
-            .await?;
+        let task = self.persist(new, internal, rule).await?;
         Ok(TaskReceipt { id: task.id })
     }
     /// The one way a task comes to be, and so the one place that sees to it
     /// that none is without an estimate (#476).
-    #[allow(clippy::too_many_arguments)]
     async fn persist(
         &self,
         mut new: NewTask,
-        workflow_origin: Option<WorkflowOrigin>,
-        bench_origin: Option<crate::origin::OriginRef>,
-        id: Option<String>,
-        intake: Option<crate::intake::Intake>,
-        internal_review: bool,
+        internal: Internal,
         rule: EstimateRule,
     ) -> Result<Task> {
+        let Internal {
+            workflow: workflow_origin,
+            bench: bench_origin,
+            id,
+            intake,
+            review: internal_review,
+            direct,
+        } = internal;
         let factory = &self.inputs;
         if new.after.is_some() && new.schedule.is_some() {
             return Err(FactoryError::BadRequest(
@@ -184,6 +192,10 @@ impl<P: Selection> Service<'_, P> {
         if let Some(intake) = intake {
             task.status = TaskStatus::Intake;
             task.intake = Some(intake);
+        }
+        if let Some(mark) = direct {
+            task.status = TaskStatus::Running;
+            task.direct = Some(mark);
         }
         if let Some(s) = &task.schedule {
             task.next_run_at = Some(factory_kernel::schedule_grid::next_after(s, Utc::now())?);

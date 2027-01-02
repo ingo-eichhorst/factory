@@ -4,6 +4,7 @@
 mod bridge;
 mod client;
 mod learning;
+mod work;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -69,8 +70,27 @@ struct Cli {
     #[arg(long, global = true, env = "FACTORY_TOKEN", hide_env_values = true)]
     token: Option<String>,
 
+    /// The same, read from a file, and it wins over FACTORY_TOKEN: for an
+    /// agent whose commands may run in another session's environment.
+    #[arg(long, global = true, value_name = "FILE")]
+    token_file: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
+}
+
+impl Cli {
+    fn token(&self) -> Result<Option<String>> {
+        let Some(file) = &self.token_file else {
+            return Ok(self.token.clone());
+        };
+        let token = std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+        // An empty one would be read as the person at the keyboard.
+        match token.trim() {
+            "" => bail!("{} holds no token", file.display()),
+            token => Ok(Some(token.to_string())),
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -91,6 +111,13 @@ enum Command {
     /// that session.
     #[command(subcommand)]
     Bridge(BridgeCommand),
+
+    /// What a permanent agent does in its own conversation, as a task: it
+    /// opens one when it starts something and closes it when it is done. Only
+    /// that agent can say it, and only for its own session, which goes on
+    /// whatever becomes of the task.
+    #[command(subcommand)]
+    Work(work::WorkCmd),
 
     /// Which adapters are registered, and where each came from.
     Adapters,
@@ -2200,11 +2227,17 @@ async fn main() -> Result<()> {
         let root = cli.root.as_deref().ok_or_else(|| anyhow!("offline recovery-journal requires --root (or FACTORY_ROOT)"))?;
         return offline_recovery(root, command, cli.json);
     }
-    let client = Client::locate(cli.socket.clone(), cli.url.clone(), cli.root.clone(), cli.token.clone())?;
+    let located =
+        cli.token().and_then(|token| Client::locate(cli.socket.clone(), cli.url.clone(), cli.root.clone(), token));
+    let client = match located {
+        Err(_) if matches!(&cli.command, Command::Work(command) if command.is_hook()) => return Ok(()),
+        located => located?,
+    };
 
     match cli.command {
         Command::RecoveryJournal(_) => unreachable!("offline command is handled before locating any client"),
         Command::Bridge(BridgeCommand::Imessage(options)) => bridge::run(client, options).await,
+        Command::Work(command) => work::run(client, command, cli.json).await,
         Command::Status => {
             let payload = client.send(Request::Status).await?;
             print(&payload, cli.json, |p| match p {

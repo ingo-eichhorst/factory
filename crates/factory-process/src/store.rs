@@ -34,7 +34,15 @@ pub trait TaskStore: Send + Sync {
     /// The one run of this task that has not finished, if there is one.
     async fn active_run(&self, task_id: &str) -> Result<Option<Run>>;
     /// Every run anywhere that has not finished. What the watchdog walks.
+    /// Never a standing agent's own work (#476): what walks this list ends
+    /// runs, closes sessions and counts slots, and that work has neither.
     async fn active_runs(&self) -> Result<Vec<Run>>;
+    /// A standing agent's own work that is still open (#476), oldest first.
+    /// A store that keeps none answers nothing, and the chart then shows that
+    /// work without a task.
+    async fn open_direct_runs(&self) -> Result<Vec<Run>> {
+        Ok(Vec::new())
+    }
 
     // -- standing agents ----------------------------------------------------
 
@@ -143,12 +151,23 @@ pub trait TaskStore: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// Every run that overlaps the window, whatever task it belongs to.
+    /// Every run that overlaps the window, whatever task it belongs to --
+    /// except a standing agent's own work (#476), so that no figure counts
+    /// it without saying so. `direct_runs_between` has that.
     async fn runs_between(
         &self,
         from: chrono::DateTime<chrono::Utc>,
         to: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<Run>>;
+
+    /// The same for standing agents' own work.
+    async fn direct_runs_between(
+        &self,
+        _from: chrono::DateTime<chrono::Utc>,
+        _to: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Vec<Run>> {
+        Ok(Vec::new())
+    }
 }
 
 /// Fill in the fields a store owns rather than the caller.
@@ -207,6 +226,8 @@ pub fn task_from_new(new: NewTask, scope: String, agent: String, runtime: String
         closure: None,
         slot_wait: None,
         deliver: new.deliver,
+        direct: None,
+        created_from: new.created_from,
     }
 }
 

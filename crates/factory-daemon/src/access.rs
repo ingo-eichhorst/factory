@@ -160,6 +160,14 @@ impl Engine {
 
 
 
+    /// The standing session `token` belongs to, by its id. `None` for the
+    /// owner, for a run, and for a token nobody has.
+    pub(crate) async fn standing_session(&self, token: Option<&str>) -> Option<String> {
+        let token = token.filter(|t| !t.is_empty())?;
+        let agents = self.l4.store.agents().await.ok()?;
+        agents.into_iter().find(|agent| agent.token.as_deref() == Some(token)).map(|agent| agent.id)
+    }
+
     /// A task belongs to a worker when it is in the worker's scope and names it.
     fn assigned_to(task: &Task, scope: &str, name: &str) -> bool {
         task.scope == scope && task.agent == name
@@ -416,6 +424,11 @@ impl Engine {
             | Request::IntakeSecurityReports { .. }
             // What finished work proposes (`#476`): read off tasks and runs.
             | Request::EstimatePropose { .. }
+            // What a standing agent does in its own conversation (`#476`).
+            // It needs no role beyond being that agent: `bind_session` names
+            // the session from the token, and `L4Service::work` refuses a
+            // caller that has none.
+            | Request::Work(_)
             | Request::TaskGet { .. }
             | Request::TaskList(_)
             | Request::TaskEntries { .. }

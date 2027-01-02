@@ -39,6 +39,7 @@ mod costs;
 mod datasets;
 mod dependencies;
 mod environments;
+mod direct;
 mod doctor;
 mod discovery;
 mod engine;

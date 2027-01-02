@@ -212,8 +212,25 @@ impl TaskStore for PluginStore {
             .await
     }
 
+    // A store answers with every run it holds; which of them are a standing
+    // agent's own work (`#476`) is told apart here, so a plugin need not know.
     async fn active_runs(&self) -> Result<Vec<Run>> {
-        self.proc.call("run.active_all", json!({})).await
+        let runs: Vec<Run> = self.proc.call("run.active_all", json!({})).await?;
+        Ok(runs.into_iter().filter(|run| !run.is_direct()).collect())
+    }
+
+    async fn open_direct_runs(&self) -> Result<Vec<Run>> {
+        let runs: Vec<Run> = self.proc.call("run.active_all", json!({})).await?;
+        Ok(runs.into_iter().filter(Run::is_direct).collect())
+    }
+
+    async fn direct_runs_between(
+        &self,
+        from: chrono::DateTime<chrono::Utc>,
+        to: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Vec<Run>> {
+        let runs: Vec<Run> = self.proc.call("run.between", json!({ "from": from, "to": to })).await?;
+        Ok(runs.into_iter().filter(Run::is_direct).collect())
     }
 
     async fn runs_between(
@@ -221,9 +238,8 @@ impl TaskStore for PluginStore {
         from: chrono::DateTime<chrono::Utc>,
         to: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<Run>> {
-        self.proc
-            .call("run.between", json!({ "from": from, "to": to }))
-            .await
+        let runs: Vec<Run> = self.proc.call("run.between", json!({ "from": from, "to": to })).await?;
+        Ok(runs.into_iter().filter(|run| !run.is_direct()).collect())
     }
 
     async fn put_agent(&self, agent: &AgentSession) -> Result<()> {
@@ -292,6 +308,7 @@ mod tests {
             policy_frameworks: Vec::new(),
             goal: None,
             quality: Vec::new(),
+            own_work: None,
         };
         let wire = WireContext::from(&ctx);
         assert_eq!(wire.factory_guide, ctx.factory_guide());
@@ -313,7 +330,7 @@ mod tests {
             scope: "demo".into(), agent_name: "shell".into(), cwd: "/tmp/workspace".into(),
             factory_bin: "/tmp/factory".into(), socket: "/tmp/factory.sock".into(),
             callback_url: None, guides_dir: "/tmp/guides".into(), identity_token: None,
-            role: None, policy_frameworks: vec![], goal: None, quality: vec![],
+            role: None, policy_frameworks: vec![], goal: None, quality: vec![], own_work: None,
             task: Some(TaskBinding {
                 estimate: None,
                 task: (&task).try_into().unwrap(), run_id: "r2".into(), attempt: 2,

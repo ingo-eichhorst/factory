@@ -227,6 +227,7 @@ impl L4Service<'_> {
         extra_upstream: Vec<UpstreamOutput>,
     ) -> Result<Run> {
         let task = self.require(task_id).await?;
+        crate::direct::refuse_direct(&task, "started by Factory")?;
         let workflow_node = if let Some(origin) = &task.workflow_origin {
             self.state.workflows.get_run(&origin.workflow_run_id).await?.and_then(|workflow| {
                 let node = workflow.nodes.iter().find(|node| node.node_id == origin.node_id

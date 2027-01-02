@@ -231,6 +231,14 @@ impl TaskStore for ScopedStores {
         self.ledger.active_runs().await
     }
 
+    async fn open_direct_runs(&self) -> Result<Vec<Run>> {
+        self.ledger.open_direct_runs().await
+    }
+
+    async fn direct_runs_between(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Run>> {
+        self.ledger.direct_runs_between(from, to).await
+    }
+
     async fn put_agent(&self, agent: &AgentSession) -> Result<()> {
         self.ledger.put_agent(agent).await
     }

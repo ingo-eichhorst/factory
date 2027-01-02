@@ -66,6 +66,8 @@ pub enum FailKind {
     CancelledByPerson,
     CancelledByAgent,
     CancelledWithParent,
+    /// Direct work its agent stopped without closing (#476).
+    NoResultReported,
 }
 
 impl FailKind {
@@ -82,6 +84,7 @@ impl FailKind {
             Self::CancelledByPerson => "cancelled_by_person",
             Self::CancelledByAgent => "cancelled_by_agent",
             Self::CancelledWithParent => "cancelled_with_parent",
+            Self::NoResultReported => "no_result_reported",
         }
     }
     pub fn is_infrastructure(self) -> bool {

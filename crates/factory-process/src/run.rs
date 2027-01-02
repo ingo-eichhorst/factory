@@ -66,6 +66,9 @@ pub enum Trigger {
     /// Started as one attempt of a bench run. The task forwards an opaque
     /// origin reference; only the benchmark owner interprets it.
     Bench,
+    /// Opened by a standing agent for what it does in its own conversation
+    /// (#476). Nothing was dispatched, and the run has no session of its own.
+    Direct,
 }
 
 impl Trigger {
@@ -78,6 +81,7 @@ impl Trigger {
             Self::Workflow => "workflow",
             Self::Dependency => "dependency",
             Self::Bench => "bench",
+            Self::Direct => "direct",
         }
     }
 }
@@ -342,9 +346,19 @@ pub struct Run {
     /// Never mirrored onto the task: a task's usage is a sum over its runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<crate::usage::RunUsage>,
+    /// Set for a standing agent's own work (#476), and then `session` never
+    /// is: the conversation is not this run's to end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<crate::direct::DirectRun>,
 }
 
 impl Run {
+    /// Whether it is a standing agent's own work rather than something
+    /// Factory dispatched.
+    pub fn is_direct(&self) -> bool {
+        self.direct.is_some() || self.trigger == Trigger::Direct
+    }
+
     /// The view that leaves the daemon. `token` is the field a run's own
     /// observers must not see -- it is what stops one agent closing
     /// another's. `spent_token_sha256`/`superseded_token_sha256s` grant
@@ -392,10 +406,16 @@ pub struct NewRun {
     /// See `Run::scheduled_for`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled_for: Option<DateTime<Utc>>,
+    /// See `Run::direct`. Such a run is `running` from its first moment: the
+    /// agent is already there, so there is nothing to wait for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<crate::direct::DirectRun>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<crate::direct::DirectRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifacts: Option<Vec<factory_kernel::ArtifactSnapshot>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -366,6 +366,37 @@ fn collect<T: serde::de::DeserializeOwned>(
     Ok(out)
 }
 
+/// Runs that have not finished: standing agents' own (`#476`), or all others.
+fn open_runs(conn: &Connection, direct: bool) -> Result<Vec<Run>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT data FROM runs
+             WHERE status NOT IN ('done', 'failed', 'cancelled')
+             ORDER BY started_at ASC",
+        )
+        .map_err(adapter_err)?;
+    let mut runs: Vec<Run> = collect(&mut stmt, params![])?;
+    runs.retain(|run| run.is_direct() == direct);
+    Ok(runs)
+}
+
+/// Runs that overlap a window, of the same two kinds.
+fn runs_in(conn: &Connection, from: DateTime<Utc>, to: DateTime<Utc>, direct: bool) -> Result<Vec<Run>> {
+    // A run overlaps the window if it started before the window ended and has
+    // not finished before the window began. An open run has no `ended_at`, and
+    // is still going by definition.
+    let mut stmt = conn
+        .prepare(
+            "SELECT data FROM runs
+             WHERE started_at <= ?2 AND (ended_at IS NULL OR ended_at >= ?1)
+             ORDER BY started_at ASC",
+        )
+        .map_err(adapter_err)?;
+    let mut runs: Vec<Run> = collect(&mut stmt, params![from.to_rfc3339(), to.to_rfc3339()])?;
+    runs.retain(|run| run.is_direct() == direct);
+    Ok(runs)
+}
+
 #[async_trait]
 impl TaskStore for SqliteStore {
     fn name(&self) -> &str {
@@ -583,6 +614,9 @@ impl TaskStore for SqliteStore {
             if let Some(v) = patch.deliver {
                 task.deliver = Some(v);
             }
+            if let Some(v) = patch.direct {
+                task.direct = Some(v);
+            }
             task.updated_at = Utc::now();
 
             write_task(conn, &task)?;
@@ -627,11 +661,17 @@ impl TaskStore for SqliteStore {
                 .map_err(adapter_err)?;
 
             let started_at = Utc::now();
+            // A standing agent's own work is under way when it is written
+            // down (`#476`); anything else still has to be handed over.
+            let first = match &new.direct {
+                Some(_) => RunStatus::Running,
+                None => RunStatus::Dispatching,
+            };
             let run = Run {
                 id: uuid::Uuid::new_v4().to_string(),
                 task_id: new.task_id.clone(),
                 attempt,
-                status: RunStatus::Dispatching,
+                status: first,
                 trigger: new.trigger,
                 agent: new.agent.clone(),
                 adapter: new.adapter.clone(),
@@ -683,6 +723,7 @@ impl TaskStore for SqliteStore {
                 required_steps: Vec::new(),
                 artifacts: Vec::new(),
                 usage: None,
+                direct: new.direct,
             };
             write_run(&tx, &run)?;
 
@@ -693,7 +734,7 @@ impl TaskStore for SqliteStore {
             // other store's job, not ours.
             if let Some(mut task) = read_task_opt(&tx, &new.task_id)? {
                 task.runs = attempt;
-                task.status = RunStatus::Dispatching.as_task_status();
+                task.status = first.as_task_status();
                 task.last_run_at = Some(run.started_at);
                 // A new attempt is newer than whatever failed or closed the
                 // task before it (`#122`): neither mirror may outlive it.
@@ -870,6 +911,9 @@ impl TaskStore for SqliteStore {
             if let Some(v) = patch.usage {
                 run.usage = Some(v);
             }
+            if let Some(v) = patch.direct {
+                run.direct = Some(v);
+            }
 
             write_run(conn, &run)?;
             Ok(run)
@@ -906,17 +950,11 @@ impl TaskStore for SqliteStore {
     }
 
     async fn active_runs(&self) -> Result<Vec<Run>> {
-        self.with_conn(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT data FROM runs
-                     WHERE status NOT IN ('done', 'failed', 'cancelled')
-                     ORDER BY started_at ASC",
-                )
-                .map_err(adapter_err)?;
-            collect(&mut stmt, params![])
-        })
-        .await
+        self.with_conn(|conn| open_runs(conn, false)).await
+    }
+
+    async fn open_direct_runs(&self) -> Result<Vec<Run>> {
+        self.with_conn(|conn| open_runs(conn, true)).await
     }
 
     async fn put_agent(&self, agent: &AgentSession) -> Result<()> {
@@ -1076,21 +1114,11 @@ impl TaskStore for SqliteStore {
     }
 
     async fn runs_between(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Run>> {
-        let (from, to) = (from.to_rfc3339(), to.to_rfc3339());
-        self.with_conn(move |conn| {
-            // A run overlaps the window if it started before the window ended
-            // and has not finished before the window began. An open run has no
-            // `ended_at`, and is still going by definition.
-            let mut stmt = conn
-                .prepare(
-                    "SELECT data FROM runs
-                     WHERE started_at <= ?2 AND (ended_at IS NULL OR ended_at >= ?1)
-                     ORDER BY started_at ASC",
-                )
-                .map_err(adapter_err)?;
-            collect(&mut stmt, params![from, to])
-        })
-        .await
+        self.with_conn(move |conn| runs_in(conn, from, to, false)).await
+    }
+
+    async fn direct_runs_between(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Run>> {
+        self.with_conn(move |conn| runs_in(conn, from, to, true)).await
     }
 
     async fn append_usage(&self, snapshot: &UsageSnapshot) -> Result<()> {
