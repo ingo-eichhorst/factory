@@ -59,6 +59,28 @@ pub struct TokenSums {
     pub cache_write: u64,
 }
 
+/// What the standing agents in a group add to its sums (#467). They have no
+/// run, so they are counted apart, as agents.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StandingSpend {
+    /// Standing agents that used something, or whose use nobody could say.
+    pub agents: u32,
+    /// Of those, with no cost anybody could say.
+    pub unknown: u32,
+    /// Of those, with a cost that is a lower bound.
+    pub partial: u32,
+    /// Of those, with tokens of some type that nobody could say.
+    pub tokens_incomplete: u32,
+    /// Their part of the row's `cost_usd`.
+    pub cost_usd: f64,
+}
+
+impl StandingSpend {
+    pub fn is_empty(&self) -> bool {
+        self.agents == 0
+    }
+}
+
 /// One group's sums. Every sum is over the runs that knew that number, and
 /// the counts beside it say how many did not -- a run whose usage is
 /// unknown is counted, never silently dropped.
@@ -100,6 +122,9 @@ pub struct CostRow {
     /// of, never 0 or 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub median_actual_over_expected: Option<f64>,
+    /// The standing agents in these sums, beside the runs.
+    #[serde(default, skip_serializing_if = "StandingSpend::is_empty")]
+    pub standing: StandingSpend,
 }
 
 impl CostRow {
@@ -184,7 +209,8 @@ pub struct CostReport {
     /// Most expensive first.
     pub rows: Vec<CostRow>,
     pub total: CostRow,
-    /// Runs whose scope cannot be recovered from a task/current scope.
+    /// Runs, and standing agents, whose scope cannot be recovered from a
+    /// task/current scope.
     /// For a narrowed query they are not in its sums but could belong to
     /// that subtree. All-instance sums still include these runs normally.
     #[serde(default, skip_serializing_if = "is_zero")]

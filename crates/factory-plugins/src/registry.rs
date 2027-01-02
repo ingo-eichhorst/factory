@@ -1,14 +1,15 @@
 //! What the daemon has to choose from. Built-ins are registered first; plugins
 //! are discovered after and may not take a name that is already taken.
 
-use factory_core::adapter::{AdapterKind, Agent, AgentRuntime, KnowledgeProvider, TaskStore};
+use factory_core::adapter::observer::NoObserver;
+use factory_core::adapter::{AdapterKind, Agent, AgentRuntime, KnowledgeProvider, Observer, TaskStore};
 use factory_core::error::{FactoryError, Result};
 use factory_core::protocol::{AdapterEntry, AdapterList};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::builtin::{HarnessAgent, HerdrRuntime, KeywordKnowledge, ShellAgent};
+use crate::builtin::{HarnessAgent, HerdrObserver, HerdrRuntime, KeywordKnowledge, ShellAgent};
 use crate::host::PluginProcess;
 use crate::manifest;
 use crate::proxy::{PluginAgent, PluginStore};
@@ -19,6 +20,7 @@ pub struct Registry {
     runtimes: BTreeMap<String, Arc<dyn AgentRuntime>>,
     stores: BTreeMap<String, Arc<dyn TaskStore>>,
     knowledge: BTreeMap<String, Arc<dyn KnowledgeProvider>>,
+    observers: BTreeMap<String, Arc<dyn Observer>>,
     sources: BTreeMap<(&'static str, String), String>,
     processes: Vec<Arc<PluginProcess>>,
     /// Plugins that could not be loaded, in the words a person can act on.
@@ -36,6 +38,8 @@ impl Registry {
         r.add_agent(Arc::new(ShellAgent), "builtin");
         r.add_runtime(Arc::new(HerdrRuntime::new()), "builtin");
         r.add_knowledge(Arc::new(KeywordKnowledge), "builtin");
+        r.add_observer(Arc::new(HerdrObserver::new()), "builtin");
+        r.add_observer(Arc::new(NoObserver), "builtin");
         r
     }
 
@@ -63,6 +67,12 @@ impl Registry {
         self.knowledge.insert(provider.name().to_string(), provider);
     }
 
+    pub fn add_observer(&mut self, observer: Arc<dyn Observer>, source: &str) {
+        self.sources
+            .insert(("observer", observer.name().to_string()), source.to_string());
+        self.observers.insert(observer.name().to_string(), observer);
+    }
+
     /// Load every plugin under `dir`. Nothing here can fail the daemon: a
     /// plugin that will not load becomes a problem to report, not a panic.
     pub async fn load_plugins(&mut self, dir: &Path) {
@@ -77,6 +87,7 @@ impl Registry {
                 AdapterKind::Runtime => self.runtimes.contains_key(&name),
                 AdapterKind::Task => self.stores.contains_key(&name),
                 AdapterKind::Knowledge => self.knowledge.contains_key(&name),
+                AdapterKind::Observer => self.observers.contains_key(&name),
                 AdapterKind::Interface => false,
             };
             if taken {
@@ -129,6 +140,15 @@ impl Registry {
                     proc.shutdown().await;
                     continue;
                 }
+                AdapterKind::Observer => {
+                    self.problems.push(format!(
+                        "{}: observer plugins are not wired up yet -- the seam is \
+                         there, the proxy is not",
+                        plugin.manifest_path.display()
+                    ));
+                    proc.shutdown().await;
+                    continue;
+                }
             }
             self.processes.push(proc);
         }
@@ -173,6 +193,14 @@ impl Registry {
         })
     }
 
+    pub fn observer(&self, name: &str) -> Result<Arc<dyn Observer>> {
+        self.observers.get(name).cloned().ok_or_else(|| FactoryError::NoSuchAdapter {
+            kind: "observer",
+            name: name.to_string(),
+            available: keys(&self.observers),
+        })
+    }
+
     pub fn list(&self) -> AdapterList {
         let mut adapters = Vec::new();
         for (name, a) in &self.agents {
@@ -186,6 +214,9 @@ impl Registry {
         }
         for (name, k) in &self.knowledge {
             adapters.push(self.entry("knowledge", name, k.description()));
+        }
+        for (name, o) in &self.observers {
+            adapters.push(self.entry("observer", name, o.description()));
         }
         AdapterList { adapters }
     }

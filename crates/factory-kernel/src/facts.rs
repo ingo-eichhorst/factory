@@ -6,6 +6,7 @@ use crate::fact_vocabulary::*;
 use crate::{ArtifactProvenance, CostReport, ProductionFact, ProcessMetricFact, BenchResolutionFact, MetricValuesFact, CheckEvaluationFact, CheckComparisonFact, CompiledPlanFact, WorkflowBlueprintFact, SandboxServiceEvidenceFact, ChannelDeliveriesFact, OwnerMessagesFact};
 use crate::{WorkflowPreviewFact, WorkflowTargetsFact};
 use crate::ScopeMemory;
+use crate::{AccountStandingsFact, ObservedSessionsFact, SessionAccessFact, SessionUsageFact, StandingAgentUsageFact};
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -213,6 +214,13 @@ impl Fact for HarnessVersionFact { type Producer = L3; }
 
 /// A scope's memory and skills (`#339`), read fresh from its own files; the schema is in `scope_memory.rs`.
 impl Fact for ScopeMemory { type Producer = L3; }
+
+/// What a session observer answered (#467); the schemas are in `session_observation.rs`.
+impl Fact for SessionUsageFact { type Producer = L2; }
+impl Fact for StandingAgentUsageFact { type Producer = L3; }
+impl Fact for ObservedSessionsFact { type Producer = L2; }
+impl Fact for AccountStandingsFact { type Producer = L2; }
+impl Fact for SessionAccessFact { type Producer = L2; }
 
 impl Fact for SandboxServiceEvidenceFact {
     type Producer = L2;
@@ -1067,6 +1075,32 @@ pub const FACT_CATALOGUE: &[FactCatalogueEntry] = &[
         fact: "StandingAgentActionsFact", producer: "L3", readers: &["L4 journal (the factory:agents line of who started, stopped, attached to or scaled a standing agent)"],
         lives_in_kernel: true,
         note: "what standing agents were asked to do and by whom, in order, from a cursor; bounded; L4 journals it, L3 tells nobody",
+    },
+    FactCatalogueEntry {
+        fact: "StandingAgentUsageFact", producer: "L3", readers: &["L4 costs (what permanent agents used, booked beside the runs)"],
+        lives_in_kernel: true,
+        note: "what each standing agent's session has used, asked now and right before L3 ends one; the last readings are kept in order, from a cursor; bounded",
+    },
+    FactCatalogueEntry {
+        fact: "SessionUsageFact", producer: "L2",
+        readers: &["L3 agents (the conversation a standing session is in, and what standing sessions used)", "L4 costs (a run's usage snapshots)"],
+        lives_in_kernel: true,
+        note: "what the session observer, or a sandboxed session's own account, says one session used so far; unknown with a reason, never an error",
+    },
+    FactCatalogueEntry {
+        fact: "ObservedSessionsFact", producer: "L2", readers: &["People Live tab (#468)"],
+        lives_in_kernel: true,
+        note: "the agent sessions on this host with their owner labels; a label is a hint and never authorises or bills",
+    },
+    FactCatalogueEntry {
+        fact: "AccountStandingsFact", producer: "L2", readers: &["People AI accounts (#470)"],
+        lives_in_kernel: true,
+        note: "the plan windows of each AI account in use; not supported by the herdr observer yet",
+    },
+    FactCatalogueEntry {
+        fact: "SessionAccessFact", producer: "L2", readers: &["People access (#469)"],
+        lives_in_kernel: true,
+        note: "how often each tool was allowed, refused or asked about in one session; not supported by the herdr observer yet",
     },
     FactCatalogueEntry {
         fact: "SessionStatusFact", producer: "L3", readers: &["L4 occupancy (run liveness sampling and hook-authoritative block and turn-end handling)"],

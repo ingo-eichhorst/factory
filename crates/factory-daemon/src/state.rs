@@ -143,6 +143,10 @@ pub struct L4State {
     pub(crate) standing_cursor: tokio::sync::Mutex<u64>,
     /// How far into what L3 was asked to do to its standing agents the `factory:agents` journal has read (`#330`).
     pub(crate) actions_cursor: tokio::sync::Mutex<u64>,
+    /// How far into the last readings of ended standing sessions the cost ledger has read (#467).
+    pub(crate) standing_usage_cursor: tokio::sync::Mutex<u64>,
+    /// What standing agents used, booked beside the runs -- see `standing_usage`.
+    pub(crate) standing_usage: factory_process::standing_usage::store::StandingUsageStore,
     pub(crate) workflows: crate::workflows::WorkflowStore,
     pub(crate) workflow_edit: tokio::sync::Mutex<()>,
     /// L4 owns run-step evidence and immutable artifact provenance separately

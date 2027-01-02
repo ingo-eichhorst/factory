@@ -285,6 +285,10 @@ impl TaskStore for ScopedStores {
         self.ledger.usage_snapshots(run_id).await
     }
 
+    async fn runs_that_read(&self, conversation: &str, since: Option<DateTime<Utc>>) -> Result<Vec<String>> {
+        self.ledger.runs_that_read(conversation, since).await
+    }
+
     async fn status_changes(&self, since: DateTime<Utc>) -> Result<Vec<StatusChange>> {
         self.ledger.status_changes(since).await
     }
@@ -414,20 +418,26 @@ mod tests {
         scoped.create(&task("t1", "b", 0)).await.unwrap();
         let run = scoped.create_run(&new_run("t1")).await.unwrap();
 
+        let read = serde_json::json!({"schema": 1, "sessions": [{"session_id": "s1", "subagents": []}]}).to_string();
+        let read = factory_core::usage::SessionUsage::parse(&read).unwrap();
         let snapshot = UsageSnapshot {
             run_id: run.id.clone(),
             task_id: "t1".into(),
             point: SnapshotPoint::Dispatch,
             at: Utc::now(),
             runtime: "herdr".into(),
-            usage: None,
-            unknown: Some("no plugin".into()),
+            usage: Some(read),
+            unknown: None,
         };
+        let snapshot_at = snapshot.at;
         scoped.append_usage(&snapshot).await.unwrap();
 
         assert_eq!(ledger.usage_snapshots(&run.id).await.unwrap(), vec![snapshot.clone()]);
         assert!(b.usage_snapshots(&run.id).await.unwrap().is_empty());
         assert_eq!(scoped.usage_snapshots(&run.id).await.unwrap(), vec![snapshot]);
+        assert_eq!(scoped.runs_that_read("s1", Some(snapshot_at)).await.unwrap(), [run.id.clone()]);
+        assert!(scoped.runs_that_read("s1", Some(Utc::now())).await.unwrap().is_empty());
+        assert!(scoped.runs_that_read("s", None).await.unwrap().is_empty());
     }
 
     #[tokio::test]
