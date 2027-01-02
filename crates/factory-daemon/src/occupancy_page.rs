@@ -286,10 +286,13 @@ impl Engine {
         // A run whose agent the config no longer declares still happened. Give
         // it a row rather than dropping it: a chart that hides work because
         // somebody edited a config is worse than one with an extra line.
-        // Its own work among the others: there is no session of it left to draw.
-        for (key, sessions) in own_runs {
-            let bars = sessions.into_values().flatten().filter_map(|(run, title)| {
-                own_work(&[], &[(run, title)], from, past_end, now).blocks.pop()
+        // Its own work among the others: there is no session of it left to draw,
+        // but what was seen of it still says how long it worked.
+        for (key, own) in own_runs {
+            let seen = sessions.remove(&key).unwrap_or_default();
+            let bars = own.into_iter().flat_map(|(subject, runs)| {
+                let series = seen.get(&subject).map(Vec::as_slice).unwrap_or_default();
+                own_work(series, &runs, from, past_end, now).blocks
             });
             blocks.entry(key).or_default().extend(bars);
         }

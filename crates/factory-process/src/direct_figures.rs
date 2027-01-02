@@ -27,12 +27,13 @@ pub struct DirectFigures {
     /// it, by working time.
     pub estimated: u32,
     pub within_estimate: u32,
-    /// Working time in the window that belongs to a task, and the time the
-    /// agents waited for an answer meanwhile.
+    /// Working time in the window that belongs to a task and that does not, of
+    /// the agents that are to keep one. An agent nobody tracks any more is in
+    /// neither: half of it would make the share of the others look better.
     pub tracked_seconds: i64,
-    pub waited_seconds: i64,
-    /// Working time without a task, of the agents that are to keep one.
     pub untracked_seconds: i64,
+    /// The time the agents waited for an answer meanwhile.
+    pub waited_seconds: i64,
 }
 
 impl DirectFigures {
@@ -78,8 +79,8 @@ fn figures(changes: &[StatusChange], runs: &[Run], who: &Who<'_>, from: DateTime
         let (scope, agent) = whose(subject);
         let Some(keeps) = who(scope, agent) else { continue };
         let work = own_work(&changes, &runs, from, now, now);
-        out.tracked_seconds += work.tracked_seconds;
         if keeps {
+            out.tracked_seconds += work.tracked_seconds;
             out.untracked_seconds += work.working_seconds - work.tracked_seconds;
         }
         for (run, _) in runs {
@@ -162,11 +163,13 @@ mod tests {
             run("a/b/keeper", 0, Some(20), RunStatus::Done),
             run("a/b/keeper", 20, Some(22), RunStatus::Failed),
             open, forgotten,
+            // From when its work was still kept: it counts as ended, and its time in no share.
+            run("other/quiet", 0, Some(40), RunStatus::Done),
         ];
         // One that keeps no tasks is not held to them, and another scope's is not asked about.
         let all = figures(&changes, &runs, &|_, agent| Some(agent != "quiet"), at(-300), at(70));
-        assert_eq!((all.open, all.waiting, all.done, all.failed, all.cancelled, all.no_result), (1, 1, 1, 1, 0, 1));
-        assert_eq!((all.estimated, all.within_estimate, all.accuracy()), (2, 1, Some(0.5)), "the forgotten one is in neither");
+        assert_eq!((all.open, all.waiting, all.done, all.failed, all.cancelled, all.no_result), (1, 1, 2, 1, 0, 1));
+        assert_eq!((all.estimated, all.within_estimate), (3, 1), "the forgotten one is in neither");
         assert_eq!((all.tracked_seconds, all.untracked_seconds), (32 * 60, 48 * 60), "28 minutes of the one, 20 of the other");
         assert_eq!((all.waited_seconds, all.tracked_share()), (10 * 60, Some(0.4)));
 

@@ -75,10 +75,10 @@ fn said(run: &Run) -> Option<String> {
 /// when to expect the end. An agent's own word, where it gave one, is the newer
 /// of the two and says when to expect it; the first is what it is held to.
 pub fn on_the_clock(block: &mut OccupancyBlock, newest: Option<u64>, now: DateTime<Utc>) {
-    let after = |seconds: u64| block.from + Duration::seconds(seconds as i64);
+    let after = |seconds: u64| crate::direct::after(block.from, seconds);
     let end = block.to.unwrap_or(now);
-    let passed_at = block.estimate_seconds.map(after).filter(|at| *at < end);
-    let expected_end = newest.or(block.estimate_seconds).map(after).filter(|at| block.to.is_none() && *at > now);
+    let passed_at = block.estimate_seconds.and_then(after).filter(|at| *at < end);
+    let expected_end = newest.or(block.estimate_seconds).and_then(after).filter(|at| block.to.is_none() && *at > now);
     block.passed_at = passed_at;
     block.expected_end = expected_end;
 }

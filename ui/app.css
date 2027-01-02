@@ -1162,7 +1162,7 @@ fieldset.seg { margin: 0; padding: 0; min-width: 0; }
   --c: var(--st-queued);
   position: absolute; top: calc(var(--lane, 0) * var(--lane-h)); height: var(--bar-h); box-sizing: border-box; min-width: 3px;
   border: 1px solid var(--c); border-radius: var(--r-1); cursor: pointer; overflow: hidden; color: var(--ink);
-  font: 500 var(--fs-1)/calc(var(--bar-h) - 2px) var(--sans); white-space: nowrap;
+  font: 500 var(--fs-1) var(--sans); line-height: calc(var(--bar-h) - 2px); white-space: nowrap;
 }
 .blk.run { z-index: 2; background: color-mix(in srgb, var(--c) 30%, var(--panel)); }
 .blk.run:hover, .blk.run:focus-visible { background: color-mix(in srgb, var(--c) 42%, var(--panel)); }

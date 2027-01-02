@@ -827,6 +827,7 @@ mod tests {
         assert_eq!(placed(None, None, 30), (None, Some(at(60))));
         assert_eq!(placed(None, None, 120), (Some(at(60)), None), "it stays where it was and does not follow now");
         assert_eq!(placed(None, Some(300), 120), (Some(at(60)), Some(at(300))), "the agent expects it later");
+        assert_eq!(placed(None, Some(u64::MAX), 30), (None, None), "no clock has that moment, and the chart goes on");
         assert_eq!(placed(Some(50), None, 120), (None, None));
         assert_eq!(placed(Some(90), Some(300), 120), (Some(at(60)), None), "a run that ended is expected no more");
     }

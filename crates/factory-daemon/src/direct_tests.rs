@@ -678,6 +678,21 @@ async fn the_chart_follows_it_step_by_step_in_its_sessions_lane() {
 }
 
 /// What may not be kept is not on the chart either, and an agent nobody tracks is not held to having tasks.
+/// An agent taken out of the configuration with a task open: the row it is left with measures that task as before.
+#[tokio::test]
+async fn an_agent_nobody_declares_any_more_has_not_worked_all_the_time() {
+    let rig = rig().await;
+    rig.seen("demo/watcher", RuntimeStatus::Idle, Utc::now() - Duration::minutes(10)).await;
+    rig.open("demo/watcher", "Sort the post").await;
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    assert_eq!(rig.chart("watcher").await.sessions[0].blocks[0].worked_seconds, Some(0));
+    for scope in &mut rig.engine.shared.factory.write().unwrap().scopes {
+        scope.agents.retain(|agent| agent.name() != "watcher");
+    }
+    let row = rig.chart("watcher").await;
+    assert_eq!((row.state.as_str(), row.blocks.len(), row.blocks[0].worked_seconds), ("undeclared", 1, Some(0)));
+}
+
 #[tokio::test]
 async fn the_chart_says_no_more_of_it_than_is_kept() {
     let rig = rig().await;

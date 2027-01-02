@@ -10,7 +10,7 @@ import { applyLayer, layerNow } from "./detail.js";
 import { LAYERS } from "./ui-model.js";
 import { renderTasks, renderModal, loadJournal, retimeTerminal, applyTasksView, currentTasksView, setTasksView, loadTaskUsage } from "./tasks.js";
 import { loadAgents, renderAgents, renderAgent, wireRoster, rosterTail, readRosterTail } from "./agents.js";
-import { loadOccupancy, renderOccupancy, wireOccupancy } from "./occupancy.js";
+import { hideCard, loadOccupancy, renderOccupancy, wireOccupancy } from "./occupancy.js";
 import { refresher } from "./refresh.js";
 import { legacyAgentRoute, loadRuntimeConnections, renderRuntimeConnections, runtimeTabs } from "./agent-runtime.js";
 import { loadRoles, rolesTabs, wireRoles } from "./roles.js";
@@ -133,7 +133,7 @@ const VIEWS = {
   intake: { onShow: showIntake, onHide: hideIntake },
   occupancy: {
     onShow: startOccupancy,
-    onHide: stopAgentPoll,
+    onHide: () => { stopAgentPoll(); hideCard(); },
   },
   roster: { onShow: startRoster, onHide: stopAgentPoll, tail: { write: rosterTail, read: readRosterTail } },
   "agent-runtime": { onShow: startAgentRuntime, onHide: stopAgentPoll, tail: runtimeTabs.tail() },

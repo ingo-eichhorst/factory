@@ -38,10 +38,7 @@ pub fn own_work(
     until: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> OwnWork {
-    let (work, observed) = match changes.first() {
-        Some(first) => direct::working(changes, first.at, until),
-        None => (Vec::new(), false),
-    };
+    let work = changes.first().map_or_else(Vec::new, |first| direct::working(changes, first.at, until).0);
     let covered: Vec<Stretch> = runs.iter().map(|(run, _)| (run.started_at, run.ended_at.unwrap_or(now))).collect();
     let untracked = direct::clip(&direct::untracked(&work, &covered), from, until);
     let tracked: i64 = runs
@@ -49,8 +46,10 @@ pub fn own_work(
         .filter_map(|(run, _)| Some((run, run.direct.as_ref()?)))
         .map(|(run, own)| {
             let whole = (run.started_at, run.ended_at.unwrap_or(now));
-            // Nobody watched: the whole of it, less the waiting, is the most that is known.
-            let worked = if observed { direct::clip(&work, whole.0, whole.1) } else { vec![whole] };
+            // As its bar says it: where nobody watched this task, the whole of it, less the waiting, is the most
+            // that is known, whatever was seen of the session at other times.
+            let (worked, observed) = direct::working(changes, whole.0, whole.1);
+            let worked = if observed { worked } else { vec![whole] };
             direct::seconds(&direct::clip(&direct::minus(&worked, &own.waited(whole.1)), from, until))
         })
         .sum();
@@ -197,6 +196,12 @@ mod tests {
         assert_eq!((own.tracked_seconds, own.working_seconds, own.doing), (20 * MIN, 20 * MIN, None));
         assert!(own.untracked.is_empty());
         assert_eq!(own_work(&[], &[], at(0), at(60), at(60)), OwnWork::default());
+
+        // Watched only after it: the row counts what the task's own bar says.
+        use RuntimeStatus::{Idle, Working};
+        let done = run(0, Some(30), 10, &[]);
+        let own = own_work(&[seen(Working, 40), seen(Idle, 50)], &[(&done, None)], at(0), at(60), at(60));
+        assert_eq!((own.tracked_seconds, own.working_seconds), (30 * MIN, 40 * MIN));
     }
 
     #[test]

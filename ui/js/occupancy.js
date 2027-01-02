@@ -76,7 +76,7 @@ function cardBox() {
   return box;
 }
 
-function hideCard() {
+export function hideCard() {
   shown = null;
   const box = $("occ-card");
   if (box) box.hidden = true;
@@ -151,6 +151,9 @@ function wireCards(el) {
     open(bar);
   });
   window.addEventListener("scroll", hideCard, { passive: true, capture: true });
+  // The card lies over the page and not in the chart, so it has to be told
+  // when somebody taps beside it. Leaving the chart hides it in `app.js`.
+  document.addEventListener("pointerdown", (e) => { if (!e.target.closest?.("#occ, #occ-card")) hideCard(); }, true);
 }
 
 /// The view, created on first use from the select, so the page opens on the

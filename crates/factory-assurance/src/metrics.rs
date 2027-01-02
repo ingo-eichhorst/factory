@@ -775,7 +775,7 @@ fn tracked_work_share_def() -> MetricDef {
         "Tracked work",
         "How much of the time permanent agents worked in their own conversations in the trailing 28 days belongs to a task. \
          Work of two minutes or less without one is an answer and counts on neither side, and agents whose work is not to \
-         be kept (track_work: off) are left out.",
+         be kept (track_work: off) are left out. Those of a harness that cannot open tasks are not.",
         Unit::Ratio,
         Better::Higher,
         "the liveness record of permanent agents' sessions against their direct runs (direct_figures::read)",
