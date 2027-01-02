@@ -991,7 +991,6 @@ mod tests {
 
     #[tokio::test]
     async fn metadata_failures_are_opaque_pagination_is_bounded_and_children_time_out() {
-        use std::os::unix::fs::PermissionsExt;
         let root =
             std::env::temp_dir().join(format!("factory-dates-bounds-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -1015,10 +1014,8 @@ mod tests {
         );
         std::fs::write(root.join("tailscale"), "fixture").unwrap();
         assert_eq!(tailscale_program(root.as_os_str(), &bundled), "tailscale");
-        let write = |text: &str| {
-            std::fs::write(&cli, text).unwrap();
-            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-        };
+        // Each text is a new executable: run once before the clock starts.
+        let write = |text: &str| crate::renewals::tests::script(&cli, text);
         write("#!/bin/sh\nprintf 'secret-from-stderr' >&2; printf 'secret-from-stdout'; exit 7\n");
         assert_eq!(
             read_only(cli.to_str().unwrap(), &[], None, 10)

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { Session } from "node:inspector/promises";
 
 import { state } from "../js/core.js";
 import { visibleConfigurations, configRow, configBody, configKey } from "../js/benchmarks.js";
@@ -189,16 +190,42 @@ test("nodeRadius grows with backlinks and is capped", () => {
   assert.equal(nodeRadius(50), nodeRadius(1000), "the radius has a ceiling");
 });
 
-test("layoutGraph settles 600 nodes in under 2s (bucketed repulsion, not O(n^2))", () => {
+/// Lays the graph out and counts, with V8's own block counters, how often the
+/// hottest block of the module ran. A count is the same on a busy host; the
+/// wall time this replaced was not. The module is imported afresh because V8
+/// counts blocks only in code it compiles while it is counting.
+async function countedLayout(nodes, edges, box) {
+  const url = new URL("../js/knowledge-graph.js?counted", import.meta.url).href;
+  const v8 = new Session();
+  v8.connect();
+  try {
+    await v8.post("Profiler.enable");
+    await v8.post("Profiler.startPreciseCoverage", { callCount: true, detailed: true });
+    const fresh = await import(url);
+    const pos = fresh.layoutGraph(nodes, edges, box);
+    const { result } = await v8.post("Profiler.takePreciseCoverage");
+    await v8.post("Profiler.stopPreciseCoverage");
+    const counts = result.find((script) => script.url === url).functions.flatMap((f) => f.ranges.map((r) => r.count));
+    return { pos, hottest: Math.max(...counts) };
+  } finally {
+    v8.disconnect();
+  }
+}
+
+test("layoutGraph settles 600 nodes without comparing every pair (bucketed repulsion, not O(n^2))", async () => {
   const nodes = [];
   const edges = [];
   for (let i = 0; i < 600; i++) nodes.push({ id: `n${i}`, r: nodeRadius(i % 5) });
   for (let i = 1; i < 600; i++) edges.push([`n${i}`, `n${Math.floor(i / 2)}`]);
-  const start = Date.now();
-  const pos = layoutGraph(nodes, edges, { width: 900, height: 600 });
-  const elapsed = Date.now() - start;
+  const { pos, hottest } = await countedLayout(nodes, edges, { width: 900, height: 600 });
   assert.equal(Object.keys(pos).length, 600);
-  assert.ok(elapsed < 2000, `600-node layout took ${elapsed}ms, must be under 2000ms`);
+  // The layout's fixed 240 rounds. The buckets leave about a fifth of the
+  // pairs; a repulsion that looks at all of them runs its block once or twice
+  // for each, however cheap it makes the look.
+  const rounds = 240;
+  const everyPair = ((600 * 599) / 2) * rounds;
+  assert.ok(hottest > 600 * rounds, `only ${hottest} runs counted: the repulsion is not in the count`);
+  assert.ok(hottest < everyPair / 2, `the hottest block ran ${hottest} times, of ${everyPair} for every pair in every round`);
 });
 
 // -------------------------------------------------------------- local graph neighbourhood

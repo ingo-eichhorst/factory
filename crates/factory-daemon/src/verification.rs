@@ -1698,6 +1698,10 @@ mod tests {
     #[tokio::test]
     async fn a_harness_failure_after_approval_settles_the_held_run() {
         let (engine, work) = engine("      - { applies_to: [feature], step: approval, by: person }");
+        // The harness has to answer a probe of 10 s first. Run it once before:
+        // macOS checks a new executable on its first exec, in one queue for
+        // the whole host, and that alone can take longer on a busy one.
+        assert!(std::process::Command::new(work.join("fake-harness")).output().unwrap().status.success());
         let task = engine
             .l4_service()
             .create(NewTask {
