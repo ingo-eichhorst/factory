@@ -5,6 +5,7 @@ mod bridge;
 mod client;
 mod learning;
 mod observe;
+mod work;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -70,8 +71,27 @@ struct Cli {
     #[arg(long, global = true, env = "FACTORY_TOKEN", hide_env_values = true)]
     token: Option<String>,
 
+    /// The same, read from a file, and it wins over FACTORY_TOKEN: for an
+    /// agent whose commands may run in another session's environment.
+    #[arg(long, global = true, value_name = "FILE")]
+    token_file: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
+}
+
+impl Cli {
+    fn token(&self) -> Result<Option<String>> {
+        let Some(file) = &self.token_file else {
+            return Ok(self.token.clone());
+        };
+        let token = std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+        // An empty one would be read as the person at the keyboard.
+        match token.trim() {
+            "" => bail!("{} holds no token", file.display()),
+            token => Ok(Some(token.to_string())),
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -92,6 +112,13 @@ enum Command {
     /// that session.
     #[command(subcommand)]
     Bridge(BridgeCommand),
+
+    /// What a permanent agent does in its own conversation, as a task: it
+    /// opens one when it starts something and closes it when it is done. Only
+    /// that agent can say it, and only for its own session, which goes on
+    /// whatever becomes of the task.
+    #[command(subcommand)]
+    Work(work::WorkCmd),
 
     /// Which adapters are registered, and where each came from.
     Adapters,
@@ -326,6 +353,10 @@ enum Command {
         /// Only this scope and its descendants.
         #[arg(long)]
         scope: Option<String>,
+        /// Only what permanent agents did in their own conversations, as the
+        /// tasks they opened for it. Without this it is part of the sums.
+        #[arg(long)]
+        direct: bool,
     },
     /// L6 monthly scope budgets and month-to-date spend. Limits are authored
     /// in .factory/budgets/limits.yaml, never inferred from provider plans.
@@ -2235,11 +2266,17 @@ async fn main() -> Result<()> {
         let root = cli.root.as_deref().ok_or_else(|| anyhow!("offline recovery-journal requires --root (or FACTORY_ROOT)"))?;
         return offline_recovery(root, command, cli.json);
     }
-    let client = Client::locate(cli.socket.clone(), cli.url.clone(), cli.root.clone(), cli.token.clone())?;
+    let located =
+        cli.token().and_then(|token| Client::locate(cli.socket.clone(), cli.url.clone(), cli.root.clone(), token));
+    let client = match located {
+        Err(_) if matches!(&cli.command, Command::Work(command) if command.is_hook()) => return Ok(()),
+        located => located?,
+    };
 
     match cli.command {
         Command::RecoveryJournal(_) => unreachable!("offline command is handled before locating any client"),
         Command::Bridge(BridgeCommand::Imessage(options)) => bridge::run(client, options).await,
+        Command::Work(command) => work::run(client, command, cli.json).await,
         Command::Status => {
             let payload = client.send(Request::Status).await?;
             print(&payload, cli.json, |p| match p {
@@ -2952,12 +2989,12 @@ async fn main() -> Result<()> {
             })
         }
 
-        Command::Cost { by, since, until, scope } => {
+        Command::Cost { by, since, until, scope, direct } => {
             let group_by: factory_core::usage::CostGroupBy = by.parse().map_err(|e: String| anyhow!(e))?;
             let now = chrono::Utc::now();
             let from = since.as_deref().map(|t| parse_when(t, now)).transpose()?;
             let to = until.as_deref().map(|t| parse_when(t, now)).transpose()?;
-            let payload = client.send(Request::Costs { group_by, from, to, scope }).await?;
+            let payload = client.send(Request::Costs { group_by, from, to, scope, direct }).await?;
             print(&payload, cli.json, |p| match p {
                 Payload::Costs { report } => Some(costs_text(report)),
                 _ => None,
@@ -7360,6 +7397,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                     knowledge_hints,
                     category,
                     deliver,
+                    created_from: None,
                 }))
                 .await?;
             let created = match &payload {
@@ -8773,8 +8811,10 @@ fn usage_block(u: &factory_core::usage::RunUsage) -> String {
 }
 
 fn task_usage_text(u: &factory_core::usage::TaskUsage) -> String {
-    let mut s = format!("usage over {} run{}\n", u.total.runs, if u.total.runs == 1 { "" } else { "s" });
-    if u.total.runs_unknown == u.total.runs {
+    // The run of a task a standing agent opened itself (#476) is counted beside the others.
+    let (runs, unknown) = (u.total.runs + u.total.direct.tasks, u.total.runs_unknown + u.total.direct.unknown);
+    let mut s = format!("usage over {runs} run{}\n", if runs == 1 { "" } else { "s" });
+    if unknown == runs {
         s.push_str("  total      unknown -- no run's usage was measured\n");
     } else {
         s.push_str(&format!(
@@ -8935,22 +8975,23 @@ fn costs_text(r: &factory_core::usage::CostReport) -> String {
         s.push_str(&format!("{} runs or standing agents have unknown scope attribution; scoped sums may exclude their spend.\n", r.unattributed_runs));
     }
     if r.rows.is_empty() {
-        s.push_str("no runs in that window, and no standing agent read");
+        s.push_str("nothing in that window: no run, and no standing agent read");
         return s;
     }
     let key_width = r.rows.iter().map(|row| row.key.chars().count().min(40)).max().unwrap_or(3).max(5);
     s.push_str(&format!(
-        "{:<key_width$}  {:>5}  {:>8}  {:>7}  {:>8}  {:>9}  {:<28}  {}\n",
-        "GROUP", "RUNS", "STANDING", "UNKNOWN", "TOKENS", "COST", "ESTIMATE", ""
+        "{:<key_width$}  {:>5}  {:>6}  {:>8}  {:>7}  {:>8}  {:>9}  {:<28}  {}\n",
+        "GROUP", "RUNS", "DIRECT", "STANDING", "UNKNOWN", "TOKENS", "COST", "ESTIMATE", ""
     ));
     let line = |row: &factory_core::usage::CostRow| {
         let key: String = row.key.chars().take(40).collect();
         format!(
-            "{:<key_width$}  {:>5}  {:>8}  {:>7}  {:>8}  {:>9}  {:<28}  {}",
+            "{:<key_width$}  {:>5}  {:>6}  {:>8}  {:>7}  {:>8}  {:>9}  {:<28}  {}",
             key,
             row.runs,
+            row.direct.tasks,
             row.standing.agents,
-            row.runs_unknown + row.runs_cost_unknown + row.standing.unknown,
+            row.runs_unknown + row.runs_cost_unknown + row.standing.unknown + row.direct.unknown + row.direct.cost_unknown,
             if row.runs_unknown == row.runs && row.tokens.total() == 0 && !row.has_cost() {
                 "?".to_string()
             } else {
@@ -8972,6 +9013,21 @@ fn costs_text(r: &factory_core::usage::CostReport) -> String {
             "\n\n{missing} of {} runs have no measured cost (UNKNOWN); the sums leave them out rather than count them as free.",
             r.total.runs
         ));
+    }
+    let direct = &r.total.direct;
+    if direct.tasks > 0 {
+        let (tasks, are) = if direct.tasks == 1 { ("task", "is") } else { ("tasks", "are") };
+        s.push_str(&format!(
+            "\n\n{} {tasks} permanent agents opened for their own work (DIRECT) {are} in these sums, with {} of the cost.",
+            direct.tasks,
+            if direct.costed() > 0 { fmt_usd(direct.cost_usd) } else { "?".into() }
+        ));
+        if direct.unknown > 0 {
+            s.push_str(&format!(" For {} nobody could say; what those used is counted under STANDING.", direct.unknown));
+        }
+        if direct.cost_unknown > 0 {
+            s.push_str(&format!(" For {} there is no price, so that cost is in no sum.", direct.cost_unknown));
+        }
     }
     let standing = &r.total.standing;
     if standing.agents > 0 {
@@ -11584,6 +11640,49 @@ mod tests {
         let silent = StandingSpend { agents: 1, unknown: 1, ..Default::default() };
         let text = costs_text(&report(silent, 0.0));
         assert!(text.contains("with ? of the cost") && !text.contains("$0.00"), "nothing measured is ?, not free: {text}");
+    }
+
+    #[test]
+    fn the_cost_table_says_where_the_cost_of_direct_work_is() {
+        use factory_core::usage::{CostGroupBy, CostReport, CostRow, DirectSpend};
+        let text = |direct: DirectSpend, cost: f64| {
+            let mut row = CostRow::new("Tidy up", None);
+            (row.cost_usd, row.direct) = (cost, direct);
+            costs_text(&CostReport {
+                basis: Default::default(), finished: None,
+                group_by: CostGroupBy::Task,
+                from: chrono::Utc::now() - chrono::Duration::days(30),
+                to: chrono::Utc::now(),
+                scope: None,
+                rows: vec![row.clone()],
+                total: row,
+                unattributed_runs: 0,
+                daily: Vec::new(),
+            })
+        };
+        let some = text(DirectSpend { tasks: 3, unknown: 1, cost_unknown: 1, partial: 0, cost_usd: 2.0 }, 2.0);
+        assert!(some.contains("$2.00"), "{some}");
+        assert!(some.contains("For 1 nobody could say; what those used is counted under STANDING."), "{some}");
+        assert!(some.contains("For 1 there is no price, so that cost is in no sum."), "{some}");
+        let none = text(DirectSpend { tasks: 1, cost_unknown: 1, ..Default::default() }, 0.0);
+        assert!(!none.contains("$0.00") && !none.contains("STANDING."), "no price is ?, not free: {none}");
+    }
+
+    #[test]
+    fn a_direct_tasks_usage_counts_its_run() {
+        use factory_core::usage::{CostRow, DirectSpend, TaskUsage};
+        let text = |direct: DirectSpend, tokens: u64| {
+            let mut total = CostRow { cost_usd: direct.cost_usd, direct, ..Default::default() };
+            total.tokens.input = tokens;
+            task_usage_text(&TaskUsage {
+                task_id: "t".into(), total, original_estimate: None, actual_wall_seconds: None, actual_active_seconds: None,
+                actual_cost_usd: None, time_comparison: None, cost_comparison: None, runs: Vec::new(),
+            })
+        };
+        let read = text(DirectSpend { tasks: 1, cost_usd: 0.25, ..Default::default() }, 1200);
+        assert!(read.starts_with("usage over 1 run\n  total      1.2k tokens, $0.25"), "{read}");
+        let unread = text(DirectSpend { tasks: 1, unknown: 1, ..Default::default() }, 0);
+        assert!(unread.starts_with("usage over 1 run\n  total      unknown"), "{unread}");
     }
 
     #[test]

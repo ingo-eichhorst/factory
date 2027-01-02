@@ -223,6 +223,7 @@ impl Engine {
             Request::TaskGet { id } => Ok(Payload::Task {
                 task: self.l4_service().require(&id).await?,
             }),
+            Request::Work(ask) => Ok(Payload::Work { work: self.l4_service().work(ask).await? }),
             Request::EstimatePropose { task, scope, agent, category } => {
                 let proposal = match task {
                     Some(id) => self.l4_service().propose_for(&self.l4_service().require(&id).await?).await?,
@@ -240,6 +241,7 @@ impl Engine {
                 let asked = crate::operations::Asked::new(caller, reason);
                 let delivery = self.l4_service().delivery_change(&id, &mut patch).await?;
                 let by_agent = matches!(caller, crate::access::Caller::Agent { .. });
+                self.l4_service().direct_change(&id, &mut patch).await?;
                 self.l4_service().estimate_change(&id, &mut patch, by_agent).await?;
                 let schedule = self.l4_service().schedule_change(&id, &patch).await?;
                 let task = self.update(&id, patch, Some(&asked)).await?;
@@ -266,7 +268,9 @@ impl Engine {
                         return Err(FactoryError::BadRequest(reason));
                     }
                 }
-                if let Some(run) = self.l4.store.active_run(&id).await? {
+                // A standing agent's own work (`#476`) has neither a session
+                // to close nor a slot to free: its conversation goes on.
+                if let Some(run) = self.l4.store.active_run(&id).await?.filter(|run| !run.is_direct()) {
                     self.l4_service().close_session(&run).await;
                     // Deleting the task ends the run without ever reaching
                     // `finish_run` (there is no row left to mirror), so the
@@ -285,6 +289,7 @@ impl Engine {
             }
             Request::TaskRun { id, reason, continue_run, override_wait } => {
                 let task = self.l4_service().require(&id).await?;
+                crate::direct::refuse_direct(&task, "started by Factory")?;
                 // The gate (`#119`): an item still in intake has not been
                 // released, and nothing but a decision releases it.
                 if task.status == TaskStatus::Intake {
@@ -665,9 +670,11 @@ impl Engine {
             Request::TaskUsage { id } => Ok(Payload::TaskUsage {
                 usage: self.l4_service().task_usage(&id).await?,
             }),
-            Request::Costs { group_by, from, to, scope } => Ok(Payload::Costs {
+            Request::Costs { group_by, from, to, scope, direct } => Ok(Payload::Costs {
                 report: crate::facts::Facts::<factory_kernel::People>::new(self)
-                    .get::<factory_kernel::CostReport>(&factory_core::usage::SpendQuery { scope, from, to, group_by, ..Default::default() })
+                    .get::<factory_kernel::CostReport>(&factory_core::usage::SpendQuery {
+                        scope, from, to, group_by, direct_only: direct, ..Default::default()
+                    })
                     .await?,
             }),
             Request::RunEntries { id, limit } => Ok(Payload::Entries {

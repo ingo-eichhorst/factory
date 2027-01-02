@@ -64,7 +64,11 @@ impl L4Service<'_> {
                 taken.join(", ")
             )));
         }
-        for run in self.state.store.active_runs().await? {
+        // Its own work counts like any other (`#476`): its session, and so the
+        // name the work is kept under, goes with the rename.
+        let mut active = self.state.store.active_runs().await?;
+        active.extend(self.state.store.open_direct_runs().await?);
+        for run in active {
             if run.agent != from {
                 continue;
             }

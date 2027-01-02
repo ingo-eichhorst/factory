@@ -52,6 +52,21 @@ impl Default for ForemanConfig {
     }
 }
 
+/// What Factory keeps of the work a standing agent does in its own
+/// conversation (#476). Ordered from the most to the least, so the stricter of
+/// two is the greater one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackWork {
+    /// Times, and the agent's own title, progress and result.
+    Full,
+    /// Start, end, waiting and estimate under a neutral title. The daemon
+    /// drops every text before it stores or sends anything.
+    Times,
+    /// Nothing: its session shows as up, and no more.
+    Off,
+}
+
 /// How a scope names its agent.
 ///
 /// `agent: pi` is what this daemon writes. Instances configured before the
@@ -97,6 +112,9 @@ pub enum AgentRef {
         /// See `ScopeAgent::ack_timeout_seconds`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ack_timeout_seconds: Option<u64>,
+        /// See `ScopeAgent::track_work`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track_work: Option<TrackWork>,
     },
 }
 
@@ -133,6 +151,8 @@ impl<'de> Deserialize<'de> for AgentRef {
             instances: Option<u32>,
             #[serde(default)]
             ack_timeout_seconds: Option<u64>,
+            #[serde(default)]
+            track_work: Option<TrackWork>,
         }
 
         let value = serde_yaml_ng::Value::deserialize(deserializer)?;
@@ -154,6 +174,7 @@ impl<'de> Deserialize<'de> for AgentRef {
                     max_sessions: declaration.max_sessions,
                     instances: declaration.instances,
                     ack_timeout_seconds: declaration.ack_timeout_seconds,
+                    track_work: declaration.track_work,
                 })
             }
             _ => Err(serde::de::Error::custom(
@@ -240,6 +261,12 @@ pub struct ScopeAgent {
     /// `0` is refused at load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ack_timeout_seconds: Option<u64>,
+    /// What is kept of the work it does in its own conversation (`#476`):
+    /// `full`, `times` for an agent whose work is nobody else's business, or
+    /// `off`. Absent means `full` for a permanent agent and `off` for any
+    /// other. Read live, so a change counts at once and needs no restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_work: Option<TrackWork>,
 }
 
 impl ScopeAgent {
@@ -299,6 +326,14 @@ impl ScopeAgent {
     pub fn autostart(&self) -> bool {
         self.autostart
             .unwrap_or(self.lifetime == Lifetime::Permanent)
+    }
+
+    /// What is kept of its own work, by its own word or by its lifetime.
+    pub fn track_work(&self) -> TrackWork {
+        self.track_work.unwrap_or(match self.lifetime {
+            Lifetime::Permanent => TrackWork::Full,
+            _ => TrackWork::Off,
+        })
     }
 
     /// The model its `args` ask for, as a person would type it to `--model`;
@@ -439,6 +474,7 @@ pub fn declared_agents(agent: Option<&AgentRef>, agents: &[ScopeAgent]) -> Vec<S
         max_sessions,
         instances,
         ack_timeout_seconds,
+        track_work,
     }) = agent
     {
         out.push(ScopeAgent {
@@ -454,6 +490,7 @@ pub fn declared_agents(agent: Option<&AgentRef>, agents: &[ScopeAgent]) -> Vec<S
             max_sessions: *max_sessions,
             instances: *instances,
             ack_timeout_seconds: *ack_timeout_seconds,
+            track_work: *track_work,
         });
     }
     for a in agents {
@@ -508,6 +545,8 @@ pub fn agents_with(
         instances: None,
         // And the daemon's patience.
         ack_timeout_seconds: None,
+        // And what every permanent agent keeps of its own work.
+        track_work: None,
     });
     out
 }

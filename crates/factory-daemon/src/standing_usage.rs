@@ -14,8 +14,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use factory_core::error::Result;
-use factory_core::usage::{SnapshotPoint, UsageSnapshot};
-use factory_kernel::{StandingAgentUsage, StandingAgentUsageFact};
+use factory_core::event::Event;
+use factory_core::run::{Run, RunPatch};
+use factory_core::usage::{direct_usage, SnapshotPoint, UsageSnapshot};
+use factory_kernel::{StandingAgentUsage, StandingAgentUsageFact, StandingUsageQuery};
 use factory_process::standing_usage;
 use factory_process::usage::RunReading;
 
@@ -47,9 +49,15 @@ pub(crate) async fn run(l4: L4Spawner, mut shutdown: tokio::sync::watch::Receive
     let passes = async {
         let mut pass = 0;
         loop {
-            timer.tick().await;
-            l4.book_standing_usage(pass == 0).await;
-            pass = (pass + 1) % ASK_LIVE_EVERY;
+            tokio::select! {
+                _ = timer.tick() => {
+                    l4.book_standing_usage(pass == 0).await;
+                    pass = (pass + 1) % ASK_LIVE_EVERY;
+                }
+                // Work an agent just opened or closed is read at once: what it
+                // used is the difference between the two.
+                () = l4.own_work_to_read() => l4.read_own_work().await,
+            }
         }
     };
     tokio::select! {
@@ -62,7 +70,11 @@ pub(crate) async fn run(l4: L4Spawner, mut shutdown: tokio::sync::watch::Receive
 /// the very end of a shutdown, when nobody can end a session any more.
 pub(crate) async fn finish(l4: &L4Spawner, booking: tokio::task::JoinHandle<()>) {
     booking.abort();
-    if tokio::time::timeout(FINISH_WAIT, l4.book_standing_usage(false)).await.is_err() {
+    let last = async {
+        l4.read_own_work().await;
+        l4.book_standing_usage(false).await;
+    };
+    if tokio::time::timeout(FINISH_WAIT, last).await.is_err() {
         tracing::warn!("the last use of standing agents ended just now was not booked in time");
     }
 }
@@ -81,7 +93,8 @@ impl L4Service<'_> {
     /// of ended sessions, and with `ask_live` those of every one that is up.
     pub(crate) async fn book_standing_usage(&self, ask_live: bool) {
         let mut cursor = self.state.standing_usage_cursor.lock().await;
-        let fact = match self.wiring.facts().get::<StandingAgentUsageFact>(&(*cursor, ask_live)).await {
+        let query = StandingUsageQuery::Since { cursor: *cursor, ask_live };
+        let fact = match self.wiring.facts().get::<StandingAgentUsageFact>(&query).await {
             Ok(fact) => fact,
             Err(e) => {
                 tracing::warn!("could not read what standing agents used: {e}");
@@ -95,6 +108,9 @@ impl L4Service<'_> {
             if failed.contains(reading.subject.as_str()) {
                 continue;
             }
+            // First for the task the agent has open (#476): what that read is the
+            // task's, and the ledger leaves it out.
+            self.read_for_open_work(reading).await;
             if let Err(e) = self.book_reading(reading).await {
                 tracing::warn!(agent = %reading.subject, "what a standing agent used was not booked: {e}");
                 failed.insert(reading.subject.as_str());
@@ -103,6 +119,75 @@ impl L4Service<'_> {
         // Booking one twice changes nothing, so the lot is read again.
         if failed.is_empty() {
             *cursor = fact.next;
+        }
+    }
+
+    /// Read the sessions whose agents opened or closed a task for their own
+    /// work (#476) since the last time.
+    pub(crate) async fn read_own_work(&self) {
+        for (run_id, point) in self.state.direct.take_to_read() {
+            let Ok(Some(run)) = self.state.store.get_run(&run_id).await else { continue };
+            let Some(direct) = &run.direct else { continue };
+            let query = StandingUsageQuery::Now(direct.subject.clone());
+            match self.wiring.facts().get::<StandingAgentUsageFact>(&query).await {
+                Ok(fact) => {
+                    for reading in &fact.readings {
+                        self.keep_own_reading(&run, point, reading).await;
+                    }
+                }
+                Err(e) => tracing::warn!(run = %run.id, "could not read what a standing agent used for its task: {e}"),
+            }
+        }
+    }
+
+    /// A reading of a session whose agent has a task open. A long task has a
+    /// figure while it goes on, and one whose session ends keeps its last.
+    async fn read_for_open_work(&self, reading: &StandingAgentUsage) {
+        if let Ok(Some(run)) = self.open_direct(&reading.subject).await {
+            if run.started_at <= reading.at {
+                self.keep_own_reading(&run, SnapshotPoint::TurnEnded, reading).await;
+            }
+        }
+    }
+
+    /// Keep a reading of the session as one of the run's, and bring the run's
+    /// usage up to date: the same two steps as for a run with a session of its
+    /// own, except that the conversation may change meanwhile. From its first
+    /// reading to its last a conversation is the run's (`RunReading`), so the
+    /// ledger books none of that again.
+    ///
+    /// Without a first reading there is nothing to take a difference from, so
+    /// no later one is kept either: what was used then stays the standing
+    /// agent's in the ledger, and the run says it is unknown.
+    async fn keep_own_reading(&self, run: &Run, point: SnapshotPoint, reading: &StandingAgentUsage) {
+        let _guard = self.state.usage_edit.lock().await;
+        let mut snapshots = self.state.store.usage_snapshots(&run.id).await.unwrap_or_default();
+        let began = snapshots.iter().any(|s| s.point == SnapshotPoint::Dispatch && s.usage.is_some());
+        if point != SnapshotPoint::Dispatch && !began {
+            return;
+        }
+        let snapshot = UsageSnapshot {
+            run_id: run.id.clone(),
+            task_id: run.task_id.clone(),
+            point,
+            at: reading.at,
+            runtime: run.runtime.clone(),
+            usage: reading.usage.value.clone(),
+            unknown: reading.usage.unknown.clone(),
+        };
+        if let Err(e) = self.state.store.append_usage(&snapshot).await {
+            tracing::warn!(run = %run.id, "could not keep what a standing agent used for its task: {e}");
+            return;
+        }
+        snapshots.push(snapshot);
+        let patch = RunPatch {
+            usage: Some(direct_usage(&snapshots)),
+            provider_account: reading.provider_account.clone(),
+            ..Default::default()
+        };
+        match self.state.store.update_run(&run.id, &patch).await {
+            Ok(run) => self.wiring.bus().publish(Event::RunUpdated { run: run.redacted() }),
+            Err(e) => tracing::warn!(run = %run.id, "could not record what a standing agent used for its task: {e}"),
         }
     }
 
@@ -180,7 +265,7 @@ mod tests {
     /// What `factory cost` is answered.
     async fn costs(engine: &Arc<Engine>, group_by: CostGroupBy) -> CostReport {
         let to = Some(Utc::now() + TimeDelta::seconds(1));
-        match engine.handle_request(Request::Costs { group_by, from: None, to, scope: None }).await {
+        match engine.handle_request(Request::Costs { group_by, from: None, to, scope: None, direct: false }).await {
             Response::Ok { data: Payload::Costs { report } } => report,
             other => panic!("{other:?}"),
         }
@@ -275,6 +360,113 @@ mod tests {
             assert_eq!(by_scope, [("demo".to_string(), of_run.1 + then, 1, 1)], "one conversation, each part once");
             std::fs::remove_dir_all(root).ok();
         }
+    }
+
+    /// What the agent says about its own work, with its session's token.
+    async fn work(engine: &Arc<Engine>, call: factory_core::direct::WorkCall) -> Option<String> {
+        let token = crate::agents::tests::instance(engine, KEEPER).await.token;
+        let request = Request::Work(call.into());
+        match engine.handle(factory_core::protocol::Envelope { request, token }).await {
+            Response::Ok { data: Payload::Work { work } } => work.task,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn open() -> factory_core::direct::WorkCall {
+        factory_core::direct::WorkCall::Start { title: Some("Tidy up".into()), estimate_seconds: Some(600) }
+    }
+
+    async fn run_of(engine: &Arc<Engine>, task: &str) -> Run {
+        engine.l4.store.runs(task, 1).await.unwrap().remove(0)
+    }
+
+    #[tokio::test]
+    async fn its_own_work_has_what_was_used_while_it_was_open_and_the_rest_stays_with_the_agent() {
+        let (engine, stub, root) = up().await;
+        let l4 = || engine.l4_spawner();
+        stub.set_session_usage(KEEPER, used("a", 100, 1.0));
+        book(&engine).await;
+        let task = work(&engine, open()).await.unwrap();
+        l4().read_own_work().await;
+        stub.set_session_usage(KEEPER, used("a", 150, 1.5));
+        book(&engine).await;
+        let so_far = run_of(&engine, &task).await.usage.unwrap().cost_usd.unwrap();
+        assert!((so_far - 0.5).abs() < 1e-9, "a long task has a figure while it goes on: {so_far}");
+
+        stub.set_session_usage(KEEPER, used("a", 300, 3.0));
+        work(&engine, factory_core::direct::WorkCall::Done { text: None }).await;
+        l4().read_own_work().await;
+        stub.set_session_usage(KEEPER, used("a", 320, 3.2));
+        book(&engine).await;
+        let usage = run_of(&engine, &task).await.usage.unwrap();
+        assert!((usage.cost_usd.unwrap() - 2.0).abs() < 1e-9);
+        assert_eq!(usage.tokens.input, Some(200));
+
+        assert_eq!(groups(&engine, CostGroupBy::Agent).await, [("demo/keeper (standing)".into(), 320, 0, 1)]);
+        assert_eq!(groups(&engine, CostGroupBy::Workflow).await, [("(standing agents)".into(), 320, 0, 1)]);
+        let mut by_task = groups(&engine, CostGroupBy::Task).await;
+        by_task.sort_by_key(|row| row.1);
+        assert_eq!(by_task, [("(standing agents)".to_string(), 120, 0, 1), (task.clone(), 200, 0, 0)]);
+        let report = costs(&engine, CostGroupBy::Scope).await;
+        let direct = &report.total.direct;
+        assert_eq!((direct.tasks, direct.unknown, direct.partial, (direct.cost_usd * 100.0).round()), (1, 0, 0, 200.0));
+        assert_eq!((report.total.runs, report.total.estimated_runs), (0, 0), "no dispatched run, and no estimate of one");
+        assert_eq!(((report.daily[0].spent.cost_usd * 100.0).round(), report.daily[0].spent.direct.tasks), (320.0, 1));
+
+        let Response::Ok { data: Payload::TaskUsage { usage } } = engine.handle_request(Request::TaskUsage { id: task.clone() }).await else { panic!() };
+        assert_eq!((usage.total.direct.tasks, usage.total.runs, (usage.total.cost_usd * 100.0).round()), (1, 0, 200.0));
+        let time = usage.time_comparison.unwrap();
+        assert_eq!(time.actual, run_of(&engine, &task).await.direct.unwrap().worked_seconds, "working time, not time on the clock");
+
+        let alone = Request::Costs { group_by: CostGroupBy::Agent, from: None, to: None, scope: None, direct: true };
+        let Response::Ok { data: Payload::Costs { report } } = engine.handle_request(alone).await else { panic!() };
+        assert_eq!(((report.total.cost_usd * 100.0).round(), report.total.standing.agents, report.rows.len()), (200.0, 0, 1));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The conversation is cleared, or the agent started afresh, while its task is open.
+    #[tokio::test]
+    async fn own_work_that_goes_on_in_another_conversation_keeps_what_the_first_one_used() {
+        let (engine, stub, root) = up().await;
+        stub.set_session_usage(KEEPER, used("a", 100, 1.0));
+        book(&engine).await;
+        let task = work(&engine, open()).await.unwrap();
+        engine.l4_spawner().read_own_work().await;
+        stub.set_session_usage(KEEPER, used("a", 250, 2.5));
+        book(&engine).await;
+        stub.set_session_usage(KEEPER, used("b", 40, 0.4));
+        book(&engine).await;
+        let cents = |run: Run| (run.usage.unwrap().cost_usd.unwrap() * 100.0).round();
+        assert_eq!(cents(run_of(&engine, &task).await), 190.0, "150 of the first and 40 of the second");
+        stub.set_session_usage(KEEPER, used("b", 60, 0.6));
+        work(&engine, factory_core::direct::WorkCall::Done { text: None }).await;
+        engine.l4_spawner().read_own_work().await;
+        stub.set_session_usage(KEEPER, used("b", 70, 0.7));
+        book(&engine).await;
+        assert_eq!(cents(run_of(&engine, &task).await), 210.0);
+        let total = costs(&engine, CostGroupBy::Scope).await.total;
+        assert_eq!(((total.cost_usd * 100.0).round(), total.tokens.input), (320.0, 320), "all that was used, once");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn own_work_whose_start_was_not_read_is_unknown_and_its_use_stays_with_the_agent() {
+        let (engine, stub, root) = up().await;
+        stub.set_session_usage(KEEPER, used("a", 100, 1.0));
+        book(&engine).await;
+        stub.forget_usage(KEEPER);
+        let task = work(&engine, open()).await.unwrap();
+        engine.l4_spawner().read_own_work().await;
+        stub.set_session_usage(KEEPER, used("a", 300, 3.0));
+        book(&engine).await;
+        work(&engine, factory_core::direct::WorkCall::Done { text: None }).await;
+        engine.l4_spawner().read_own_work().await;
+        book(&engine).await;
+        let usage = run_of(&engine, &task).await.usage.expect("that nobody could say");
+        assert!(!usage.is_known());
+        let total = costs(&engine, CostGroupBy::Scope).await.total;
+        assert_eq!((total.cost_usd, total.direct.tasks, total.direct.unknown, total.direct.cost_usd), (3.0, 1, 1, 0.0));
+        std::fs::remove_dir_all(root).ok();
     }
 
     #[tokio::test]

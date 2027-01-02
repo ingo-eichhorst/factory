@@ -295,6 +295,7 @@ impl Engine {
             l4: crate::state::L4State {
                 store,
                 changes: Default::default(),
+                direct: Default::default(),
                 standing_cursor: Default::default(),
                 actions_cursor: Default::default(),
                 standing_usage_cursor: Default::default(),
@@ -578,6 +579,7 @@ impl Engine {
             }
         };
         let request = self.bind_caller(&caller, envelope.request);
+        let request = self.bind_direct(envelope.token.as_deref(), request).await;
         if let Err(e) = self.authorize(&caller, &request).await {
             self.note_refusal(Some(caller.describe()), &crate::refusals::name_of(&request), &e).await;
             return Response::error(e.code(), e.to_string());
@@ -1757,6 +1759,7 @@ mod tests {
                 max_sessions,
                 instances: None,
                 ack_timeout_seconds: None,
+                track_work: None,
             }
         }
 
@@ -2701,6 +2704,7 @@ mod tests {
                 max_sessions: None,
                 instances: None,
                 ack_timeout_seconds: None,
+                track_work: None,
             });
         }
 
@@ -3314,6 +3318,7 @@ mod tests {
                 max_sessions: None,
                 instances: None,
                 ack_timeout_seconds: None,
+                track_work: None,
             });
             factory.config.daemon.foreman.enabled = true;
         }
@@ -4640,6 +4645,7 @@ mod tests {
             policy_frameworks: Vec::new(),
             goal: None,
             quality: Vec::new(),
+            own_work: None,
         };
         let agent = HarnessAgent::pi().with_args(vec!["--model".into(), "sonnet".into()]);
         let mut launch = agent.launch_spec(&ctx).await.unwrap();
@@ -4866,6 +4872,7 @@ mod tests {
             cost_warned_at: None,
             required_steps: Vec::new(),
             usage: None,
+            direct: None,
         };
         let first = t0 + chrono::Duration::minutes(5);
         assert_eq!(skip_reason_of(Some(&run), first), SkipReason::StillActive);
@@ -4931,6 +4938,7 @@ mod tests {
             cost_warned_at: None,
             required_steps: Vec::new(),
             usage: None,
+            direct: None,
         };
         let first = t0 + chrono::Duration::minutes(5);
         assert_eq!(skip_reason_of(Some(&run), first), SkipReason::Queued);
@@ -5110,6 +5118,7 @@ mod tests {
             cost_warned_at: None,
             required_steps: Vec::new(),
             usage: None,
+            direct: None,
         };
         let slot = t(60);
         let booted = t(1000);
@@ -6810,6 +6819,7 @@ edges: [{id: next, from: implement, to: review}]
                 max_sessions: None,
                 instances: None,
                 ack_timeout_seconds: None,
+                track_work: None,
             });
             let store: Arc<dyn TaskStore> = Arc::new(SqliteStore::in_memory().unwrap());
             let engine = Arc::new(Engine::new(factory, registry, store, PathBuf::from("factory"), Vec::new()));

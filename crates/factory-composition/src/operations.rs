@@ -1721,6 +1721,8 @@ mod tests {
             closure: None,
             slot_wait: None,
             deliver: None,
+            direct: None,
+            created_from: None,
         }
     }
 
@@ -1791,6 +1793,7 @@ mod tests {
             cost_warned_at: None,
             required_steps: Vec::new(),
             usage: None,
+            direct: None,
         }
     }
 
