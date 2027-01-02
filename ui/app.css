@@ -2300,6 +2300,108 @@ section.fn > h3 .sub { font-weight: 400; margin-left: 6px; }
 .fn-note { color: var(--muted); }
 .wa-code { max-height: 320px; overflow: auto; font: 400 var(--fs-1)/1.5 var(--mono); }
 
+/* ======================================================== Notifications (#463)
+   A message is a line of what it was, and under it where it is now. Its class
+   is a word in the colour that class has everywhere on the page. */
+.notif-figures { display: flex; flex-wrap: wrap; gap: 4px var(--sp-5); margin: 0 0 var(--sp-3); font-size: var(--fs-2); color: var(--ink-2); }
+.notif-figures a { text-decoration: none; }
+.notif-figures a:hover { text-decoration: underline; }
+.notif-figures b { font: 600 var(--fs-4)/1.3 var(--sans); color: var(--ink); }
+.notif-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin: 0 0 var(--sp-3); }
+.notif-tools label { display: flex; align-items: center; gap: var(--sp-2); margin: 0; }
+.notif-tools select { width: auto; }
+.notif-list { list-style: none; margin: 0; padding: 0; }
+.notif-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; gap: 2px var(--sp-3); align-items: start; padding: 10px 14px; border-bottom: 1px solid var(--line-soft); }
+.notif-row:last-child { border-bottom: 0; }
+.notif-row > .notif-what:first-child { grid-column: 1 / 3; }
+.notif-row .title { overflow-wrap: anywhere; }
+.notif-row .title a { text-decoration: none; }
+.notif-row .title a:hover { text-decoration: underline; }
+.notif-row.over .title, .notif-row .title.was { color: var(--ink-2); font-weight: 400; }
+.notif-where { font-size: var(--fs-2); color: var(--ink-2); margin: 2px 0; overflow-wrap: anywhere; }
+.notif-where .stat { margin-right: var(--sp-2); }
+section + .show-all, .notif-list + .show-all { margin-block: var(--sp-3); }
+.notif-class { text-align: center; }
+.notif-class[data-class="urgent"] { color: var(--fault); border-color: var(--fault); }
+.notif-class[data-class="question"] { color: var(--wait); border-color: var(--wait); }
+.notif-class[data-class="update"] { color: var(--signal-ink); border-color: var(--signal); }
+.notif-text { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--sunk); border-radius: var(--r-1); padding: 10px 12px; font-size: var(--fs-3); max-width: 80ch; }
+.notif-lead { margin: 0 0 var(--sp-3); font-size: var(--fs-2); max-width: 86ch; }
+.notif-next { margin-bottom: var(--sp-3); }
+.notif-next h3 .tag { margin-right: 6px; }
+.notif-next > .notif-text { margin: var(--sp-3) 14px; }
+.notif-options { margin: 4px 0 var(--sp-3); padding-left: 24px; font-size: var(--fs-3); }
+.notif-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px var(--sp-4); margin: var(--sp-2) 0 0; font-size: var(--fs-2); }
+.notif-facts dt { color: var(--muted); }
+.notif-facts dd { margin: 0; overflow-wrap: anywhere; }
+.notif-story { list-style: none; margin: 0; padding: 0; font-size: var(--fs-2); }
+.notif-story li { position: relative; display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 0 var(--sp-5); padding: 4px 0; }
+.notif-story li::before { content: ""; position: absolute; left: 119px; top: 9px; width: 7px; height: 7px; border-radius: 50%; background: var(--idle); }
+.notif-story li[data-tone="ok"]::before { background: var(--run); }
+.notif-story li[data-tone="warn"]::before { background: var(--wait); }
+.notif-story li[data-tone="bad"]::before { background: var(--fault); }
+.notif-story li[data-tone="run"]::before { background: var(--st-running); }
+.notif-story li.next::before { background: none; border: 1px solid var(--muted); }
+.notif-at { color: var(--muted); font-variant-numeric: tabular-nums; }
+/* The form: what belongs together in one card, two settings beside each other
+   where there is room, and what was refused right under the one it is about. */
+.notif-off { padding: var(--sp-3) 14px; margin-bottom: var(--sp-3); }
+section.notif-off > :is(p, div) { margin: 0 0 var(--sp-3); max-width: 80ch; }
+.notif-start { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); }
+.notif-start label { display: flex; align-items: center; gap: var(--sp-2); margin: 0; }
+.notif-start select { width: auto; }
+.notif-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: var(--sp-3); margin-bottom: var(--sp-3); }
+.notif-card { padding: 0 14px 14px; margin-bottom: var(--sp-3); }
+.notif-cards > .notif-card { margin: 0; }
+section.notif-card > h3 { margin: 0 -14px var(--sp-3); }
+section.notif-card > :is(p, dl) { margin: 0 0 var(--sp-2); max-width: 86ch; }
+.notif-card h3 .sub { font-weight: 400; margin-left: 4px; }
+.nf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: var(--sp-3) var(--sp-4); align-items: start; }
+.nf { min-width: 0; }
+.nf > label { margin: 0 0 var(--sp-1); }
+.nf > .sub { margin: 4px 0 0; }
+.nf > select + input { margin-top: 6px; }
+.nf .err, .notif-card > .err, .notif-rule .err { margin: 4px 0 0; }
+.nf.bad > :is(input, select), .notif-rule.bad select { border-color: var(--fault); }
+.nf-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: var(--fs-2); color: var(--muted); }
+.nf-pair input { width: 64px; flex: 0 0 auto; }
+.checkrow > label { margin: 0; color: var(--ink); font: 400 var(--fs-3)/1.4 var(--sans); cursor: pointer; }
+.notif-card > .checkrow { margin-bottom: var(--sp-1); }
+.notif-card > .checkrow ~ .nf-grid { margin-top: var(--sp-3); }
+.notif-test { margin-top: var(--sp-3); display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--sp-3); }
+.stat.notif-said { white-space: normal; }
+.notif-scopes { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px var(--sp-3); margin: var(--sp-2) 0 0; }
+.notif-channels { list-style: none; margin: 0 0 var(--sp-2); padding: 0; font-size: var(--fs-2); }
+.notif-channels li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--sp-3); padding: 5px 0; }
+.notif-channels .stat { white-space: normal; }
+.tag.notif-kind::first-letter { text-transform: none; }
+.notif-where + .row-btns { margin-top: var(--sp-2); }
+.notif-rules { list-style: none; margin: var(--sp-2) 0 var(--sp-3); padding: 0; }
+.notif-rule { display: grid; grid-template-columns: 20px repeat(4, minmax(110px, 1fr)) auto; gap: 6px var(--sp-3); align-items: end; padding: var(--sp-2) 0; border-bottom: 1px solid var(--line-soft); }
+.notif-rule > label { margin: 0; min-width: 0; }
+.notif-rule select { margin-top: 3px; }
+.notif-rule .err { grid-column: 2 / -1; }
+.notif-n { align-self: center; color: var(--muted); font-variant-numeric: tabular-nums; }
+/* Always in reach, and it only steps forward when there is something to save. */
+#notif-save { position: sticky; bottom: 0; z-index: 3; }
+.notif-bar { display: flex; align-items: center; gap: var(--sp-2); padding: 8px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-1); font-size: var(--fs-2); color: var(--muted); }
+.notif-bar > span { margin-right: auto; }
+.notif-bar.on { border-color: var(--wait); color: var(--ink); }
+/* It lies over the form, so the wash needs a ground of its own. */
+#notif-save .env-note { margin: 0; max-width: none; background: linear-gradient(var(--wait-wash), var(--wait-wash)), var(--panel); }
+#notif-save .env-note .row-btns { margin-top: var(--sp-2); }
+@media (max-width: 720px) {
+  .notif-row { grid-template-columns: minmax(0, 1fr); }
+  .notif-row > .notif-what:first-child { grid-column: 1; }
+  .notif-row > .tag, .notif-row > .btn { justify-self: start; }
+  .notif-row > .btn { margin-top: 4px; }
+  .notif-rule { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .notif-rule .notif-n { grid-column: 1 / -1; }
+  .notif-rule .row-btns, .notif-rule .err { grid-column: 1 / -1; }
+  .notif-story li { grid-template-columns: minmax(0, 1fr); padding-left: 16px; }
+  .notif-story li::before { left: 0; top: 8px; }
+}
+
 /* ======================================================= Operations (#185):
    one card per environment, its left edge and dot the status -- green,
    amber, red from the shared `--run`/`--wait`/`--fault`, muted for unknown

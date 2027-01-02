@@ -13,6 +13,9 @@
 //! starts and checks the daemon reports that session before any task runs, so
 //! it is safe from a Factory run's shell or a herdr pane.
 //!
+//! The Notifications page (#463) is here too, for the browser: set up, refused,
+//! changed by somebody else and saved, as a person does it.
+//!
 //! The rig is a copy of `workflow_shell_e2e.rs`'s, cut down to what this file
 //! uses, rather than a shared module both would have to agree on.
 
@@ -553,6 +556,86 @@ fn a_page_in_the_ui_cannot_reach_the_api_the_uis_storage_or_the_network() {
     assert!(hits.iter().any(|h| h.contains("/image")), "control canary saw {hits:?}");
 }
 
+/// The Notifications page as a person uses it: switched on from nothing, a
+/// setting that cannot hold and what was typed beside it, a change somebody
+/// else made meanwhile, and another channel for questions that the next one
+/// uses, without a restart.
+#[test]
+fn the_notifications_page_changes_where_messages_go_and_loses_nothing_that_was_typed() {
+    if missing_prerequisites() {
+        return;
+    }
+    let Some(chrome) = chrome() else {
+        eprintln!("skipping: Google Chrome is not installed at {CHROME}");
+        return;
+    };
+    // Two channels on a made-up Telegram of this test's own.
+    let bot = Canary::serving(r#"{"ok":true,"result":{"message_id":7}}"#.into());
+    let mut daemon = provision();
+    let token = daemon.root.join(".factory/bot-token");
+    std::fs::write(&token, format!("123456:{}", "A".repeat(35))).unwrap();
+    std::fs::set_permissions(&token, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let config_path = daemon.root.join(".factory/config.yaml");
+    let mut config = std::fs::read_to_string(&config_path).unwrap();
+    config.push_str(&format!("secrets:\n- {{ name: bot-token, kind: token, source: {{ from: file, path: {} }}, expires: never }}\nchannels:\n", token.display()));
+    for (name, chat) in [("phone", 111), ("spare", 222)] {
+        config.push_str(&format!(
+            "- {{ name: {name}, kind: telegram, token: {{ secret: bot-token }}, chat: {{ from: command, run: 'printf {chat}' }}, api: '{}' }}\n",
+            bot.url()
+        ));
+    }
+    std::fs::write(&config_path, config).unwrap();
+    daemon.restart();
+    let base = daemon.base_url();
+    let block = || call("GET", &format!("{base}/api/notifications"), None)["notifications"]["notifications"].clone();
+
+    let mut ui = open_view(&chrome, &daemon, "all/dash/notifications", "document.querySelector('.notif-off [data-do=start]')");
+    // As the keyboard and the mouse do it: the events the browser sends.
+    let press = |ui: &mut Browser, what: &str| ui.evaluate(&format!("document.querySelector({what:?}).click()"));
+    let type_in = |ui: &mut Browser, id: &str, text: &str| {
+        ui.evaluate(&format!(
+            "(() => {{ const el = document.getElementById({id:?}); el.focus(); el.value = {text:?}; el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', {{ bubbles: true }})); }})()"
+        ));
+    };
+    let said = |toast: &str| format!("document.body.innerText.includes({toast:?})");
+
+    press(&mut ui, ".notif-off [data-do=start]");
+    ui.wait_until("the form", "document.getElementById('nf-routes.question.channel')");
+    assert_eq!(block(), Value::Null, "nothing is on before it is saved");
+    type_in(&mut ui, "nf-link_base", "https://factory.example.net");
+    type_in(&mut ui, "nf-timezone", "Europe/Atlantis");
+    press(&mut ui, "#notif-save [data-do=save]");
+    ui.wait_until("the refusal at its setting", "document.getElementById('nf-timezone-err')?.textContent.includes('Atlantis')");
+    assert_eq!(ui.evaluate("document.getElementById('nf-link_base').value + ' ' + document.getElementById('nf-timezone').value"), "https://factory.example.net Europe/Atlantis");
+    assert_eq!(block(), Value::Null);
+    type_in(&mut ui, "nf-timezone", "Europe/Berlin");
+    press(&mut ui, "#notif-save [data-do=save]");
+    ui.wait_until("the block to be saved", "document.getElementById('notif-sub').textContent === 'on'");
+    assert_eq!(block()["timezone"], "Europe/Berlin");
+    assert_eq!(block()["routes"]["question"], json!({"channel": "phone"}), "no default is written");
+
+    // Somebody else changes it while this page is being edited.
+    type_in(&mut ui, "nf-routes.question.channel", "spare");
+    let mut theirs = block();
+    theirs["language"] = "de".into();
+    call("PUT", &format!("{base}/api/notifications"), Some(&json!({"notifications": theirs})));
+    press(&mut ui, "#notif-save [data-do=save]");
+    ui.wait_until("the page to say so", &said("changed elsewhere while you were editing"));
+    assert_eq!(block(), theirs, "theirs is not overwritten");
+    assert_eq!(ui.evaluate("document.getElementById('nf-routes.question.channel').value"), "spare", "nor is mine lost");
+    press(&mut ui, "[data-do=mine]");
+    press(&mut ui, "#notif-save [data-do=save]");
+    ui.wait_until("the channel to be saved", "document.querySelector('#notif-save [role=status]').textContent === 'Saved'");
+    assert_eq!(block()["routes"]["question"]["channel"], "spare");
+
+    // What goes out now goes there.
+    let before = bot.hits().len();
+    press(&mut ui, "[data-test=question]");
+    ui.wait_until("what came of the test", &said("Sent on spare"));
+    assert!(bot.hits().len() > before);
+    assert_ui_csp_quiet(&ui.console(), &base);
+}
+
 // --------------------------------------------------------------- browser
 
 fn chrome() -> Option<PathBuf> {
@@ -762,6 +845,14 @@ struct Canary {
     bare: Arc<AtomicUsize>,
 }
 
+/// Whether `request` announces more of a body than has arrived.
+fn body_to_come(request: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(request);
+    let Some((head, body)) = text.split_once("\r\n\r\n") else { return !text.starts_with("GET") };
+    let length = head.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse().ok());
+    body.len() < length.unwrap_or(0)
+}
+
 impl Canary {
     fn start() -> Self {
         Self::listen(None)
@@ -790,6 +881,15 @@ impl Canary {
                     continue;
                 }
                 seen.lock().unwrap().push(first);
+                // A request with a body is read to its end: closing on unread
+                // bytes would take the answer with it.
+                let mut request = buf[..n].to_vec();
+                while body_to_come(&request) {
+                    match stream.read(&mut buf) {
+                        Ok(n) if n > 0 => request.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
                 let response = match &body {
                     Some(html) => format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",

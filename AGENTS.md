@@ -18,6 +18,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     crates/factory-daemon    engine, scheduler, interfaces, the binary
     crates/factory-daemon/src/outbox.rs       L4: every message to the owner (#463); the rules, times and words are pure in factory-process/src/owner_messages/
     crates/factory-daemon/src/outbox_manager.rs L4: the orchestrator's turn before the owner's (`manager_first:`), its decisions, the owner's answers and the standing rules; pure half in owner_messages/{manager,rules}.rs
+    crates/factory-daemon/src/outbox_page.rs  L4: what the Notifications page reads of it, and its tests to a channel; the numbers are counted in factory-process/src/owner_messages/counts.rs and named in factory-assurance/src/owner_message_metrics.rs
     crates/factory-daemon/src/owner_items.rs  the page that gathers what the outbox reports, and its timer; a new source of messages is added here
     crates/factory-daemon/src/owner_reply.rs  L4: what the owner writes back on a channel (#463), from the bridge and from Telegram; the reading is pure in factory-process/src/owner_messages/replies.rs
     crates/factory-daemon/src/channel_bridge.rs  L2: the queue of a channel with a bridge, its claims and its reports
@@ -58,6 +59,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/js/{suggestions,suggestions-model}.js                     the L5 Improvement Suggestions tab and its pure shaping logic (#275)
     ui/js/{metrics,metrics-model}.js                             the L5 Improvement Metrics tab and its pure shaping logic (#333)
     ui/js/skills-model.js                                        the Inbox's proposed skill changes (#339), pure
+    ui/js/{notifications,notifications-model}.js                 the Notifications page (#463): messages, what goes next, the settings form, standing rules; and its pure half
     ui/js/{datasets,bench-runs}.js                               Benchmarks' Datasets and Runs segments
     ui/js/bench-model.js                                         pure helpers for the Benchmarks tab's three segments
     ui/js/{policy,policy-model}.js                               the L6 Policy tab and its pure shaping logic
