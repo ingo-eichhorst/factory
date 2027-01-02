@@ -1813,8 +1813,9 @@ does not decide in time. A message of class `urgent` goes to both at once.
   `--option`: the owner approves and rejects it with 1 and 2.
 - **What it settles** never reaches a channel, even while its source goes on
   reporting it: no message, no reminder. The owner reads the reason in the
-  daily report. It stays in the Inbox as long as it is true. What waits for a word, a question or an approval, cannot be
-  settled; it is answered or escalated.
+  daily report. It stays in the Inbox as long as it is true. What waits for a
+  word, a question or an approval, cannot be settled; it is answered or
+  escalated.
 - **After `max_wait`** the owner gets it, with one line that the manager did
   not decide: a question now, an update with its next bundle. The same happens at once when the decision task ends without a
   word about it. What the manager decides later is recorded and dropped.
@@ -1824,8 +1825,8 @@ does not decide in time. A message of class `urgent` goes to both at once.
   scopes nested below it; what somebody sent with `factory notify owner`; a
   chat's question; benchmarks; its own decision tasks (that one of them takes
   long is no news for the owner either), and every question its own agent asks
-  in any task. Not a word of an excluded scope gets into a
-  decision task, which is stored and read by its model.
+  in any task. Not a word of an excluded scope gets into a decision task,
+  which is stored and read by its model.
 - **Nothing is asked twice.** An agent that puts its question in other words
   while nobody has answered gets it to the owner, and not to the manager
   again. A new attempt that asks the same as the one before goes on under the
