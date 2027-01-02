@@ -2355,7 +2355,8 @@ page or the CLI, at most once a minute each.
 
 **What it does not see.** The `herdr` observer knows herdr's panes. An agent in
 any other terminal is not listed, and the page says so. Since when a state
-lasts is kept in memory: after a daemon restart it says "at least".
+lasts is kept in memory: after a daemon restart, or when nobody could look for
+90 seconds, it says "at least".
 
 ## Knowledge
 

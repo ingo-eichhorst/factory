@@ -42,28 +42,29 @@ impl L2Service<'_> {
 
     /// Ask those of `sessions` that are due what they used, and tell whoever
     /// is looking once all have answered. Who is asked is settled at once, and
-    /// the asking itself is the future's: to wait for, or to let run.
+    /// the asking itself is the future's: to wait for, or to let run. It is
+    /// done when none of `sessions` is being asked any more, by anybody.
     pub(crate) fn ask_usage(
         &self,
         sessions: Vec<SessionRef>,
     ) -> impl Future<Output = ()> + Send + 'static {
         let (provider, bus) = (self.observer_provider(), self.wiring.bus().clone());
-        let due = provider.memory.due(sessions, Utc::now());
+        let due = provider.memory.due(&sessions, Utc::now());
         async move {
-            if due.is_empty() {
-                return;
+            if !due.is_empty() {
+                futures_util::stream::iter(due)
+                    .for_each_concurrent(AT_ONCE, |question| async {
+                        // Whatever goes wrong is in the answer, as its reason.
+                        if let Ok(SessionUsageFact(told)) =
+                            Provide::<SessionUsageFact>::get(&provider, &question.session).await
+                        {
+                            question.answer(told, Utc::now());
+                        }
+                    })
+                    .await;
+                bus.publish(Event::SessionsObserved { at: Utc::now() });
             }
-            futures_util::stream::iter(&due)
-                .for_each_concurrent(AT_ONCE, |session| async {
-                    // Whatever goes wrong is in the answer, as its reason.
-                    if let Ok(SessionUsageFact(told)) =
-                        Provide::<SessionUsageFact>::get(&provider, session).await
-                    {
-                        provider.memory.keep(session, told, Utc::now());
-                    }
-                })
-                .await;
-            bus.publish(Event::SessionsObserved { at: Utc::now() });
+            provider.memory.answered(&sessions).await;
         }
     }
 

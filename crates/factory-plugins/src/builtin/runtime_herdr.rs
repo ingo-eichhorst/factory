@@ -1113,14 +1113,15 @@ impl AgentRuntime for HerdrRuntime {
     /// herdr's own place for it: a pane's tokens. It keeps at most 16 from
     /// one report and cuts a value at 80 characters.
     async fn label(&self, session: &SessionRef, labels: &SessionLabels) -> Result<bool> {
-        let mut args = vec![s("pane"), s("report-metadata"), s("--source"), s(LABEL_SOURCE)];
+        // The pane goes first, whatever herdr's own help says: 0.8.0 takes
+        // the first argument for it.
+        let mut args = vec![s("pane"), s("report-metadata"), s(Self::pane_of(session)), s("--source"), s(LABEL_SOURCE)];
         for (name, value) in labels {
             match value {
                 Some(value) => args.extend([s("--token"), format!("{name}={value}")]),
                 None => args.extend([s("--clear-token"), name.clone()]),
             }
         }
-        args.push(s(Self::pane_of(session)));
         self.run(&args).await.map(|_| true)
     }
 

@@ -49,11 +49,17 @@ impl HerdrApi {
             return Ok(path);
         }
         let refused = |why: String| FactoryError::adapter(ADAPTER, why);
-        let answer = Command::new(&self.bin)
-            .args(["status", "--json"])
-            .kill_on_drop(true)
-            .output()
+        let mut status = Command::new(&self.bin);
+        status.args(["status", "--json"]).kill_on_drop(true);
+        let answer = tokio::time::timeout(ANSWERS_WITHIN, status.output())
             .await
+            .map_err(|_| {
+                let within = ANSWERS_WITHIN.as_secs();
+                refused(format!(
+                    "no answer from `{} status` within {within} s",
+                    self.bin
+                ))
+            })?
             .map_err(|e| refused(format!("running `{} status`: {e}", self.bin)))?;
         let status: Value = serde_json::from_slice(&answer.stdout)
             .map_err(|e| refused(format!("unreadable output from `herdr status`: {e}")))?;
@@ -220,4 +226,28 @@ async fn answer(
         });
     }
     Ok(value.get("result").cloned().unwrap_or(Value::Null))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The one loop that waits for events asks this on every new connection.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_herdr_that_does_not_say_where_its_socket_is_holds_nobody_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("factory-herdr-api-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("herdr");
+        std::fs::write(&bin, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let why = HerdrApi::new(bin.display().to_string())
+            .panes()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("within 10 s"), "{why}");
+        std::fs::remove_dir_all(dir).ok();
+    }
 }

@@ -3,10 +3,11 @@
 use crate::agents::tests::{recording_engine, StubRuntime};
 use crate::engine::Engine;
 use crate::l3_service::Asker;
+use chrono::Utc;
 use factory_core::adapter::observer::{ObservedSession, ObservedState, SessionOwner};
 use factory_core::observation::OwnerFrom;
 use factory_core::run::Trigger;
-use factory_core::task::NewTask;
+use factory_core::task::{NewTask, SessionRef};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -248,6 +249,37 @@ async fn usage_is_asked_once_a_minute_and_only_for_who_looks() {
         engine.observation(None, true).await.unwrap();
     }
     assert_eq!(asked(), 2, "what is known is not asked again");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[tokio::test]
+async fn whoever_waits_also_waits_for_what_an_open_page_asked() {
+    let (engine, stub, root, handle) = running().await;
+    *stub.observed.lock().unwrap() = vec![seen(&handle, None)];
+    engine.observation(None, true).await.unwrap();
+    // An open page has just asked, a minute later.
+    let memory = engine.l2_service().observer_provider().memory;
+    let session = SessionRef {
+        runtime: "stub".into(),
+        handle: handle.clone(),
+        meta: Default::default(),
+    };
+    let later = Utc::now() + chrono::TimeDelta::minutes(2);
+    let question = memory.due(&[session], later).remove(0);
+    let mut waiting = std::pin::pin!(engine.observation(None, true));
+    let early = tokio::time::timeout(std::time::Duration::from_millis(300), &mut waiting).await;
+    assert!(early.is_err(), "the answer is not there yet");
+    question.answer(
+        factory_kernel::Observed::known(
+            "stub",
+            factory_core::usage::SessionUsage::parse(
+                r#"{"schema":1,"sessions":[{"session_id":"s","model":"m-large","tokens":{"input":5,"output":1,"cache_read":0,"cache_write":0},"cost":{"usd":0.5}}]}"#,
+            )
+            .unwrap(),
+        ),
+        later,
+    );
+    assert_eq!(waiting.await.unwrap().live[0].cost_usd, Some(0.5));
     std::fs::remove_dir_all(root).ok();
 }
 

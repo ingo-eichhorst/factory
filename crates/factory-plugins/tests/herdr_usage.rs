@@ -103,6 +103,12 @@ impl IsolatedHerdr {
         self.home.join(".config/herdr/sessions").join(Self::SESSION).join("herdr.sock")
     }
 
+    /// A command that answers with nothing when it went well.
+    fn quiet(&self, args: &[&str]) {
+        let out = Self::command(&self.home).args(args).output().unwrap();
+        assert!(out.status.success(), "herdr {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
     fn json(&self, args: &[&str]) -> Value {
         let out = Self::command(&self.home).args(args).output().unwrap();
         assert!(out.status.success(), "herdr {args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -171,11 +177,7 @@ async fn states_labels_and_a_closed_tab_are_told_over_one_subscription() {
     let id = |at: &str| created.pointer(at).and_then(Value::as_str).unwrap_or_else(|| panic!("{created}")).to_string();
     let (pane, tab) = (id("/result/root_pane/pane_id"), id("/result/tab/tab_id"));
     let agent_is = |state: &str| {
-        let out = IsolatedHerdr::command(&herdr.home)
-            .args(["pane", "report-agent", "--source", "test", "--agent", "claude", "--state", state, &pane])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        herdr.quiet(&["pane", "report-agent", &pane, "--source", "test", "--agent", "claude", "--state", state]);
     };
     agent_is("idle");
 
@@ -210,7 +212,7 @@ async fn states_labels_and_a_closed_tab_are_told_over_one_subscription() {
     let told = owner().await;
     assert_eq!((told.agent.as_deref(), told.run), (Some("builder"), None), "only the run is over");
 
-    herdr.json(&["pane", "report-metadata", "--source", "irrlicht", "--token", "irr_cost_usd=1.25", &pane]);
+    herdr.quiet(&["pane", "report-metadata", &pane, "--source", "irrlicht", "--token", "irr_cost_usd=1.25"]);
     assert_eq!(soon(&mut changes).await, ObservedChange::Usage(pane.clone()), "a figure moves no session");
 
     herdr.json(&["tab", "close", &tab]);

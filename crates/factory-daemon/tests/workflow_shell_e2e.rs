@@ -2167,7 +2167,7 @@ fn a_runs_session_is_observed_live_and_one_started_by_hand_is_unassigned() {
     // Herdr sees no agent in a shell pane, so the test says in its place what
     // a harness's own hook would.
     let agent_is = |pane: &str, state: &str| {
-        herdr(&["pane", "report-agent", "--source", "e2e", "--agent", "claude", "--state", state, pane]);
+        herdr(&["pane", "report-agent", pane, "--source", "e2e", "--agent", "claude", "--state", state]);
     };
 
     // Everything the daemon pushes, as an open page hears it.
@@ -2248,8 +2248,8 @@ fn a_runs_session_is_observed_live_and_one_started_by_hand_is_unassigned() {
     assert!(row["folder"].as_str().unwrap().ends_with("/by-hand"), "{row}");
 
     // Labels as Irrlicht will write them (ingo-eichhorst/Irrlicht#2373).
-    herdr(&["pane", "report-metadata", "--source", "irrlicht", "--token", "irr_state=waiting", "--token", "irr_reason=permission_prompt",
-        "--token", "irr_cost_usd=1.25", &by_hand]);
+    herdr(&["pane", "report-metadata", &by_hand, "--source", "irrlicht", "--token", "irr_state=waiting",
+        "--token", "irr_reason=permission_prompt", "--token", "irr_cost_usd=1.25"]);
     let row = wait_for("Irrlicht's word", Duration::from_secs(20), || {
         rows(&observe("?scope=demo"), "unassigned").into_iter().find(|row| row["state"] == "blocked")
     });
