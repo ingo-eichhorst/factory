@@ -8754,8 +8754,10 @@ fn usage_block(u: &factory_core::usage::RunUsage) -> String {
 }
 
 fn task_usage_text(u: &factory_core::usage::TaskUsage) -> String {
-    let mut s = format!("usage over {} run{}\n", u.total.runs, if u.total.runs == 1 { "" } else { "s" });
-    if u.total.runs_unknown == u.total.runs {
+    // The run of a task a standing agent opened itself (#476) is counted beside the others.
+    let (runs, unknown) = (u.total.runs + u.total.direct.tasks, u.total.runs_unknown + u.total.direct.unknown);
+    let mut s = format!("usage over {runs} run{}\n", if runs == 1 { "" } else { "s" });
+    if unknown == runs {
         s.push_str("  total      unknown -- no run's usage was measured\n");
     } else {
         s.push_str(&format!(
@@ -11527,6 +11529,23 @@ mod tests {
         assert!(some.contains("For 1 there is no price, so that cost is in no sum."), "{some}");
         let none = text(DirectSpend { tasks: 1, cost_unknown: 1, ..Default::default() }, 0.0);
         assert!(!none.contains("$0.00") && !none.contains("STANDING."), "no price is ?, not free: {none}");
+    }
+
+    #[test]
+    fn a_direct_tasks_usage_counts_its_run() {
+        use factory_core::usage::{CostRow, DirectSpend, TaskUsage};
+        let text = |direct: DirectSpend, tokens: u64| {
+            let mut total = CostRow { cost_usd: direct.cost_usd, direct, ..Default::default() };
+            total.tokens.input = tokens;
+            task_usage_text(&TaskUsage {
+                task_id: "t".into(), total, original_estimate: None, actual_wall_seconds: None, actual_active_seconds: None,
+                actual_cost_usd: None, time_comparison: None, cost_comparison: None, runs: Vec::new(),
+            })
+        };
+        let read = text(DirectSpend { tasks: 1, cost_usd: 0.25, ..Default::default() }, 1200);
+        assert!(read.starts_with("usage over 1 run\n  total      1.2k tokens, $0.25"), "{read}");
+        let unread = text(DirectSpend { tasks: 1, unknown: 1, ..Default::default() }, 0);
+        assert!(unread.starts_with("usage over 1 run\n  total      unknown"), "{unread}");
     }
 
     #[test]

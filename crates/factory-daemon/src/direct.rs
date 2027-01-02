@@ -12,6 +12,7 @@
 //! raises messages, escalations and decisions, and a conversation needs none of them: the question
 //! is already in front of the person it is for.
 
+use crate::engine::Engine;
 use crate::l4_service::L4Service;
 use chrono::{DateTime, Duration, Utc};
 use factory_core::adapter::runtime::RuntimeStatus;
@@ -20,6 +21,7 @@ use factory_core::direct::{self, DirectMark, DirectRun, TrackWork, TurnEvent, Wo
 use factory_core::error::{FactoryError, Result};
 use factory_core::event::Event;
 use factory_core::occupancy::StatusChange;
+use factory_core::protocol::Request;
 use factory_core::run::{FailKind, NewRun, Run, RunPatch, RunStatus, Trigger};
 use factory_core::task::{NewTask, Task, TaskEntry, TaskPatch, TaskStatus};
 use factory_core::usage::SnapshotPoint;
@@ -103,7 +105,41 @@ pub(crate) fn refuse_direct_edit(task: &Task, tracking: TrackWork, patch: &TaskP
     Ok(())
 }
 
+impl Engine {
+    /// See [`L4Service::bind_direct`].
+    pub(crate) async fn bind_direct(&self, token: Option<&str>, request: Request) -> Request {
+        self.l4_service().bind_direct(token, request).await
+    }
+}
+
 impl L4Service<'_> {
+    /// Which standing session asks, for the two requests that depend on it: direct work is only ever
+    /// its own, and a task it creates points back to what it is working on. Worked out from the token,
+    /// so no request can name another session. Nobody for the owner, a run, and a token nobody has.
+    async fn bind_direct(&self, token: Option<&str>, request: Request) -> Request {
+        if !matches!(request, Request::Work(_) | Request::TaskCreate(_)) {
+            return request;
+        }
+        let by = match token.filter(|t| !t.is_empty()) {
+            Some(token) => {
+                let agents = self.state.store.agents().await.unwrap_or_default();
+                agents.into_iter().find(|agent| agent.token.as_deref() == Some(token)).map(|agent| agent.id)
+            }
+            None => None,
+        };
+        match (request, by) {
+            (Request::Work(mut ask), by) => {
+                ask.by = by;
+                Request::Work(ask)
+            }
+            (Request::TaskCreate(mut new), Some(subject)) => {
+                new.created_from = self.open_direct(&subject).await.ok().flatten().map(|run| run.task_id);
+                Request::TaskCreate(new)
+            }
+            (other, _) => other,
+        }
+    }
+
     /// What a request may change about direct work.
     pub(crate) async fn direct_change(&self, id: &str, patch: &mut TaskPatch) -> Result<()> {
         // The mark is the daemon's alone: with it, or without it, a task is somebody else's.
