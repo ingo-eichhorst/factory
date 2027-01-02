@@ -178,8 +178,8 @@ different about it:
 - **Work that nobody closes is closed after 24 hours without any work on it**, as
   "no result reported", with the time at which it was last worked on.
 
-The agent knows all this from its guide. Three harnesses take part: Claude Code,
-codex and pi. With Claude Code the daemon also hears when a turn begins, uses a
+The agent knows all this from its guide. Claude Code, codex, pi and OpenCode take
+part. With Claude Code the daemon also hears when a turn begins, uses a
 tool and ends, so a wait ends by itself when the agent works again, and an agent
 that has worked for two minutes without opening a task is reminded once in that
 turn. With the others the liveness record says when work goes on, and there is no
