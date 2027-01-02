@@ -177,6 +177,7 @@ pub fn task_from_new(new: NewTask, scope: String, agent: String, runtime: String
         estimate: new
             .estimate
             .or_else(|| new.estimate_seconds.map(crate::task::Estimate::point)),
+        estimate_origin: None,
         result: None,
         routed_to: None,
         error: None,

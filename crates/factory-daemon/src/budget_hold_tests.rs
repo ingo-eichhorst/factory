@@ -310,6 +310,7 @@ impl Rig {
             send_to: None,
             error: None,
             choice: None,
+            estimate_seconds: None,
             token: run.token.clone(),
         };
         self.engine

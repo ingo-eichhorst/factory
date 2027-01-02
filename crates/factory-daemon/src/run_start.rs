@@ -486,8 +486,10 @@ impl L4Service<'_> {
         if let Some(holder) = task.slot_wait.as_ref().and_then(Holder::of) {
             self.pass_held_slots(task_id, &holder).await;
         }
+        let (original_estimate, estimate_origin) = self.estimate_at_dispatch(&task).await;
         let mut initial_patch = RunPatch {
-            original_estimate: task.effective_estimate(),
+            original_estimate,
+            estimate_origin,
             provider_account,
             workflow_round: Some(feedback_round),
             feedback: workflow_node.as_ref().and_then(|(node, _)| node.rework_request.clone()),
@@ -788,6 +790,7 @@ impl L4Service<'_> {
                 knowledge,
                 memory,
                 required_steps: run.required_steps.clone(),
+                estimate: crate::estimates::told(&run),
                 agent_exits,
                 deliver: task.deliver.clone(),
                 outbox: factory.config.notifications.is_some()

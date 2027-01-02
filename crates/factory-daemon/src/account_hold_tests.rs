@@ -211,6 +211,7 @@ impl Rig {
             scope: Some("demo".into()),
             agent: Some(agent.into()),
             worktree: Some(false),
+            estimate_seconds: Some(600),
             ..Default::default()
         };
         with(&mut new);

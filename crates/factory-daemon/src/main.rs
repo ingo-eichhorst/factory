@@ -68,6 +68,9 @@ mod mail_tests;
 mod metrics;
 mod metrics_page;
 mod escalation;
+mod estimates;
+#[cfg(test)]
+mod estimates_tests;
 mod notify;
 mod observation_page;
 mod occupancy;

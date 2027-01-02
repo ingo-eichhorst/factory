@@ -8,6 +8,7 @@ import { scrim, closeModal, dropModal } from "./modal.js";
 // until a button is pressed.
 import { openTask, renderTasks } from "./tasks.js";
 import { parseSchedule, scheduleText, scheduleZone } from "./schedule.js";
+import { boxText, originText, proposalText, readEstimate } from "./estimate-model.js";
 
 // Kept importable from here for anything that already does.
 export { parseSchedule, scheduleText };
@@ -32,6 +33,7 @@ export function openCreate(prefill) {
   $("c-createrun").onclick = () => create(true);
   wireScopeAgent();
   wireWhen();
+  proposeEstimate();
   $("c-title").focus();
 }
 
@@ -53,6 +55,7 @@ export function openEdit(task) {
         scheduleZone: scheduleZone(task.schedule),
         estimate_seconds: task.estimate_seconds,
         estimate: task.estimate,
+        estimate_origin: task.estimate_origin,
         ack_timeout_seconds: task.ack_timeout_seconds,
         timeout_seconds: task.timeout_seconds,
         labelText: Object.entries(task.labels || {}).map(([k, v]) => `${k}=${v}`).join("\n"),
@@ -80,7 +83,6 @@ export function openEdit(task) {
           // `null` means "leave alone" on the wire, so going back to the
           // instance default and dropping a schedule say so explicitly.
           clear_schedule: f.schedule === null,
-          clear_estimate: f.estimate_seconds === null,
           clear_ack_timeout: f.ack_timeout_seconds === null,
           clear_timeout: f.timeout_seconds === null,
         }),
@@ -150,8 +152,7 @@ function worktreeHint(capable, reason, editing) {
 /// Whether an edited or prefilled task uses anything under "More options",
 /// which then opens by itself so nothing set is out of sight.
 export function usesMoreOptions(v) {
-  return !!(v.knowledge_hints || v.estimate || v.estimate_seconds != null || v.ack_timeout_seconds != null
-    || v.timeout_seconds != null || v.labelText);
+  return !!(v.knowledge_hints || v.ack_timeout_seconds != null || v.timeout_seconds != null || v.labelText);
 }
 
 /// "When" shows the schedule boxes only for a schedule, and the one button
@@ -169,10 +170,57 @@ function wireWhen() {
   }
 }
 
+/// The estimate's boxes as the form last filled them in: a proposal, or the
+/// edited task's own. What differs from it was typed.
+let filled = null;
+/// Counts the proposals asked for, so an answer for a scope no longer chosen
+/// is dropped.
+let asked = 0;
+
+/// A task's estimate as the boxes show it.
+function estimateBoxes(v) {
+  const time = v.estimate?.time;
+  const expected = time?.expected ?? v.estimate_seconds;
+  // The range the daemon draws around one number is not shown as typed.
+  const own = time && !(time.low === Math.max(1, Math.floor(expected / 2)) && time.high === expected + Math.floor(expected / 2));
+  const cost = v.estimate?.cost;
+  return {
+    expected: boxText(expected), low: own ? boxText(time.low) : "", high: own ? boxText(time.high) : "",
+    costLow: cost?.low ?? "", cost: cost?.expected ?? "", costHigh: cost?.high ?? "",
+  };
+}
+
+const ESTIMATE_BOXES = { expected: "c-estimate", low: "c-estimate-low", high: "c-estimate-high",
+  costLow: "c-estimate-cost-low", cost: "c-estimate-cost", costHigh: "c-estimate-cost-high" };
+
+function readBoxes() {
+  return Object.fromEntries(Object.entries(ESTIMATE_BOXES).map(([k, id]) => [k, $(id).value]));
+}
+
+/// What finished work like it usually takes, put into the box for a new task,
+/// unless somebody typed there already. Confirming it is creating the task.
+async function proposeEstimate() {
+  if (!$("c-createrun")) return;
+  const turn = ++asked;
+  const q = new URLSearchParams({ scope: $("c-scope").value, agent: $("c-agent").value });
+  let proposal = null;
+  try {
+    proposal = (await api(`/api/estimate?${q}`)).proposal;
+  } catch { /* the box stays as it is, and creating says what is missing */ }
+  if (turn !== asked || !$("c-createrun")) return;
+  const boxes = readBoxes();
+  const typed = Object.entries(boxes).some(([k, v]) => String(v).trim() !== String(filled?.[k] ?? "").trim());
+  $("c-estimate-why").textContent = typed ? "" : proposalText(proposal);
+  if (typed) return;
+  const next = estimateBoxes({ estimate: proposal?.estimate });
+  for (const [k, id] of Object.entries(ESTIMATE_BOXES)) $(id).value = next[k];
+  filled = proposal?.estimate ? next : null;
+}
+
 /// An error about a box inside "More options" is no use with the box shut.
 function showError(message) {
   $("c-err").textContent = message;
-  if (/estimate|labels/.test(message) && $("c-more")) $("c-more").open = true;
+  if (/range|cost|labels/.test(message) && $("c-more")) $("c-more").open = true;
 }
 
 /// The fields a task carries beyond its title. Shared by create and edit so the
@@ -188,6 +236,8 @@ export function taskFields(v) {
   const { capable, reason } = worktreeCapability(scope);
   const checked = capable && v.worktree !== false;
   const disabled = editing || !capable;
+  const shown = estimateBoxes(v);
+  filled = editing ? shown : null;
   const when = v.when || (v.scheduleText || v.scheduleZone ? "schedule" : editing ? "manual" : "now");
   const choice = (key, label) => `<label><input type="radio" name="c-when" value="${key}"${when === key ? " checked" : ""}><span>${label}</span></label>`;
   return `
@@ -211,6 +261,9 @@ export function taskFields(v) {
       <div><label for="c-timezone">Timezone <span class="hint">cron only · blank = UTC</span></label>
         <input id="c-timezone" placeholder="Europe/Berlin" value="${esc(v.scheduleZone || "")}"></div>
     </div>
+    <label for="c-estimate">Estimate <span class="hint">how long one run takes · 40m · 1h30m</span></label>
+    <input id="c-estimate" placeholder="40m" value="${esc(shown.expected)}" aria-describedby="c-estimate-why">
+    <div class="sub" id="c-estimate-why" role="status">${esc(editing ? originText(v.estimate_origin) : "")}</div>
     <details class="more" id="c-more"${usesMoreOptions(v) ? " open" : ""}>
     <summary>More options</summary>
     <label for="c-worktree">Worktree</label>
@@ -226,17 +279,16 @@ export function taskFields(v) {
       <span>Hand each run the knowledge pages that match this task</span>
     </div>
     <div class="sub">Searched when a run starts, from the title and instructions. The agent gets paths, not page text.</div>
-    <label>Estimated duration <span class="hint">low · expected · high seconds · planning only</span></label>
-    <div class="grid3">
-      <input id="c-estimate-low" aria-label="Low duration estimate" type="number" min="1" placeholder="low" value="${v.estimate?.time?.low ?? v.estimate_seconds ?? ""}">
-      <input id="c-estimate" aria-label="Expected duration estimate" type="number" min="1" placeholder="expected" value="${v.estimate?.time?.expected ?? v.estimate_seconds ?? ""}">
-      <input id="c-estimate-high" aria-label="High duration estimate" type="number" min="1" placeholder="high" value="${v.estimate?.time?.high ?? v.estimate_seconds ?? ""}">
+    <label>Estimated range <span class="hint">low · high · optional</span></label>
+    <div class="grid2">
+      <input id="c-estimate-low" aria-label="Low duration estimate" placeholder="at least" value="${esc(shown.low)}">
+      <input id="c-estimate-high" aria-label="High duration estimate" placeholder="at most" value="${esc(shown.high)}">
     </div>
     <label>Estimated API-equivalent cost <span class="hint">low · expected · high USD · optional</span></label>
     <div class="grid3">
-      <input id="c-estimate-cost-low" aria-label="Low cost estimate" type="number" min="0" step="0.01" placeholder="low" value="${v.estimate?.cost?.low ?? ""}">
-      <input id="c-estimate-cost" aria-label="Expected cost estimate" type="number" min="0" step="0.01" placeholder="expected" value="${v.estimate?.cost?.expected ?? ""}">
-      <input id="c-estimate-cost-high" aria-label="High cost estimate" type="number" min="0" step="0.01" placeholder="high" value="${v.estimate?.cost?.high ?? ""}">
+      <input id="c-estimate-cost-low" aria-label="Low cost estimate" type="number" min="0" step="0.01" placeholder="low" value="${shown.costLow}">
+      <input id="c-estimate-cost" aria-label="Expected cost estimate" type="number" min="0" step="0.01" placeholder="expected" value="${shown.cost}">
+      <input id="c-estimate-cost-high" aria-label="High cost estimate" type="number" min="0" step="0.01" placeholder="high" value="${shown.costHigh}">
     </div>
     <div class="grid2">
       <div><label for="c-ack">Acknowledge within <span class="hint">seconds</span></label>
@@ -260,7 +312,9 @@ export function wireScopeAgent() {
     const fallback = scope.value || (state.scopes[0] && state.scopes[0].name);
     $("c-agent").innerHTML = agentOptions(fallback, null);
     refreshWorktreeField(fallback);
+    proposeEstimate();
   };
+  $("c-agent").onchange = proposeEstimate;
 }
 
 function refreshWorktreeField(scopeName) {
@@ -288,29 +342,7 @@ export function readTaskFields() {
     const v = $(id).value.trim();
     return v ? parseInt(v, 10) : null;
   };
-  const decimal = (id) => {
-    const v = $(id).value.trim();
-    return v ? Number(v) : null;
-  };
-  const time = [num("c-estimate-low"), num("c-estimate"), num("c-estimate-high")];
-  if (time.some(v => v !== null) && time.some(v => v === null)) {
-    throw new Error("duration estimate needs low, expected, and high values");
-  }
-  if (time[0] !== null && !(time[0] <= time[1] && time[1] <= time[2])) {
-    throw new Error("duration estimate must be ordered low <= expected <= high");
-  }
-  const costs = [decimal("c-estimate-cost-low"), decimal("c-estimate-cost"), decimal("c-estimate-cost-high")];
-  if (costs.some(v => v !== null) && costs.some(v => v === null)) {
-    throw new Error("cost estimate needs low, expected, and high values");
-  }
-  if (costs[0] !== null && !(0 <= costs[0] && costs[0] <= costs[1] && costs[1] <= costs[2])) {
-    throw new Error("cost estimate must be ordered 0 <= low <= expected <= high");
-  }
-  if (costs[0] !== null && time[0] === null) throw new Error("a cost estimate needs a duration estimate");
-  const estimate = time[0] === null ? null : {
-    time: { low: time[0], expected: time[1], high: time[2] },
-    ...(costs[0] === null ? {} : { cost: { low: costs[0], expected: costs[1], high: costs[2] } }),
-  };
+  const estimate = readEstimate(readBoxes(), filled, !$("c-createrun"));
   // A schedule typed and then set aside is not sent: "When" decides.
   const when = document.querySelector?.('input[name="c-when"]:checked')?.value;
   const planned = !when || when === "schedule";
@@ -323,8 +355,7 @@ export function readTaskFields() {
     scope: $("c-scope").value || null,
     agent: $("c-agent").value || null,
     schedule: planned ? parseSchedule($("c-schedule").value, $("c-timezone").value) : null,
-    estimate_seconds: estimate?.time.expected ?? null,
-    estimate,
+    ...estimate,
     ack_timeout_seconds: num("c-ack"),
     timeout_seconds: num("c-timeout"),
     labels,

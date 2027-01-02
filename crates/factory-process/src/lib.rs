@@ -13,6 +13,7 @@ pub mod budget_hold;
 pub mod choice;
 pub mod control_plan;
 pub mod creation;
+pub mod estimates;
 pub mod evidence_store;
 pub mod facts;
 pub mod intake;

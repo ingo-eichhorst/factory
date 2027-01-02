@@ -59,6 +59,7 @@ fn task(id: &str, scope: &str, title: &str) -> Task {
         schedule: None,
         estimate_seconds: None,
         estimate: None,
+        estimate_origin: None,
         result: None,
         routed_to: None,
         error: None,

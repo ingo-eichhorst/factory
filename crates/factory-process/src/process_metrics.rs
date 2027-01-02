@@ -69,7 +69,7 @@ impl Provide<ProcessMetricFact> for MeasurementProvider<'_> {
         let needs_runs = query
             .names
             .iter()
-            .any(|name| OPERATIONS.contains(&name.as_str()) || name == "estimate_accuracy");
+            .any(|name| OPERATIONS.contains(&name.as_str()) || is_accuracy(name));
         let needs_intake = query
             .names
             .iter()
@@ -114,13 +114,13 @@ impl Provide<ProcessMetricFact> for MeasurementProvider<'_> {
                     .unwrap_or(now);
                 values.insert(name.clone(), fact(name, figure.value, at, figure.reason));
             }
-            if query.names.contains("estimate_accuracy") {
-                let figure = crate::usage::usage_metric("estimate_accuracy", &runs, now, days)
+            for name in query.names.iter().filter(|name| is_accuracy(name)) {
+                let figure = crate::usage::usage_metric(name, &runs, now, days)
                     .ok_or_else(|| FactoryError::BadRequest("unknown usage metric".into()))?;
                 values.insert(
-                    "estimate_accuracy".into(),
+                    name.clone(),
                     fact(
-                        "estimate_accuracy",
+                        name,
                         figure.value,
                         figure.as_of.unwrap_or(now),
                         figure.reason,
@@ -313,4 +313,9 @@ fn merge_buckets(total: &mut Vec<ProductionBucket>, next: Vec<ProductionBucket>)
         }
     }
     total.sort_by_key(|bucket| bucket.from);
+}
+
+/// `estimate_accuracy`, and the same split by where the estimate came from.
+fn is_accuracy(name: &str) -> bool {
+    name == "estimate_accuracy" || name.starts_with("estimate_accuracy.")
 }

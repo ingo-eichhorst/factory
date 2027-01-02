@@ -751,6 +751,7 @@ mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,
@@ -1190,7 +1191,8 @@ mod tests {
             assert_eq!(comparison.within_range, Some(true));
         }
         let time = usage.time_comparison.as_ref().expect("both runs carry an estimate");
-        assert_eq!((time.low, time.expected, time.high), (600 + 300, 600 + 600, 600 + 1200));
+        // One number is a range of half to one and a half times it (`#476`).
+        assert_eq!((time.low, time.expected, time.high), (300 + 300, 600 + 600, 900 + 1200));
         assert_eq!(time.actual, Some(1200));
         assert_eq!(time.actual_over_expected, Some(1.0), "two on-estimate runs are on estimate together");
         assert_eq!(time.within_range, Some(true));

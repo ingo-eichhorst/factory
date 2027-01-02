@@ -213,6 +213,17 @@ pub struct Run {
     /// The task estimate as it stood when this attempt was dispatched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_estimate: Option<crate::task::Estimate>,
+    /// Where that one came from (#476). Absent on a run from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_origin: Option<crate::task::EstimateOrigin>,
+    /// What the agent itself said when it took the work on, once and for the
+    /// whole run. `original_estimate` stays as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_estimate: Option<crate::task::Estimate>,
+    /// The agent was told that it has to give one. Asked once only: a run
+    /// never fails over its estimate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub estimate_asked: bool,
     /// The configured provider account selected for this attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_account: Option<String>,
@@ -396,6 +407,12 @@ pub struct RunPatch {
     pub session: Option<SessionRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_estimate: Option<crate::task::Estimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_origin: Option<crate::task::EstimateOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_estimate: Option<crate::task::Estimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_asked: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

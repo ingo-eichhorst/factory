@@ -26,6 +26,7 @@
 //!   whatever else a plugin sends -- an assistant's last words, a task
 //!   summary -- is dropped at the door and never stored.
 
+use crate::task::EstimateFrom;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1390,6 +1391,25 @@ fn measured(run: &crate::run::Run) -> Option<&RunUsage> {
         .filter(|u| u.is_known() && !u.partial && !u.no_model)
 }
 
+/// The estimate of `run` that `estimate_accuracy` measures: the first one it
+/// was dispatched with, whatever its source, or only when it came from
+/// `source` (#476). `agent` is what the agent itself said when it took the
+/// work on, beside that first one. A run from before the source was recorded
+/// has none to split by.
+fn measured_estimate(
+    run: &crate::run::Run,
+    source: Option<EstimateFrom>,
+) -> Option<&crate::task::Estimate> {
+    let Some(source) = source else {
+        return run.original_estimate.as_ref();
+    };
+    if source == EstimateFrom::Agent && run.agent_estimate.is_some() {
+        return run.agent_estimate.as_ref();
+    }
+    let from = run.estimate_origin.as_ref()?.from;
+    run.original_estimate.as_ref().filter(|_| from == source)
+}
+
 /// `tokens_per_run`, `unit_cost` and `estimate_accuracy` (`#168`) over the
 /// runs that ended in `(to - days, to]`. `None` for any other id.
 ///
@@ -1405,7 +1425,8 @@ fn measured(run: &crate::run::Run) -> Option<&RunUsage> {
 ///   (`ended_at - started_at`) fell within `[time.low, time.high]`. A run
 ///   with no `original_estimate` (every run from before `#117`, or one
 ///   whose task had none) is left out of the denominator, never scored as a
-///   miss.
+///   miss. `estimate_accuracy.<source>` is the same for the estimates that
+///   were given, taken from history or the table, or said by the agent.
 ///
 /// Runs whose usage is unknown are left out of the first two, never counted
 /// as zero, and so are runs of an agent that uses no model; with none left
@@ -1494,11 +1515,15 @@ pub fn usage_metric_in_window(
                 as_of: newest(&rs),
             })
         }
-        "estimate_accuracy" => {
+        _ if id == "estimate_accuracy" || id.starts_with("estimate_accuracy.") => {
+            let source = match id.strip_prefix("estimate_accuracy.") {
+                Some(name) => Some(EstimateFrom::ALL.into_iter().find(|s| s.as_str() == name)?),
+                None => None,
+            };
             let estimated: Vec<(&crate::run::Run, bool)> = finished
                 .iter()
                 .filter_map(|r| {
-                    let estimate = r.original_estimate.as_ref()?;
+                    let estimate = measured_estimate(r, source)?;
                     let wall = (r.ended_at.unwrap_or(r.started_at) - r.started_at)
                         .num_seconds()
                         .max(0) as u64;
@@ -1506,7 +1531,10 @@ pub fn usage_metric_in_window(
                 })
                 .collect();
             if estimated.is_empty() {
-                return Some(none("an original estimate"));
+                return Some(none(&match source {
+                    Some(source) => format!("an estimate from this source ({})", source.as_str()),
+                    None => "an original estimate".to_string(),
+                }));
             }
             let hits = estimated
                 .iter()
@@ -2191,6 +2219,34 @@ mod tests {
             Some(at(2)),
             "the newest estimated run behind the value, not run d"
         );
+    }
+
+    #[test]
+    fn estimate_accuracy_can_be_split_by_where_the_estimate_came_from() {
+        use crate::run::RunStatus::Done;
+        use crate::task::{Estimate, EstimateOrigin};
+        // 600 s of wall time each.
+        let from = |id: &str, source: EstimateFrom, low: u64, high: u64| {
+            let mut run = estimated(finished_run(id, Done, 0, None), low, high);
+            run.estimate_origin = Some(EstimateOrigin { from: source, ..EstimateOrigin::given(false) });
+            run
+        };
+        let mut corrected = from("b", EstimateFrom::Table, 0, 100); // the table was wrong
+        corrected.agent_estimate = Some(Estimate::about(600)); // the agent was not
+        let runs = vec![
+            from("a", EstimateFrom::Given, 0, 700),
+            corrected,
+            estimated(finished_run("old", Done, 0, None), 0, 700), // from before the source was kept
+        ];
+        let value = |id: &str| usage_metric(id, &runs, at(10), 28).unwrap().value;
+        assert_eq!(value("estimate_accuracy"), Some(2.0 / 3.0), "the first estimate of every run, as ever");
+        assert_eq!(value("estimate_accuracy.given"), Some(1.0));
+        assert_eq!(value("estimate_accuracy.table"), Some(0.0));
+        assert_eq!(value("estimate_accuracy.agent"), Some(1.0));
+        let none = usage_metric("estimate_accuracy.history", &runs, at(10), 28).unwrap();
+        assert_eq!(none.value, None);
+        assert!(none.reason.unwrap().contains("history"));
+        assert!(usage_metric("estimate_accuracy.guess", &runs, at(10), 28).is_none());
     }
 
     #[test]
