@@ -56,6 +56,11 @@ fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Micros, true)
 }
 
+/// When a message was first reported: `created_at` moves on when the
+/// manager's turn ends. What the page shows (`reportedAt` in
+/// `ui/js/notifications-model.js`), so that is what it is sorted by.
+const REPORTED: &str = "min(created_at, coalesce(strftime('%Y-%m-%dT%H:%M:%f', json_extract(data, '$.manager.since')), created_at))";
+
 /// Which messages a page shows. The default is all of them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Shown {
@@ -136,7 +141,7 @@ impl OwnerMessageStore {
             let which = format!("WHERE {open} AND (?1 IS NULL OR class = ?1)");
             let total: i64 =
                 conn.query_row(&format!("SELECT COUNT(*) FROM owner_messages {which}"), params![class], |row| row.get(0)).map_err(error)?;
-            let rows = select(conn, &format!("{which} ORDER BY created_at DESC, id LIMIT ?2"), params![class, limit])?;
+            let rows = select(conn, &format!("{which} ORDER BY {REPORTED} DESC, id LIMIT ?2"), params![class, limit])?;
             Ok((rows.into_iter().filter_map(|(_, data)| serde_json::from_str(&data).ok()).collect(), total as u64))
         })
         .await
@@ -371,6 +376,7 @@ impl ClassifyWords for serde_json::Error {
 
 #[cfg(test)]
 mod tests {
+    use super::super::manager::{Outcome, Undecided};
     use super::super::testing::{at, item};
     use super::super::{Class, SendState, State};
     use super::*;
@@ -474,6 +480,15 @@ mod tests {
         assert_eq!(page(Shown { open: Some(false), ..all }, 9).await, (vec!["settled".to_string()], 1));
         assert_eq!(page(Shown { class: Some(Class::Urgent), open: Some(true) }, 9).await, (vec!["urgent".to_string()], 1));
         assert_eq!(page(Shown { class: Some(Class::Report), ..all }, 9).await, (vec![], 0));
+
+        // The manager had this one from before all others until after them:
+        // its first send is timed anew, and it is no newer for that.
+        let mut escalated = message("escalated", "2026-11-02T08:00:00Z");
+        escalated.give_to_manager(at("2026-11-02T08:00:00Z"));
+        escalated.end_turn(Outcome::Undecided { at: at("2026-11-02T12:00:00Z"), because: Undecided::TimeUp }, at("2026-11-02T12:00:00Z"));
+        assert_eq!(escalated.created_at, at("2026-11-02T12:00:00Z"));
+        store.write(vec![escalated]).await.unwrap();
+        assert_eq!(page(all, 9).await.0, ["urgent", "settled", "old", "escalated"]);
     }
 
     #[tokio::test]

@@ -47,10 +47,13 @@ pub struct DeliveryGaps {
     /// stood in.
     #[serde(default)]
     pub waited: u64,
+    /// Days on which the daily report did not go.
+    #[serde(default)]
+    pub reports: u64,
 }
 
 impl DeliveryGaps {
     pub fn total(&self) -> u64 {
-        self.fell_back + self.given_up + self.waited
+        self.fell_back + self.given_up + self.waited + self.reports
     }
 }

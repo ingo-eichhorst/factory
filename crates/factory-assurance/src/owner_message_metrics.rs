@@ -35,12 +35,12 @@ fn per_day(class: &str) -> MetricDef {
         "urgent" => ("Urgent messages per day", "Urgent messages"),
         "question" => ("Questions per day to the owner", "Questions"),
         "update" => ("Updates per day to the owner", "Updates"),
-        "report" => ("Report messages per day to the owner", "Messages of the class report that went on their own"),
+        "report" => ("Report messages per day to the owner", "Messages of the class report, with the daily report or on their own,"),
         _ => ("Messages per day to the owner", "Messages of one class"),
     };
     let description = format!(
         "{what} that reached one of the owner's channels, per day. Each counts once, on its first arrival: a reminder is no second one. \
-         What the manager settled before the owner heard of it is not in it."
+         What the manager settled before the owner heard of it is not in it, nor is the daily report itself."
     );
     instance_wide(fixed(&format!("{PER_DAY}.{class}"), title, &description, Unit::PerDay, Better::Lower, SOURCE))
 }
@@ -80,7 +80,8 @@ pub(crate) fn define(id: &str) -> Option<MetricDef> {
         GAPS => (
             "Gaps on the way to the owner",
             "Sends that did not go as their route says: the channel failed and another one stood in, every try failed, or it lay longer \
-             with a silent bridge than the route allows. A try that failed and worked a few minutes later is no gap.",
+             with a silent bridge than the route allows. And days without the daily report, because every try failed or Factory was down. \
+             A try that failed and worked a few minutes later is no gap.",
             Unit::Count,
             Better::Lower,
         ),
@@ -166,7 +167,7 @@ mod tests {
             manager_settled: 6,
             asked_twice: 2,
             answer_seconds: vec![600, 60, 7200],
-            gaps: DeliveryGaps { fell_back: 1, given_up: 2, waited: 3 },
+            gaps: DeliveryGaps { fell_back: 1, given_up: 2, waited: 3, reports: 1 },
         }
     }
 
@@ -199,7 +200,7 @@ mod tests {
             (MANAGER_SHARE, 0.75),
             (ASKED_TWICE, 2.0),
             (ANSWER_TIME, 600.0),
-            (GAPS, 6.0),
+            (GAPS, 7.0),
         ] {
             assert_eq!(of(id, &fact, None), (Some(expected), None), "{id}");
         }

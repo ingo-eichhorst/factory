@@ -5,6 +5,7 @@
 //! message is settled: a number here can say nothing of what a message said.
 
 use super::manager::Outcome;
+use super::report::{self, Row};
 use super::store::OwnerMessageStore;
 use super::sync::{KEEP_DAYS, SAME_QUESTION_DAYS};
 use super::{Class, OwnerMessage, Send, SendState, State};
@@ -64,7 +65,21 @@ fn was_stood_in_for(send: &Send, sends: &[Send]) -> bool {
     })
 }
 
-fn gaps(messages: &[OwnerMessage], sends: &[Send], span: Span, now: DateTime<Utc>) -> DeliveryGaps {
+/// The days without a report, as the rows tell: one that was given up, and
+/// every day that was passed over between two rows, because the daemon was
+/// down. One that nobody confirmed counts as sent, here as everywhere.
+/// `rows` is newest first.
+fn without_a_report(rows: &[Row], span: Span) -> u64 {
+    let failed = rows.iter().filter(|r| r.state == report::State::Failed && span.has(r.until)).count();
+    let passed_over = rows.windows(2).flat_map(|pair| {
+        let (next, last) = (&pair[0], &pair[1]);
+        // At the hour of the last one, which is as near as anybody knows.
+        (1..(next.day - last.day).num_days()).map(|days| last.until + Duration::days(days))
+    });
+    (failed + passed_over.filter(|at| span.has(*at)).count()) as u64
+}
+
+fn gaps(messages: &[OwnerMessage], sends: &[Send], rows: &[Row], span: Span, now: DateTime<Utc>) -> DeliveryGaps {
     // A line that says what became of a reply carries no message.
     let sends: Vec<Send> = sends.iter().filter(|s| s.line.is_none()).cloned().collect();
     let late = |send: &&Send| {
@@ -81,12 +96,14 @@ fn gaps(messages: &[OwnerMessage], sends: &[Send], span: Span, now: DateTime<Utc
         // What went as one message is given up as one, at one moment.
         given_up: messages.iter().flat_map(|m| &m.given_up).filter(|at| span.has(**at)).collect::<BTreeSet<_>>().len() as u64,
         waited: sends.iter().filter(late).count() as u64,
+        reports: without_a_report(rows, span),
     }
 }
 
-/// Everything but since when it is known.
-pub fn count(messages: &[OwnerMessage], sends: &[Send], span: Span, now: DateTime<Utc>) -> OwnerMessagesFact {
-    let mut counted = OwnerMessagesFact { gaps: gaps(messages, sends, span, now), ..Default::default() };
+/// Everything but since when it is known. `rows` are the daily reports,
+/// newest first.
+pub fn count(messages: &[OwnerMessage], sends: &[Send], rows: &[Row], span: Span, now: DateTime<Utc>) -> OwnerMessagesFact {
+    let mut counted = OwnerMessagesFact { gaps: gaps(messages, sends, rows, span, now), ..Default::default() };
     for message in messages {
         if span.over(message.first_sent_at) {
             *counted.reached.entry(message.class.as_str().to_string()).or_default() += 1;
@@ -107,7 +124,7 @@ pub fn count(messages: &[OwnerMessage], sends: &[Send], span: Span, now: DateTim
     counted
 }
 
-/// L4's own read of its two tables.
+/// L4's own read of its tables.
 pub struct Provider {
     pub store: OwnerMessageStore,
     /// There is a `notifications:` block.
@@ -131,7 +148,9 @@ impl Provide<OwnerMessagesFact> for Provider {
         let span = Span { from: span.from.max(known_from), ..*span };
         let messages = self.store.known(kept).await?;
         let sends = self.store.sends_since(kept).await?;
-        Ok(OwnerMessagesFact { known_from: Some(known_from), ..count(&messages, &sends, span, span.until) })
+        // One row a day, for as long as the messages are kept.
+        let rows = self.store.reports(KEEP_DAYS as u32 + 1).await?;
+        Ok(OwnerMessagesFact { known_from: Some(known_from), ..count(&messages, &sends, &rows, span, span.until) })
     }
 }
 
@@ -181,7 +200,7 @@ mod tests {
     }
 
     fn counted(messages: &[OwnerMessage], sends: &[Send]) -> OwnerMessagesFact {
-        count(messages, sends, day(), at("2026-11-02T20:00:00Z"))
+        count(messages, sends, &[], day(), at("2026-11-02T20:00:00Z"))
     }
 
     #[test]
@@ -294,7 +313,7 @@ mod tests {
             late_at: Some(at("2026-11-02T09:10:00Z")),
             ..send("mac", "2026-11-02T09:00:00Z")
         };
-        let waited = |sends: &[Send], now: &str| count(&[], sends, day(), at(now)).gaps.waited;
+        let waited = |sends: &[Send], now: &str| count(&[], sends, &[], day(), at(now)).gaps.waited;
         assert_eq!(waited(&[queued.clone()], "2026-11-02T09:09:00Z"), 0);
         assert_eq!(waited(&[queued.clone()], "2026-11-02T09:11:00Z"), 1);
         let went = |left: &str, state| Send { state, left_at: Some(at(left)), ..queued.clone() };
@@ -305,10 +324,29 @@ mod tests {
         assert_eq!(waited(&[taken.clone()], "2026-11-02T20:00:00Z"), 1);
         // ... or the fallback had it, and then that is the gap.
         let stood_in = Send { instead_of: Some("mac".into()), ..send("spare", "2026-11-02T09:10:00Z") };
-        let both = count(&[], &[taken, stood_in], day(), at("2026-11-02T20:00:00Z")).gaps;
+        let both = count(&[], &[taken, stood_in], &[], day(), at("2026-11-02T20:00:00Z")).gaps;
         assert_eq!((both.fell_back, both.waited), (1, 0));
         // The bridge said that it could not go: it is tried again.
         assert_eq!(waited(&[Send { state: SendState::Failed, ..queued }], "2026-11-02T20:00:00Z"), 0);
+    }
+
+    #[test]
+    fn a_day_without_its_report_is_a_gap() {
+        use report::State::{Failed, Queued, Sent, Started, Unconfirmed, Waiting};
+        let row = |day: u32, state| Row::new(format!("2026-11-{day:02}").parse().unwrap(), state, at(&format!("2026-11-{day:02}T06:30:00Z")), Default::default());
+        let of = |rows: &[Row], from: u32, until: u32| {
+            let span = Span { from: at(&format!("2026-11-{from:02}T00:00:00Z")), until: at(&format!("2026-11-{until:02}T00:00:00Z")) };
+            count(&[], &[], rows, span, span.until).gaps
+        };
+        assert_eq!(of(&[row(4, Sent), row(3, Failed), row(2, Sent)], 1, 5), DeliveryGaps { reports: 1, ..Default::default() });
+        assert_eq!(of(&[row(4, Sent), row(3, Failed), row(2, Sent)], 4, 5).total(), 0, "the day before");
+        for state in [Waiting, Queued, Unconfirmed, Started] {
+            assert_eq!(of(&[row(4, state), row(3, Sent)], 1, 5).total(), 0, "{state:?}: it may still go, or went");
+        }
+        // The daemon was down from the 2nd to the 5th, and the 6th told of it.
+        let back = [row(6, Sent), row(1, Sent)];
+        assert_eq!((of(&back, 1, 7).reports, of(&back, 4, 7).reports, of(&back, 6, 7).reports), (4, 2, 0));
+        assert_eq!(of(&[row(1, Started)], 1, 7).reports, 0, "what comes after the last row is not late yet");
     }
 
     #[tokio::test]

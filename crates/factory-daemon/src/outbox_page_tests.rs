@@ -7,7 +7,8 @@ use crate::interfaces::http::tests::request;
 use crate::outbox_tests::{item, rig, rig_changed, rig_with, Rig};
 use chrono::{DateTime, Duration, Utc};
 use factory_process::operations::Action;
-use factory_process::owner_messages::{Class, State};
+use factory_process::owner_messages::manager::{Outcome, Undecided};
+use factory_process::owner_messages::{report, Class, State};
 use serde_json::{json, Value};
 
 /// No quiet hours and no set times: what is due is due at any hour, so these
@@ -169,6 +170,23 @@ async fn the_messages_are_newest_first_by_page_and_one_has_all_that_was_sent_of_
     assert_eq!(status, 400);
 }
 
+/// The page sorts nothing itself: what the manager had first was reported
+/// before the one that came meanwhile, and stands below it.
+#[tokio::test]
+async fn a_message_the_manager_had_stands_where_it_was_reported() {
+    let rig = rig(ROUTES);
+    rig.pass(&[item("meanwhile", Class::Urgent, "2026-11-02T09:30:00Z")], "2026-11-02T09:30:00Z").await;
+    let mut escalated = rig.message("meanwhile").await;
+    (escalated.id, escalated.item.key, escalated.created_at) = ("escalated".into(), "escalated".into(), "2026-11-02T09:00:00Z".parse().unwrap());
+    escalated.give_to_manager(escalated.created_at);
+    let over: DateTime<Utc> = "2026-11-02T10:00:00Z".parse().unwrap();
+    escalated.end_turn(Outcome::Undecided { at: over, because: Undecided::TimeUp }, over);
+    rig.engine.l4.outbox.store.write(vec![escalated]).await.unwrap();
+    let all = rig.get("/api/owner-messages?show=all").await;
+    let listed: Vec<_> = all["messages"].as_array().unwrap().iter().map(|m| (m["item"]["key"].as_str().unwrap(), m["created_at"].as_str().unwrap())).collect();
+    assert_eq!(listed, [("meanwhile", "2026-11-02T09:30:00Z"), ("escalated", "2026-11-02T10:00:00Z")]);
+}
+
 #[tokio::test]
 async fn a_test_goes_to_the_channel_that_was_picked() {
     let rig = rig(ROUTES);
@@ -206,6 +224,11 @@ async fn what_happened_to_the_messages_is_what_the_metrics_say() {
     rig.engine.l4.outbox.store.write(vec![answered]).await.unwrap();
     rig.bot.close(&[crate::outbox_tests::PHONE]);
     rig.pass_at(&[one, two, asked("three", Class::Urgent, start)], later(30)).await;
+    // And a daily report that was given up, the day after one that went.
+    for (day, state) in [(0, report::State::Sent), (1, report::State::Failed)] {
+        let at = start + Duration::days(day);
+        rig.engine.l4.outbox.store.write_report(report::Row::new(at.date_naive(), state, at, json!({}))).await.unwrap();
+    }
 
     let ids = "owner_messages_per_day.question,owner_messages_per_day.urgent,owner_answer_time_p50,owner_delivery_gaps,owner_manager_share";
     let answer = rig.get(&format!("/api/metrics?ids={ids}")).await;
@@ -214,7 +237,7 @@ async fn what_happened_to_the_messages_is_what_the_metrics_say() {
     assert!((per_day["value"].as_f64().unwrap() - 0.5).abs() < 0.01 && per_day["reason"].as_str().unwrap().contains("4 days"), "{per_day}");
     assert!((value("owner_messages_per_day.urgent")["value"].as_f64().unwrap() - 0.25).abs() < 0.01);
     assert_eq!(value("owner_answer_time_p50")["value"], json!(1200.0));
-    assert_eq!(value("owner_delivery_gaps")["value"], json!(1.0));
+    assert_eq!(value("owner_delivery_gaps")["value"], json!(2.0), "the channel, and the report");
     assert!(value("owner_manager_share")["value"].is_null(), "nobody gave the manager anything");
     // Two weeks are not on record: unknown, and not two questions in them.
     let fortnight = rig.get("/api/metrics?ids=owner_delivery_gaps&window=14d").await;
