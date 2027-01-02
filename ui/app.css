@@ -708,8 +708,13 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
 #observation-missing { margin-top: var(--sp-3); }
 /* What limits the two lists of sessions. Access has notes of its own. */
 #view-observation:has(#observation-access:not(.tab-off)) #observation-missing { display: none; }
-#observation-access > .env-note, #observation-access > .tfilter { margin-top: var(--sp-3); }
+#observation-access > .env-note { margin: var(--sp-3) 14px; }
+.access-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); padding: var(--sp-3) 14px; }
+.access-tools .tfilter { margin: 0; }
+.access-pick { display: inline-flex; align-items: center; gap: var(--sp-2); margin: 0; }
+.access-pick select { width: auto; max-width: 100%; }
 table.access td { max-width: 46ch; vertical-align: top; }
+@media (max-width: 900px) { table.access td > strong + .sub, table.access td > strong ~ .sub { margin-left: 0; } table.access td { max-width: none; } }
 /* The fetch failed. Its own element rather than text put over a note, so the
    notes that hold whether or not it worked go on saying so beside it. */
 .env-note.bad { border-color: var(--fault); background: var(--fault-wash); color: var(--ink); }

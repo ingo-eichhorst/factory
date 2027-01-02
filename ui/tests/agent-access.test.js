@@ -39,6 +39,7 @@ test("grants are named with how often, and a suggestion has its evidence beside 
   const refused = row({ area: "grants", by: "factory", limit: "forbidden", happened: "yes", count: 4, assessment: "attempt_refused", grants: [{ count: 1 }, { grant: "task.delete", count: 3 }] });
   has(accessRow(refused), ["task.delete (3), what only the owner may do (1)"]);
   has(accessRow({ ...refused, happened: "no", grants: [], assessment: "quiet" }), ["nothing was refused", "quiet"]);
+  assert.match(accessRow(UNUSED), /2 grants of the role <code>clerk<\/code>/);
 });
 
 test("every assessment of the daemon has its words", () => {

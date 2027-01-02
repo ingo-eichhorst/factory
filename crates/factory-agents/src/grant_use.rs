@@ -74,7 +74,9 @@ fn named(grant: Option<Grant>) -> &'static str {
 /// `GRANT_USE_DAYS` days are all in.
 fn first_day(now: DateTime<Utc>) -> NaiveDate {
     let today = now.date_naive();
-    today.checked_sub_days(Days::new(GRANT_USE_DAYS as u64)).unwrap_or(today)
+    today
+        .checked_sub_days(Days::new(GRANT_USE_DAYS as u64))
+        .unwrap_or(today)
 }
 
 /// When the counts read at `now` begin.
@@ -97,18 +99,32 @@ impl GrantUseStore {
     }
 
     fn from_connection(conn: Connection) -> Result<Self> {
-        conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(error)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(error)?;
         conn.execute_batch(SCHEMA).map_err(error)?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)) })
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
     }
 
-    async fn with<T: Send + 'static>(&self, work: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static) -> Result<T> {
+    async fn with<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let conn = self.conn.clone();
-        tokio::task::spawn_blocking(move || work(&mut *conn.lock().map_err(error)?)).await.map_err(error)?
+        tokio::task::spawn_blocking(move || work(&mut *conn.lock().map_err(error)?))
+            .await
+            .map_err(error)?
     }
 
     /// One answer to `agent` about each of `grants`.
-    pub async fn count(&self, agent: AgentKey, grants: Vec<Option<Grant>>, allowed: bool, at: DateTime<Utc>) -> Result<()> {
+    pub async fn count(
+        &self,
+        agent: AgentKey,
+        grants: Vec<Option<Grant>>,
+        allowed: bool,
+        at: DateTime<Utc>,
+    ) -> Result<()> {
         let column = if allowed { "allowed" } else { "refused" };
         let sql = format!(
             "INSERT INTO grant_use (day, scope, agent, grant_name, {column}, last_{column}) VALUES (?1, ?2, ?3, ?4, 1, ?5)
@@ -117,7 +133,17 @@ impl GrantUseStore {
         self.with(move |conn| {
             let tx = conn.transaction().map_err(error)?;
             for grant in grants {
-                tx.execute(&sql, params![at.date_naive().to_string(), agent.0, agent.1, named(grant), stamp(at)]).map_err(error)?;
+                tx.execute(
+                    &sql,
+                    params![
+                        at.date_naive().to_string(),
+                        agent.0,
+                        agent.1,
+                        named(grant),
+                        stamp(at)
+                    ],
+                )
+                .map_err(error)?;
             }
             tx.commit().map_err(error)
         })
@@ -129,7 +155,11 @@ impl GrantUseStore {
     /// held any more is forgotten, so that it starts again when it comes back,
     /// and an agent's counters go with it: the next one of that name is
     /// another. Counters nobody reads any more go as well.
-    pub async fn hold(&self, held: BTreeMap<AgentKey, BTreeSet<Grant>>, at: DateTime<Utc>) -> Result<()> {
+    pub async fn hold(
+        &self,
+        held: BTreeMap<AgentKey, BTreeSet<Grant>>,
+        at: DateTime<Utc>,
+    ) -> Result<()> {
         self.with(move |conn| {
             let tx = conn.transaction().map_err(error)?;
             let wanted: BTreeSet<(&str, &str, &str)> = held
@@ -212,7 +242,14 @@ fn grant_of(name: &str) -> Option<Grant> {
 
 /// A grant nothing is known of yet.
 pub fn unused(grant: Option<Grant>) -> GrantUse {
-    GrantUse { grant, held_since: None, allowed: 0, refused: 0, last_allowed: None, last_refused: None }
+    GrantUse {
+        grant,
+        held_since: None,
+        allowed: 0,
+        refused: 0,
+        last_allowed: None,
+        last_refused: None,
+    }
 }
 
 fn line(lines: &mut BTreeMap<Option<Grant>, GrantUse>, grant: Option<Grant>) -> &mut GrantUse {
@@ -220,9 +257,16 @@ fn line(lines: &mut BTreeMap<Option<Grant>, GrantUse>, grant: Option<Grant>) -> 
 }
 
 fn read_held(conn: &Connection) -> Result<BTreeMap<(String, String, String), DateTime<Utc>>> {
-    let mut query = conn.prepare("SELECT scope, agent, grant_name, since FROM grant_held").map_err(error)?;
+    let mut query = conn
+        .prepare("SELECT scope, agent, grant_name, since FROM grant_held")
+        .map_err(error)?;
     let rows = query
-        .query_map([], |row| Ok(((row.get(0)?, row.get(1)?, row.get(2)?), row.get::<_, String>(3)?)))
+        .query_map([], |row| {
+            Ok((
+                (row.get(0)?, row.get(1)?, row.get(2)?),
+                row.get::<_, String>(3)?,
+            ))
+        })
         .map_err(error)?;
     rows.map(|row| {
         let (key, since) = row.map_err(error)?;
@@ -236,7 +280,9 @@ mod tests {
     use super::*;
 
     fn at(day: u32, hour: u32) -> DateTime<Utc> {
-        format!("2027-03-{day:02}T{hour:02}:00:00Z").parse().unwrap()
+        format!("2027-03-{day:02}T{hour:02}:00:00Z")
+            .parse()
+            .unwrap()
     }
 
     fn clerk() -> AgentKey {
@@ -248,50 +294,116 @@ mod tests {
     }
 
     async fn of_clerk(store: &GrantUseStore, now: DateTime<Utc>) -> Vec<GrantUse> {
-        store.known(now).await.unwrap().grants.remove(&clerk()).unwrap_or_default()
+        store
+            .known(now)
+            .await
+            .unwrap()
+            .grants
+            .remove(&clerk())
+            .unwrap_or_default()
     }
 
     #[tokio::test]
     async fn answers_are_added_up_per_grant_and_not_kept_one_by_one() {
         let store = GrantUseStore::in_memory().unwrap();
         for hour in [8, 9, 10] {
-            store.count(clerk(), vec![Some(Grant::TaskEdit)], true, at(5, hour)).await.unwrap();
+            store
+                .count(clerk(), vec![Some(Grant::TaskEdit)], true, at(5, hour))
+                .await
+                .unwrap();
         }
-        store.count(clerk(), vec![Some(Grant::TaskEdit)], false, at(6, 7)).await.unwrap();
-        store.count(clerk(), vec![None], false, at(6, 8)).await.unwrap();
+        store
+            .count(clerk(), vec![Some(Grant::TaskEdit)], false, at(6, 7))
+            .await
+            .unwrap();
+        store
+            .count(clerk(), vec![None], false, at(6, 8))
+            .await
+            .unwrap();
         let lines = of_clerk(&store, at(6, 12)).await;
         assert_eq!(lines.len(), 2, "{lines:?}");
-        assert_eq!((lines[0].grant, lines[0].allowed, lines[0].refused), (None, 0, 1), "the owner's own, which no grant opens");
+        assert_eq!(
+            (lines[0].grant, lines[0].allowed, lines[0].refused),
+            (None, 0, 1),
+            "the owner's own, which no grant opens"
+        );
         let edit = &lines[1];
-        assert_eq!((edit.grant, edit.allowed, edit.refused), (Some(Grant::TaskEdit), 3, 1));
-        assert_eq!((edit.last_allowed, edit.last_refused), (Some(at(5, 10)), Some(at(6, 7))));
-        assert_eq!(edit.held_since, None, "being let through is not the same as holding it still");
-        let rows: i64 = store.conn.lock().unwrap().query_row("SELECT COUNT(*) FROM grant_use", [], |r| r.get(0)).unwrap();
+        assert_eq!(
+            (edit.grant, edit.allowed, edit.refused),
+            (Some(Grant::TaskEdit), 3, 1)
+        );
+        assert_eq!(
+            (edit.last_allowed, edit.last_refused),
+            (Some(at(5, 10)), Some(at(6, 7)))
+        );
+        assert_eq!(
+            edit.held_since, None,
+            "being let through is not the same as holding it still"
+        );
+        let rows: i64 = store
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM grant_use", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(rows, 3, "one per day and grant, however often");
     }
 
     #[tokio::test]
     async fn a_grant_is_held_since_it_was_first_seen_and_starts_again_after_it_was_gone() {
         let store = GrantUseStore::in_memory().unwrap();
-        store.hold(holding(&[Grant::TaskEdit]), at(1, 1)).await.unwrap();
-        store.hold(holding(&[Grant::TaskEdit, Grant::TaskRun]), at(1, 4)).await.unwrap();
-        let since = |lines: &[GrantUse], grant| lines.iter().find(|l| l.grant == Some(grant)).and_then(|l| l.held_since);
+        store
+            .hold(holding(&[Grant::TaskEdit]), at(1, 1))
+            .await
+            .unwrap();
+        store
+            .hold(holding(&[Grant::TaskEdit, Grant::TaskRun]), at(1, 4))
+            .await
+            .unwrap();
+        let since = |lines: &[GrantUse], grant| {
+            lines
+                .iter()
+                .find(|l| l.grant == Some(grant))
+                .and_then(|l| l.held_since)
+        };
         let lines = of_clerk(&store, at(1, 5)).await;
         assert_eq!(since(&lines, Grant::TaskEdit), Some(at(1, 1)));
         assert_eq!(since(&lines, Grant::TaskRun), Some(at(1, 4)));
 
-        store.hold(holding(&[Grant::TaskEdit]), at(1, 6)).await.unwrap();
-        store.hold(holding(&[Grant::TaskEdit, Grant::TaskRun]), at(1, 9)).await.unwrap();
+        store
+            .hold(holding(&[Grant::TaskEdit]), at(1, 6))
+            .await
+            .unwrap();
+        store
+            .hold(holding(&[Grant::TaskEdit, Grant::TaskRun]), at(1, 9))
+            .await
+            .unwrap();
         let known = store.known(at(1, 10)).await.unwrap();
-        assert_eq!(since(&known.grants[&clerk()], Grant::TaskRun), Some(at(1, 9)));
-        assert_eq!(known.watched[&clerk()], at(1, 1), "the agent itself was there all along");
+        assert_eq!(
+            since(&known.grants[&clerk()], Grant::TaskRun),
+            Some(at(1, 9))
+        );
+        assert_eq!(
+            known.watched[&clerk()],
+            at(1, 1),
+            "the agent itself was there all along"
+        );
 
         store.hold(BTreeMap::new(), at(1, 10)).await.unwrap();
-        assert_eq!(store.known(at(1, 11)).await.unwrap(), Known::default(), "an agent nobody declares any more");
+        assert_eq!(
+            store.known(at(1, 11)).await.unwrap(),
+            Known::default(),
+            "an agent nobody declares any more"
+        );
     }
 
     /// `hold` again and again, as the daemon does, from `from` to `to`.
-    async fn looked_all_along(store: &GrantUseStore, grants: &[Grant], from: DateTime<Utc>, to: DateTime<Utc>) {
+    async fn looked_all_along(
+        store: &GrantUseStore,
+        grants: &[Grant],
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) {
         let mut at = from;
         while at <= to {
             store.hold(holding(grants), at).await.unwrap();
@@ -303,23 +415,54 @@ mod tests {
     async fn a_day_without_a_look_starts_everything_over() {
         let store = GrantUseStore::in_memory().unwrap();
         looked_all_along(&store, &[Grant::TaskRun], at(1, 0), at(5, 0)).await;
-        store.count(clerk(), vec![Some(Grant::TaskRun)], true, at(5, 1)).await.unwrap();
-        store.hold(holding(&[Grant::TaskRun]), at(6, 0)).await.unwrap();
-        assert_eq!(store.known(at(6, 1)).await.unwrap().watched[&clerk()], at(1, 0), "a day is still no gap");
-        store.hold(holding(&[Grant::TaskRun]), at(9, 0)).await.unwrap();
+        store
+            .count(clerk(), vec![Some(Grant::TaskRun)], true, at(5, 1))
+            .await
+            .unwrap();
+        store
+            .hold(holding(&[Grant::TaskRun]), at(6, 0))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.known(at(6, 1)).await.unwrap().watched[&clerk()],
+            at(1, 0),
+            "a day is still no gap"
+        );
+        store
+            .hold(holding(&[Grant::TaskRun]), at(9, 0))
+            .await
+            .unwrap();
         let known = store.known(at(9, 1)).await.unwrap();
         assert_eq!(known.watched[&clerk()], at(9, 0));
-        assert_eq!(known.grants[&clerk()], [GrantUse { held_since: Some(at(9, 0)), ..unused(Some(Grant::TaskRun)) }]);
+        assert_eq!(
+            known.grants[&clerk()],
+            [GrantUse {
+                held_since: Some(at(9, 0)),
+                ..unused(Some(Grant::TaskRun))
+            }]
+        );
     }
 
     #[tokio::test]
     async fn the_next_agent_of_a_name_does_not_get_the_last_ones_counters() {
         let store = GrantUseStore::in_memory().unwrap();
-        store.hold(holding(&[Grant::TaskRun]), at(1, 0)).await.unwrap();
-        store.count(clerk(), vec![Some(Grant::TaskDelete)], false, at(1, 1)).await.unwrap();
+        store
+            .hold(holding(&[Grant::TaskRun]), at(1, 0))
+            .await
+            .unwrap();
+        store
+            .count(clerk(), vec![Some(Grant::TaskDelete)], false, at(1, 1))
+            .await
+            .unwrap();
         store.hold(BTreeMap::new(), at(1, 2)).await.unwrap();
-        store.hold(holding(&[Grant::TaskRun]), at(1, 3)).await.unwrap();
-        assert!(of_clerk(&store, at(1, 4)).await.iter().all(|line| line.refused == 0));
+        store
+            .hold(holding(&[Grant::TaskRun]), at(1, 3))
+            .await
+            .unwrap();
+        assert!(of_clerk(&store, at(1, 4))
+            .await
+            .iter()
+            .all(|line| line.refused == 0));
     }
 
     #[tokio::test]
@@ -327,24 +470,58 @@ mod tests {
         let store = GrantUseStore::in_memory().unwrap();
         let now = at(31, 12);
         let used = now - TimeDelta::days(GRANT_USE_DAYS);
-        store.count(clerk(), vec![Some(Grant::TaskRun)], true, used).await.unwrap();
-        store.count(clerk(), vec![Some(Grant::TaskRun)], true, used - TimeDelta::days(1)).await.unwrap();
-        assert_eq!(of_clerk(&store, now).await[0].allowed, 1, "a use thirty days ago counts, one before it does not");
+        store
+            .count(clerk(), vec![Some(Grant::TaskRun)], true, used)
+            .await
+            .unwrap();
+        store
+            .count(
+                clerk(),
+                vec![Some(Grant::TaskRun)],
+                true,
+                used - TimeDelta::days(1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            of_clerk(&store, now).await[0].allowed,
+            1,
+            "a use thirty days ago counts, one before it does not"
+        );
         assert!(counted_from(now) <= used);
         store.hold(BTreeMap::new(), now).await.unwrap();
-        let rows: i64 = store.conn.lock().unwrap().query_row("SELECT COUNT(*) FROM grant_use", [], |r| r.get(0)).unwrap();
+        let rows: i64 = store
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM grant_use", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(rows, 1);
     }
 
     #[tokio::test]
     async fn the_counters_outlive_the_process() {
-        let path = std::env::temp_dir().join(format!("factory-grant-use-{}.sqlite", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("factory-grant-use-{}.sqlite", uuid::Uuid::new_v4()));
         let store = GrantUseStore::open(&path).unwrap();
-        store.hold(holding(&[Grant::TaskEdit]), at(1, 0)).await.unwrap();
-        store.count(clerk(), vec![Some(Grant::TaskEdit)], true, at(2, 0)).await.unwrap();
+        store
+            .hold(holding(&[Grant::TaskEdit]), at(1, 0))
+            .await
+            .unwrap();
+        store
+            .count(clerk(), vec![Some(Grant::TaskEdit)], true, at(2, 0))
+            .await
+            .unwrap();
         let before = store.known(at(3, 0)).await.unwrap();
         drop(store);
-        assert_eq!(GrantUseStore::open(&path).unwrap().known(at(3, 0)).await.unwrap(), before);
+        assert_eq!(
+            GrantUseStore::open(&path)
+                .unwrap()
+                .known(at(3, 0))
+                .await
+                .unwrap(),
+            before
+        );
         let _ = std::fs::remove_file(path);
     }
 }

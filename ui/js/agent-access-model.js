@@ -23,17 +23,20 @@ export const ASSESSMENTS = {
   in_order: ["run", "in order", "Allowed, limited and used"],
 };
 
+/// The daemon's words, with what it puts in backticks set as code.
+const said = (text) => esc(text).replace(/`([^`]+)`/g, "<code>$1</code>");
+
 const times = (n) => (n === 1 ? "once" : `${n} times`);
 
 export function enforcedCell(row) {
   const by = ENFORCERS[row.by] || row.by;
   const who = row.by === "nobody" ? `<strong class="tag warn">${esc(by)}</strong>` : `<strong>${esc(by)}</strong>`;
-  return `<span>${who}</span><div class="sub">${row.limit === "forbidden" ? "forbids: " : ""}${esc(row.what)}</div>`;
+  return `<span>${who}</span><div class="sub">${row.limit === "forbidden" ? "forbids: " : ""}${said(row.what)}</div>`;
 }
 
 /// What happened, how often and since when somebody has watched.
 export function happenedCell(row) {
-  const said = {
+  const what = {
     yes: `${row.limit === "forbidden" ? "tried and refused" : "used"} ${times(row.count)}`,
     no: row.limit === "forbidden" ? "nothing was refused" : "not used",
   }[row.happened];
@@ -42,7 +45,7 @@ export function happenedCell(row) {
   if (row.runs) more.push(`logs of ${row.runs} ${row.runs === 1 ? "run" : "runs"}`);
   const parts = more.map(esc);
   if (row.since) parts.push(`watched since ${timeText(row.since)}`);
-  return `<span>${esc(said || "unknown")}</span>${row.why ? `<div class="sub">${esc(row.why)}</div>` : ""}
+  return `<span>${esc(what || "unknown")}</span>${row.why ? `<div class="sub">${said(row.why)}</div>` : ""}
     ${parts.length ? `<div class="sub">${parts.join(" · ")}</div>` : ""}${grantsText(row)}`;
 }
 
@@ -58,7 +61,7 @@ export const sourceCell = (row) => (row.source ? esc(SOURCES[row.source] || row.
 
 export function assessmentCell(row) {
   const [tone, word, title] = ASSESSMENTS[row.assessment] || ASSESSMENTS.unknown;
-  return `${stat(tone, word, title)}${row.suggestion ? `<div class="sub">${esc(row.suggestion)}</div>` : ""}`;
+  return `${stat(tone, word, title)}${row.suggestion ? `<div class="sub">${said(row.suggestion)}</div>` : ""}`;
 }
 
 export function accessRow(row) {
@@ -86,7 +89,7 @@ export function accessHTML(answer, shown = "") {
   const notes = missing.map((m) => `<p class="env-note">${esc(m.why)}</p>`).join("");
   if (!rows.length) return `<div class="empty">No agents are declared here.</div>${notes}`;
   const on = rows.filter((row) => !shown || row.assessment === shown);
-  return `${picker(rows, shown)} <span class="sub">as of ${timeText(at)}</span>
-    ${filterField("access", on.length)}<table class="stack access"><thead><tr><th>Agent</th><th>Area</th><th>Enforced by</th><th>Happened</th><th>Source</th><th>Assessment</th></tr></thead>
+  return `<div class="access-tools">${picker(rows, shown)}${filterField("access", on.length)}<span class="sub">as of ${timeText(at)}</span></div>
+    <table class="stack access"><thead><tr><th>Agent</th><th>Area</th><th>Enforced by</th><th>Happened</th><th>Source</th><th>Assessment</th></tr></thead>
     <tbody>${on.map(accessRow).join("")}</tbody></table>${notes}`;
 }

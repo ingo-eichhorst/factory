@@ -16,7 +16,8 @@ use factory_agents::harness::{OwnLimit, OwnLimits};
 use factory_environment::openshell::SandboxLimits;
 use factory_environment::sandbox::Sandbox;
 use factory_kernel::{
-    AccessDisposition, AgentGrantUse, Grant, GrantUse, GrantUseFact, RoleHome, SandboxServiceEvidenceFact, GRANT_USE_DAYS,
+    AccessDisposition, AgentGrantUse, Grant, GrantUse, GrantUseFact, RoleHome,
+    SandboxServiceEvidenceFact, GRANT_USE_DAYS,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -213,14 +214,23 @@ pub fn report(given: Given) -> AccessReport {
         rows.push(databases(agent));
         rows.push(secrets(agent));
         rows.extend(tools(agent));
-        let uses = given.grants.agents.iter().find(|uses| uses.scope == agent.scope && uses.agent == agent.agent);
+        let uses = given
+            .grants
+            .agents
+            .iter()
+            .find(|uses| uses.scope == agent.scope && uses.agent == agent.agent);
         rows.extend(uses.into_iter().flat_map(|uses| grants(uses, &given)));
     }
     for row in &mut rows {
         row.assessment = assess(row.limit, row.happened);
     }
     let mut missing = Vec::new();
-    let mut say = |what: &str, why: &str| missing.push(Missing { what: what.into(), why: why.into() });
+    let mut say = |what: &str, why: &str| {
+        missing.push(Missing {
+            what: what.into(),
+            why: why.into(),
+        })
+    };
     if !given.agents.is_empty() {
         say("observer", "What agents did with files, databases, secrets and tools is unknown, because no observer tells Factory yet. Unknown is not the same as unused.");
         say("token", "Factory's check counts a request for an agent when it carries that agent's token. One without a token counts as the owner's, whoever sent it.");
@@ -228,14 +238,29 @@ pub fn report(given: Given) -> AccessReport {
     if given.agents.iter().any(|agent| agent.limits.is_some()) {
         say("log", "A sandbox log is never complete, so a host that is not in it may have been reached or refused all the same.");
     }
-    for finding in given.evidence.iter().flat_map(|fact| &fact.findings).collect::<BTreeSet<_>>() {
+    for finding in given
+        .evidence
+        .iter()
+        .flat_map(|fact| &fact.findings)
+        .collect::<BTreeSet<_>>()
+    {
         say("log", &format!("{finding}."));
     }
-    AccessReport { at: given.at, rows, missing }
+    AccessReport {
+        at: given.at,
+        rows,
+        missing,
+    }
 }
 
 /// A row nobody saw anything of. `report` assesses them all at the end.
-fn row(agent: &Declared, area: Area, limit: Limit, by: Enforcer, what: impl Into<String>) -> AccessRow {
+fn row(
+    agent: &Declared,
+    area: Area,
+    limit: Limit,
+    by: Enforcer,
+    what: impl Into<String>,
+) -> AccessRow {
     AccessRow {
         scope: agent.scope.clone(),
         agent: agent.agent.clone(),
@@ -269,7 +294,10 @@ fn network(agent: &Declared, given: &Given) -> Vec<AccessRow> {
         let what = if agent.sandbox.is_none() {
             "Nothing that Factory knows of".to_string()
         } else {
-            format!("`sandbox: {}` is declared, and nothing enforces it yet", agent.sandbox.as_str())
+            format!(
+                "`sandbox: {}` is declared, and nothing enforces it yet",
+                agent.sandbox.as_str()
+            )
         };
         let mut open = row(agent, Area::Network, Limit::Nothing, Enforcer::Nobody, what);
         open.why = Some("nobody watches the network of an agent outside a sandbox".into());
@@ -277,7 +305,11 @@ fn network(agent: &Declared, given: &Given) -> Vec<AccessRow> {
     };
     let mut reach = Vec::new();
     if limits.host_entries > 0 {
-        reach.push(several(limits.host_entries, "host or pattern in its policy", "hosts and patterns in its policy"));
+        reach.push(several(
+            limits.host_entries,
+            "host or pattern in its policy",
+            "hosts and patterns in its policy",
+        ));
     }
     if limits.credentials > 0 {
         reach.push("the hosts its credentials are for".into());
@@ -286,8 +318,26 @@ fn network(agent: &Declared, given: &Given) -> Vec<AccessRow> {
     let allowed = format!("Only {}", reach.join(", "));
     let log = Log::of(agent, given);
     vec![
-        log.say(row(agent, Area::Network, Limit::Allowed, Enforcer::Sandbox, allowed), false),
-        log.say(row(agent, Area::Network, Limit::Forbidden, Enforcer::Sandbox, "Every other host"), true),
+        log.say(
+            row(
+                agent,
+                Area::Network,
+                Limit::Allowed,
+                Enforcer::Sandbox,
+                allowed,
+            ),
+            false,
+        ),
+        log.say(
+            row(
+                agent,
+                Area::Network,
+                Limit::Forbidden,
+                Enforcer::Sandbox,
+                "Every other host",
+            ),
+            true,
+        ),
     ]
 }
 
@@ -315,17 +365,35 @@ impl<'a> Log<'a> {
         captures.sort_by_key(|capture| capture.captured_at);
         let entries: BTreeSet<_> = captures
             .iter()
-            .flat_map(|capture| capture.accesses.iter().map(|access| (capture.run_id.as_str(), access)))
+            .flat_map(|capture| {
+                capture
+                    .accesses
+                    .iter()
+                    .map(|access| (capture.run_id.as_str(), access))
+            })
             .filter(|(_, access)| access.at >= from)
             .map(|(run, access)| {
                 let refused = access.disposition != AccessDisposition::Allowed;
-                (run, access.at, access.target.as_str(), refused, access.process.as_deref())
+                (
+                    run,
+                    access.at,
+                    access.target.as_str(),
+                    refused,
+                    access.process.as_deref(),
+                )
             })
             .collect();
-        let first = captures.iter().map(|capture| capture.captured_at).chain(entries.iter().map(|entry| entry.1)).min();
+        let first = captures
+            .iter()
+            .map(|capture| capture.captured_at)
+            .chain(entries.iter().map(|entry| entry.1))
+            .min();
         Self {
             entries,
-            runs: captures.iter().map(|capture| capture.run_id.as_str()).collect(),
+            runs: captures
+                .iter()
+                .map(|capture| capture.run_id.as_str())
+                .collect(),
             span: first.zip(captures.last().map(|capture| capture.captured_at)),
             issue: captures.last().and_then(|capture| capture.issue.as_deref()),
         }
@@ -334,7 +402,11 @@ impl<'a> Log<'a> {
     /// `row`, with what is in here of what was refused or let through. What is
     /// not in here is not known, because no log says it is all there is.
     fn say(&self, mut row: AccessRow, refused: bool) -> AccessRow {
-        let entries: Vec<_> = self.entries.iter().filter(|entry| entry.3 == refused).collect();
+        let entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.3 == refused)
+            .collect();
         (row.since, row.until) = self.span.unzip();
         if !self.runs.is_empty() {
             row.source = Some(Source::SandboxLog);
@@ -351,7 +423,13 @@ impl<'a> Log<'a> {
         row.why = None;
         row.happened = Happened::Yes;
         row.count = Some(entries.len() as u64);
-        row.hosts = Some(entries.iter().map(|entry| entry.2).collect::<BTreeSet<_>>().len() as u64);
+        row.hosts = Some(
+            entries
+                .iter()
+                .map(|entry| entry.2)
+                .collect::<BTreeSet<_>>()
+                .len() as u64,
+        );
         row
     }
 }
@@ -362,17 +440,44 @@ fn files(agent: &Declared) -> Vec<AccessRow> {
     let Some(limits) = &agent.limits else {
         return by_program(agent, Area::Files, |own| own.files);
     };
-    let mut what = if limits.uploads { "A copy of its working folder" } else { "No file of this host" }.to_string();
-    if let Some((write, read)) = limits.folders {
-        what.push_str(&format!("; inside the sandbox it may write to {} and read {} more", several(write, "folder", "folders"), several(read, "folder", "folders")));
+    let mut what = if limits.uploads {
+        "A copy of its working folder"
+    } else {
+        "No file of this host"
     }
-    vec![row(agent, Area::Files, Limit::Allowed, Enforcer::Sandbox, what)]
+    .to_string();
+    if let Some((write, read)) = limits.folders {
+        what.push_str(&format!(
+            "; inside the sandbox it may write to {} and read {} more",
+            several(write, "folder", "folders"),
+            several(read, "folder", "folders")
+        ));
+    }
+    vec![row(
+        agent,
+        Area::Files,
+        Limit::Allowed,
+        Enforcer::Sandbox,
+        what,
+    )]
 }
 
 fn databases(agent: &Declared) -> AccessRow {
     match &agent.limits {
-        Some(_) => row(agent, Area::Databases, Limit::Allowed, Enforcer::Sandbox, "Only over the network, on the hosts it may reach"),
-        None => row(agent, Area::Databases, Limit::Nothing, Enforcer::Nobody, "Nothing that Factory knows of"),
+        Some(_) => row(
+            agent,
+            Area::Databases,
+            Limit::Allowed,
+            Enforcer::Sandbox,
+            "Only over the network, on the hosts it may reach",
+        ),
+        None => row(
+            agent,
+            Area::Databases,
+            Limit::Nothing,
+            Enforcer::Nobody,
+            "Nothing that Factory knows of",
+        ),
     }
 }
 
@@ -381,11 +486,26 @@ fn secrets(agent: &Declared) -> AccessRow {
         Some(limits) => {
             let what = match limits.credentials {
                 0 => "None is handed in".into(),
-                n => format!("{}, kept outside: it only sees a placeholder", several(n, "credential", "credentials")),
+                n => format!(
+                    "{}, kept outside: it only sees a placeholder",
+                    several(n, "credential", "credentials")
+                ),
             };
-            row(agent, Area::Secrets, Limit::Allowed, Enforcer::Sandbox, what)
+            row(
+                agent,
+                Area::Secrets,
+                Limit::Allowed,
+                Enforcer::Sandbox,
+                what,
+            )
         }
-        None => row(agent, Area::Secrets, Limit::Nothing, Enforcer::Nobody, "It runs as the user Factory runs as, and can read what that user can"),
+        None => row(
+            agent,
+            Area::Secrets,
+            Limit::Nothing,
+            Enforcer::Nobody,
+            "It runs as the user Factory runs as, and can read what that user can",
+        ),
     }
 }
 
@@ -426,10 +546,16 @@ fn by_program(agent: &Declared, area: Area, of: impl Fn(&OwnLimits) -> OwnLimit)
 
 fn grants(uses: &AgentGrantUse, given: &Given) -> Vec<AccessRow> {
     let whole = given.at - TimeDelta::days(GRANT_USE_DAYS);
-    let held: Vec<&GrantUse> = uses.grants.iter().filter(|line| line.held_since.is_some()).collect();
-    let (used, idle): (Vec<&GrantUse>, Vec<&GrantUse>) = held.into_iter().partition(|line| line.allowed > 0);
-    let (unused, early): (Vec<&GrantUse>, Vec<&GrantUse>) =
-        idle.into_iter().partition(|line| line.held_since.is_some_and(|since| since <= whole));
+    let held: Vec<&GrantUse> = uses
+        .grants
+        .iter()
+        .filter(|line| line.held_since.is_some())
+        .collect();
+    let (used, idle): (Vec<&GrantUse>, Vec<&GrantUse>) =
+        held.into_iter().partition(|line| line.allowed > 0);
+    let (unused, early): (Vec<&GrantUse>, Vec<&GrantUse>) = idle
+        .into_iter()
+        .partition(|line| line.held_since.is_some_and(|since| since <= whole));
 
     let base = |limit: Limit, what: String, happened: Happened, lines: Vec<GrantLine>| AccessRow {
         scope: uses.scope.clone(),
@@ -451,20 +577,46 @@ fn grants(uses: &AgentGrantUse, given: &Given) -> Vec<AccessRow> {
         assessment: Assessment::Unknown,
         suggestion: None,
     };
-    let given_by = |lines: &[&GrantUse]| format!("{} of the role `{}`", several(lines.len(), "grant", "grants"), uses.role);
-    let allowed = |line: &&GrantUse| GrantLine { grant: line.grant, count: line.allowed, last_at: line.last_allowed, held_since: line.held_since };
+    let given_by = |lines: &[&GrantUse]| {
+        format!(
+            "{} of the role `{}`",
+            several(lines.len(), "grant", "grants"),
+            uses.role
+        )
+    };
+    let allowed = |line: &&GrantUse| GrantLine {
+        grant: line.grant,
+        count: line.allowed,
+        last_at: line.last_allowed,
+        held_since: line.held_since,
+    };
 
     let mut rows = Vec::new();
     if !used.is_empty() {
-        rows.push(base(Limit::Allowed, given_by(&used), Happened::Yes, used.iter().map(allowed).collect()));
+        rows.push(base(
+            Limit::Allowed,
+            given_by(&used),
+            Happened::Yes,
+            used.iter().map(allowed).collect(),
+        ));
     }
     if !unused.is_empty() {
-        let mut row = base(Limit::Allowed, given_by(&unused), Happened::No, unused.iter().map(allowed).collect());
+        let mut row = base(
+            Limit::Allowed,
+            given_by(&unused),
+            Happened::No,
+            unused.iter().map(allowed).collect(),
+        );
         row.suggestion = Some(suggestion(uses, &unused, given.grants));
         rows.push(row);
     }
     if !early.is_empty() {
-        let mut row = base(Limit::Allowed, given_by(&early), Happened::Unknown, early.iter().map(allowed).collect());
+        let mut row = base(
+            Limit::Allowed,
+            given_by(&early),
+            Happened::Unknown,
+            early.iter().map(allowed).collect(),
+        );
         row.why = Some(format!(
             "not used so far, but held for less than {GRANT_USE_DAYS} days as far as Factory has seen, which is too short to call it unused"
         ));
@@ -474,21 +626,53 @@ fn grants(uses: &AgentGrantUse, given: &Given) -> Vec<AccessRow> {
         .grants
         .iter()
         .filter(|line| line.refused > 0)
-        .map(|line| GrantLine { grant: line.grant, count: line.refused, last_at: line.last_refused, held_since: line.held_since })
+        .map(|line| GrantLine {
+            grant: line.grant,
+            count: line.refused,
+            last_at: line.last_refused,
+            held_since: line.held_since,
+        })
         .collect();
     let what = match uses.role_home {
-        RoleHome::Nowhere => format!("Everything a grant is needed for: no role `{}` is defined", uses.role),
+        RoleHome::Nowhere => format!(
+            "Everything a grant is needed for: no role `{}` is defined",
+            uses.role
+        ),
         _ => "Every other grant, and its own ones outside their reach".into(),
     };
-    let happened = if refused.is_empty() { Happened::No } else { Happened::Yes };
+    let happened = if refused.is_empty() {
+        Happened::No
+    } else {
+        Happened::Yes
+    };
     rows.push(base(Limit::Forbidden, what, happened, refused));
     rows
 }
 
+/// More than this many grants are a number with the first of them: the row
+/// lists them all.
+const NAMED: usize = 5;
+
 /// Which grants could go, why, and what stands in the way. A text: nobody's
 /// role changes by it.
 fn suggestion(uses: &AgentGrantUse, unused: &[&GrantUse], all: &GrantUseFact) -> String {
-    let names = |grants: &mut dyn Iterator<Item = Grant>| grants.map(Grant::as_str).collect::<Vec<_>>().join(", ");
+    let names = |grants: Vec<Grant>| {
+        let (first, more) = if grants.len() > NAMED {
+            (NAMED - 2, grants.len() + 2 - NAMED)
+        } else {
+            (grants.len(), 0)
+        };
+        let first = grants[..first]
+            .iter()
+            .map(|grant| grant.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if more > 0 {
+            format!("{first} and {more} more")
+        } else {
+            first
+        }
+    };
     let them = if unused.len() == 1 { "it" } else { "them" };
     let used_by_others: BTreeSet<Grant> = all
         .agents
@@ -504,19 +688,23 @@ fn suggestion(uses: &AgentGrantUse, unused: &[&GrantUse], all: &GrantUseFact) ->
         RoleHome::BuiltIn => format!("The role `{role}` is built in and stays as it is, so that takes another role without {them}."),
         _ if !used_by_others.is_empty() => format!(
             "Other agents with the role `{role}` used {}, so that takes another role for this one.",
-            names(&mut used_by_others.iter().copied())
+            names(used_by_others.iter().copied().collect())
         ),
         RoleHome::Written(home) => format!("The role `{role}` gives {them}, written in {home}."),
         RoleHome::Nowhere => String::new(),
     };
-    let quiet = if uses.grants.iter().all(|line| line.allowed == 0 && line.refused == 0) {
+    let quiet = if uses
+        .grants
+        .iter()
+        .all(|line| line.allowed == 0 && line.refused == 0)
+    {
         " It asked Factory for nothing else either in that time."
     } else {
         ""
     };
     format!(
         "{} not used in {GRANT_USE_DAYS} days, and Factory saw every request. If nothing needs {them}, take {them} away. {how}{quiet}",
-        names(&mut unused.iter().filter_map(|line| line.grant))
+        names(unused.iter().filter_map(|line| line.grant).collect())
     )
 }
 
