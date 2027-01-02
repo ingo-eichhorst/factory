@@ -1079,10 +1079,11 @@ textarea.short { min-height: 52px; }
 
 /* --------------------------------------------------------- occupancy
    One row per agent, one block per run, drawn against a shared clock.
-   Four layers, and they must stay visually apart: a solid block is a run
-   Factory started and the agent reported on, a dashed one is a schedule's
-   promise, a pale band is a standing session being up at all (#331), and
-   the thin strip on it is only what the runtime saw. */
+   The layers must stay visually apart: a filled bar is a task, a task agent's
+   or a standing agent's own (#476); a dotted outline is what it was expected
+   to take, a dashed one a schedule's promise; a striped one without a fill is
+   work nobody opened a task for; and the thin line under a lane is a standing
+   session being up at all (#331). */
 
 /* The toolbar is not a form: its controls size to their content, while the
    ones inside a modal still stretch to the field width. */
@@ -1127,11 +1128,13 @@ fieldset.seg { margin: 0; padding: 0; min-width: 0; }
 .occ-idle::before { content: "▸ "; }
 .occ-idle[aria-expanded="true"]::before { content: "▾ "; }
 .occ-idle:hover { color: var(--signal-ink); }
-/* A row is as many lanes tall as its busiest moment needed (#120). One lane
-   is 15px of block and a 2px gap; `--lanes` is only set above one, so a row
-   that never overlapped is the 26px row with a 19px track it always was. */
-.occ { --lane-h: 17px; }
-.occ-row { display: flex; align-items: center; height: calc(var(--lanes, 1) * var(--lane-h) + 9px); }
+.occ-grid { position: absolute; inset: 0 var(--util) 0 var(--lab); pointer-events: none; }
+.occ-grid i { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--line-soft); }
+/* A row is as many lanes tall as its busiest moment needed (#120); `--lanes`
+   is only set above one. A lane is a bar, tall enough to read a title in and
+   to hit with a finger, and the line under it. */
+.occ { --bar-h: 22px; --lane-h: 29px; }
+.occ-row { position: relative; display: flex; align-items: center; height: calc(var(--lanes, 1) * var(--lane-h) + 7px); }
 .occ-lab {
   flex: 0 0 var(--lab); padding-right: 10px; font: 400 var(--fs-1)/1.3 var(--mono); color: var(--ink-2);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -1158,8 +1161,7 @@ fieldset.seg { margin: 0; padding: 0; min-width: 0; }
   margin: 5px 0 1px; font: 500 var(--fs-1)/1 var(--sans); color: var(--faint);
 }
 .occ-track {
-  flex: 1; position: relative; height: calc(var(--lanes, 1) * var(--lane-h) + 2px); min-width: 0; border-radius: var(--r-1); background: color-mix(in srgb, var(--sunk) 70%, transparent);
-  cursor: grab;
+  flex: 1; position: relative; height: calc(var(--lanes, 1) * var(--lane-h)); min-width: 0; cursor: grab;
 }
 .occ-util {
   flex: 0 0 var(--util); display: flex; flex-direction: column; align-items: flex-end; gap: 2px;
@@ -1167,54 +1169,71 @@ fieldset.seg { margin: 0; padding: 0; min-width: 0; }
   font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden;
 }
 .occ-util > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.occ-util2 { font-size: var(--fs-1); color: var(--faint); }
-.occ-up.ready { color: var(--run); }
-.occ-up.starting { color: var(--wait); }
-.occ-up.gone { color: var(--fault); }
+.occ-util2 { font: 400 var(--fs-1)/1.2 var(--sans); color: var(--muted); }
+.occ-does { color: var(--ink); font: 600 var(--fs-2)/1.35 var(--sans); }
+.occ-does.working { color: var(--st-running); }
+.occ-does.waits, .occ-does.starting { color: var(--wait); }
+.occ-does.ready, .occ-does.stopped { color: var(--muted); }
+.occ-does.gone { color: var(--fault); }
+.occ-util .short { display: none; }
 .occ-slots.full { color: var(--wait); font-weight: 600; }
 .occ-conc { color: var(--wait); font-weight: 600; }
+/* A bar: its state as a tinted fill and a border in full strength, so that the
+   title on it reads in both themes. */
 .blk {
-  position: absolute; top: 0; height: 15px; border-radius: var(--r-1); min-width: 2px; cursor: pointer;
-  font: 500 var(--fs-1)/15px var(--mono); color: var(--on-signal);
-  padding: 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  --c: var(--st-queued);
+  position: absolute; top: calc(var(--lane, 0) * var(--lane-h)); height: var(--bar-h); box-sizing: border-box; min-width: 3px;
+  border: 1px solid var(--c); border-radius: var(--r-1); cursor: pointer; overflow: hidden; color: var(--ink);
+  font: 500 var(--fs-1) var(--sans); line-height: calc(var(--bar-h) - 2px); white-space: nowrap;
 }
-.blk.done { background: var(--st-done); }
-.blk.running, .blk.dispatching { background: var(--st-running); }
-.blk.pending { background: var(--st-queued); }
-.blk.running { box-shadow: inset -2px 0 0 var(--ink); }
-.blk.failed { background: var(--st-failed); background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.26) 0 4px, transparent 4px 8px); }
-.blk.cancelled { background: var(--st-queued); background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.26) 0 4px, transparent 4px 8px); }
-.blk.blocked { background: var(--st-blocked); }
-.blk.run { z-index: 2; }
-.blk.run, .blk.estimate, .blk.plan { top: calc(var(--lane, 0) * var(--lane-h)); }
-/* Time a run spent blocked (#121): a band along the foot of its bar, drawn
-   after it, so the bar still shows how the run ended and its title reads. */
-.blk.seg { z-index: 2; top: calc(var(--lane, 0) * var(--lane-h) + 10px); height: 5px; min-width: 1px; padding: 0; border-radius: 0 0 var(--r-1) var(--r-1); }
-.occ-wait { text-decoration: underline dotted var(--st-blocked); text-underline-offset: 2px; cursor: help; }
-.blk.estimate {
-  background: none; border: 2px dotted var(--st-running); color: var(--st-running); line-height: 11px; z-index: 1;
-}
-.blk.plan {
-  background: none; border: 1px dashed var(--st-queued); color: var(--st-queued); line-height: 13px;
-}
-/* No finished run to measure means no width to claim: a marker, not a bar. */
+.blk.run { z-index: 2; background: color-mix(in srgb, var(--c) 30%, var(--panel)); }
+.blk.run:hover, .blk.run:focus-visible { background: color-mix(in srgb, var(--c) 42%, var(--panel)); }
+.blk.running, .blk.pending, .k-running { --c: var(--st-running); }
+.blk.done, .k-done { --c: var(--st-done); }
+.blk.waits, .k-waits { --c: var(--st-blocked); }
+.blk.failed, .k-failed { --c: var(--st-failed); }
+.blk.cancelled, .k-cancelled { --c: var(--st-queued); }
+.blk.open { border-right-width: 2px; }
+.blk > span { position: relative; display: block; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; }
+/* Past its estimate: a mark where it was used up, and a lighter rest. */
+.blk > .over { position: absolute; inset: 0 0 0 auto; border-left: 2px solid var(--ink-2); background: color-mix(in srgb, var(--ink) 15%, transparent); }
+:root[data-theme="foundry-light"] .blk > .over { background: color-mix(in srgb, var(--panel) 55%, transparent); }
+/* Waiting for a person (#121): along the foot, so the bar still shows how the
+   run ended and its title reads. */
+.blk > .wait, .k-waits { background: repeating-linear-gradient(135deg, var(--st-blocked) 0 3px, transparent 3px 6px); }
+.blk > .wait { position: absolute; bottom: 0; height: 4px; min-width: 2px; }
+.blk.waited > span { top: -2px; }
+.blk.outline { --c: var(--st-running); border-style: dotted; border-left: 0; border-radius: 0 var(--r-1) var(--r-1) 0; z-index: 1; }
+/* A schedule's promise. Nothing to measure means no width to claim: a marker. */
+.blk.plan { border-style: dashed; color: var(--st-queued); }
 .blk.plan.noeta { border-style: dotted; border-width: 1px 2px; }
-.blk.tiny { padding: 0; font-size: 0; }
-/* A standing session being up (#331): a solid, low-contrast band filling its
-   lane, under everything else. Where a stretch ended is a mark on it. */
-.up { position: absolute; top: calc(var(--lane, 0) * var(--lane-h)); height: 15px; border-radius: var(--r-1); background: var(--run-wash); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--run) 35%, transparent); }
-.up-end { position: absolute; top: calc(var(--lane, 0) * var(--lane-h) - 1px); height: 17px; width: 3px; margin-left: -1.5px; border-radius: 2px; z-index: 2; cursor: help; }
-.up-end.restarted { background: var(--wait); }
-.up-end.gone { background: var(--fault); }
-.up-end.stopped { background: var(--ink-2); }
-/* The observation layer. Deliberately thin, along the foot of the session's
-   lane, over its band and under the runs. */
-.liv { position: absolute; top: calc(var(--lane, 0) * var(--lane-h) + 11px); height: 4px; border-radius: 2px; z-index: 1; }
-.liv.working { background: var(--st-running); opacity: .6; }
-.liv.idle { background: var(--line); }
-.liv.blocked { background: var(--st-blocked); opacity: .6; }
-.liv.starting { background: var(--st-running); opacity: .45; }
-.liv.unknown { background: repeating-linear-gradient(90deg, var(--line) 0 2px, transparent 2px 4px); }
+/* Work nobody opened a task for: weaker than any task, and it has no name. */
+.blk.untracked, .k-untracked {
+  border: 1px dashed color-mix(in srgb, var(--faint) 75%, transparent);
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--faint) 26%, transparent) 0 3px, transparent 3px 7px);
+}
+.blk.untracked { cursor: help; z-index: 1; }
+.occ-wait { text-decoration: underline dotted var(--st-blocked); text-underline-offset: 2px; cursor: help; }
+/* A standing session being up (#331): a line under its lane. Where a stretch
+   ended is a mark on it. */
+.up { position: absolute; top: calc(var(--lane, 0) * var(--lane-h) + var(--bar-h) + 1px); height: 2px; border-radius: 1px; background: color-mix(in srgb, var(--run) 45%, var(--line)); }
+.up.busy { height: 3px; background: var(--st-running); opacity: .75; }
+.up-end { position: absolute; top: calc(var(--lane, 0) * var(--lane-h) + var(--bar-h) - 3px); height: 8px; width: 3px; margin-left: -1.5px; border-radius: 2px; z-index: 2; cursor: help; }
+.up-end.restarted, .k-restarted { background: var(--wait); }
+.up-end.gone, .k-gone { background: var(--fault); }
+.up-end.stopped, .k-stopped { background: var(--ink-2); }
+/* What a bar says, beside it: on hover, on focus, or after a tap. */
+.occ-card {
+  position: fixed; z-index: 30; box-sizing: border-box; width: max-content; max-width: min(360px, calc(100vw - 16px)); padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--line); border-radius: var(--r-2); background: var(--panel-2); color: var(--ink); box-shadow: 0 8px 28px rgba(0, 0, 0, .28);
+  font: 400 var(--fs-2)/1.4 var(--sans); overflow-wrap: anywhere;
+}
+.occ-card b { display: block; font-weight: 600; }
+.occ-card p { margin: 1px 0 var(--sp-2); color: var(--muted); }
+.occ-card dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px var(--sp-4); margin: 0; }
+.occ-card dt { color: var(--muted); }
+.occ-card dd { margin: 0; }
+.occ-card button { margin-top: var(--sp-3); min-height: 36px; width: 100%; }
 .occ-now { position: absolute; top: -16px; bottom: 0; width: 1px; background: var(--signal); z-index: 3; pointer-events: none; }
 .occ-now b {
   position: absolute; top: -2px; left: -17px; padding: 1px 5px; border-radius: var(--r-1);
@@ -1224,12 +1243,25 @@ fieldset.seg { margin: 0; padding: 0; min-width: 0; }
   display: flex; gap: var(--sp-1) var(--sp-4); flex-wrap: wrap; margin: var(--sp-3) 0 0; padding-top: var(--sp-3);
   border-top: 1px solid var(--line-soft); font: 400 var(--fs-1)/1.6 var(--sans); color: var(--muted);
 }
-.occ-legend i { display: inline-block; width: 14px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.occ-legend i { display: inline-block; box-sizing: border-box; width: 16px; height: 9px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.k-running, .k-done, .k-failed, .k-cancelled, .k-waits { border: 1px solid var(--c); }
+.k-running, .k-done, .k-failed, .k-cancelled { background: color-mix(in srgb, var(--c) 30%, var(--panel)); }
+.k-outline { border: 1px dotted var(--st-running); }
+.k-plan { border: 1px dashed var(--st-queued); }
+.occ-legend .k-passed, .occ-legend .k-restarted, .occ-legend .k-gone, .occ-legend .k-stopped { width: 3px; }
+.k-passed { background: var(--ink-2); }
+.occ-legend .k-up, .occ-legend .k-busy { height: 3px; vertical-align: 3px; }
+.k-up { background: color-mix(in srgb, var(--run) 45%, var(--line)); }
+.k-busy { background: var(--st-running); opacity: .75; }
 @media (max-width: 720px) {
-  .occ { --lab: 104px; --util: 56px; padding-inline: var(--sp-3); }
-  .occ-slots, .occ-util2 { display: none; }
-  .occ-badge .long, .occ-state { display: none; }
-  .occ-badge .short { display: inline; }
+  .occ { --lab: 104px; --util: 62px; padding-inline: var(--sp-3); }
+  /* The name has the line to itself, with the badge under it. */
+  .occ-lab.std { display: grid; grid-template-columns: 7px 1fr; gap: 1px 5px; }
+  .occ-lab.std .occ-badge { grid-column: 2; justify-self: start; }
+  .occ-slots { display: none; }
+  .occ-badge .long, .occ-util .long { display: none; }
+  .occ-badge .short, .occ-util .short { display: inline; }
+  .occ-util { padding-left: 6px; }
 }
 
 /* --------------------------------------------------------------- the rail

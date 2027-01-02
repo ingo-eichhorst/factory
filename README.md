@@ -139,6 +139,72 @@ log names the one it left.
 `lifetime` may also sit inside the singular `agent:` block, which is how
 instances written before standing agents existed already spell it.
 
+### Direct work: what a permanent agent does in its own conversation (#476)
+
+Much of what a permanent agent does has no task: somebody types into its
+session and it works. So that this is not invisible, the agent opens a task for
+it itself, in the same conversation:
+
+```sh
+factory work start "Sort the meeting notes" --estimate 40m
+factory work progress "half of them are in" --estimate 60m   # a new estimate is optional
+factory work waiting "which folder for the rest?"            # the time until it goes on is not working time
+factory work done "All sorted, two were duplicates."         # or: factory work failed "why"
+factory work status
+```
+
+This is an ordinary task with one run whose trigger is `direct`. It has a
+journal, an estimate, a result and a cost, and it is in every list. What is
+different about it:
+
+- **The session stays as it is.** The run is bound to the conversation it
+  belongs to, and nothing that happens to the run reaches it: cancelling or
+  deleting the task, a watchdog, a restart of the daemon or of the agent, all of
+  them end at most the task. It has no session of its own, no worktree, no
+  timeout and no slot of `max_sessions`.
+- **Factory cannot start it.** It is not run, retried, scheduled, moved to
+  another agent, reopened or answered from outside. Talk to the agent instead,
+  or create a new task.
+- **The owner hears nothing of it.** It raises no message, no escalation and no
+  task for the orchestrator: whoever it is for is in the conversation. A question
+  is a wait (`factory work waiting`), not a blocked run.
+- **Only the session itself says what it works on.** It is recognised by its own
+  token, one open task per session; a second `start` is refused and names the
+  open one. Of two instances of an agent each has its own.
+- **The estimate counts working time.** `start` without one is refused, and says
+  how the agent's last tasks compared with what it had expected.
+- **A task the agent creates meanwhile points back** to what it had open
+  (`created_from`).
+- **Work that nobody closes is closed after 24 hours without any work on it**, as
+  "no result reported", with the time at which it was last worked on. A question
+  may wait longer than that, unless its session has been gone for 24 hours: then
+  nobody is left who could answer or close it.
+
+The agent knows all this from its guide. Claude Code, codex, pi and OpenCode take
+part. With Claude Code the daemon also hears when a turn begins, uses a
+tool and ends, so a wait ends by itself when the agent works again, and an agent
+that has worked for two minutes without opening a task is reminded once in that
+turn. With the others the liveness record says when work goes on, and there is no
+reminder.
+
+What is kept of it is the declaration's choice:
+
+```yaml
+    - name: watcher
+      harness: claude-code
+      lifetime: permanent
+      track_work: times       # full (the default) | times | off
+```
+
+`times` is for an agent whose subjects are nobody's business: title, progress,
+question and result are dropped before anything is stored, journaled, published
+or logged, and what remains is the title "Work", when it began and ended, and how
+long it took. `off` keeps nothing, and the agent is not told of `factory work`.
+The setting is read on every call; the stricter of what held when the task was
+opened and what holds now counts. An agent that is already running learns of a
+changed setting, and of `factory work` at all, when it is restarted on its own
+conversation (`factory agent restart`).
+
 **A standing agent can keep several standing sessions (`#329`).** `instances:
 3` on a permanent or temporary declaration keeps three of it up side by side;
 absent means one, which is what every declaration written before this key
@@ -443,8 +509,9 @@ guide the same way, so the prompt itself stays narrower. `codex`'s own
 multi-paragraph argument does not survive `herdr agent start` — verified
 live, herdr refuses it outright rather than mistyping it — so `codex` takes
 the documented fallback: a task run gets the guide above the task in its
-prompt, and a standing `codex` agent gets nothing at all. `shell` is not a
-model and gets no guide either way. A standing agent's session that outlived
+prompt, and a standing `codex` agent is told in that one line which file to
+read its guide from (#476). `shell` is not a model and gets no guide either
+way. A standing agent's session that outlived
 the daemon is *adopted* rather than restarted, so it keeps whatever guide it
 started with; a role given to it afterward with `factory agent role` is not
 reflected in a guide already sitting in a launched session.
@@ -461,6 +528,9 @@ reporting contract writes the socket and the run token into every command
 and `task attach --id … --run-token …`). Flags beat the variables in the CLI,
 so reporting works whatever the host inherited. The token is in the prompt,
 and so in the harness transcript. It is good only while the run is active.
+A standing codex agent's guide names a file instead: `--token-file` reads the
+session's own token from `.factory/guides/`, where only the owner can read it,
+and wins over `FACTORY_TOKEN` (#476).
 Everything else a codex agent runs still sees the stale variables, so
 **never start a throwaway instance's codex run while a live one might own
 the shared server**: its herdr calls can land in the live session.
@@ -3468,7 +3538,7 @@ design §8 the same way a policy check does. `factory metrics` (or `GET
 | `throughput_week` | finished runs, trailing 7 days | `production.rs`'s daily grid |
 | `first_pass_yield` | `first_pass/finished` (done and not rework, over finished), trailing 28 days | `production.rs`'s daily grid |
 | `scrap_rate` | `scrapped/finished`, trailing 28 days | `production.rs`'s daily grid |
-| `agent_hours` | hours covered by run blocks, with overlaps for one agent counted once | occupancy `busy_seconds` |
+| `agent_hours` | hours covered by run blocks, with overlaps for one agent counted once; a standing agent's own work is not in it | occupancy `busy_seconds` |
 | `blocked_hours` | blocked hours inside those run blocks, included in rather than subtracted from agent hours | occupancy `blocked_seconds` |
 | `compliance.<framework>` | share of counted (scope, control) pairs satisfied, attested, or n/a | the selected scope's subtree aggregate (#390) |
 | `open_controls.<framework>` | count of counted (scope, control) pairs still open or stale | the selected scope's subtree aggregate (#390) |
@@ -3484,12 +3554,21 @@ design §8 the same way a policy check does. `factory metrics` (or `GET
 | `cost_week` | known API-equivalent USD spent over runs *started* (not ended), and by standing agents, in the trailing 7 days; no value if any of them in the window is unknown, cost-unknown or partial | L4 `CostReport` fact port, the same read `factory cost`, Budget and `GET /api/costs` answer from (#164) |
 | `estimate_accuracy` | share of finished runs with an `original_estimate` whose terminal wall time fell inside its `[low, high]`, trailing 28 days | each run's `original_estimate` and wall time (`Run.original_estimate`, #168) |
 | `estimate_accuracy.<given\|history\|table\|agent>` | the same, over the estimates from one source; `agent` is what the agent itself said when it took the work on | each run's `estimate_origin` and `agent_estimate` (#476) |
+| `estimate_accuracy.direct` | the same over standing agents' own tasks, done or failed, by **working** time: waiting for an answer does not count. In no other `estimate_accuracy` | each direct run's `original_estimate` and `worked_seconds` (#476) |
+| `tracked_work_share` | how much of the time standing agents worked in their own conversations belongs to a task, trailing 28 days; work of two minutes or less without one is an answer and counts on neither side, and agents with `track_work: off` are left out; those of a harness that cannot open tasks are not | the liveness record against the direct runs (#476) |
 | `ready_rate` | ready decisions over every intake decision event (ready, needs-info, wontfix, split), trailing 28 days | the task journal's intake decision events (#165) |
 | `needs_info_rate` | needs-info decisions over every intake decision event, trailing 28 days -- the same shared denominator as `ready_rate` | the task journal's intake decision events (#165) |
 | `duplicate_rate` | wontfix decisions closed as a duplicate over every intake decision event, trailing 28 days -- an invalid or out-of-scope wontfix, and a split, count in the denominator only | the task journal's intake decision events (#165) |
 | `intake_lead_time` | median (nearest rank) of a ready decision's own time minus the item's `Intake.received_at`, seconds, over items released ready, trailing 28 days | the task journal's intake decision events (#165) |
 | `backup_age_hours` | hours since the newest backup snapshot | L1 Backup's own captured state (`BackupFact`, #154) |
 | `backup_verified_age_days` | days since the newest verification of a snapshot still in the destination that passed | L1 Backup's own captured state (`BackupFact`, #154) |
+
+**Direct work is in no figure about runs** (#476). Throughput, yield, fail and
+rework rates, cycle times, agent and blocked hours, cost and tokens per run and
+`estimate_accuracy` are about runs Factory dispatched; each definition says so.
+`cost_week` and every cost report include what it used, as the standing agent's.
+To look at it on its own: the two metrics above, the DIRECT WORK block of
+`factory stats`, and `factory cost --direct`.
 
 `factory metrics --scope <name> --window day|14d|90d [ids…]` and `GET
 /api/metrics?ids=a,b&scope=<name>&window=day|14d|90d` select one scope plus
@@ -5180,7 +5259,9 @@ scheduled task is drawn.
 
 `factory stats [summary] [--scope S] [--window 7d|30d] [--json]` prints the
 attention queue's first five rows, flow, aging, health against the previous
-window, and schedules; `factory stats attention [--scope S]` prints every
+window, what standing agents did of their own in the window (DIRECT WORK, #476:
+open, ended and how, waited, how much of the working time had a task, and how
+their estimates held; none of it is in the blocks above it), and schedules; `factory stats attention [--scope S]` prints every
 exception with its reason and actions.
 
 ## Operations
@@ -5959,6 +6040,16 @@ the time they were read — into the scope's and the provider's row, and as
   cumulative figures make up for the gap then.
 - An agent whose harness starts no model is not asked. Sessions Factory did
   not start are not booked.
+- **A task it opened for its own work (#476) has its own part.** The session is
+  read when the task is opened, every ten minutes and when it is closed. What it
+  used in between is the task's and not booked here, so a sum is the same
+  whether an agent opens tasks or not. If the session goes on in another
+  conversation meanwhile, the task keeps what it used in the first. A task whose
+  start could not be read is listed as unknown, and its use stays with the
+  agent. One whose tokens have no price is a cost that is missing, for the
+  totals and for a budget, as with a run. `factory cost` and a
+  row's `direct` say how many such tasks are in a sum and what they cost, and
+  `factory cost --direct` (`direct=true` over HTTP) shows them alone.
 
 ```sh
 factory run show <run-id>        # the usage block
@@ -8111,32 +8202,48 @@ every cursor move and scroll applied, so what arrives is text and colour, and
 eighty lines turn that into HTML.
 
 **Occupancy** is a chart: one row per agent, grouped by scope, drawn against a
-shared clock. Four layers, kept
-deliberately apart because they are different kinds of evidence:
+shared clock. A bar is a task, and its colour is its state: working, done,
+failed, closed, waiting for you. The kinds of evidence are kept apart:
 
-- a **solid block** is a run — Factory started it and the agent reported back;
-- a **dashed block** past the now line is a schedule's next firing, drawn as
+- a **filled bar** is a run, or what a standing agent does in its own
+  conversation (see "Direct work"): the agent said when it began and ended. A
+  run is on its agent's row, an agent's own work in the lane of the session it
+  happened in;
+- the **dotted outline** ahead of an open bar reaches to its expected end, by
+  the agent's newest estimate. A dispatched run's estimate is time on the clock;
+  an agent's own work is measured in working time, so its outline moves on while
+  it waits for you. Where the first estimate was used up there is a **mark**,
+  and the bar is lighter from there on;
+- a **striped foot** is time it waited for a person;
+- a **dashed bar** past the now line is a schedule's next firing, drawn as
   wide as that task's estimate, which follows its own finished runs unless a
   person set it (#476);
-- a **dotted blue outline** around an active run is the task's user-authored
-  estimated duration; the solid run grows past it when the estimate is exceeded;
-- a **pale band** is a standing agent's session being up at all (#331), one
-  lane per session, with a mark where a stretch ended: it went away and came
-  back, it is gone, or a person stopped it;
-- the **thin strip** on that band is liveness: what the runtime saw on the
-  screen. A guess about a terminal, never a claim about work.
+- a **striped block without a fill** is work without a task: a standing agent
+  was seen working for more than two minutes and had no task open. That is the
+  liveness record's word, what the runtime saw on the screen, so it has no name;
+- the **thin line** under a lane is that session being up at all (#331), with a
+  mark where a stretch ended: it went away and came back, it is gone, or a
+  person stopped it. For an agent with `track_work: off` the line also says when
+  its terminal was busy, and nothing else does.
+
+Pointing at a bar, or the first tap on a phone, opens a **card**: the task, where
+it came from, what it took against its estimate, how long it waited and what
+came of it. A click, or the button in the card, opens the task. A bar too short
+for its title has it in the card only, and the legend names what is on the chart
+and nothing else.
 
 Standing agents come first in each scope, under their own heading, with a
 `permanent` or `temporary` badge and their current state as a coloured dot;
-**Standing only** hides everything else. The right-hand column is utilisation
-over the window: a task agent's busy share, or for a standing agent its uptime
-share and state (`up 100% · ready` — never `idle` for an agent that is up),
-with the slots it holds against its `max_sessions` under it, the same count
-`factory status` and admission use. Both the uptime and the liveness come from
+**Standing only** hides everything else. The right-hand column is a task agent's
+busy share of the window. For a standing agent it is what it does now (`working`,
+`ready`, `waits for you`) over how much of its working time in the window belongs
+to a task (`67% tracked`); how long it was up and the slots it holds against its
+`max_sessions`, the same count `factory status` and admission use, are in the
+tooltip. Both the uptime and the liveness come from
 L4's record of L3's observations, which starts when Factory started keeping
 it; a daemon restart reads as a session that went away and came back, because
-nothing watches a session while the daemon is down. Clicking any block opens
-the task. The chart looks a quarter of a window ahead of now, so the next
+nothing watches a session while the daemon is down. The chart looks a quarter of
+a window ahead of now, so the next
 scheduled run has room to be read. A group heading is the scope's name (its
 path is in the tooltip), and task agents with nothing in the window fold into
 one "n idle agents" line (`#403`); a narrow chart takes fewer ticks.
@@ -8425,11 +8532,12 @@ liveness bridge are all at zero. What remains counted is deliberate: the pages
 - **The roster's Terminal is instance 1's.** A standing agent with several
   instances lists each one with its own attach line, and `factory agent
   stop/output/input` take any instance's id, but the roster opens a terminal
-  on, and stops, the declaration as a whole (#330). The Occupancy chart draws
-  no lane per standing session yet (#331).
-- **A task always opens its own session**, even when it names a standing agent.
-  Sending work into an agent's existing session — so it keeps its context — is
-  a different feature, with its own questions about whose transcript is whose.
+  on, and stops, the declaration as a whole (#330).
+- **A task you give always opens its own session**, even when it names a standing
+  agent. An agent can make a task of what it does in its own conversation (see
+  "Direct work"), but Factory cannot send a task into an existing session — so
+  it keeps its context — which is a different feature, with its own questions
+  about whose transcript is whose.
 - **The socket is the security boundary.** It is `0600` in `.factory/`, and the
   callback token only stops one running agent from closing another's run by
   mistake. Whatever runs as the same user can use it, and is the owner there.

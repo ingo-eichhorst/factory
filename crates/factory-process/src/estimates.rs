@@ -182,7 +182,10 @@ async fn finished_like(
     for task in store.list(&TaskFilter::default()).await? {
         // The end of a run is mirrored onto its task, so a task nobody
         // touched since has no run that ended in the window.
+        // And what a permanent agent did in its own conversation (#476) says
+        // nothing about a task somebody is going to be given.
         let out = task.status != TaskStatus::Done
+            || task.direct.is_some()
             || task.updated_at < from
             || task.labels.contains_key(TRIAGE_LABEL)
             || control_plan::effective_category(task.category.as_deref()) != category
@@ -414,8 +417,11 @@ mod tests {
     fn one_number_means_a_range_around_it_and_never_zero() {
         let time = TimeEstimateRange::about(2400);
         assert_eq!((time.low, time.expected, time.high), (1200, 2400, 3600));
-        for seconds in [1, 2, 3, u64::MAX] {
+        for seconds in [1, 2, 3, TimeEstimateRange::MAX_SECONDS] {
             TimeEstimateRange::about(seconds).validate().unwrap();
+        }
+        for seconds in [TimeEstimateRange::MAX_SECONDS + 1, u64::MAX] {
+            assert!(TimeEstimateRange::about(seconds).validate().unwrap_err().contains("at most a year"));
         }
     }
 

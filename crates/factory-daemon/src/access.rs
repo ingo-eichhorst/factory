@@ -419,6 +419,11 @@ impl Engine {
             | Request::IntakeSecurityReports { .. }
             // What finished work proposes (`#476`): read off tasks and runs.
             | Request::EstimatePropose { .. }
+            // What a standing agent does in its own conversation (`#476`).
+            // It needs no role beyond being that agent: `bind_direct` names
+            // the session from the token, and `L4Service::work` refuses a
+            // caller that has none.
+            | Request::Work(_)
             | Request::TaskGet { .. }
             | Request::TaskList(_)
             | Request::TaskEntries { .. }
@@ -2097,6 +2102,8 @@ mod tests {
             closure: None,
             slot_wait: None,
             deliver: None,
+            direct: None,
+            created_from: None,
         };
         engine.l4.store.create(&task).await.unwrap()
     }

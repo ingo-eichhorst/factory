@@ -19,6 +19,8 @@ impl TimeEstimateRange {
             high: seconds,
         }
     }
+    pub const MAX_SECONDS: u64 = 366 * 24 * 3600;
+
     /// What one number means as a range (#476): give or take half of it. A
     /// range with no width would call every run a miss.
     pub fn about(seconds: u64) -> Self {
@@ -34,6 +36,10 @@ impl TimeEstimateRange {
         }
         if self.low > self.expected || self.expected > self.high {
             return Err("estimate time must be ordered low <= expected <= high".into());
+        }
+        // Past any real piece of work, and below what a date can be moved by.
+        if self.expected > Self::MAX_SECONDS || self.high > 2 * Self::MAX_SECONDS {
+            return Err("an estimate is at most a year".into());
         }
         Ok(())
     }
@@ -632,6 +638,14 @@ pub struct Task {
     /// which reads as no approval, exactly what those tasks had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver: Option<String>,
+    /// Set on a standing agent's own work (`#476`), with the session that does
+    /// it and whether it waits for a person. Such a task is opened and closed
+    /// by that agent and never started by Factory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<crate::direct::DirectMark>,
+    /// The direct task the agent who created this one had open, by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_from: Option<String>,
 }
 
 impl Task {
@@ -764,12 +778,20 @@ pub struct NewTask {
     /// See `Task::deliver`. Only the owner may give it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver: Option<String>,
+    /// See `Task::created_from`. Never on the wire: the daemon knows which
+    /// session asks and what it has open.
+    #[serde(skip)]
+    pub created_from: Option<String>,
 }
 
 /// A partial update. `None` means "leave alone" throughout, so a store can
 /// apply one without reading the task first.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TaskPatch {
+    /// See `Task::direct`. For the daemon's own writes: an edit that carries
+    /// it has it taken out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<crate::direct::DirectMark>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

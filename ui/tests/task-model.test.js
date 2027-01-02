@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
-  CLOSED, columnFor, standing, taskActions, closeReason, closeBody, blockedByFailure, isSettled, failKindLabel, relationLabel,
+  CLOSED, columnFor, standing, taskActions, closeReason, closeBody, blockedByFailure, isSettled, failKindLabel, relationLabel, isDirect, createdFrom,
 } from "../js/task-model.js";
 import { attemptState } from "../js/bench-model.js";
 import { cardNote, cardActions } from "../js/intake-model.js";
@@ -32,6 +32,9 @@ test("a task a budget holds is released, not run", () => {
   const slot = { status: "pending", after: null, slot_wait: { agent: "codex" } };
   assert.equal(taskActions(slot, null).release, false, "a slot is not a person's to release");
   assert.equal(taskActions(slot, null).run, true);
+  // An agent's own work (#476) is nothing Factory starts, held or not.
+  const own = taskActions({ ...held, direct: { agent: "work/watcher" } }, null);
+  assert.deepEqual([own.run, own.release], [false, false]);
 });
 
 test("a task whose run failed sits in Blocked, never Closed, for every fail kind", () => {
@@ -148,4 +151,25 @@ test("the board takes its column from task-model, and the modal offers close and
   assert.match(tasks, /action: "close"/);
   assert.match(tasks, /id="m-reopen"/);
   assert.match(tasks, /\/api\/tasks\/\$\{state\.open\}\/close/);
+});
+
+test("direct work is not started, reopened or answered from here, and its end is offered while it is open (#476)", () => {
+  const open = { id: "d", status: "running", direct: { subject: "demo/watcher" } };
+  assert.deepEqual(taskActions(open, { id: "r" }), { run: false, release: false, anyway: false, cancel: true, close: false, reopen: false });
+  const over = { ...open, status: "done" };
+  assert.deepEqual(taskActions(over, null), { run: false, release: false, anyway: false, cancel: false, close: false, reopen: false });
+  assert.equal(isDirect(open), true);
+  assert.equal(isDirect({ id: "t", status: "running" }), false);
+  assert.equal(standing(open), null, "working needs no second line");
+  const waits = standing({ ...open, direct: { ...open.direct, waiting_since: "2026-01-01T10:00:00Z" } });
+  assert.deepEqual([waits.tone, waits.text], ["wait", "waiting for an answer in its own conversation"]);
+  assert.equal(columnFor(open), "active", "waiting or not, it is under way");
+  assert.equal(failKindLabel("no_result_reported"), "no result was reported");
+});
+
+test("a task made during direct work says which (#476)", () => {
+  const tasks = new Map([["d", { id: "d", title: "Plan the week" }]]);
+  assert.equal(createdFrom({ id: "t", created_from: "d" }, tasks), "Plan the week");
+  assert.equal(createdFrom({ id: "t", created_from: "0123456789" }, tasks), "01234567", "and by its id when it is gone");
+  assert.equal(createdFrom({ id: "t" }, tasks), null);
 });

@@ -44,6 +44,7 @@ mod daily_report;
 mod datasets;
 mod dependencies;
 mod environments;
+mod direct;
 mod doctor;
 mod discovery;
 mod engine;
@@ -71,6 +72,8 @@ mod escalation;
 mod estimates;
 #[cfg(test)]
 mod estimates_tests;
+#[cfg(test)]
+mod direct_tests;
 mod notify;
 mod observation_page;
 mod occupancy;

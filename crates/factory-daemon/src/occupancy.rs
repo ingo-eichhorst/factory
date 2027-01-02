@@ -31,7 +31,7 @@ use crate::l4_spawner::L4Spawner;
 use crate::schedule;
 
 #[cfg(test)]
-use factory_process::occupancy_history::{block_of, blocked_segments, lay_out, window_bounds};
+use factory_process::occupancy_history::{block_of, blocked_segments, lay_out, on_the_clock, window_bounds};
 #[cfg(test)]
 use factory_process::occupancy_history::{busy_seconds, blocked_seconds, pack_lanes, MAX_MINUTES};
 /// Bound the number of planned firings drawn for one schedule.
@@ -746,9 +746,7 @@ mod tests {
             attempt: 1,
             from: at(from),
             to: to.map(at),
-            estimate_seconds: None,
-            lane: 0,
-            segments: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -815,28 +813,35 @@ mod tests {
             queued_at: None,
             scheduled_for: None,
             fail_kind: None,
+            direct: None,
         }
     }
 
     #[test]
-    fn an_open_run_carries_the_tasks_estimate_but_a_finished_one_does_not() {
-        assert_eq!(
-            block_of(&run(None), Some("estimated"), Some(900), Vec::new()).estimate_seconds,
-            Some(900)
-        );
-        assert_eq!(
-            block_of(&run(Some(60)), Some("finished"), Some(900), Vec::new()).estimate_seconds,
-            None
-        );
+    fn an_estimate_says_when_to_expect_an_open_run_and_where_it_was_used_up() {
+        let placed = |to: Option<i64>, newest: Option<u64>, now: i64| {
+            let mut block = block_of(&run(to), Some("slow"), Some(60), Vec::new());
+            on_the_clock(&mut block, newest, at(now));
+            assert_eq!(block.estimate_seconds, Some(60), "the first one, whatever became of it");
+            (block.passed_at, block.expected_end)
+        };
+        assert_eq!(placed(None, None, 30), (None, Some(at(60))));
+        assert_eq!(placed(None, None, 120), (Some(at(60)), None), "it stays where it was and does not follow now");
+        assert_eq!(placed(None, Some(300), 120), (Some(at(60)), Some(at(300))), "the agent expects it later");
+        assert_eq!(placed(None, Some(u64::MAX), 30), (None, None), "no clock has that moment, and the chart goes on");
+        assert_eq!(placed(Some(50), None, 120), (None, None));
+        assert_eq!(placed(Some(90), Some(300), 120), (Some(at(60)), None), "a run that ended is expected no more");
     }
 
     #[test]
-    fn an_exceeded_estimate_stays_fixed_instead_of_following_now() {
-        let projected = block_of(&run(None), Some("slow"), Some(60), Vec::new());
-        let expected_end =
-            projected.from + Duration::seconds(projected.estimate_seconds.unwrap() as i64);
-        assert!(expected_end < at(120));
-        assert_eq!(projected.estimate_seconds, Some(60));
+    fn a_card_has_the_beginning_of_what_a_run_ended_with() {
+        let mut ended = run(Some(60));
+        assert_eq!(block_of(&ended, None, None, Vec::new()).result, None);
+        ended.result = Some(format!("  {}", "ä".repeat(400)));
+        let result = block_of(&ended, None, None, Vec::new()).result.unwrap();
+        assert_eq!((result.chars().count(), result.ends_with('…')), (281, true));
+        ended.error = Some("it broke".into());
+        assert_eq!(block_of(&ended, None, None, Vec::new()).result.as_deref(), Some("it broke"));
     }
 
     #[test]

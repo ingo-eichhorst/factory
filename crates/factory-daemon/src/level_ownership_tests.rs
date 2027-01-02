@@ -108,6 +108,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("artifacts.rs", L4),
     ("notify.rs", L4),
     ("escalation.rs", L4),
+    ("direct.rs", L4), // what a standing agent does in its own conversation (#476): L4Service over its own tasks, runs and liveness record
     ("estimates.rs", L4), // no task without an estimate (#476): L4Service over its own tasks and runs
     ("outbox.rs", L4), // every message to the owner (#463): L4Service over its own two tables
     ("outbox_manager.rs", L4), // the orchestrator's turn before the owner's (#463): the outbox's rows, the decision tasks and the policy file's standing rules

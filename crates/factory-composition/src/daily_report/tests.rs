@@ -88,6 +88,8 @@ fn task(id: &str, scope: &str, title: &str) -> Task {
         closure: None,
         slot_wait: None,
         deliver: None,
+        created_from: None,
+        direct: None,
     }
 }
 

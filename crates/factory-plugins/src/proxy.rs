@@ -292,6 +292,7 @@ mod tests {
             policy_frameworks: Vec::new(),
             goal: None,
             quality: Vec::new(),
+            own_work: None,
         };
         let wire = WireContext::from(&ctx);
         assert_eq!(wire.factory_guide, ctx.factory_guide());
@@ -313,7 +314,7 @@ mod tests {
             scope: "demo".into(), agent_name: "shell".into(), cwd: "/tmp/workspace".into(),
             factory_bin: "/tmp/factory".into(), socket: "/tmp/factory.sock".into(),
             callback_url: None, guides_dir: "/tmp/guides".into(), identity_token: None,
-            role: None, policy_frameworks: vec![], goal: None, quality: vec![],
+            role: None, policy_frameworks: vec![], goal: None, quality: vec![], own_work: None,
             task: Some(TaskBinding {
                 estimate: None,
                 task: (&task).try_into().unwrap(), run_id: "r2".into(), attempt: 2,

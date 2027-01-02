@@ -87,8 +87,11 @@ impl L4Service<'_> {
         }
         match (&patch.estimate, patch.estimate_seconds) {
             (Some(estimate), _) => estimate.validate().map_err(FactoryError::BadRequest)?,
-            (None, Some(0)) => return Err(FactoryError::BadRequest("a task estimate must be at least one second".into())),
-            (None, Some(seconds)) => patch.estimate = Some(Estimate::about(seconds)),
+            (None, Some(seconds)) => {
+                let estimate = Estimate::about(seconds);
+                estimate.validate().map_err(FactoryError::BadRequest)?;
+                patch.estimate = Some(estimate);
+            }
             (None, None) => {}
         }
         patch.estimate_origin = Some(EstimateOrigin::given(by_agent));
@@ -116,8 +119,9 @@ impl L4Service<'_> {
     /// either way: a run must never fail over its estimate, and one left unacknowledged would.
     pub(crate) async fn agents_estimate(&self, run: &Run, report: &TaskReport) -> Result<(Option<Estimate>, bool)> {
         match report.estimate_seconds {
-            Some(0) => Err(FactoryError::BadRequest("an estimate is at least one second".into())),
             Some(seconds) => {
+                let said = Estimate::about(seconds);
+                said.validate().map_err(FactoryError::BadRequest)?;
                 let over = report.status.is_some_and(RunStatus::is_terminal);
                 let asked = run.estimate_asked && Utc::now() - run.started_at <= ASKED_FOR;
                 let note = if run.agent_estimate.is_some() {
@@ -125,7 +129,7 @@ impl L4Service<'_> {
                 } else if over || !(run.status == RunStatus::Dispatching || asked) {
                     "an estimate was not taken: it came after the first report, when it is no forecast any more"
                 } else {
-                    return Ok((Some(Estimate::about(seconds)), false));
+                    return Ok((Some(said), false));
                 };
                 self.entry(&run.task_id, TaskEntry::new("daemon", "estimate", note).in_run(&run.id)).await;
                 Ok((None, false))

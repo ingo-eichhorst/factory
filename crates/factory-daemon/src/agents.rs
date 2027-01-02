@@ -6,7 +6,8 @@
 //! is still there.
 
 use chrono::Utc;
-use factory_core::adapter::agent::{Agent, AgentContext, LiveConversation};
+use factory_agents::roster::TrackWork;
+use factory_core::adapter::agent::{Agent, AgentContext, LiveConversation, OwnWork};
 use factory_core::adapter::runtime::{owner_labels, write_labels, AgentRuntime, RuntimeStatus, Screen, StartRequest};
 use factory_core::agent::{
     AgentSession, AgentState, AttachTarget, HarnessChoice, HarnessChosen, KeptInstance, KeptUp, Lifetime, MovedInstance,
@@ -449,6 +450,13 @@ impl L3Service<'_> {
             // standing agent's guide is written once and kept for its whole
             // life, so any status in it would soon be a stale claim.
             quality: Vec::new(),
+            // How its own work is kept as tasks (`#476`): agreed at its
+            // start, because a session keeps the guide it began with. The
+            // daemon still asks the declaration on every call.
+            own_work: Some(OwnWork {
+                track: if adapter.tracks_own_work() { decl.track_work() } else { TrackWork::Off },
+                instance,
+            }),
         };
 
         // `#340`: a standing codex agent whose model the backend does not
@@ -1086,6 +1094,15 @@ impl L3Service<'_> {
             now.is_some_and(|now| now.state.is_live() && now.started_at == agent.started_at).then_some(reading)
         });
         futures_util::stream::iter(asked).buffer_unordered(USAGE_AT_ONCE).filter_map(|r| async { r }).collect().await
+    }
+
+    /// What one instance's session has used by now. `None` when it is not up,
+    /// or runs on a harness that starts no model.
+    pub(crate) async fn usage_now(&self, subject: &str) -> Result<Option<StandingAgentUsage>> {
+        match self.state.agents.get_agent(subject).await? {
+            Some(agent) => Ok(self.read_usage(&agent).await),
+            None => Ok(None),
+        }
     }
 
     /// The harness conversation a live instance is in, or why none is
@@ -2181,6 +2198,8 @@ pub(crate) mod tests {
             closure: None,
             slot_wait: None,
             deliver: None,
+            direct: None,
+            created_from: None,
         };
         let task = engine.l4.store.create(&task).await.unwrap();
         let run = engine
@@ -2400,7 +2419,7 @@ pub(crate) mod tests {
     }
 
     impl StubRuntime {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             Self {
                 tx: std::sync::Mutex::new(None),
                 starts: std::sync::Mutex::new(Vec::new()),
@@ -2634,7 +2653,7 @@ pub(crate) mod tests {
 
     /// The same engine over a store and a runtime that outlive it: a second
     /// one built over both is a daemon restarted under sessions still running.
-    fn recording_engine_over(
+    pub(crate) fn recording_engine_over(
         scope_yaml: &str,
         root: &std::path::Path,
         stub: Arc<StubRuntime>,
@@ -4192,6 +4211,8 @@ pub(crate) mod tests {
             closure: None,
             slot_wait: None,
             deliver: None,
+            direct: None,
+            created_from: None,
         };
         engine.l4.store.create(&task).await.unwrap();
 
