@@ -81,7 +81,16 @@ impl Words {
             Some(Class::Report) => self.pick("entries for the record", "Einträge zur Kenntnis"),
             None => self.pick("messages", "Meldungen"),
         };
-        format!("{} {n} {what}", icon(class.unwrap_or(Class::Update)))
+        format!("{n} {what}")
+    }
+    /// What a mail about one message of `class` begins with.
+    fn label(&self, class: Class) -> &'static str {
+        match class {
+            Class::Urgent => self.pick("Urgent", "Dringend"),
+            Class::Question => self.pick("Needs you", "Braucht dich"),
+            Class::Update => self.pick("Update", "Neuigkeit"),
+            Class::Report => self.pick("For the record", "Zur Kenntnis"),
+        }
     }
     fn waiting(&self, class: Class) -> &'static str {
         match class {
@@ -94,6 +103,11 @@ impl Words {
     fn in_scope(&self, scope: &str) -> String {
         format!("{} {scope}", self.pick("in scope", "im Scope"))
     }
+    /// The word on the button below options to tick. The text that says to
+    /// press it has it from here too.
+    fn send(&self) -> &'static str {
+        self.pick("Send", "Senden")
+    }
     /// How to answer what offers `choice`, with a button for each option or
     /// without.
     fn how(&self, choice: Option<&Choice>, buttons: bool) -> String {
@@ -105,7 +119,7 @@ impl Words {
             (Language::En, false, true) => "Press a button, or reply to this message with a number or in your own words.".into(),
             (Language::En, false, false) => "Reply to this message with a number or in your own words.".into(),
             (Language::En, true, true) => {
-                format!("Tick {count} of them and press Send, or reply to this message with their numbers, such as 1 3, or in your own words.")
+                format!("Tick {count} of them and press {}, or reply to this message with their numbers, such as 1 3, or in your own words.", self.send())
             }
             (Language::En, true, false) => {
                 format!("Pick {count} of them: reply to this message with their numbers, such as 1 3, or in your own words.")
@@ -113,7 +127,7 @@ impl Words {
             (Language::De, false, true) => "Drück einen Knopf oder antworte auf diese Nachricht mit einer Nummer oder in eigenen Worten.".into(),
             (Language::De, false, false) => "Antworte auf diese Nachricht mit einer Nummer oder in eigenen Worten.".into(),
             (Language::De, true, true) => {
-                format!("Hake {count} davon an und drück „Send“, oder antworte auf diese Nachricht mit den Nummern, etwa 1 3, oder in eigenen Worten.")
+                format!("Hake {count} davon an und drück „{}“, oder antworte auf diese Nachricht mit den Nummern, etwa 1 3, oder in eigenen Worten.", self.send())
             }
             (Language::De, true, false) => {
                 format!("Wähle {count} davon: Antworte auf diese Nachricht mit den Nummern, etwa 1 3, oder in eigenen Worten.")
@@ -204,6 +218,17 @@ fn icon(class: Class) -> &'static str {
         Class::Question => "❓",
         Class::Update => "ℹ️",
         Class::Report => "📄",
+    }
+}
+
+/// The button that sends what is ticked of `choice`, so far `ticked` of them.
+pub fn send_button(language: Language, choice: &Choice, ticked: usize) -> String {
+    let words = Words(language);
+    let send = words.send();
+    match ticked {
+        0 if choice.least() == 0 => format!("{send}: {}", words.pick("none of them", "nichts davon")),
+        0 => send.to_string(),
+        n => format!("{send} ({n})"),
     }
 }
 
@@ -318,13 +343,32 @@ pub fn single(shown: Shown<'_>, frame: &Frame<'_>) -> String {
     parts.join("\n\n")
 }
 
+/// The class of all of them, if they have one.
+fn shared_class(messages: &[Shown<'_>]) -> Option<Class> {
+    messages.first().map(|s| s.message.class).filter(|c| messages.iter().all(|s| s.message.class == *c))
+}
+
+/// What a mail with these messages is called: what it is, and of a single one
+/// what about -- unless the channel may not carry that.
+pub fn subject(messages: &[Shown<'_>], frame: &Frame<'_>) -> String {
+    let words = Words(frame.language);
+    let [Shown { message, reduced }] = messages else { return words.heading(shared_class(messages), messages.len()) };
+    let scope = message.item.scope.as_deref();
+    let said = if *reduced {
+        format!("{}{}", words.waiting(message.class), scope.map(|s| format!(" {}", words.in_scope(s))).unwrap_or_default())
+    } else {
+        format!("{}: {}{}", words.label(message.class), one_line(&message.item.title), scope.map(|s| format!(" ({s})")).unwrap_or_default())
+    };
+    if message.sends > 0 { format!("{}: {said}", words.pick("Reminder", "Erinnerung")) } else { said }
+}
+
 /// Several messages as one: by scope, in the order given within each, a
 /// title, a line of text and a link each -- and how many more there are when
 /// they do not all fit.
 pub fn list(messages: &[Shown<'_>], frame: &Frame<'_>) -> String {
     let words = Words(frame.language);
-    let class = messages.first().map(|s| s.message.class).filter(|c| messages.iter().all(|s| s.message.class == *c));
-    let mut out = words.heading(class, messages.len());
+    let class = shared_class(messages);
+    let mut out = format!("{} {}", icon(class.unwrap_or(Class::Update)), words.heading(class, messages.len()));
 
     // The scopes in the order of their first message, so the oldest and the
     // urgent stay on top.
@@ -496,6 +540,19 @@ mod tests {
     }
 
     #[test]
+    fn a_mail_is_called_what_it_is_and_a_reduced_one_by_no_title() {
+        let mut asked = question();
+        assert_eq!(subject(&[open(&asked)], &frame(Language::De)), "Braucht dich: Deploy the site (demo)");
+        let reduced = Shown { message: &asked, reduced: true };
+        assert_eq!(subject(&[reduced], &frame(Language::En)), "A question is waiting in scope demo");
+        let more = [plain("a", "site"), plain("b", "app")];
+        assert_eq!(subject(&[open(&more[0]), open(&more[1])], &frame(Language::De)), "2 Neuigkeiten");
+        assert_eq!(subject(&[open(&more[0]), reduced], &frame(Language::En)), "2 messages");
+        went(&mut asked, "mail", true, at("2026-11-02T09:00:00Z"));
+        assert_eq!(subject(&[open(&asked)], &frame(Language::En)), "Reminder: Needs you: Deploy the site (demo)");
+    }
+
+    #[test]
     fn a_reminder_and_a_fallback_say_what_they_are() {
         let mut asked = question();
         went(&mut asked, "phone", true, at("2026-11-02T09:00:00Z"));
@@ -512,6 +569,20 @@ mod tests {
         asked.item.recommendation = Some("Frankfurt".into());
         let said = single(open(&asked), &frame(Language::En));
         assert!(said.contains("Why you: it costs money\n\nTried: compared the prices\n\nRecommended: Frankfurt"), "{said}");
+    }
+
+    /// A phone shows both, one below the other.
+    #[test]
+    fn the_button_that_sends_the_ticks_is_called_what_the_text_calls_it() {
+        let mut several = question();
+        several.item.choice = Some(Choice { options: ["a", "b", "c"].map(String::from).to_vec(), multi: true, ..Default::default() });
+        let choice = several.item.choice.clone().unwrap();
+        for (language, quoted, button, none) in [(Language::En, "press Send,", "Send", "Send: none of them"), (Language::De, "drück „Senden“,", "Senden", "Senden: nichts davon")] {
+            let said = single(open(&several), &Frame { buttons: true, ..frame(language) });
+            assert!(said.contains(quoted), "{said}");
+            assert_eq!((send_button(language, &choice, 0), send_button(language, &choice, 2)), (none.into(), format!("{button} (2)")));
+            assert_eq!(send_button(language, &Choice { min: Some(1), ..choice.clone() }, 0), button);
+        }
     }
 
     #[test]
