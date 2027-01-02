@@ -3362,6 +3362,25 @@ pub struct ReportPreview {
     /// The same as a web page, for a mail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html: Option<String>,
+    /// How many messages are kept for it.
+    #[serde(default)]
+    pub waiting: usize,
+    /// The one before it, while the owner does not have that: what the `note`
+    /// says, for a reader with words of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<LastReport>,
+}
+
+/// A daily report that did not arrive, or of which nobody knows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LastReport {
+    pub day: chrono::NaiveDate,
+    pub state: factory_process::owner_messages::report::State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    /// Why, as the channel reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// What became of a test.

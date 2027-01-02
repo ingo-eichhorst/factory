@@ -19,8 +19,8 @@ import { pageDetail } from "./detail.js";
 import { formatUnitValue } from "./goals-model.js";
 import {
   CLASSES, MATCH, METRICS,
-  abilities, blockOf, bridgeState, channelKind, channelOf, classLabel, clone, differences, fallbackOf, figuresOf, get, hasWords, isDirty, isOpen, isUnanswered,
-  keepMine, kindLabel, listText, moveRule, newRule, put, putFallback, putRepeat, putRoute, putSend, quietText, receive, refusal,
+  abilities, blockOf, bridgeState, channelKind, channelOf, classLabel, clone, differences, fallbackOf, figuresOf, framed, get, goesWithReport, hasWords,
+  isDirty, isOpen, isUnanswered, keepMine, kindLabel, lastReport, listText, moveRule, newRule, put, putFallback, putRepeat, putRoute, putSend, quietText, receive, refusal,
   repeatKind, repeatText, reportedAt, ruleText, sendKind, sendText, sourceLabel, spanText, starter, stateOf, story, takeTheirs,
   testResult, titleOf,
 } from "./notifications-model.js";
@@ -43,7 +43,9 @@ let limit = PAGE;
 let preview = null;     // { preview } or { error }
 let rules = null;       // { rules } or { error }
 let figures = null;     // { values, at }
-const tests = new Map(); // class -> { tone, text }
+const tests = new Map(); // class, or REPORT -> { tone, text }
+/// The daily report's place among the settings, and among the tests.
+const REPORT = "daily_report";
 
 /// The page's part of the address: the tab, and for the messages which of them.
 export const notificationTabs = pageTabs(TABS, "Notifications");
@@ -117,7 +119,9 @@ function render() {
     { id: "rules", label: "Standing rules", els: [$("notif-rules")] },
   ]);
   setHtml($("notif-messages"), messagesHtml());
-  setHtml($("notif-next"), nextHtml());
+  // Two hosts: a bundle that changed does not reload the report somebody reads.
+  setHtml($("notif-bundles"), bundlesHtml());
+  setHtml($("notif-report"), reportHtml());
   setHtml($("notif-rules"), rulesHtml());
   drawSettings();
 }
@@ -238,19 +242,39 @@ export function storyHtml(message, sends, inEffect, now = new Date()) {
 
 // ------------------------------------------------------------------ next
 
-function nextHtml() {
+function bundlesHtml() {
   if (form && !block()) return offHtml();
   if (!preview) return `<div class="empty">loading…</div>`;
   if (preview.error) return `<section><p class="empty">${esc(preview.error)}</p></section>`;
-  const { bundles, report } = preview.preview;
+  const { bundles } = preview.preview;
   const cards = bundles.map((b) => `<section class="notif-next"><h3>${classTag(b.class)} ${b.messages ? `${b.messages} ${b.messages === 1 ? "message" : "messages"}, ${timeText(b.at)} on ${esc(b.channel)}` : `nothing waits; next time ${timeText(b.at)} on ${esc(b.channel)}`}</h3>
       ${b.texts.map((t) => `<div class="notif-text">${esc(t)}</div>`).join("")}</section>`).join("");
   return `<p class="sub notif-lead">What is collected, as it would read if it went now. What goes at once is not collected, so it is not here.</p>
-    ${cards || `<section><p class="empty">No class is collected: each message goes at once.</p></section>`}${reportHtml(report)}`;
+    ${cards || `<section class="notif-next"><p class="empty">Nothing is collected for set times: each message goes at once or with the daily report.</p></section>`}`;
 }
 
-function reportHtml(report) {
-  return `<section class="notif-next"><h3>The daily report</h3><p class="sub">${esc(report.note || "There is none.")}</p></section>`;
+/// The next daily report as it would read now: for a mail its page and its
+/// text, for a chat the text, which is all that goes there.
+function reportHtml() {
+  const report = preview?.preview?.report;
+  if (!report || (form && !block())) return "";
+  if (!report.built) {
+    const kept = report.waiting ? ` ${report.waiting === 1 ? "One message is" : `${report.waiting} messages are`} kept for it and listed under Messages.` : "";
+    return `<section class="notif-next"><h3>The daily report</h3><p>There is none: it has no channel and no time yet.${kept}</p>
+      <p><button type="button" class="btn" data-do="to-report">Set it up</button></p></section>`;
+  }
+  const kind = form?.view.channels.find((c) => c.name === report.channel)?.kind;
+  const last = lastReport(report.last);
+  const text = `<div class="notif-text" tabindex="0" role="region" aria-label="The report as plain text" data-keep-scroll="report">${esc(report.text)}</div>`;
+  // No `allow-` at all: no script, no form, no window, and an origin of its own.
+  const letter = kind === "email"
+    ? `<dl class="notif-facts"><dt>Subject</dt><dd>${esc(report.subject)}</dd></dl>
+      <div class="notif-letter"><figure><figcaption>As the mail looks</figcaption><iframe class="notif-mail" sandbox="" title="The report as the mail looks" srcdoc="${esc(framed(report.html || ""))}"></iframe></figure>
+        <figure><figcaption>As its plain text</figcaption>${text}</figure></div>
+      <p class="sub">The links work in the mail, not in this preview.</p>`
+    : `<p class="sub">${esc(channelKind(kind || "a chat"))} gets it as this text. A mail has more room, and every section whole.</p>${text}`;
+  return `<section class="notif-next notif-report"><h3>The daily report, ${timeText(report.at)} on ${esc(report.channel)}</h3>
+    ${last ? `<p class="notif-where">${stat({ tone: last.tone, label: last.text }, " notif-said")}</p>` : ""}${letter}</section>`;
 }
 
 // ---------------------------------------------------------------- rules
@@ -343,9 +367,9 @@ function classCard({ id, label, what }) {
   const reference = (name) => form.view.channels.find((c) => c.name === name);
   // Only a channel with a bridge is ever waited for; what is set is shown.
   const waits = fallback && (reference(channel)?.bridge || own?.fallback_after !== undefined || refused?.field === at("fallback_after"));
-  const why = !form.base.block ? "Save first." : "";
-  const tryOn = [channel, fallback].filter((c, i, all) => c && all.indexOf(c) === i && reference(c)).map((c) =>
-    `<button type="button" class="btn" data-test="${id}" data-channel="${esc(c)}"${why ? ` disabled title="${why}"` : ""}>Send a test on ${esc(c)}</button>`).join("");
+  const withReport = goesWithReport(id, draft)
+    ? draft.daily_report ? `On ${esc(draft.daily_report.channel)}, with the report, and not on the channel above.` : "There is no daily report yet, so these are only kept and listed here."
+    : "";
   return `<section class="notif-card" aria-labelledby="nc-${id}"><h3 id="nc-${id}">${classTag(id)} <span class="sub">${what}</span></h3><div class="nf-grid">
     ${field(at("channel"), "Channel", pick(at("channel"), own?.channel ?? "", [...(id === "question" ? (own?.channel ? [] : [["", "pick one"]]) : [["", `like questions (${channelOf(draft, "question") || "none"})`]]), ...channels], { route: id, key: "channel" }))}
     ${field(at("fallback"), "If that does not work", pick(at("fallback"), borrowed ? "" : own?.fallback || "-", [...(borrowed ? [["", `like questions (${fallback || "nothing else"})`]] : []), ["-", "nothing else"], ...channels.filter(([c]) => c !== channel || c === own?.fallback)], { route: id, key: "fallback" }))}
@@ -353,16 +377,25 @@ function classCard({ id, label, what }) {
     ${field(at("send"), "When", `${pick(at("send"), form_, [["", `default: ${sendText(normal.send)}`], ["now", "at once"], ["at", "at set times"], ["every", "every so often"], ...late], { route: id, key: "send", part: "form" })}
       ${form_ === "at" ? textBox(`${at("send")}.at`, listText(own.send.at), { route: id, key: "send", part: "at" }, "12:00, 18:00", ` aria-label="${label}: at these times"`) : ""}
       ${form_ === "every" ? textBox(`${at("send")}.every`, own.send.every, { route: id, key: "send", part: "every" }, "4h", ` aria-label="${label}: how often"`) : ""}`,
-    form_ === "at" ? "Times of day, such as 12:00, 18:00." : form_ === "every" ? "Counted from midnight: 30m, 4h." : "")}
+    form_ === "at" ? "Times of day, such as 12:00, 18:00." : form_ === "every" ? "Counted from midnight: 30m, 4h." : withReport)}
     ${field(at("quiet_hours"), "In the quiet hours", pick(at("quiet_hours"), own?.quiet_hours ?? "", [["", `default: ${quietText(normal.quiet_hours)}`], ["respect", quietText("respect")], ["ignore", quietText("ignore")]], { route: id, key: "quiet_hours" }))}
     ${field(at("repeat"), "Said again while it is open", `${pick(at("repeat"), again, [["", `default: ${repeatText(normal.repeat)}`], ["never", "never"], ["on", "until you read or answer it"]], { route: id, key: "repeat", part: "form" })}
       ${again === "on" ? `<span class="nf-pair">every ${textBox(`${at("repeat")}.every`, own.repeat.every, { route: id, key: "repeat", part: "every" }, "24h", ` aria-label="${label}: said again after"`)} at most ${textBox(`${at("repeat")}.max`, own.repeat.max, { route: id, key: "repeat", part: "max" }, "3", ` inputmode="numeric" aria-label="${label}: how many times at most"`)} times</span>` : ""}`)}
-    </div><div class="notif-test"><div class="row-btns">${tryOn}</div>${why && tryOn ? `<span class="sub">Save first: a test goes out as the saved settings say.</span>` : ""}
-      <span role="status" data-said="${id}">${saidHtml(id)}</span></div></section>`;
+    </div>${testsHtml(id, [channel, fallback])}</section>`;
 }
 
-const saidHtml = (cls) => {
-  const test = tests.get(cls);
+/// "Send a test on ..." for each of `channels` that is there, and what came of
+/// the last one. `place` is a class or the daily report.
+function testsHtml(place, channels) {
+  const why = !form.base.block ? "Save first." : "";
+  const there = channels.filter((c, i) => c && channels.indexOf(c) === i && form.view.channels.some((known) => known.name === c));
+  const buttons = there.map((c) => `<button type="button" class="btn" data-test="${place}" data-channel="${esc(c)}"${why ? ` disabled title="${why}"` : ""}>Send a test on ${esc(c)}</button>`).join("");
+  return `<div class="notif-test"><div class="row-btns">${buttons}</div>${why && buttons ? `<span class="sub">Save first: a test goes out as the saved settings say.</span>` : ""}
+      <span role="status" data-said="${place}">${saidHtml(place)}</span></div>`;
+}
+
+const saidHtml = (place) => {
+  const test = tests.get(place);
   return test ? stat({ tone: test.tone, label: test.text }, " notif-said") : "";
 };
 
@@ -394,13 +427,15 @@ function managerHtml() {
 }
 
 function dailyHtml() {
-  const { draft, view } = form;
+  const { draft, base, view } = form;
   const daily = draft.daily_report;
+  const isMail = view.channels.find((c) => c.name === daily?.channel)?.kind === "email";
   return `<section class="notif-card"><h3>The daily report</h3>
-    ${tick("daily_report", !!daily, "Send a daily report", { toggle: "daily_report" })}
-    ${view.without_effect.includes("daily_report") ? `<p class="sub warn">This is kept, but nothing sends a daily report yet.</p>` : ""}
-    ${daily ? `<div class="nf-grid">${field("daily_report.channel", "Channel", pick("daily_report.channel", daily.channel, channelOptions(), { path: "daily_report.channel" }))}
-      ${field("daily_report.at", "At", textBox("daily_report.at", daily.at, { path: "daily_report.at" }, "07:30"))}</div>` : ""}</section>`;
+    ${tick(REPORT, !!daily, "Send a daily report", { toggle: REPORT })}
+    <p class="sub">What needs you, what the manager decided, what failed, what was finished, the deadlines ahead and the cost. It comes on a quiet day too: when it is missing, something is wrong.</p>
+    ${daily ? `<div class="nf-grid">${field("daily_report.channel", "Channel", pick("daily_report.channel", daily.channel, channelOptions(), { path: "daily_report.channel" }), isMail ? "As a mail, with every section whole." : "As a text. What is too long for a chat is counted; a mail has all of it.")}
+      ${field("daily_report.at", "At", textBox("daily_report.at", daily.at, { path: "daily_report.at" }, "07:30"), "Once a day, also in the quiet hours. The first one comes at the next such time.")}</div>
+      ${testsHtml(REPORT, [daily.channel])}${base.block?.daily_report ? `<p><button type="button" class="linklike" data-do="to-next">See the next one as it would read</button></p>` : ""}` : ""}</section>`;
 }
 
 function sensitiveHtml() {
@@ -529,7 +564,7 @@ function toggle(what, on) {
   const fresh = {
     quiet_hours: { from: "21:00", until: "08:00" },
     manager_first: { max_wait: "30m" },
-    daily_report: { channel: channelOf(draft, "report"), at: "07:30" },
+    daily_report: { channel: view.channels.find((c) => c.kind === "email")?.name || channelOf(draft, "report"), at: "07:30" },
   };
   if (what === "sensitive") {
     if (on) delete draft.sensitive;
@@ -583,21 +618,22 @@ async function switchOff() {
 const TEST_WAIT_MS = 3000;
 const TEST_TRIES = 40;
 
-async function sendTest(cls, channel) {
+async function sendTest(place, channel) {
   const mine = { tone: "run", text: `Sending on ${channel}…` };
   // Into its own place: the form around it may be in somebody's hands by now.
   const say = (result) => {
     Object.assign(mine, result);
-    if (tests.get(cls) === mine) setHtml($("notif-form")?.querySelector(`[data-said="${cls}"]`), saidHtml(cls));
+    if (tests.get(place) === mine) setHtml($("notif-form")?.querySelector(`[data-said="${place}"]`), saidHtml(place));
   };
-  tests.set(cls, mine);
+  tests.set(place, mine);
   drawSettings({ force: true });
+  const cls = place === REPORT ? "report" : place;
   const answer = await attempt(async () => (await api("/api/notifications/test", { method: "POST", body: JSON.stringify({ class: cls, channel }) })).test);
   if (answer.error && !answer.channel) return say({ tone: "bad", text: answer.error });
   let result = testResult(answer, null);
   say(result);
   // A channel with a bridge says later what became of it.
-  for (let n = 0; result.wait && answer.delivery && n < TEST_TRIES && tests.get(cls) === mine; n += 1) {
+  for (let n = 0; result.wait && answer.delivery && n < TEST_TRIES && tests.get(place) === mine; n += 1) {
     await new Promise((r) => { setTimeout(r, TEST_WAIT_MS); });
     const delivery = await attempt(async () => (await api(`/api/notifications/test/${encodeURIComponent(answer.delivery)}`)).delivery || {});
     result = testResult(answer, delivery.error && !delivery.state ? null : delivery);
@@ -622,10 +658,21 @@ function act(what, button) {
     case "mine": form = keepMine(form); refused = null; render(); redraw(); return;
     case "off": void switchOff(); return;
     case "here": draft.link_base = globalThis.location.origin; redraw("link_base"); return;
+    case "to-next": openTab("next"); return;
+    case "to-report": openTab("settings"); $(idOf(REPORT))?.focus(); return;
     case "add-rule": draft.rules = [...(draft.rules || []), newRule()]; redraw(`rules.${draft.rules.length - 1}.kind`); return;
     case "remove-rule": draft.rules = draft.rules.filter((_, i) => i !== n); refused = null; redraw("add-rule"); return;
     default:
   }
+}
+
+/// Another tab of this page, from a button on it: an address of its own, as if
+/// it was picked above.
+function openTab(tab) {
+  notificationTabs.open(tab);
+  writeHash();
+  render();
+  void loadNotifications();
 }
 
 export function wireNotifications() {

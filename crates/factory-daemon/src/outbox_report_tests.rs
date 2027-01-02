@@ -205,8 +205,13 @@ async fn a_failed_one_is_tried_again_and_the_next_says_that_it_did_not_arrive() 
     }
     let failed = |journal: Vec<TaskEntry>| journal.iter().filter(|e| e.kind == "daily_report_failed").count();
     assert_eq!(failed(rig.outbox_journal().await), 4);
-    let note = rig.preview(at("2026-11-02T07:00:00Z")).await.report.note.unwrap();
+    let preview = rig.preview(at("2026-11-02T07:00:00Z")).await.report;
+    let note = preview.note.unwrap();
     assert!(note.contains("2026-11-02, was not sent") && note.contains("554"), "{note}");
+    // The same for the page, which has words of its own.
+    let last = preview.last.unwrap();
+    assert_eq!((last.day.to_string().as_str(), last.state, last.channel.as_deref(), preview.waiting), ("2026-11-02", om::report::State::Failed, Some("mail"), 1));
+    assert!(last.error.unwrap().contains("554"));
     rig.server.mode(Mode::Takes);
     rig.report("2026-11-02T12:00:00Z").await;
     assert!(rig.reports().is_empty(), "given up is given up until the next morning");
@@ -346,6 +351,7 @@ async fn without_a_daily_report_in_the_block_there_is_none_and_switched_on_again
     rig.report("2026-11-02T06:30:00Z").await;
     let preview = rig.preview(at("2026-11-02T06:30:00Z")).await.report;
     assert!(!preview.built && preview.note.unwrap().contains("no daily_report:"));
+    assert!(preview.last.is_none() && preview.waiting == 0);
     let _ = set(&rig, BLOCK).await;
     rig.report("2026-11-09T12:00:00Z").await;
     assert!(rig.reports().is_empty(), "not for the days between");

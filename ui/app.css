@@ -2330,6 +2330,14 @@ section + .show-all, .notif-list + .show-all { margin-block: var(--sp-3); }
 .notif-next { margin-bottom: var(--sp-3); }
 .notif-next h3 .tag { margin-right: 6px; }
 .notif-next > .notif-text { margin: var(--sp-3) 14px; }
+section.notif-next > :is(p, dl):not(.empty) { margin: var(--sp-3) 14px; }
+.notif-letter { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: var(--sp-3); margin: var(--sp-3) 14px; }
+.notif-letter figure { display: flex; flex-direction: column; margin: 0; min-width: 0; }
+.notif-letter figcaption { margin-bottom: 4px; font-size: var(--fs-2); color: var(--muted); }
+/* A mail program's ground, whatever the theme here: the mail names no colours. */
+.notif-mail { width: 100%; height: min(70vh, 640px); border: 1px solid var(--line); border-radius: var(--r-1); background: #fff; color-scheme: light; }
+.notif-report .notif-text { max-width: none; max-height: min(70vh, 640px); overflow: auto; }
+.notif-letter .notif-text { flex: 1; }
 .notif-options { margin: 4px 0 var(--sp-3); padding-left: 24px; font-size: var(--fs-3); }
 .notif-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px var(--sp-4); margin: var(--sp-2) 0 0; font-size: var(--fs-2); }
 .notif-facts dt { color: var(--muted); }
@@ -2369,6 +2377,7 @@ section.notif-card > :is(p, dl) { margin: 0 0 var(--sp-2); max-width: 86ch; }
 .notif-card > .checkrow { margin-bottom: var(--sp-1); }
 .notif-card > .checkrow ~ .nf-grid { margin-top: var(--sp-3); }
 .notif-test { margin-top: var(--sp-3); display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--sp-3); }
+section.notif-card > .notif-test + p { margin-top: var(--sp-3); }
 .stat.notif-said { white-space: normal; }
 .notif-scopes { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px var(--sp-3); margin: var(--sp-2) 0 0; }
 .notif-channels { list-style: none; margin: 0 0 var(--sp-2); padding: 0; font-size: var(--fs-2); }

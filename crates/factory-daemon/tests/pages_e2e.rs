@@ -584,6 +584,8 @@ fn the_notifications_page_changes_where_messages_go_and_loses_nothing_that_was_t
             bot.url()
         ));
     }
+    // And a mail server that nobody asks: the page only shows the mail.
+    config.push_str("- { name: post, kind: email, smtp: 'smtp://127.0.0.1:9', from: { from: command, run: 'printf factory@example.com' }, to: { from: command, run: 'printf owner@example.com' } }\n");
     std::fs::write(&config_path, config).unwrap();
     daemon.restart();
     let base = daemon.base_url();
@@ -633,6 +635,18 @@ fn the_notifications_page_changes_where_messages_go_and_loses_nothing_that_was_t
     press(&mut ui, "[data-test=question]");
     ui.wait_until("what came of the test", &said("Sent on spare"));
     assert!(bot.hits().len() > before);
+
+    // The daily report, as the mail would look: in a frame this page cannot
+    // look into, and so nothing in the frame can look out of it.
+    press(&mut ui, "#nf-daily_report");
+    ui.wait_until("its settings", "document.getElementById('nf-daily_report.channel')?.value === 'post'");
+    press(&mut ui, "#notif-save [data-do=save]");
+    ui.wait_until("it to be saved", "document.querySelector('#notif-save [role=status]').textContent === 'Saved'");
+    assert_eq!(block()["daily_report"], json!({"channel": "post", "at": "07:30"}));
+    press(&mut ui, "[data-do=to-next]");
+    ui.wait_until("the mail", "document.querySelector('.notif-mail')?.srcdoc.includes('<!DOCTYPE html>')");
+    assert_eq!(ui.evaluate("(({ sandbox, allow, contentDocument }) => [String(sandbox), allow, contentDocument])(document.querySelector('.notif-mail'))"), json!(["", "", null]));
+    assert!(ui.evaluate("location.hash").as_str().unwrap().ends_with("/notifications/next"));
     assert_ui_csp_quiet(&ui.console(), &base);
 }
 

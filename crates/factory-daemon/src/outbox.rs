@@ -766,6 +766,7 @@ impl L4Service<'_> {
             note: Some(format!(
                 "there is no daily report: the block has no daily_report:; {waiting} message(s) are kept for it and listed by `factory notifications list`"
             )),
+            waiting,
             ..Default::default()
         };
         Ok(NotificationsPreview { at: now, bundles, report })

@@ -10,7 +10,7 @@
 //! what is sent, and the daemon is the one who says what is wrong with it. What
 //! the block does not say stays unsaid: a default is shown, never written.
 
-import { formatTime } from "./ui-model.js";
+import { formatDay, formatTime } from "./ui-model.js";
 
 export const CLASSES = [
   { id: "urgent", label: "Urgent", what: "Damage or a legal deadline is near." },
@@ -131,7 +131,8 @@ export const hasWords = (message) => !!(message.item?.title || message.item?.tex
 export const isOpen = (message) => !message.settled_at;
 
 /// When it was first reported. `created_at` moves on when the manager's turn
-/// ends, since the first send is timed from there.
+/// ends, since the first send is timed from there. The daemon sorts the list
+/// by the same (`REPORTED` in `owner_messages/store.rs`).
 export function reportedAt(message) {
   const since = message.manager?.since;
   return since && since < message.created_at ? since : message.created_at;
@@ -187,6 +188,34 @@ function settledBy(by) {
   }
 }
 
+/// It reached a channel: whatever came after that, the owner has had it.
+const wasSent = (message) => !!message.first_sent_at || message.sends > 0;
+
+/// What a message that reached a channel has behind it: read, or sent.
+function arrived({ channel, read_at: read, last_sent_at: sent }, now) {
+  const when = read || sent;
+  const text = [channel && `On ${channel}`, when && `at ${formatTime(when, now)}`].filter(Boolean).join(" ");
+  return { label: read ? "Read" : "Sent", text: text ? `${text}.` : "" };
+}
+
+/// A message that is over: what became of it, and not only what ended it.
+function settledState(message, now) {
+  const { settled_by: by, state, manager, read_at: read } = message;
+  const ended = { "switched off": "The notifications were switched off since.", expired: "It is no longer current." }[by];
+  const byManager = manager?.outcome?.decision === "answered";
+  if (byManager || state === "answered" || message.answered_at) {
+    // Who answered, unless the daemon's word for what came later stands there.
+    const who = settledBy(by).label === "Answered" ? `By ${by}.` : "";
+    return { label: "Answered", text: byManager ? "By the manager." : ended || who };
+  }
+  if (ended && manager?.outcome?.decision === "settled") return settledBy("manager");
+  if (ended && wasSent(message)) {
+    const { label, text } = arrived(message, now);
+    return { label, text: `${text} ${ended}`.trim() };
+  }
+  return by === "delivered" && read ? arrived(message, now) : settledBy(by);
+}
+
 /// Where a message stands: `{ label, tone, text }`, all plain text. `label` is
 /// the state in two or three words, `text` goes on from it: since when, until
 /// when, and what comes next. `block` is the block in effect, for how long the
@@ -197,12 +226,9 @@ export function stateOf(message, block, now = new Date()) {
   const outcome = manager?.outcome;
   const on = (name) => (name ? ` on ${name}` : "");
   const On = (name) => (name ? `On ${name} ` : "");
+  const had = wasSent(message);
 
-  if (!isOpen(message)) {
-    const answered = outcome?.decision === "answered" ? "the manager" : state === "answered" ? message.settled_by || "you" : "";
-    const { label, text } = settledBy(answered || message.settled_by);
-    return { label, tone: "none", text: answered ? `By ${answered}.` : text };
-  }
+  if (!isOpen(message)) return { ...settledState(message, now), tone: "none" };
   // Nothing more is sent for what the manager dealt with, though its source
   // still reports it: it is not with the manager any more (#463).
   if (outcome?.decision === "settled") {
@@ -226,22 +252,38 @@ export function stateOf(message, block, now = new Date()) {
     return { label: "With the bridge", tone: "run", text: `Of ${way.channel}, since ${at(way.at)}.${due ? ` At ${at(due)} the fallback takes over.` : ""}` };
   }
   if (way?.leg === "bounced") {
-    return { label: "Not sent yet", tone: "warn", text: `It did not go${on(way.channel)}${error ? `: ${error}` : ""}.${due ? " The fallback is next." : ""}` };
+    return { label: had ? "Reminder not sent yet" : "Not sent yet", tone: "warn", text: `It did not go${on(way.channel)}${error ? `: ${error}` : ""}.${due ? " The fallback is next." : ""}` };
   }
   if (attempts > 0 && state !== "failed") {
-    return { label: "Trying again", tone: "warn", text: `Tried ${times(attempts)}${due ? `, next try ${at(due)}` : ""}${error ? `: ${error}` : ""}` };
+    return { label: "Trying again", tone: "warn", text: `${had ? "The reminder was tried" : "Tried"} ${times(attempts)}${due ? `, next try ${at(due)}` : ""}${error ? `: ${error}` : ""}` };
   }
-  switch (state) {
+  // One that came back after it was over is "sent" to the daemon, read or not.
+  const seen = state === "sent" && !error && message.read_at && !(new Date(message.read_at) < new Date(message.last_sent_at));
+  switch (seen ? "read" : state) {
     case "waiting":
-      if (!due) return { label: "Waiting", tone: "none", text: message.class === "report" ? "Waits for the daily report." : "Waits for its time." };
+      if (!due && goesWithReport(message.class, block)) {
+        return { label: "Waiting", tone: "none", text: block && !block.daily_report ? "Kept and listed here: there is no daily report it could go with." : "Waits for the daily report." };
+      }
+      if (!due) return { label: "Waiting", tone: "none", text: "Waits for its time." };
       return { label: "Waiting", tone: "none", text: new Date(due) <= now ? "Goes now." : `Goes at ${at(due)}.` };
-    case "sent": return { label: "Sent", tone: "ok", text: `${On(channel)}at ${at(message.last_sent_at)}.${again}` };
+    case "sent":
+      // It went, and the channel broke off before it said that it took it.
+      if (error) return { label: "Sent, not confirmed", tone: "warn", text: `${On(channel)}at ${at(message.last_sent_at)}: ${sentence(error)}${again}` };
+      return { label: "Sent", tone: "ok", text: `${On(channel)}at ${at(message.last_sent_at)}.${again}` };
     case "delivered": return { label: "Delivered", tone: "ok", text: `${On(channel)}at ${at(message.last_sent_at)}.${again}` };
     case "read": return { label: "Read", tone: "ok", text: `${On(channel)}${message.read_at ? `at ${at(message.read_at)}` : ""}${isUnanswered(message) ? ", not answered yet" : ""}.` };
-    case "failed": return { label: "Not sent", tone: "bad", text: `Every try failed${error ? `: ${error}` : ""}.${due ? ` Tried again at ${at(due)}.` : ""}` };
+    case "failed": {
+      const why = `${error ? `: ${error}` : ""}.${due ? ` Tried again at ${at(due)}.` : ""}`;
+      if (!had) return { label: "Not sent", tone: "bad", text: `Every try failed${why}` };
+      const { label, text } = arrived(message, now);
+      return { label, tone: "warn", text: `${text} The reminder did not go${why}`.trim() };
+    }
     default: return { label: words(state), tone: "none", text: "" };
   }
 }
+
+/// Whether messages of `cls` go with the daily report, as `block` says.
+export const goesWithReport = (cls, block) => (sendKind(block?.routes?.[cls]?.send) || (cls === "report" ? "daily_report" : "")) === "daily_report";
 
 /// Until when the manager has a message before it is the owner's anyway.
 function managerUntil({ manager }, block) {
@@ -291,6 +333,10 @@ export function story(message, sends = [], block = null, now = new Date()) {
     if (outcome?.decision === "escalated") add(outcome.at, `The manager left it to you${WHY[outcome.why] ? `: ${WHY[outcome.why]}` : ""}`, { detail: outcome.reason });
     if (outcome?.decision === "undecided") add(outcome.at, `It came to you: ${BECAUSE[outcome.because] || words(outcome.because)}`);
   }
+  // What went with the daily report is no send of the outbox's own.
+  if (!sends.length && message.first_sent_at) {
+    add(message.first_sent_at, `On ${message.channel || "a channel"}: sent${["urgent", "question"].includes(message.class) ? "" : " with the daily report"}`, { tone: "ok" });
+  }
   // What stood in for another happened in the same moment, and after it.
   for (const send of [...sends].sort((a, b) => !!a.instead_of - !!b.instead_of)) {
     const what = send.reminder ? `Reminder ${send.reminder} on ${send.channel}` : `On ${send.channel}`;
@@ -309,13 +355,20 @@ export function story(message, sends = [], block = null, now = new Date()) {
   add(message.read_at, "Read");
   // The manager's answer is in its turn already.
   if (manager?.outcome?.decision !== "answered") add(message.answered_at, `Answered by ${answerer(message.settled_by)}`, { tone: "ok" });
-  if (message.settled_at && message.settled_at !== message.answered_at) {
-    const { text } = settledBy(message.settled_by);
-    add(message.settled_at, message.answered_at ? "What it was about is over" : text.replace(/\.$/, "") || "Settled");
-  }
+  if (message.settled_at && message.settled_at !== message.answered_at) add(message.settled_at, endOf(message));
   out.sort((a, b) => new Date(a.at) - new Date(b.at));
   if (isOpen(message)) out.push({ next: true, at: message.due_at || null, text: nextOf(message, block, now) });
   return out;
+}
+
+/// What ended it, as the last line of its story.
+function endOf(message) {
+  const by = message.settled_by;
+  const { text } = settledBy(by);
+  if (by === "switched off") return text.replace(/\.$/, "");
+  if (message.answered_at) return "What it was about is over";
+  if (by === "expired" && wasSent(message)) return "It was no longer current";
+  return text.replace(/\.$/, "") || "Settled";
 }
 
 /// What comes next for an open message.
@@ -337,6 +390,31 @@ function nextOf(message, block, now) {
 }
 
 const answerer = (by) => (!by || ["source", "manager", "delivered", "sent", "expired", "switched off"].includes(by) ? "you" : by);
+
+// --------------------------------------------------------- the daily report
+
+/// The report before the next one, while the owner does not have it:
+/// `{ tone, text }`, or `null`.
+export function lastReport(last, now = new Date()) {
+  if (!last) return null;
+  const of = `the report of ${formatDay(`${last.day}T12:00:00`, now)}`;
+  const Of = of.replace(/^t/, "T");
+  const why = last.error ? `: ${sentence(last.error)}` : ".";
+  switch (last.state) {
+    case "waiting": return { tone: "warn", text: `${Of} did not go yet, and is tried again${why}` };
+    case "failed": return { tone: "bad", text: `${Of} did not go${why} The next one covers its time too.` };
+    case "unconfirmed": return { tone: "warn", text: `Nobody knows whether ${of} arrived${why}` };
+    case "queued": return { tone: "run", text: `${Of} still waits for the message bridge${last.channel ? ` of ${last.channel}` : ""}.` };
+    default: return null;
+  }
+}
+
+/// A mail's page for a frame that may do nothing: its links open a window,
+/// which the frame is not allowed, instead of leading the frame itself away.
+export const framed = (html) => {
+  const base = `<base target="_blank">`;
+  return /<head>/i.test(html) ? html.replace(/<head>/i, (head) => head + base) : base + html;
+};
 
 // ------------------------------------------------------- the metrics shown
 

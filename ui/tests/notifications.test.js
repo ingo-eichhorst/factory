@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
-  METRICS, abilities, blockOf, bridgeState, channelOf, differences, fallbackOf, figuresOf, isDirty, isUnanswered, keepMine, kindLabel,
-  moveRule, put, putFallback, putRepeat, putRoute, putSend, receive, refusal, repeatKind, repeatText, reportedAt, ruleText, sendKind,
+  METRICS, abilities, blockOf, bridgeState, channelOf, differences, fallbackOf, figuresOf, framed, goesWithReport, isDirty, isUnanswered, keepMine, kindLabel,
+  lastReport, moveRule, put, putFallback, putRepeat, putRoute, putSend, receive, refusal, repeatKind, repeatText, reportedAt, ruleText, sendKind,
   sendText, spanSeconds, spanText, starter, stateOf, story, takeTheirs, testResult, titleOf,
 } from "../js/notifications-model.js";
-import { formatTime, LAYERS } from "../js/ui-model.js";
+import { formatDay, formatTime, LAYERS } from "../js/ui-model.js";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const NOW = new Date("2026-11-02T12:00:00Z");
@@ -83,13 +83,14 @@ test("an open message is named by its own words, a text without a title by its f
 // ------------------------------------------------------------- its state
 
 test("where a message is now, in words", () => {
-  const block = { manager_first: { max_wait: "30m" } };
+  const block = { manager_first: { max_wait: "30m" }, daily_report: { channel: "mail", at: "07:30" } };
   const say = (more) => stateOf(message(more), block, NOW);
   assert.deepEqual(say({ state: "with_manager", manager: { since: "2026-11-02T11:45:00Z", task_id: "t", asked_at: "2026-11-02T11:45:02Z" } }),
     { label: "With the manager", tone: "run", text: `Until ${at("2026-11-02T12:15:00Z")}. What it does not settle comes to you then.` });
   assert.equal(say({ state: "with_manager", manager: { since: "2026-11-02T11:45:00Z" } }).text, `Collected, and handed over with the next ones. It comes to you at ${at("2026-11-02T12:15:00Z")} at the latest.`);
   assert.equal(say({ due_at: "2026-11-02T17:00:00Z" }).text, `Goes at ${at("2026-11-02T17:00:00Z")}.`);
   assert.equal(say({ class: "report" }).text, "Waits for the daily report.");
+  assert.match(stateOf(message({ class: "report" }), {}, NOW).text, /^Kept and listed here: there is no daily report/);
   assert.equal(say({ attempts: 2, due_at: "2026-11-02T12:05:00Z", error: "chat not found" }).text, `Tried twice, next try ${at("2026-11-02T12:05:00Z")}: chat not found`);
   const way = { channel: "mac", leg: "queued", at: "2026-11-02T11:58:00Z" };
   assert.equal(say({ on_its_way: way, due_at: "2026-11-02T12:08:00Z" }).text, `Of mac, since ${at(way.at)}. At ${at("2026-11-02T12:08:00Z")} the fallback takes over.`);
@@ -99,6 +100,37 @@ test("where a message is now, in words", () => {
   assert.equal(say(seen).text, `On mac at ${at("2026-11-02T11:03:00Z")}.`, "nothing to answer");
   assert.equal(say({ ...seen, item: { actions: ["answer"] } }).text, `On mac at ${at("2026-11-02T11:03:00Z")}, not answered yet.`);
   assert.deepEqual(say({ state: "failed", error: "chat not found" }), { label: "Not sent", tone: "bad", text: "Every try failed: chat not found." });
+  assert.deepEqual(say({ state: "sent", sends: 1, channel: "mail", last_sent_at: "2026-11-02T11:00:00Z", error: "mail did not confirm it; it may not have arrived" }),
+    { label: "Sent, not confirmed", tone: "warn", text: `On mail at ${at("2026-11-02T11:00:00Z")}: mail did not confirm it; it may not have arrived.` });
+});
+
+// "Not sent" is for what did not reach anybody: a reminder that failed, or an
+// outbox that was switched off, takes nothing back.
+test("what the owner has had is never called not sent", () => {
+  const had = { sends: 1, channel: "phone", first_sent_at: "2026-11-02T09:01:00Z", last_sent_at: "2026-11-02T09:01:00Z" };
+  const read = { ...had, channel: "mac", read_at: "2026-11-02T09:20:00Z" };
+  const off = (more) => stateOf(settled("switched off", more), null, NOW);
+  assert.deepEqual(off(had), { label: "Sent", tone: "none", text: `On phone at ${at("2026-11-02T09:01:00Z")}. The notifications were switched off since.` });
+  assert.deepEqual(off(read), { label: "Read", tone: "none", text: `On mac at ${at("2026-11-02T09:20:00Z")}. The notifications were switched off since.` });
+  assert.deepEqual(off({}), { label: "Not sent", tone: "none", text: "The notifications were switched off." });
+  assert.equal(off({ sends: 1 }).label, "Sent", "one from before its time was written down");
+  assert.deepEqual(off({ ...read, answered_at: "2026-11-02T09:30:00Z" }), { label: "Answered", tone: "none", text: "The notifications were switched off since." });
+  assert.deepEqual(stateOf(settled("source", { ...read, answered_at: "2026-11-02T09:30:00Z" }), null, NOW), { label: "Answered", tone: "none", text: "" }, "nobody is called source");
+  assert.equal(off({ manager: { since: "2026-11-02T09:00:00Z", outcome: { decision: "settled", at: "2026-11-02T09:10:00Z" } } }).label, "Settled by the manager");
+  const last = (more) => story(settled("switched off", more), [], null, NOW).at(-1).text;
+  assert.deepEqual([last(had), last({ ...read, answered_at: "2026-11-02T09:30:00Z" })], Array(2).fill("The notifications were switched off"));
+
+  const expired = stateOf(settled("expired", { ...had, item: { kind: "notify" } }), null, NOW);
+  assert.deepEqual([expired.label, expired.text], ["Sent", `On phone at ${at("2026-11-02T09:01:00Z")}. It is no longer current.`]);
+  assert.equal(stateOf(settled("delivered", read), null, NOW).label, "Read");
+
+  const open = (more) => stateOf(message(more), null, NOW);
+  const failed = open({ ...read, state: "failed", error: "chat not found" });
+  assert.deepEqual([failed.label, failed.tone, failed.text], ["Read", "warn", `On mac at ${at("2026-11-02T09:20:00Z")}. The reminder did not go: chat not found.`]);
+  assert.equal(open({ ...had, state: "sent", on_its_way: { channel: "mac", leg: "bounced", at: "2026-11-02T11:00:00Z" } }).label, "Reminder not sent yet");
+  assert.equal(open({ ...read, state: "sent" }).label, "Read", "it was switched off and on again");
+  assert.equal(open({ ...read, state: "sent", last_sent_at: "2026-11-02T10:00:00Z" }).label, "Sent", "a reminder nobody has read");
+  assert.match(open({ ...had, state: "sent", attempts: 1, error: "chat not found" }).text, /^The reminder was tried once: chat not found/);
 });
 
 test("what the manager settled is not with the manager any more, though its source still reports it", () => {
@@ -176,6 +208,27 @@ test("the story is everything that happened, in order, and what comes next", () 
   const over = story(settled("the owner on phone", { state: "answered", answered_at: "2026-11-02T09:50:00Z" }));
   assert.deepEqual(over.map((s) => s.text), ["Reported by: Inbox", "Answered by the owner on phone", "What it was about is over"]);
   assert.ok(!over.some((s) => s.next), "nothing comes after it");
+
+  // The report is no send of the outbox's own, and still it arrived.
+  const reported = story(settled("delivered", { class: "report", sends: 1, channel: "mail", first_sent_at: "2026-11-02T06:30:00Z", item: { kind: "notify", source: "notify" } }));
+  assert.equal(reported[0].text, "On mail: sent with the daily report");
+});
+
+// ------------------------------------------------------ the daily report
+
+test("what became of the last report is said in the page's own words", () => {
+  const say = (state, more = {}) => lastReport({ day: "2026-11-01", state, channel: "mail", ...more }, NOW);
+  const day = formatDay("2026-11-01T12:00:00", NOW);
+  assert.equal(lastReport(undefined, NOW), null);
+  assert.deepEqual(say("failed", { error: "550 no such mailbox" }), { tone: "bad", text: `The report of ${day} did not go: 550 no such mailbox. The next one covers its time too.` });
+  assert.equal(say("waiting").text, `The report of ${day} did not go yet, and is tried again.`);
+  assert.equal(say("unconfirmed").text, `Nobody knows whether the report of ${day} arrived.`);
+  assert.equal(say("queued", { channel: "mac" }).text, `The report of ${day} still waits for the message bridge of mac.`);
+});
+
+test("a class goes with the report by default only when it is for the record", () => {
+  assert.deepEqual(["report", "update"].map((cls) => goesWithReport(cls, { routes: {} })), [true, false]);
+  assert.deepEqual(["report", "update"].map((cls) => goesWithReport(cls, { routes: { report: { send: "now" }, update: { send: "daily_report" } } })), [false, true]);
 });
 
 // ------------------------------------------------------------- the figures
@@ -362,7 +415,7 @@ test("a test says what came of it, and with a bridge what came of it since", () 
 
 // ---------------------------------------------------------------- the page
 
-const HOSTS = ["notif-messages", "notif-next", "notif-form", "notif-save", "notif-rules", "notif-settings", "notif-tabs", "notif-error", "notif-sub"];
+const HOSTS = ["notif-messages", "notif-next", "notif-bundles", "notif-report", "notif-form", "notif-save", "notif-rules", "notif-settings", "notif-tabs", "notif-error", "notif-sub"];
 function stub() {
   const els = Object.fromEntries(HOSTS.map((id) => [id, { innerHTML: "", textContent: "", hidden: false, classList: { toggle() {} } }]));
   globalThis.document = { addEventListener() {}, getElementById: (id) => els[id] || null, querySelector: () => null, activeElement: null };
@@ -381,7 +434,7 @@ const choices = {
   ],
   burst: 3, batch: "15m", kinds: ["aging", "server"], sources: ["operations"], sensitive: ["private"],
 };
-const CHANNELS = [{ name: "phone", kind: "telegram", inbound: true, buttons: true, files: true, sensitive: "full" }, { name: "spare", kind: "telegram", inbound: false, sensitive: "reduced" }];
+const CHANNELS = [{ name: "phone", kind: "telegram", inbound: true, buttons: true, files: true, sensitive: "full" }, { name: "spare", kind: "telegram", inbound: false, sensitive: "reduced" }, { name: "post", kind: "email", inbound: false, sensitive: "reduced" }];
 
 /// The page over made-up answers of the daemon.
 async function shown(tab, { block = BLOCK, version = "v1", messages = [], more = {} } = {}) {
@@ -395,7 +448,7 @@ async function shown(tab, { block = BLOCK, version = "v1", messages = [], more =
     "/api/owner-messages": { messages, total: messages.length },
     "/api/metrics": { registry: [], values: [] },
     "/api/rules": { rules: { policy: "/x/company/policy.md", kept_out: ["private"], rules: [{ id: "ab12", date: "2026-11-01", scope: "demo", asked: "May I <b>deploy</b>?", answer: "yes, at night" }] } },
-    "/api/notifications/preview": { preview: { at: "2026-11-02T12:00:00Z", bundles: [{ class: "update", at: "2026-11-02T17:00:00Z", channel: "phone", messages: 2, texts: ["ℹ️ 2 updates\n<script>"] }], report: { built: false, note: "There is no daily report yet." } } },
+    "/api/notifications/preview": { preview: { at: "2026-11-02T12:00:00Z", bundles: [{ class: "update", at: "2026-11-02T17:00:00Z", channel: "phone", messages: 2, texts: ["ℹ️ 2 updates\n<script>"] }], report: { built: false, waiting: 2, note: "there is no daily report: the block has no daily_report:; 2 message(s) are kept for it and listed by `factory notifications list`" } } },
     ...more,
   };
   globalThis.fetch = async (path) => {
@@ -454,19 +507,68 @@ test("without a block the page says what it is and offers a start, and no form",
   assert.match(els["notif-form"].innerHTML, /<option value="phone">phone \(Telegram\)<\/option>/);
   assert.equal(els["notif-save"].innerHTML, "");
   const { els: next } = await shown("next", { block: null, version: "none" });
-  assert.match(next["notif-next"].innerHTML, /Notifications are off/);
+  assert.match(next["notif-bundles"].innerHTML, /Notifications are off/);
+  assert.equal(next["notif-report"].innerHTML, "");
 });
 
 test("what goes next is shown as it would read, and the standing rules with their file", async () => {
   const { els } = await shown("next");
-  assert.match(els["notif-next"].innerHTML, /2 messages, .* on phone/);
-  assert.ok(els["notif-next"].innerHTML.includes("&lt;script&gt;"));
+  assert.match(els["notif-bundles"].innerHTML, /2 messages, .* on phone/);
+  assert.ok(els["notif-bundles"].innerHTML.includes("&lt;script&gt;"));
   const { els: rules } = await shown("rules");
   assert.match(rules["notif-rules"].innerHTML, /company\/policy\.md/);
   assert.match(rules["notif-rules"].innerHTML, /yes, at night/);
   assert.ok(rules["notif-rules"].innerHTML.includes("&lt;b&gt;deploy"));
   assert.match(rules["notif-rules"].innerHTML, /data-withdraw="ab12"/);
   assert.match(rules["notif-rules"].innerHTML, /made from an answer/);
+});
+
+const LETTER = { built: true, waiting: 1, at: "2026-11-03T06:30:00Z", channel: "post", subject: "Daily report 3 Nov: <2> need you", text: "Since yesterday 07:30: 2 need you.\n<b>", html: `<!DOCTYPE html><html><head><title>x</title></head><body><a href="https://x.test/">"2" need you</a></body></html>`,
+  note: "the last report, of 2026-11-02, was not sent: 550 no such mailbox", last: { day: "2026-11-02", state: "failed", channel: "post", error: "550 no such mailbox" } };
+const preview = (report) => ({ "/api/notifications/preview": { preview: { at: "2026-11-02T12:00:00Z", bundles: [], report } } });
+
+test("the daily report is shown as the mail looks, in a frame that may do nothing, beside its text", async () => {
+  const { els } = await shown("next", { more: preview(LETTER) });
+  const html = els["notif-report"].innerHTML;
+  const frame = /<iframe [^>]*>/.exec(html)[0];
+  assert.match(frame, / sandbox="" /);
+  assert.ok(!/allow/.test(frame.replace(/srcdoc="[^"]*"/, "")), frame);
+  assert.ok(frame.includes(`srcdoc="&lt;!DOCTYPE html&gt;`) && frame.includes("&quot;2&quot; need you"), "the whole letter, as a value");
+  assert.match(framed(LETTER.html), /<head><base target="_blank"><title>/, "a link does not lead the frame away");
+  assert.ok(html.includes("Daily report 3 Nov: &lt;2&gt; need you") && html.includes("2 need you.\n&lt;b&gt;"));
+  assert.match(html, /The daily report, <time[^>]*>[^<]*<\/time> on post/);
+});
+
+test("on a chat the report is its text, and nothing is shown that does not go there", async () => {
+  const { els } = await shown("next", { more: preview({ ...LETTER, channel: "phone" }) });
+  const html = els["notif-report"].innerHTML;
+  assert.ok(!html.includes("<iframe") && !html.includes("Subject") && html.includes("2 need you."));
+  assert.match(html, /^[^]*Telegram gets it as this text/);
+});
+
+// The daemon's own notes are for a terminal.
+test("the page says in its own words that there is no report, or what became of the last", async () => {
+  const { els } = await shown("next");
+  const none = els["notif-report"].innerHTML;
+  assert.match(none, /There is none: it has no channel and no time yet\. 2 messages are kept for it/);
+  assert.match(none, /data-do="to-report">Set it up/);
+  const { els: late } = await shown("next", { more: preview(LETTER) });
+  assert.match(late["notif-report"].innerHTML, /did not go: 550 no such mailbox\. The next one covers its time too\./);
+  for (const html of [none, late["notif-report"].innerHTML]) assert.doesNotMatch(html, /`|daily_report:|message\(s\)|was not sent/);
+});
+
+test("the report's settings name its channel and time, try that channel out, and say where its messages go", async () => {
+  const without = (await shown("settings", { version: "v2" })).els["notif-form"].innerHTML;
+  assert.match(without, /id="nf-daily_report" data-toggle/);
+  assert.match(without, /There is no daily report yet, so these are only kept/);
+  assert.ok(!without.includes("nf-daily_report.at"));
+  const block = { ...BLOCK, daily_report: { channel: "post", at: "07:30" } };
+  const html = (await shown("settings", { block, version: "v3" })).els["notif-form"].innerHTML;
+  assert.match(html, /<option value="post" selected>post \(E-mail\)<\/option>/);
+  assert.match(html, /id="nf-daily_report\.at" value="07:30"/);
+  assert.match(html, /data-test="daily_report" data-channel="post">Send a test on post/);
+  assert.match(html, /On post, with the report, and not on the channel above/);
+  assert.match(html, /data-do="to-next"/);
 });
 
 test("a part that cannot be read says why, and the rest of the page stands", async () => {
