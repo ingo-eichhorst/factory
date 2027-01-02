@@ -1,5 +1,6 @@
 use crate::assignment::AssignedTask;
 use crate::role::{Grant, Reach, RoleDef};
+use crate::roster::TrackWork;
 use factory_kernel::{FactoryError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -69,6 +70,11 @@ pub struct TaskBinding {
     /// Absent on the wire when empty, like `upstream`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_steps: Vec<factory_kernel::RequiredStep>,
+    /// What the task is estimated at, in words, and whether the agent has to
+    /// give its own (#476). `None` for a task without one, and absent on the
+    /// wire then, like `upstream`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<EstimateContext>,
     /// This workflow node's agent-selectable exits, fixed at dispatch with
     /// the current round counts. Empty outside a workflow node and then the
     /// reporting contract never mentions `--send-to`.
@@ -371,6 +377,30 @@ pub struct AgentContext {
     /// a scope binding no quality profile, or none ranked H, and then
     /// `factory_guide` says nothing about quality at all.
     pub quality: Vec<QualityAttributeContext>,
+    /// For a standing agent (#476): which of its instances this is, and what is
+    /// kept of its own work. `None` for a task run.
+    pub own_work: Option<OwnWork>,
+}
+
+/// What a standing agent's guide says about its own work (#476), and which of
+/// the agent's instances is being told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwnWork {
+    /// `Off` too for a harness that cannot tell Factory about its work: its
+    /// guide then says nothing of it.
+    pub track: TrackWork,
+    /// Counted from 1. Each instance has files of its own.
+    pub instance: u32,
+}
+
+/// A task's estimate as its agent is told it (#476).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EstimateContext {
+    /// "usually 50 min to 3 h, from 12 tasks".
+    pub words: String,
+    /// The value is only the table's: the agent has to give its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm: bool,
 }
 
 /// One H-importance quality attribute, as `AgentContext::factory_guide`
@@ -416,6 +446,17 @@ pub struct GoalContext {
 /// task case; keep it that way rather than duplicating the format string.
 pub fn run_guide_path(guides_dir: &Path, task_id: &str) -> PathBuf {
     guides_dir.join(format!("run-{task_id}.md"))
+}
+
+/// What a standing agent is told when it has worked for a while with no open
+/// task (#476). Its harness puts it into the turn; Factory types nothing into
+/// a conversation that is somebody's. The commands are in the guide.
+pub fn work_reminder(bin: &str) -> String {
+    format!(
+        "Factory: you have been working for more than two minutes with no open task, so nobody can see what on. If this \
+         will take longer, open one now: {bin} work start \"<short title>\" --estimate <how long the whole of it takes>. \
+         For a quick answer, go on."
+    )
 }
 
 /// The one message Factory types into a run's session when most of its time
@@ -593,18 +634,41 @@ impl AgentContext {
             None => String::new(),
         };
         let learning = binding.memory.as_ref().map(|m| learning_commands(m, &bin, &id)).unwrap_or_default();
+        let (own_estimate, estimate) = match &binding.estimate {
+            Some(e) if e.confirm => (
+                " --estimate <how long it will take, such as 40m>",
+                format!(
+                    "Estimate: nobody has estimated this task. Its value, {}, is only a table's, so your first report \
+                     has to carry your own with `--estimate`: your working time for the whole run, honest rather than \
+                     safe. It is measured afterwards.\n\
+                     \n",
+                    e.words
+                ),
+            ),
+            Some(e) => (
+                "",
+                format!(
+                    "Estimate: {}. If you expect something else, add `--estimate <duration>` (such as 40m) to your first \
+                     report; both are kept and measured.\n\
+                     \n",
+                    e.words
+                ),
+            ),
+            None => ("", String::new()),
+        };
         let scope = &self.scope;
         let contract = format!(
             "Report progress by running these commands in your shell. They are how \
              this task is tracked; nothing watches your terminal to guess.\n\
              \n\
-             - Starting work:   {bin} task report {id} --status running --message \"<what you are doing>\"\n\
+             - Starting work:   {bin} task report {id} --status running{own_estimate} --message \"<what you are doing>\"\n\
              - A useful update: {bin} task report {id} --message \"<the update>\"\n\
              - Need a human:    {bin} task report {id} --status blocked --message \"<what you need>\"\n\
              - Finished:        {bin} task report {id} --status done --result \"<what you did>\"\n\
              {routing}\
              - Gave up:         {bin} task report {id} --status failed --error \"<why>\"\n\
              \n\
+             {estimate}\
              When you need a human to choose, add the answers to the blocked command, each a short line: \
              `--option \"<answer>\" --option \"<answer>\"` (2 to 4, one is picked), or with `--multi [--min <n>] [--max <n>]` \
              any of up to 12. You are answered in words or with the options that were picked.\n\
@@ -673,6 +737,16 @@ impl AgentContext {
     /// commands, in the task prompt, and this points there instead of saying
     /// them a second time in a second place.
     pub fn factory_guide(&self) -> String {
+        self.guide(false)
+    }
+
+    /// The guide for a harness that runs its commands where `FACTORY_*` may be
+    /// another session's (#147): it names the socket and the token's file.
+    pub fn factory_guide_explicit(&self) -> String {
+        self.guide(true)
+    }
+
+    fn guide(&self, explicit: bool) -> String {
         let mut out = String::new();
         if self
             .task
@@ -777,11 +851,20 @@ impl AgentContext {
         }
 
         let bin = self.factory_bin.display();
+        let token = if explicit {
+            format!(
+                "Put `{}` right after it in every command: what you run may find another session's \
+                 token in its environment.",
+                self.explicit_flags()
+            )
+        } else {
+            "FACTORY_TOKEN is already set in your environment and sent on every request, so you \
+             never need to pass --token yourself."
+                .to_string()
+        };
         out.push_str(&format!(
             "Call Factory as {bin} -- the absolute path, so a `factory` \
-             missing from your PATH does not matter. FACTORY_TOKEN is \
-             already set in your environment and sent on every request, so \
-             you never need to pass --token yourself. Add --json to any \
+             missing from your PATH does not matter. {token} Add --json to any \
              command for output meant to be parsed rather than read.\n\n\
              Reading is open to every agent, whatever your role: {bin} task \
              list, task show <id>, task log <id>, task output <id>; {bin} \
@@ -804,6 +887,10 @@ impl AgentContext {
              you start on anything about a client, a product or a process the \
              company already has.\n\n",
         ));
+
+        if let Some(own) = self.own_work.filter(|own| self.task.is_none() && own.track != TrackWork::Off) {
+            out.push_str(&self.own_work_section(own, explicit));
+        }
 
         if let Some(binding) = &self.task {
             out.push_str(&format!(
@@ -891,6 +978,56 @@ impl AgentContext {
         out
     }
 
+    /// How a standing agent opens and closes tasks for what it does in its own
+    /// conversation (#476). What is left out with `times` is left out here
+    /// too: an agent is not asked for words the daemon would throw away.
+    fn own_work_section(&self, own: OwnWork, explicit: bool) -> String {
+        let bin = self.factory_bin.display();
+        let work = if explicit { format!("{bin} {} work", self.explicit_flags()) } else { format!("{bin} work") };
+        let full = own.track == TrackWork::Full;
+        let say = |words: &str| if full { format!(" \"{words}\"") } else { String::new() };
+        let mut out = format!(
+            "What you do here for somebody, or on your own, is a task too once it takes more than \
+             about two minutes. Open it when you start, so that others see what you are on and how \
+             long it will take. These commands are yours whatever your role, and they only ever \
+             mean this session:\n\
+             - {work} start{title} --estimate 40m -- first thing. The estimate is required: how \
+             long you expect to work, not counting time you wait for an answer. The reply says how \
+             your last ones turned out.\n\
+             - {work} progress{what} -- when something worth knowing happened; with --estimate 1h \
+             when your first guess was wrong.\n\
+             - {work} waiting{question} -- when you cannot go on without an answer. Nobody is sent a \
+             message; it goes on by itself when they write to you.\n\
+             - {work} done{result} -- when it is finished, or {work} failed{why} when it will not \
+             be.\n\
+             - {work} status -- what you have open.\n\
+             A quick answer needs no task. A follow-up on the same subject belongs to the open \
+             task; close that one before you start on a new subject, because one is open at a time. \
+             Closing a task never ends this conversation. ",
+            title = say("<title>"),
+            what = say("<what happened>"),
+            question = say("<what you need>"),
+            result = say("<the result, in a sentence or two>"),
+            why = say("<why>"),
+        );
+        out.push_str(if full {
+            "Others can read what you write there, so use a short title and words of your own: no \
+             customer names, no amounts, no secrets, and nothing quoted from the conversation.\n\n"
+        } else {
+            "Only the times are kept for you: what it is about is not asked, and any text you send \
+             is thrown away.\n\n"
+        });
+        out
+    }
+
+    fn explicit_flags(&self) -> String {
+        format!(
+            "--socket {} --token-file {}",
+            shell_word(&self.socket.display().to_string()),
+            shell_word(&self.token_path().display().to_string()),
+        )
+    }
+
     /// One line per grant this role holds, each mapped to the command that
     /// exercises it. A grant with no command of its own yet -- reachable
     /// today only through the web UI -- says so honestly rather than
@@ -905,7 +1042,8 @@ impl AgentContext {
             }
             lines.push(match grant {
                 Grant::TaskCreate => format!(
-                    "task.create -> {bin} task create \"<title>\" -i \"<instructions>\" --scope {scope} --agent <agent>; \
+                    "task.create -> {bin} task create \"<title>\" -i \"<instructions>\" --scope {scope} --agent <agent> \
+                     --estimate <how long it will take, such as 40m, or auto for what work like it took>; \
                      that creates it and nothing more -- it is not dispatched until `task run <id>` \
                      (or `task create --run`, which does both), its schedule fires, or upstream work completes when created with --after <task id>"
                 ),
@@ -1053,23 +1191,65 @@ impl AgentContext {
     pub fn guide_path(&self) -> PathBuf {
         match &self.task {
             Some(binding) => run_guide_path(&self.guides_dir, &binding.task.id),
-            None => self
-                .guides_dir
-                .join(format!("agent-{}-{}.md", self.scope, self.agent_name)),
+            None => self.own_file("md"),
         }
+    }
+
+    /// A standing instance's own file. Instance 1 has the name it always had;
+    /// no agent name can hold a `#`, so no other agent's file is meant.
+    fn own_file(&self, kind: &str) -> PathBuf {
+        let n = self.own_work.map_or(1, |own| own.instance);
+        let nth = if n > 1 { format!("#{n}") } else { String::new() };
+        self.guides_dir.join(format!("agent-{}-{}{nth}.{kind}", self.scope, self.agent_name))
+    }
+
+    /// Where a standing instance's own token is, for a harness whose commands
+    /// cannot trust their environment.
+    pub fn token_path(&self) -> PathBuf {
+        self.own_file("token")
+    }
+
+    /// Write that token, readable by the owner alone.
+    pub fn write_token_file(&self) -> Result<Option<PathBuf>> {
+        let Some(token) = &self.identity_token else {
+            return Ok(None);
+        };
+        let path = self.token_path();
+        let wrote = || -> std::io::Result<()> {
+            use std::{io::Write, os::unix::fs::{OpenOptionsExt, PermissionsExt}};
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut file =
+                std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path)?;
+            // `mode` only counts for a file that was not there.
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            file.write_all(token.as_bytes())
+        };
+        wrote().map_err(|e| FactoryError::Other(anyhow::anyhow!("writing {}: {e}", path.display())))?;
+        Ok(Some(path))
     }
 
     /// Write the guide to its file, for a harness whose own system-prompt
     /// mechanism wants a path rather than inline text. Overwrites whatever
     /// was there, per `guide_path`'s naming.
     pub fn write_guide_file(&self) -> Result<PathBuf> {
+        self.write_guide(self.factory_guide())
+    }
+
+    /// The same file with the explicit guide in it.
+    pub fn write_guide_file_explicit(&self) -> Result<PathBuf> {
+        self.write_guide(self.factory_guide_explicit())
+    }
+
+    fn write_guide(&self, guide: String) -> Result<PathBuf> {
         let path = self.guide_path();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
                 FactoryError::Other(anyhow::anyhow!("making {}: {e}", parent.display()))
             })?;
         }
-        std::fs::write(&path, self.factory_guide())
+        std::fs::write(&path, guide)
             .map_err(|e| FactoryError::Other(anyhow::anyhow!("writing {}: {e}", path.display())))?;
         Ok(path)
     }
@@ -1188,13 +1368,13 @@ impl AgentContext {
         Ok(path)
     }
 
-    /// Write a run's harness settings file (see `run_hook_settings_path`).
-    /// `None` for a standing agent: there is no run for a turn to end.
-    pub fn write_hook_settings(&self, contents: &str) -> Result<Option<PathBuf>> {
-        let Some(binding) = &self.task else {
-            return Ok(None);
+    /// Write this session's harness settings file: a run's (see
+    /// `run_hook_settings_path`), or a standing instance's own.
+    pub fn write_hook_settings(&self, contents: &str) -> Result<PathBuf> {
+        let path = match &self.task {
+            Some(binding) => run_hook_settings_path(&self.guides_dir, &binding.run_id),
+            None => self.own_file("settings.json"),
         };
-        let path = run_hook_settings_path(&self.guides_dir, &binding.run_id);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
                 FactoryError::Other(anyhow::anyhow!("making {}: {e}", parent.display()))
@@ -1202,7 +1382,7 @@ impl AgentContext {
         }
         std::fs::write(&path, contents)
             .map_err(|e| FactoryError::Other(anyhow::anyhow!("writing {}: {e}", path.display())))?;
-        Ok(Some(path))
+        Ok(path)
     }
 
     /// The same contract as environment, for adapters that would rather read it.
@@ -1271,6 +1451,14 @@ pub trait Agent: Send + Sync {
     /// that came and went between two readings is missed.
     fn uses_model(&self) -> bool {
         true
+    }
+
+    /// Whether a standing session of this agent can be told how to open tasks
+    /// for its own work (#476). `false`, the default and what a plugin gets,
+    /// makes everything it does show as work without a task, and the chart
+    /// names it as the one that cannot.
+    fn tracks_own_work(&self) -> bool {
+        false
     }
 
     /// How the daemon checks, before a task is handed over, that the program
@@ -1383,11 +1571,13 @@ mod tests {
             policy_frameworks: Vec::new(),
             goal: None,
             quality: Vec::new(),
+            own_work: None,
         }
     }
 
     fn with_task(mut ctx: AgentContext) -> AgentContext {
         ctx.task = Some(TaskBinding {
+            estimate: None,
             task: task(),
             run_id: "r1".into(),
             attempt: 1,
@@ -1792,6 +1982,26 @@ mod tests {
                 && contract.contains("notify owner-telegram"),
             "{contract}"
         );
+    }
+
+    #[test]
+    fn the_contract_says_the_estimate_and_asks_for_the_agents_own_where_it_is_the_tables() {
+        let mut ctx = with_task(base(Some(worker())));
+        assert!(!ctx.reporting_contract().contains("stimate"), "a run without one is asked nothing");
+
+        let set = |ctx: &mut AgentContext, confirm| {
+            let words = "usually 50 min to 3 h".to_string();
+            ctx.task.as_mut().unwrap().estimate = Some(EstimateContext { words, confirm });
+        };
+        set(&mut ctx, false);
+        let told = ctx.reporting_contract();
+        assert!(told.contains("Estimate: usually 50 min to 3 h.") && told.contains("If you expect something else"), "{told}");
+        assert!(told.contains("--status running --message"), "{told}");
+
+        set(&mut ctx, true);
+        let asked = ctx.reporting_contract();
+        assert!(asked.contains("--status running --estimate <how long it will take, such as 40m> --message"), "{asked}");
+        assert!(asked.contains("nobody has estimated this task") && asked.contains("usually 50 min to 3 h"), "{asked}");
     }
 
     #[test]

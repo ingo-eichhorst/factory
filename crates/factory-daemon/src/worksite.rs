@@ -173,7 +173,8 @@ fn requester(
             .iter()
             .find(|e| e.kind == CREATED_BY_KIND)
             .and_then(|e| text(e, "by_scope")),
-        Trigger::Schedule | Trigger::Retry | Trigger::Bench => None,
+        // Nobody sent for direct work: it was typed into a conversation.
+        Trigger::Schedule | Trigger::Retry | Trigger::Bench | Trigger::Direct => None,
     }
 }
 

@@ -9,6 +9,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use factory_core::adapter::{RuntimeStatus, TaskStore};
+use factory_core::direct::DirectRun;
 use factory_core::error::{FactoryError, Result};
 use factory_core::agent::AgentSession;
 use factory_core::occupancy::StatusChange;
@@ -366,6 +367,156 @@ fn collect<T: serde::de::DeserializeOwned>(
     Ok(out)
 }
 
+/// Runs that have not finished: standing agents' own (`#476`), or all others.
+fn open_runs(conn: &Connection, direct: bool) -> Result<Vec<Run>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT data FROM runs
+             WHERE status NOT IN ('done', 'failed', 'cancelled')
+             ORDER BY started_at ASC",
+        )
+        .map_err(adapter_err)?;
+    let mut runs: Vec<Run> = collect(&mut stmt, params![])?;
+    runs.retain(|run| run.is_direct() == direct);
+    Ok(runs)
+}
+
+/// Runs that overlap a window, of the same two kinds.
+fn runs_in(conn: &Connection, from: DateTime<Utc>, to: DateTime<Utc>, direct: bool) -> Result<Vec<Run>> {
+    // A run overlaps the window if it started before the window ended and has
+    // not finished before the window began. An open run has no `ended_at`, and
+    // is still going by definition.
+    let mut stmt = conn
+        .prepare(
+            "SELECT data FROM runs
+             WHERE started_at <= ?2 AND (ended_at IS NULL OR ended_at >= ?1)
+             ORDER BY started_at ASC",
+        )
+        .map_err(adapter_err)?;
+    let mut runs: Vec<Run> = collect(&mut stmt, params![from.to_rfc3339(), to.to_rfc3339()])?;
+    runs.retain(|run| run.is_direct() == direct);
+    Ok(runs)
+}
+
+impl SqliteStore {
+    /// Both ways a run begins: the row, its number and the task's mirror in one
+    /// transaction.
+    async fn start_run(&self, new: &NewRun, direct: Option<&DirectRun>) -> Result<Run> {
+        let (new, direct) = (new.clone(), direct.cloned());
+        self.with_conn(move |conn| {
+            // Reserve the writer before reading the next attempt. A deferred
+            // WAL read cannot upgrade while another owner's connection writes;
+            // that fails immediately, even with a busy timeout, and strands a
+            // released workflow node without a run. The run and task mirror
+            // still commit atomically in the same transaction.
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(adapter_err)?;
+
+            let attempt: u32 = tx
+                .query_row(
+                    "SELECT COALESCE(MAX(attempt), 0) + 1 FROM runs WHERE task_id = ?1",
+                    params![new.task_id],
+                    |r| r.get(0),
+                )
+                .map_err(adapter_err)?;
+
+            let started_at = Utc::now();
+            // A standing agent's own work is under way when it is written
+            // down (`#476`); anything else still has to be handed over.
+            let first = match &direct {
+                Some(_) => RunStatus::Running,
+                None => RunStatus::Dispatching,
+            };
+            let run = Run {
+                id: uuid::Uuid::new_v4().to_string(),
+                task_id: new.task_id.clone(),
+                attempt,
+                status: first,
+                trigger: new.trigger,
+                agent: new.agent.clone(),
+                adapter: new.adapter.clone(),
+                // Not known until the daemon has decided whether this run
+                // gets one and, if so, made it -- which happens after the
+                // run row exists, since the worktree is named after it.
+                worktree_path: None,
+                worktree_branch: None,
+                runtime: new.runtime.clone(),
+                session: None,
+                last_session: None,
+                token: Some(new.token.clone()),
+                spent_token_sha256: None,
+                // Set right after, in the same `update_run` call that
+                // records `original_estimate`/`provider_account`, when this
+                // is a `--continue` dispatch -- `create_run` itself has no
+                // notion of a previous run.
+                superseded_token_sha256s: Vec::new(),
+                continued_from: None,
+                workflow_round: 0,
+                feedback: None,
+                resume_context: None,
+                resumed_session: None,
+                original_estimate: None,
+                estimate_origin: None,
+                agent_estimate: None,
+                estimate_asked: false,
+                provider_account: None,
+                re_estimate: None,
+                result: None,
+                routed_to: None,
+                error: None,
+                started_at,
+                ended_at: None,
+                // Never later than the start: a slot or a request is
+                // always in the past by the time the row exists, and a
+                // caller that names none was dispatched on the spot.
+                queued_at: Some(new.queued_at.map_or(started_at, |q| q.min(started_at))),
+                scheduled_for: new.scheduled_for,
+                fail_kind: None,
+                blocked_since: None,
+                blocked_source: None,
+                blocked_secs: 0,
+                block_suspected_since: None,
+                turn_ended_at: None,
+                turn_end_reason: None,
+                turn_ended_session_id: None,
+                timeout_warned_at: None,
+                cost_warned_at: None,
+                required_steps: Vec::new(),
+                artifacts: Vec::new(),
+                usage: None,
+                direct,
+            };
+            write_run(&tx, &run)?;
+
+            // The task's mirror of where it stands, updated in the same breath
+            // -- but only when this database is the one holding the task. A
+            // scope can keep its tasks in another engine while every run still
+            // lands in the local ledger, and then mirroring the task is that
+            // other store's job, not ours.
+            if let Some(mut task) = read_task_opt(&tx, &new.task_id)? {
+                task.runs = attempt;
+                task.status = first.as_task_status();
+                task.last_run_at = Some(run.started_at);
+                // A new attempt is newer than whatever failed or closed the
+                // task before it (`#122`): neither mirror may outlive it.
+                task.failure = None;
+                task.closure = None;
+                task.routed_to = None;
+                // The wait, if there was one, is over: a run now exists
+                // (`#179`).
+                task.slot_wait = None;
+                task.updated_at = Utc::now();
+                write_task(&tx, &task)?;
+            }
+
+            tx.commit().map_err(adapter_err)?;
+            Ok(run)
+        })
+        .await
+    }
+}
+
 #[async_trait]
 impl TaskStore for SqliteStore {
     fn name(&self) -> &str {
@@ -464,9 +615,8 @@ impl TaskStore for SqliteStore {
             if let Some(v) = patch.after_condition {
                 task.after_condition = Some(v);
             }
-            if patch.clear_estimate {
-                task.estimate_seconds = None;
-                task.estimate = None;
+            if let Some(v) = patch.estimate_origin {
+                task.estimate_origin = Some(v);
             }
             if let Some(v) = patch.estimate_seconds {
                 task.estimate_seconds = Some(v);
@@ -584,6 +734,9 @@ impl TaskStore for SqliteStore {
             if let Some(v) = patch.deliver {
                 task.deliver = Some(v);
             }
+            if let Some(v) = patch.direct {
+                task.direct = Some(v);
+            }
             task.updated_at = Utc::now();
 
             write_task(conn, &task)?;
@@ -608,108 +761,11 @@ impl TaskStore for SqliteStore {
     }
 
     async fn create_run(&self, new: &NewRun) -> Result<Run> {
-        let new = new.clone();
-        self.with_conn(move |conn| {
-            // Reserve the writer before reading the next attempt. A deferred
-            // WAL read cannot upgrade while another owner's connection writes;
-            // that fails immediately, even with a busy timeout, and strands a
-            // released workflow node without a run. The run and task mirror
-            // still commit atomically in the same transaction.
-            let tx = conn
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                .map_err(adapter_err)?;
+        self.start_run(new, None).await
+    }
 
-            let attempt: u32 = tx
-                .query_row(
-                    "SELECT COALESCE(MAX(attempt), 0) + 1 FROM runs WHERE task_id = ?1",
-                    params![new.task_id],
-                    |r| r.get(0),
-                )
-                .map_err(adapter_err)?;
-
-            let started_at = Utc::now();
-            let run = Run {
-                id: uuid::Uuid::new_v4().to_string(),
-                task_id: new.task_id.clone(),
-                attempt,
-                status: RunStatus::Dispatching,
-                trigger: new.trigger,
-                agent: new.agent.clone(),
-                adapter: new.adapter.clone(),
-                // Not known until the daemon has decided whether this run
-                // gets one and, if so, made it -- which happens after the
-                // run row exists, since the worktree is named after it.
-                worktree_path: None,
-                worktree_branch: None,
-                runtime: new.runtime.clone(),
-                session: None,
-                last_session: None,
-                token: Some(new.token.clone()),
-                spent_token_sha256: None,
-                // Set right after, in the same `update_run` call that
-                // records `original_estimate`/`provider_account`, when this
-                // is a `--continue` dispatch -- `create_run` itself has no
-                // notion of a previous run.
-                superseded_token_sha256s: Vec::new(),
-                continued_from: None,
-                workflow_round: 0,
-                feedback: None,
-                resume_context: None,
-                resumed_session: None,
-                original_estimate: None,
-                provider_account: None,
-                re_estimate: None,
-                result: None,
-                routed_to: None,
-                error: None,
-                started_at,
-                ended_at: None,
-                // Never later than the start: a slot or a request is
-                // always in the past by the time the row exists, and a
-                // caller that names none was dispatched on the spot.
-                queued_at: Some(new.queued_at.map_or(started_at, |q| q.min(started_at))),
-                scheduled_for: new.scheduled_for,
-                fail_kind: None,
-                blocked_since: None,
-                blocked_source: None,
-                blocked_secs: 0,
-                block_suspected_since: None,
-                turn_ended_at: None,
-                turn_end_reason: None,
-                turn_ended_session_id: None,
-                timeout_warned_at: None,
-                cost_warned_at: None,
-                required_steps: Vec::new(),
-                artifacts: Vec::new(),
-                usage: None,
-            };
-            write_run(&tx, &run)?;
-
-            // The task's mirror of where it stands, updated in the same breath
-            // -- but only when this database is the one holding the task. A
-            // scope can keep its tasks in another engine while every run still
-            // lands in the local ledger, and then mirroring the task is that
-            // other store's job, not ours.
-            if let Some(mut task) = read_task_opt(&tx, &new.task_id)? {
-                task.runs = attempt;
-                task.status = RunStatus::Dispatching.as_task_status();
-                task.last_run_at = Some(run.started_at);
-                // A new attempt is newer than whatever failed or closed the
-                // task before it (`#122`): neither mirror may outlive it.
-                task.failure = None;
-                task.closure = None;
-                task.routed_to = None;
-                // The wait, if there was one, is over: a run now exists
-                // (`#179`).
-                task.slot_wait = None;
-                task.updated_at = Utc::now();
-                write_task(&tx, &task)?;
-            }
-
-            tx.commit().map_err(adapter_err)?;
-            Ok(run)
-        })
-        .await
+    async fn create_direct_run(&self, new: &NewRun, direct: &DirectRun) -> Result<Run> {
+        self.start_run(new, Some(direct)).await
     }
 
     async fn get_run(&self, id: &str) -> Result<Option<Run>> {
@@ -751,6 +807,15 @@ impl TaskStore for SqliteStore {
             }
             if let Some(v) = patch.original_estimate {
                 run.original_estimate = Some(v);
+            }
+            if let Some(v) = patch.estimate_origin {
+                run.estimate_origin = Some(v);
+            }
+            if let Some(v) = patch.agent_estimate {
+                run.agent_estimate = Some(v);
+            }
+            if let Some(v) = patch.estimate_asked {
+                run.estimate_asked = v;
             }
             if let Some(v) = patch.provider_account {
                 run.provider_account = Some(v);
@@ -863,6 +928,9 @@ impl TaskStore for SqliteStore {
             if let Some(v) = patch.usage {
                 run.usage = Some(v);
             }
+            if let Some(v) = patch.direct {
+                run.direct = Some(v);
+            }
 
             write_run(conn, &run)?;
             Ok(run)
@@ -899,17 +967,11 @@ impl TaskStore for SqliteStore {
     }
 
     async fn active_runs(&self) -> Result<Vec<Run>> {
-        self.with_conn(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT data FROM runs
-                     WHERE status NOT IN ('done', 'failed', 'cancelled')
-                     ORDER BY started_at ASC",
-                )
-                .map_err(adapter_err)?;
-            collect(&mut stmt, params![])
-        })
-        .await
+        self.with_conn(|conn| open_runs(conn, false)).await
+    }
+
+    async fn open_direct_runs(&self) -> Result<Vec<Run>> {
+        self.with_conn(|conn| open_runs(conn, true)).await
     }
 
     async fn put_agent(&self, agent: &AgentSession) -> Result<()> {
@@ -1069,21 +1131,11 @@ impl TaskStore for SqliteStore {
     }
 
     async fn runs_between(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Run>> {
-        let (from, to) = (from.to_rfc3339(), to.to_rfc3339());
-        self.with_conn(move |conn| {
-            // A run overlaps the window if it started before the window ended
-            // and has not finished before the window began. An open run has no
-            // `ended_at`, and is still going by definition.
-            let mut stmt = conn
-                .prepare(
-                    "SELECT data FROM runs
-                     WHERE started_at <= ?2 AND (ended_at IS NULL OR ended_at >= ?1)
-                     ORDER BY started_at ASC",
-                )
-                .map_err(adapter_err)?;
-            collect(&mut stmt, params![from, to])
-        })
-        .await
+        self.with_conn(move |conn| runs_in(conn, from, to, false)).await
+    }
+
+    async fn direct_runs_between(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Run>> {
+        self.with_conn(move |conn| runs_in(conn, from, to, true)).await
     }
 
     async fn append_usage(&self, snapshot: &UsageSnapshot) -> Result<()> {
@@ -1259,6 +1311,7 @@ mod tests {
     fn sample_task(id: &str) -> Task {
         let now = Utc::now();
         Task {
+            estimate_origin: None,
             after: None,
             after_condition: None,
             id: id.to_string(),
@@ -1299,6 +1352,8 @@ mod tests {
             closure: None,
             slot_wait: None,
             deliver: None,
+            direct: None,
+            created_from: None,
         }
     }
 
@@ -1562,7 +1617,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tasks_estimate_round_trips_and_clears() {
+    async fn a_tasks_estimate_round_trips_and_cannot_be_cleared() {
         let store = SqliteStore::in_memory().unwrap();
         store.create(&sample_task("t1")).await.unwrap();
 
@@ -1594,22 +1649,37 @@ mod tests {
         assert_eq!(estimated.estimate_seconds, Some(1200));
         assert_eq!(estimated.estimate, Some(range));
 
-        let cleared = store
-            .update(
-                "t1",
-                &TaskPatch {
-                    clear_estimate: true,
+        // Every task has an estimate (#476): an older client that sends the
+        // clearing field changes nothing.
+        let kept = store
+            .update("t1", &TaskPatch { clear_estimate: true, ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(kept.estimate_seconds, Some(1200));
+
+        // Where a value came from is kept with it, on the task and the run.
+        let origin = factory_core::task::EstimateOrigin::given(true);
+        store
+            .update("t1", &TaskPatch { estimate_origin: Some(origin.clone()), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(store.get("t1").await.unwrap().unwrap().estimate_origin, Some(origin.clone()));
+        let run = store.create_run(&sample_new_run("t1")).await.unwrap();
+        let own = factory_core::task::Estimate::about(60);
+        store
+            .update_run(
+                &run.id,
+                &RunPatch {
+                    estimate_origin: Some(origin.clone()),
+                    agent_estimate: Some(own.clone()),
+                    estimate_asked: Some(true),
                     ..Default::default()
                 },
             )
             .await
             .unwrap();
-        assert_eq!(cleared.estimate_seconds, None);
-        assert_eq!(cleared.estimate, None);
-        assert_eq!(
-            store.get("t1").await.unwrap().unwrap().estimate_seconds,
-            None
-        );
+        let run = store.get_run(&run.id).await.unwrap().unwrap();
+        assert_eq!((run.estimate_origin, run.agent_estimate, run.estimate_asked), (Some(origin), Some(own), true));
     }
 
     // The three operations facts ride in the JSON row, with no column of

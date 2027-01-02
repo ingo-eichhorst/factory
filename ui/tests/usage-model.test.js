@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { readFileSync } from "node:fs";
-import { estimateComparisonView, fmtDuration, fmtUsd, fmtTokens, totalTokens, runUsageView, taskUsageLine, costFigure, taskUsageMoved, newestRead } from "../js/usage-model.js";
+import { estimateComparisonView, fmtDuration, fmtUsd, fmtTokens, totalTokens, runUsageView, taskUsageLine, costFigure, spendWho, taskUsageMoved, newestRead } from "../js/usage-model.js";
 
 const app = readFileSync(new URL("../js/app.js", import.meta.url), "utf8");
 const tasks = readFileSync(new URL("../js/tasks.js", import.meta.url), "utf8");
@@ -159,4 +159,21 @@ test("standing agents are in the figure and in the count, and a gap of theirs bo
   );
   assert.equal(taskUsageLine({ ...none, standing: { agents: 1, unknown: 1 } }), "All 1 standing agent: usage unknown");
   assert.equal(taskUsageLine(none), null);
+});
+
+test("a standing agent's own tasks are named beside the runs, and one without a reading leaves no gap (#476)", () => {
+  const row = (direct, over = {}) => ({ runs: 0, cost_usd: 2, tokens: { input: 1200 }, direct: { tasks: 1, unknown: 0, partial: 0, cost_usd: 2, ...direct }, ...over });
+  assert.equal(spendWho(row()), "1 direct task");
+  assert.equal(spendWho(row({ tasks: 2 }, { runs: 3, standing: { agents: 1 } })), "3 runs and 2 direct tasks and 1 standing agent");
+  assert.deepEqual(costFigure(row()), { text: "$2.00", hasCost: true });
+  assert.deepEqual(costFigure(row({ partial: 1 })), { text: "≥ $2.00", hasCost: true });
+  // Its tokens were read and have no price: that cost is in no sum.
+  const priceless = row({ cost_unknown: 1, cost_usd: 0 }, { cost_usd: 0 });
+  assert.deepEqual(costFigure(priceless), { text: "?", hasCost: false });
+  assert.deepEqual(costFigure(row({ tasks: 2, cost_unknown: 1 })), { text: "≥ $2.00", hasCost: true });
+  assert.match(taskUsageLine(priceless), /\? \(not in the sum: 1 direct without a price\)/);
+  // What it used is the agent's then, which is in the sum.
+  const beside = row({ unknown: 1, cost_usd: 0 }, { standing: { agents: 1, unknown: 0, partial: 0, cost_usd: 2 } });
+  assert.deepEqual(costFigure(beside), { text: "$2.00", hasCost: true });
+  assert.equal(taskUsageLine(row({ unknown: 1, cost_usd: 0 }, { cost_usd: 0, tokens: {} })), "All 1 direct task: usage unknown");
 });

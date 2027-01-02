@@ -15,6 +15,8 @@ pub use factory_environment::channel_queue;
 pub use factory_kernel::{BridgeProblem, DeliveryState};
 pub mod chat;
 pub use factory_process::choice;
+pub use factory_process::{direct, direct_figures};
+pub use factory_process::estimates;
 pub mod config;
 pub mod conformance;
 pub mod control_plan;

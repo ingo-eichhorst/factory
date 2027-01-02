@@ -26,6 +26,7 @@
 //!   whatever else a plugin sends -- an assistant's last words, a task
 //!   summary -- is dropped at the door and never stored.
 
+use crate::task::EstimateFrom;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -468,6 +469,32 @@ fn reason_for(unavailable: Option<&BTreeMap<String, String>>, path: &str) -> Str
 /// unknown.
 pub fn run_usage(snapshots: &[UsageSnapshot]) -> RunUsage {
     run_usage_with_prior(snapshots, None)
+}
+
+/// What a task a standing agent opened for its own work used (#476). Its
+/// session may go on in another conversation while the task is open -- started
+/// afresh, or cleared -- and then the first is not in the newest reading any
+/// more. Each conversation counts up to the last reading that had it, which is
+/// what [`RunReading`] calls the run's and the standing agent's ledger leaves
+/// out; what the first used is in one of the two sums, and not in neither.
+pub fn direct_usage(snapshots: &[UsageSnapshot]) -> RunUsage {
+    let mut ordered = snapshots.to_vec();
+    ordered.sort_by_key(|s| s.at);
+    if let Some(begin) = ordered.iter().position(|s| s.point == SnapshotPoint::Dispatch).map(|at| at + 1) {
+        let end = begin + up_to_end(&ordered[begin..]).len();
+        let newest = ordered[begin..end].iter().rposition(|s| s.usage.is_some()).map(|at| begin + at);
+        if let Some(newest) = newest {
+            let (earlier, rest) = ordered.split_at_mut(newest);
+            let sessions = &mut rest[0].usage.as_mut().expect("found by is_some").sessions;
+            for had in earlier[begin..].iter().rev().filter_map(|s| s.usage.as_ref()).flat_map(|usage| &usage.sessions) {
+                // A process comes back under its conversation's name.
+                if !had.is_process_placeholder() && sessions.iter().all(|s| s.session_id != had.session_id) {
+                    sessions.push(had.clone());
+                }
+            }
+        }
+    }
+    run_usage(&ordered)
 }
 
 /// What a run of an agent that starts no model used (`Agent::uses_model`):
@@ -1213,7 +1240,7 @@ pub fn allocate_plan_share(
 
 // -- rolling up ---------------------------------------------------------------
 
-pub use factory_kernel::{CostGroupBy, CostReport, CostRow, StandingSpend, TokenSums};
+pub use factory_kernel::{CostGroupBy, CostReport, CostRow, DirectSpend, StandingSpend, TokenSums};
 
 /// Presentation arithmetic stays outside the plain fact schema.
 pub trait TokenSumsExt {
@@ -1229,6 +1256,7 @@ impl TokenSumsExt for TokenSums {
 /// L4 aggregation; never part of L0's plain fact schema.
 pub trait CostRowExt {
     fn add(&mut self, usage: Option<&RunUsage>);
+    fn add_direct(&mut self, usage: Option<&RunUsage>);
     fn add_estimate(
         &mut self,
         estimate: Option<&crate::task::Estimate>,
@@ -1252,24 +1280,27 @@ impl CostRowExt for CostRow {
         if u.no_model {
             self.runs_no_model += 1;
         }
-        let t = &u.tokens;
-        self.tokens.input += t.input.unwrap_or(0);
-        self.tokens.output += t.output.unwrap_or(0);
-        self.tokens.cache_read += t.cache_read.unwrap_or(0);
-        self.tokens.cache_write += t.cache_write.unwrap_or(0);
-        if t.total().is_none() {
+        if u.tokens.total().is_none() {
             self.runs_tokens_incomplete += 1;
         }
-        match u.cost_usd {
-            Some(c) if c.is_finite() && c >= 0.0 && (self.cost_usd + c).is_finite() => {
-                self.cost_usd += c
-            }
-            _ => self.runs_cost_unknown += 1,
+        if sum_up(self, u).is_none() {
+            self.runs_cost_unknown += 1;
         }
-        for p in &u.pricing_sources {
-            if !self.pricing_sources.contains(p) {
-                self.pricing_sources.push(p.clone());
+    }
+
+    /// Count in one task a standing agent opened for its own work (#476).
+    fn add_direct(&mut self, usage: Option<&RunUsage>) {
+        self.direct.tasks += 1;
+        let Some(u) = usage.filter(|u| u.is_known()) else {
+            self.direct.unknown += 1;
+            return;
+        };
+        match sum_up(self, u) {
+            Some(usd) => {
+                self.direct.cost_usd += usd;
+                self.direct.partial += u32::from(u.partial);
             }
+            None => self.direct.cost_unknown += 1,
         }
     }
 
@@ -1300,13 +1331,31 @@ impl CostRowExt for CostRow {
     /// Whether anything at all in this group has a measured cost: without
     /// one, `cost_usd` is the sum of nothing and not $0.00.
     fn has_cost(&self) -> bool {
-        self.runs_costed() > 0 || self.standing.agents > self.standing.unknown
+        self.runs_costed() > 0 || self.standing.agents > self.standing.unknown || self.direct.costed() > 0
     }
 }
 
 pub use factory_kernel::SpendQuery;
 
 /// Ordering is read-side behavior, not L0 vocabulary.
+/// Add one measured run's tokens and cost to a row's sums. `None` when it has
+/// no cost that can be added.
+fn sum_up(row: &mut CostRow, u: &RunUsage) -> Option<f64> {
+    let t = &u.tokens;
+    row.tokens.input += t.input.unwrap_or(0);
+    row.tokens.output += t.output.unwrap_or(0);
+    row.tokens.cache_read += t.cache_read.unwrap_or(0);
+    row.tokens.cache_write += t.cache_write.unwrap_or(0);
+    for p in &u.pricing_sources {
+        if !row.pricing_sources.contains(p) {
+            row.pricing_sources.push(p.clone());
+        }
+    }
+    let usd = u.cost_usd.filter(|c| c.is_finite() && *c >= 0.0 && (row.cost_usd + c).is_finite())?;
+    row.cost_usd += usd;
+    Some(usd)
+}
+
 pub trait CostReportExt {
     fn sort_rows(rows: &mut [CostRow]);
 }
@@ -1390,6 +1439,25 @@ fn measured(run: &crate::run::Run) -> Option<&RunUsage> {
         .filter(|u| u.is_known() && !u.partial && !u.no_model)
 }
 
+/// The estimate of `run` that `estimate_accuracy` measures: the first one it
+/// was dispatched with, whatever its source, or only when it came from
+/// `source` (#476). `agent` is what the agent itself said when it took the
+/// work on, beside that first one. A run from before the source was recorded
+/// has none to split by.
+fn measured_estimate(
+    run: &crate::run::Run,
+    source: Option<EstimateFrom>,
+) -> Option<&crate::task::Estimate> {
+    let Some(source) = source else {
+        return run.original_estimate.as_ref();
+    };
+    if source == EstimateFrom::Agent && run.agent_estimate.is_some() {
+        return run.agent_estimate.as_ref();
+    }
+    let from = run.estimate_origin.as_ref()?.from;
+    run.original_estimate.as_ref().filter(|_| from == source)
+}
+
 /// `tokens_per_run`, `unit_cost` and `estimate_accuracy` (`#168`) over the
 /// runs that ended in `(to - days, to]`. `None` for any other id.
 ///
@@ -1405,7 +1473,8 @@ fn measured(run: &crate::run::Run) -> Option<&RunUsage> {
 ///   (`ended_at - started_at`) fell within `[time.low, time.high]`. A run
 ///   with no `original_estimate` (every run from before `#117`, or one
 ///   whose task had none) is left out of the denominator, never scored as a
-///   miss.
+///   miss. `estimate_accuracy.<source>` is the same for the estimates that
+///   were given, taken from history or the table, or said by the agent.
 ///
 /// Runs whose usage is unknown are left out of the first two, never counted
 /// as zero, and so are runs of an agent that uses no model; with none left
@@ -1494,11 +1563,15 @@ pub fn usage_metric_in_window(
                 as_of: newest(&rs),
             })
         }
-        "estimate_accuracy" => {
+        _ if id == "estimate_accuracy" || id.starts_with("estimate_accuracy.") => {
+            let source = match id.strip_prefix("estimate_accuracy.") {
+                Some(name) => Some(EstimateFrom::ALL.into_iter().find(|s| s.as_str() == name)?),
+                None => None,
+            };
             let estimated: Vec<(&crate::run::Run, bool)> = finished
                 .iter()
                 .filter_map(|r| {
-                    let estimate = r.original_estimate.as_ref()?;
+                    let estimate = measured_estimate(r, source)?;
                     let wall = (r.ended_at.unwrap_or(r.started_at) - r.started_at)
                         .num_seconds()
                         .max(0) as u64;
@@ -1506,7 +1579,10 @@ pub fn usage_metric_in_window(
                 })
                 .collect();
             if estimated.is_empty() {
-                return Some(none("an original estimate"));
+                return Some(none(&match source {
+                    Some(source) => format!("an estimate from this source ({})", source.as_str()),
+                    None => "an original estimate".to_string(),
+                }));
             }
             let hits = estimated
                 .iter()
@@ -1582,6 +1658,47 @@ mod tests {
             sampled_at: None,
             sessions,
         }
+    }
+
+    #[test]
+    fn direct_work_counts_every_conversation_up_to_its_last_reading() {
+        let one = |id: &str, tokens: u64, usd: f64| usage(vec![session(id, Some(tokens), 0, Some(usd))]);
+        let mut snapshots = vec![
+            snap(SnapshotPoint::Dispatch, 0, Some(one("a", 100, 1.0))),
+            snap(SnapshotPoint::TurnEnded, 5, Some(one("a", 150, 1.5))),
+            snap(SnapshotPoint::TurnEnded, 10, Some(one("b", 30, 0.3))),
+            // Nobody answered, and the process before its conversation was known.
+            snap(SnapshotPoint::TurnEnded, 12, None),
+            snap(SnapshotPoint::TurnEnded, 15, Some(one("proc-77", 5, 0.05))),
+            snap(SnapshotPoint::RunEnd, 20, Some(one("b", 50, 0.5))),
+        ];
+        // In whatever order they were stored.
+        snapshots.rotate_left(2);
+        let counted = direct_usage(&snapshots);
+        assert_eq!((counted.tokens.input, counted.cost_usd, counted.partial), (Some(100), Some(1.0), false));
+        assert_eq!(run_usage(&snapshots).tokens.input, Some(50), "a run with a session of its own is the newest reading alone");
+        // Gone before it was read again: a lower bound, and said so.
+        let lost = [snap(SnapshotPoint::Dispatch, 0, Some(one("a", 100, 1.0))), snap(SnapshotPoint::RunEnd, 9, Some(one("b", 50, 0.5)))];
+        assert_eq!((direct_usage(&lost).tokens.input, direct_usage(&lost).partial), (Some(50), true));
+        assert!(!direct_usage(&[]).is_known());
+    }
+
+    #[test]
+    fn direct_work_without_a_price_is_a_missing_cost_and_not_the_agents() {
+        let known = |usd: Option<f64>| {
+            direct_usage(&[
+                snap(SnapshotPoint::Dispatch, 0, Some(usage(vec![session("a", Some(0), 0, usd.map(|_| 0.0))]))),
+                snap(SnapshotPoint::RunEnd, 9, Some(usage(vec![session("a", Some(70), 0, usd)]))),
+            ])
+        };
+        let mut row = CostRow::new("total", None);
+        row.add_direct(Some(&known(None)));
+        assert_eq!((row.direct.tasks, row.direct.unknown, row.direct.cost_unknown, row.tokens.input), (1, 0, 1, 70));
+        assert!(!row.has_cost(), "? and not $0.00");
+        row.add_direct(Some(&known(Some(0.7))));
+        row.add_direct(None);
+        assert_eq!((row.direct.tasks, row.direct.unknown, row.direct.cost_unknown, row.direct.costed()), (3, 1, 1, 1));
+        assert!(row.has_cost());
     }
 
     #[test]
@@ -2191,6 +2308,34 @@ mod tests {
             Some(at(2)),
             "the newest estimated run behind the value, not run d"
         );
+    }
+
+    #[test]
+    fn estimate_accuracy_can_be_split_by_where_the_estimate_came_from() {
+        use crate::run::RunStatus::Done;
+        use crate::task::{Estimate, EstimateOrigin};
+        // 600 s of wall time each.
+        let from = |id: &str, source: EstimateFrom, low: u64, high: u64| {
+            let mut run = estimated(finished_run(id, Done, 0, None), low, high);
+            run.estimate_origin = Some(EstimateOrigin { from: source, ..EstimateOrigin::given(false) });
+            run
+        };
+        let mut corrected = from("b", EstimateFrom::Table, 0, 100); // the table was wrong
+        corrected.agent_estimate = Some(Estimate::about(600)); // the agent was not
+        let runs = vec![
+            from("a", EstimateFrom::Given, 0, 700),
+            corrected,
+            estimated(finished_run("old", Done, 0, None), 0, 700), // from before the source was kept
+        ];
+        let value = |id: &str| usage_metric(id, &runs, at(10), 28).unwrap().value;
+        assert_eq!(value("estimate_accuracy"), Some(2.0 / 3.0), "the first estimate of every run, as ever");
+        assert_eq!(value("estimate_accuracy.given"), Some(1.0));
+        assert_eq!(value("estimate_accuracy.table"), Some(0.0));
+        assert_eq!(value("estimate_accuracy.agent"), Some(1.0));
+        let none = usage_metric("estimate_accuracy.history", &runs, at(10), 28).unwrap();
+        assert_eq!(none.value, None);
+        assert!(none.reason.unwrap().contains("history"));
+        assert!(usage_metric("estimate_accuracy.guess", &runs, at(10), 28).is_none());
     }
 
     #[test]

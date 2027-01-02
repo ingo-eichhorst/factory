@@ -51,8 +51,19 @@ pub fn is_lower_bound(spend: &CostRow, unattributed_runs: u32) -> bool {
         .unknown
         .saturating_add(standing.partial)
         .min(standing.agents);
-    let open = f64::from(open) + f64::from(agents) + f64::from(unattributed_runs);
-    let all = f64::from(runs) + f64::from(standing.agents) + f64::from(unattributed_runs);
+    // A task of an agent's own whose use nobody could say is among the agent's
+    // use (#476), so only the measured ones are counted beside it.
+    let tasks = spend.direct.tasks.saturating_sub(spend.direct.unknown);
+    let own = spend
+        .direct
+        .partial
+        .saturating_add(spend.direct.cost_unknown)
+        .min(tasks);
+    let open = f64::from(open) + f64::from(agents) + f64::from(own) + f64::from(unattributed_runs);
+    let all = f64::from(runs)
+        + f64::from(standing.agents)
+        + f64::from(tasks)
+        + f64::from(unattributed_runs);
     open > 0.0 && open >= all * NOTICEABLE
 }
 
@@ -82,7 +93,11 @@ pub fn assess(
     }
     let missing = spend.runs_unknown.saturating_add(spend.runs_cost_unknown);
     // A standing agent nobody could measure is spend as much as a run is (#467).
-    let standing = spend.standing.unknown.saturating_add(spend.standing.partial);
+    // What a task of its own (#476) used without anybody being able to say is
+    // among its own use, so only a lower bound or a missing price leaves
+    // something out.
+    let direct = spend.direct.partial.saturating_add(spend.direct.cost_unknown);
+    let standing = spend.standing.unknown.saturating_add(spend.standing.partial).saturating_add(direct);
     let incomplete = missing > 0 || spend.runs_partial > 0 || unattributed_runs > 0 || standing > 0;
     if spend.cost_usd > limit {
         out.state = State::Over;
@@ -293,6 +308,15 @@ mod tests {
         let mut standing = spent(19, 0);
         (standing.standing.agents, standing.standing.unknown) = (1, 1);
         assert!(is_lower_bound(&standing, 0), "and so does a standing agent");
+        // A task of an agent's own (#476): one nobody could price counts, and
+        // one nobody could measure is counted with its agent already.
+        let mut own = spent(18, 0);
+        own.direct.tasks = 2;
+        assert!(!is_lower_bound(&own, 0), "measured work is no gap");
+        own.direct.cost_unknown = 1;
+        assert!(is_lower_bound(&own, 0), "{own:?}");
+        (own.direct.cost_unknown, own.direct.unknown) = (0, 1);
+        assert!(!is_lower_bound(&own, 0), "{own:?}");
         let month = Month::at("2026-10-16T00:00:00Z".parse().unwrap()).unwrap();
         assert!(assess(Some(5.0), &spent(2, 1), 0, &month).lower_bound);
     }
@@ -302,6 +326,13 @@ mod tests {
         let mut input = policy_input();
         let now = input.month.as_of;
         assert_eq!(within(Some(&input), now).0, Some(true));
+        // Direct work (#476) whose use nobody could say is among the agents';
+        // without a price it is in no sum.
+        input.caps[0].spend.total.direct.unknown = 1;
+        assert_eq!(within(Some(&input), now).0, Some(true));
+        input.caps[0].spend.total.direct.cost_unknown = 1;
+        assert_eq!(within(Some(&input), now).0, None);
+        input.caps[0].spend.total.direct = Default::default();
         input.caps[0].spend.total.runs_unknown = 1;
         assert_eq!(within(Some(&input), now).0, None);
         input.caps[1].monthly_usd = 5.0;

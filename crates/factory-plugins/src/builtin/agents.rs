@@ -8,6 +8,7 @@ use factory_core::adapter::agent::{
 };
 use std::path::{Path, PathBuf};
 use factory_core::adapter::KnowledgeHints;
+use factory_core::direct::TrackWork;
 use factory_core::error::{FactoryError, Result};
 use factory_core::harness::{HealthProbe, ModelSource, OwnLimit, OwnLimits};
 use factory_core::openshell::SANDBOX_USAGE_FILE;
@@ -108,11 +109,11 @@ impl Agent for HarnessAgent {
                 // is known the moment it happens rather than at the run's
                 // timeout -- see `claude_turn_end_settings`. A path, never
                 // inline JSON, for the same reason as the guide above.
-                if let Some(settings) = claude_turn_end_settings(ctx) {
-                    if let Some(path) = ctx.write_hook_settings(&settings)? {
-                        args.push("--settings".into());
-                        args.push(path.display().to_string());
-                    }
+                // A standing agent's own work has hooks of its own.
+                if let Some(settings) = claude_turn_end_settings(ctx).or_else(|| claude_own_work_settings(ctx)) {
+                    let path = ctx.write_hook_settings(&settings)?;
+                    args.push("--settings".into());
+                    args.push(path.display().to_string());
                 }
             }
             "pi" => {
@@ -130,11 +131,21 @@ impl Agent for HarnessAgent {
             // encoded safely for the target shell") rather than mistype it.
             // So codex takes the documented fallback instead: `prompt()`
             // puts the guide above the task for a task run, and a standing
-            // codex agent -- which never gets a `prompt()` call -- gets
-            // nothing, exactly as the table in the README says.
+            // codex agent -- which never gets a `prompt()` call -- is told in
+            // that one line which file to read (#476).
             "codex" => {
                 args.push("-c".into());
                 args.push("check_for_update_on_startup=false".into());
+                if ctx.task.is_none() {
+                    ctx.write_token_file()?;
+                    let path = ctx.write_guide_file_explicit()?;
+                    args.push("-c".into());
+                    args.push(format!(
+                        "developer_instructions=Before your first answer read {} and follow it for this whole session. \
+                         It says what Factory is here and how to record your own work.",
+                        path.display()
+                    ));
+                }
             }
             "opencode" => {
                 env.insert(
@@ -159,6 +170,11 @@ impl Agent for HarnessAgent {
             env,
             agent_kind: None,
         })
+    }
+
+    /// Each of these gets the guide into a standing session's own context.
+    fn tracks_own_work(&self) -> bool {
+        matches!(self.harness.as_str(), "claude" | "codex" | "pi" | "opencode")
     }
 
     /// `<harness> --version`: the one flag every harness this build ships
@@ -474,6 +490,37 @@ fn claude_turn_end_settings(ctx: &AgentContext) -> Option<String> {
             "command": format!("{bin} task usage-line --out {SANDBOX_USAGE_FILE}{resumed}"),
         });
     }
+    Some(serde_json::to_string_pretty(&settings).unwrap_or_default())
+}
+
+/// Claude Code settings for a standing agent whose own work is tracked (#476):
+/// the harness says when a turn begins, uses a tool and ends. The daemon learns
+/// from that when a question was answered, and its reply to a tool call is what
+/// reminds an agent that has worked for a while with no open task. The hooks
+/// hand over nothing of what was said: the command ignores everything in the
+/// payload but whether a helper agent made the call.
+///
+/// They are waited for, so that they arrive in order; the command gives up
+/// after two seconds and never fails, so a missing daemon costs a turn no more.
+fn claude_own_work_settings(ctx: &AgentContext) -> Option<String> {
+    ctx.own_work.filter(|own| ctx.task.is_none() && own.track != TrackWork::Off)?;
+    let bin = shell_quote_always(&ctx.factory_bin.display().to_string());
+    let hook = |event: &str| {
+        serde_json::json!([{
+            "hooks": [{
+                "type": "command",
+                "command": format!("{bin} work turn --event {event}"),
+                "timeout": 5,
+            }]
+        }])
+    };
+    let settings = serde_json::json!({
+        "hooks": {
+            "UserPromptSubmit": hook("prompt"),
+            "PostToolUse": hook("tool"),
+            "Stop": hook("stop"),
+        }
+    });
     Some(serde_json::to_string_pretty(&settings).unwrap_or_default())
 }
 
@@ -909,7 +956,7 @@ fn open_files(pid: u32) -> Option<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use factory_core::adapter::agent::TaskBinding;
+    use factory_core::adapter::agent::{OwnWork, TaskBinding};
     use factory_core::task::{Task, TaskStatus};
     use std::path::PathBuf;
 
@@ -1138,6 +1185,7 @@ mod tests {
     fn sample_task() -> Task {
         let now = chrono::Utc::now();
         Task {
+            estimate_origin: None,
             after: None,
             after_condition: None,
             id: "t1".into(),
@@ -1178,6 +1226,8 @@ mod tests {
             closure: None,
             slot_wait: None,
             deliver: None,
+            direct: None,
+            created_from: None,
         }
     }
 
@@ -1197,6 +1247,7 @@ mod tests {
             callback_url: None,
             guides_dir: fresh_guides_dir(),
             task: Some(TaskBinding {
+                estimate: None,
                 task: (&sample_task()).try_into().unwrap(),
                 run_id: "r1".into(),
                 attempt: 1,
@@ -1218,6 +1269,7 @@ mod tests {
             policy_frameworks: Vec::new(),
             goal: None,
             quality: Vec::new(),
+            own_work: None,
         }
     }
 
@@ -1390,10 +1442,12 @@ mod tests {
             }
             let launch = HarnessAgent::codex().launch_spec(&context).await.unwrap();
             assert_eq!(
-                launch.args,
+                launch.args[..2],
                 ["-c", "check_for_update_on_startup=false"],
                 "the exact Codex config override must be present"
             );
+            // And where its guide is, which a task run has in its prompt (#476).
+            assert_eq!(launch.args.len(), if standing { 4 } else { 2 }, "{:?}", launch.args);
             assert_eq!(launch.env, context.env());
         }
     }
@@ -1540,11 +1594,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_standing_claude_agent_gets_no_turn_end_hooks() {
+    async fn a_standing_claude_agent_gets_hooks_for_its_own_work_and_none_for_a_run() {
         let mut standing = ctx(None);
         standing.task = None;
         let launch = HarnessAgent::claude_code().launch_spec(&standing).await.unwrap();
-        assert!(!launch.args.iter().any(|a| a == "--settings"), "no run, so no turn to end");
+        assert!(!launch.args.iter().any(|a| a == "--settings"), "not tracked, and no run to end");
+
+        for (instance, file) in [(1, "agent-demo-claude-code.settings.json"), (2, "agent-demo-claude-code#2.settings.json")] {
+            standing.own_work = Some(OwnWork { track: TrackWork::Full, instance });
+            let launch = HarnessAgent::claude_code().launch_spec(&standing).await.unwrap();
+            let at = launch.args.iter().position(|a| a == "--settings").expect("its own hooks") + 1;
+            assert_eq!(launch.args[at], standing.guides_dir.join(file).display().to_string());
+            let text = std::fs::read_to_string(&launch.args[at]).unwrap();
+            let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let events: Vec<&String> = settings["hooks"].as_object().unwrap().keys().collect();
+            assert_eq!(events.len(), 3, "{text}");
+            for (event, says) in [("UserPromptSubmit", "prompt"), ("PostToolUse", "tool"), ("Stop", "stop")] {
+                let command = settings["hooks"][event][0]["hooks"][0]["command"].as_str().unwrap();
+                assert_eq!(command, format!("'/usr/local/bin/factory' work turn --event {says}"));
+            }
+            assert!(settings["permissions"].is_null(), "a person is at this terminal: nothing is denied");
+            assert!(!text.contains("turn-ended"), "{text}");
+        }
         std::fs::remove_dir_all(&standing.guides_dir).ok();
     }
 
@@ -1595,15 +1666,59 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_codex_standing_agent_gets_no_guide_at_all() {
-        // `prompt()` is never called for a standing agent, and `launch_spec`
-        // gives codex nothing to carry one in -- the fallback the README
-        // documents for a harness whose own mechanism cannot be made to work.
+    async fn a_codex_standing_agent_is_told_in_one_line_which_guide_to_read() {
+        use std::os::unix::fs::PermissionsExt;
         let mut standing = ctx(None);
         standing.task = None;
+        standing.identity_token = Some("its-own-secret".into());
+        standing.own_work = Some(OwnWork { track: TrackWork::Full, instance: 2 });
         let launch = HarnessAgent::codex().launch_spec(&standing).await.unwrap();
-        assert_eq!(launch.args, ["-c", "check_for_update_on_startup=false"]);
-        assert!(launch.env.keys().all(|k| k.starts_with("FACTORY_")));
+        assert_eq!(launch.args[..3], ["-c", "check_for_update_on_startup=false", "-c"]);
+        let guide = standing.guides_dir.join("agent-demo-claude-code#2.md");
+        let line = &launch.args[3];
+        assert!(line.starts_with("developer_instructions=") && line.contains(&guide.display().to_string()), "{line}");
+        // What herdr refuses to type is a line break; quotes would need two
+        // shells and TOML to agree.
+        assert!(!line.contains(['\n', '\'', '"', '$', '`', '\\']), "{line}");
+
+        // Its commands may run in another session's environment (`#147`), so
+        // the guide names the socket and this session's own token, by file.
+        let text = std::fs::read_to_string(&guide).unwrap();
+        let token = standing.guides_dir.join("agent-demo-claude-code#2.token");
+        let flags = format!("--socket /tmp/factory.sock --token-file '{}'", token.display());
+        assert!(text.contains(&format!("{flags} work start ")), "{text}");
+        assert!(!text.contains("its-own-secret") && !line.contains("its-own-secret"));
+        assert_eq!(std::fs::read_to_string(&token).unwrap(), "its-own-secret");
+        assert_eq!(std::fs::metadata(&token).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&standing.guides_dir).ok();
+    }
+
+    /// Two instances that shared one would report as each other.
+    #[tokio::test]
+    async fn every_instance_has_a_token_file_of_its_own_tracked_or_not() {
+        let mut standing = ctx(None);
+        standing.task = None;
+        let mut guides = Vec::new();
+        for instance in [1, 2] {
+            standing.own_work = Some(OwnWork { track: TrackWork::Off, instance });
+            standing.identity_token = Some(format!("secret-{instance}"));
+            HarnessAgent::codex().launch_spec(&standing).await.unwrap();
+            guides.push((standing.token_path(), format!("secret-{instance}")));
+        }
+        assert_ne!(guides[0].0, guides[1].0);
+        for (path, secret) in guides {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), secret);
+        }
+        assert!(!standing.factory_guide().contains("work start"), "and nothing is asked of an agent nobody tracks");
+        std::fs::remove_dir_all(&standing.guides_dir).ok();
+    }
+
+    #[test]
+    fn the_four_harnesses_can_be_told_about_their_own_work_and_shell_cannot() {
+        for agent in [HarnessAgent::claude_code(), HarnessAgent::codex(), HarnessAgent::pi(), HarnessAgent::opencode()] {
+            assert!(agent.tracks_own_work(), "{}", agent.name());
+        }
+        assert!(!ShellAgent.tracks_own_work());
     }
 
     #[tokio::test]

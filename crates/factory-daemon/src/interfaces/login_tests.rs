@@ -505,7 +505,7 @@ async fn an_agents_token_on_rpc_is_that_agent_and_never_the_owner() {
             "POST",
             "/api/tasks",
             &[],
-            r#"{"title":"x","instructions":"x","token":"run-token"}"#
+            r#"{"title":"x","instructions":"x","estimate_seconds":600,"token":"run-token"}"#
         )
         .await
         .status,

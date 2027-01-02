@@ -306,6 +306,7 @@ pub(super) fn router(engine: Arc<Engine>) -> Router {
         // CSP and never as part of the UI's own documents.
         .route("/pages/{*path}", get(page_html))
         .route("/api/tasks", get(list_tasks).post(create_task))
+        .route("/api/estimate", get(propose_estimate))
         .route("/api/tasks/{id}", get(get_task))
         .route("/api/tasks/{id}", patch(update_task))
         .route("/api/tasks/{id}", delete(delete_task))
@@ -1240,12 +1241,15 @@ struct CostsQuery {
     to: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default)]
     scope: Option<String>,
+    #[serde(default)]
+    direct: bool,
 }
 
-/// `GET /api/costs?group_by=task|issue|scope|agent|provider|workflow&from=&to=&scope=`
+/// `GET /api/costs?group_by=task|issue|scope|agent|provider|workflow&from=&to=&scope=&direct=`
 /// -- usage and cost summed per group over the runs that started in the
 /// window (#117; `workflow` since #164). `from`/`to` are RFC 3339; the
-/// window defaults to the last thirty days. A grouping this endpoint does
+/// window defaults to the last thirty days. `direct=true` answers for what
+/// permanent agents did as tasks of their own alone (#476). A grouping this endpoint does
 /// not offer is a 400 that says so, not an empty answer.
 async fn costs(State(engine): State<Arc<Engine>>, Query(q): Query<CostsQuery>) -> AxumResponse {
     let group_by = match q.group_by.as_deref().filter(|g| !g.trim().is_empty()) {
@@ -1262,6 +1266,7 @@ async fn costs(State(engine): State<Arc<Engine>>, Query(q): Query<CostsQuery>) -
             from: q.from,
             to: q.to,
             scope: q.scope.filter(|s| !s.trim().is_empty()),
+            direct: q.direct,
         },
     )
     .await
@@ -2308,6 +2313,27 @@ async fn list_tasks(
     Query(filter): Query<TaskFilter>,
 ) -> AxumResponse {
     run(&engine, Request::TaskList(filter)).await
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct EstimateQuery {
+    task: Option<String>,
+    scope: Option<String>,
+    agent: Option<String>,
+    category: Option<String>,
+}
+
+/// What finished work proposes for a task about to be made, or for one that
+/// exists (`#476`). Empty fields read as absent: a form sends them that way.
+async fn propose_estimate(State(engine): State<Arc<Engine>>, Query(q): Query<EstimateQuery>) -> AxumResponse {
+    let said = |v: Option<String>| v.filter(|v| !v.trim().is_empty());
+    let request = Request::EstimatePropose {
+        task: said(q.task),
+        scope: said(q.scope),
+        agent: said(q.agent),
+        category: said(q.category),
+    };
+    run(&engine, request).await
 }
 
 async fn create_task(State(engine): State<Arc<Engine>>, Json(new): Json<NewTask>) -> AxumResponse {
@@ -4449,7 +4475,7 @@ pub(crate) mod tests {
         .await;
         assert_eq!(code, 404, "{body}");
         let (code, body) =
-            call(addr, "PATCH", "/api/tasks/nope", true, r#"{"schedule":{"cron":"0 7 * * 1"},"clear_estimate":true}"#).await;
+            call(addr, "PATCH", "/api/tasks/nope", true, r#"{"schedule":{"cron":"0 7 * * 1"},"timeout_seconds":60}"#).await;
         assert_eq!(code, 404, "{body}");
         // An answer's reason is not optional.
         let (code, _) = call(addr, "POST", "/api/runs/nope/answer", true, r#"{"text":"yes"}"#).await;

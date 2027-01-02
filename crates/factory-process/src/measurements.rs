@@ -46,6 +46,9 @@ pub struct MeasurementProvider<'a> {
     evidence: &'a RunEvidenceStore,
     standing: &'a StandingUsageStore,
     pub(crate) scopes: ScopeTree,
+    /// The standing agents, by scope and name, that are to open tasks for their
+    /// own work (#476), as they are declared now.
+    pub(crate) tracked: std::collections::BTreeSet<(String, String)>,
     accounts: Accounts,
 }
 impl<'a> MeasurementProvider<'a> {
@@ -62,8 +65,13 @@ impl<'a> MeasurementProvider<'a> {
             evidence,
             standing,
             scopes,
+            tracked: Default::default(),
             accounts: Accounts::new(),
         }
+    }
+
+    pub fn tracking(self, tracked: std::collections::BTreeSet<(String, String)>) -> Self {
+        Self { tracked, ..self }
     }
 
     /// How each account is paid for. Only spend at the plan's price asks.
@@ -109,10 +117,17 @@ impl MeasurementProvider<'_> {
             }
         };
 
-        let runs: Vec<Run> = self
-            .store
-            .runs_between(from, to)
-            .await?
+        let mut runs = match q.direct_only {
+            false => self.store.runs_between(from, to).await?,
+            true => Vec::new(),
+        };
+        // What permanent agents did as tasks of their own (#476). Their use is
+        // in the same sums, as it was when it had no task; like the rest of a
+        // standing agent's it is no finished run's.
+        if q.basis == factory_kernel::SpendBasis::Started {
+            runs.extend(self.store.direct_runs_between(from, to).await?);
+        }
+        let runs: Vec<Run> = runs
             .into_iter()
             .filter(|r| match q.basis {
                 factory_kernel::SpendBasis::Started => r.started_at >= from && r.started_at < to,
@@ -161,9 +176,10 @@ impl MeasurementProvider<'_> {
             factory_kernel::SpendBasis::Started => self.standing.between(from, to).await?,
             factory_kernel::SpendBasis::Finished => Vec::new(),
         };
-        let standing: Vec<StandingUsage> = match q.counts.is_api() {
-            true => standing,
-            false => standing
+        let standing: Vec<StandingUsage> = match (q.direct_only, q.counts.is_api()) {
+            (true, _) => Vec::new(),
+            (false, true) => standing,
+            (false, false) => standing
                 .iter()
                 .map(|used| plan_price::standing(used, q.counts, &self.accounts).into_owned())
                 .collect(),
@@ -225,6 +241,25 @@ impl MeasurementProvider<'_> {
                 |s| snapshot.canonical_scope_name(s),
                 &workflow_names,
             );
+            // Direct work has no share of a plan, as the standing agent it
+            // belongs to has none: at the plan's price its cost is unknown.
+            let usage = run.usage.as_ref().map(|usage| {
+                plan_price::run(
+                    usage,
+                    run.provider_account.as_deref(),
+                    q.counts,
+                    &self.accounts,
+                )
+            });
+            let usage = usage.as_deref();
+            if run.is_direct() {
+                rows.entry(key.clone())
+                    .or_insert_with(|| CostRow::new(key, label))
+                    .add_direct(usage);
+                total.add_direct(usage);
+                daily_row.spent.add_direct(usage);
+                continue;
+            }
             if q.basis == factory_kernel::SpendBasis::Finished {
                 cohort.push(run.clone());
             }
@@ -243,15 +278,6 @@ impl MeasurementProvider<'_> {
             let row = rows
                 .entry(key.clone())
                 .or_insert_with(|| CostRow::new(key, label));
-            let usage = run.usage.as_ref().map(|usage| {
-                plan_price::run(
-                    usage,
-                    run.provider_account.as_deref(),
-                    q.counts,
-                    &self.accounts,
-                )
-            });
-            let usage = usage.as_deref();
             row.add(usage);
             row.add_estimate(run.original_estimate.as_ref(), terminal_wall);
             total.add(usage);
@@ -352,7 +378,10 @@ impl MeasurementProvider<'_> {
             unattributed_runs,
             daily: daily
                 .into_values()
-                .filter(|day| day.spent.runs > 0 || !day.spent.standing.is_empty() || day.unattributed_runs > 0)
+                .filter(|day| {
+                    let spent = &day.spent;
+                    spent.runs > 0 || !spent.standing.is_empty() || !spent.direct.is_empty() || day.unattributed_runs > 0
+                })
                 .collect(),
         })
     }
@@ -489,6 +518,13 @@ fn group_key(
                 task.map(|t| t.title.clone())
                     .unwrap_or_else(|| "(deleted task)".into()),
             ),
+        ),
+        // A standing agent's own work is beside its other use, which has no
+        // issue and no workflow either (#476).
+        CostGroupBy::Issue | CostGroupBy::Workflow if run.is_direct() => (STANDING_AGENTS.into(), None),
+        CostGroupBy::Agent if run.is_direct() => (
+            format!("{}/{} (standing)", task.map(|t| canonical(&t.scope)).unwrap_or_else(|| "?".into()), run.agent),
+            None,
         ),
         CostGroupBy::Issue => (
             task.and_then(|t| t.labels.get("issue"))

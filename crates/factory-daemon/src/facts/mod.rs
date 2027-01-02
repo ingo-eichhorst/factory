@@ -395,7 +395,7 @@ port!(
 port!(
     StandingAgentUsageFact,
     crate::l3_service::ServiceProvider<'a>,
-    (u64, bool),
+    factory_kernel::StandingUsageQuery,
     StandingAgentUsageFact,
     l3::service_provider
 );
@@ -1311,7 +1311,7 @@ mod tests {
             .unwrap();
         assert!(provenance.contains("Facts::<factory_kernel::People>"));
         let costs = router
-            .split("Request::Costs { group_by, from, to, scope } =>")
+            .split("Request::Costs { group_by, from, to, scope, direct } =>")
             .nth(1)
             .unwrap()
             .split("Request::RunEntries")

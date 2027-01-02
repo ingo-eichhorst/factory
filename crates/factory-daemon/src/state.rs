@@ -163,6 +163,8 @@ pub struct L4State {
     /// `#343`: published scope pages, content-addressed under the instance's
     /// `.factory/pages/` -- see `factory_process::pages`.
     pub(crate) pages: factory_process::pages::PageStore,
+    /// Turns of standing agents under way (`#476`) -- see `direct`.
+    pub(crate) direct: crate::direct::DirectState,
     /// Every message to the owner (`#463`) -- see `outbox`.
     pub(crate) outbox: crate::outbox::Outbox,
     /// Serializes a run's usage read-modify-write -- append a snapshot, read

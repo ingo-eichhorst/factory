@@ -331,6 +331,24 @@ pub enum Request {
     },
     #[serde(rename = "task.create")]
     TaskCreate(NewTask),
+    /// What a standing agent says about the work it does in its own
+    /// conversation (#476), or its harness about a turn of it. Answered for
+    /// the session the token belongs to and for no other.
+    #[serde(rename = "work")]
+    Work(factory_process::direct::WorkAsk),
+    /// What finished work like this proposes as an estimate (#476): for a task
+    /// that exists, or for one about to be made in `scope` by `agent`.
+    #[serde(rename = "estimate.propose")]
+    EstimatePropose {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        category: Option<String>,
+    },
     #[serde(rename = "task.get")]
     TaskGet { id: String },
     #[serde(rename = "task.list")]
@@ -1686,9 +1704,12 @@ pub enum Request {
     RunUsage { id: String },
     /// Usage and cost summed over the runs that started in `[from, to)`,
     /// grouped (#117). `from` defaults to thirty days before `to`, `to` to
-    /// now; `scope` narrows to that scope and its descendants.
+    /// now; `scope` narrows to that scope and its descendants, `direct` to what
+    /// permanent agents did as tasks of their own (#476).
     #[serde(rename = "costs")]
     Costs {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        direct: bool,
         #[serde(default)]
         group_by: factory_process::usage::CostGroupBy,
         #[serde(default)]
@@ -1890,6 +1911,8 @@ impl Request {
             Request::EscalationPick { .. } |
             Request::DecisionResolve { .. } |
             Request::TaskCreate(..) |
+            Request::EstimatePropose { .. } |
+            Request::Work(..) |
             Request::TaskGet { .. } |
             Request::TaskList(..) |
             Request::TaskUpdate { .. } |
@@ -2094,6 +2117,12 @@ pub enum Payload {
     },
     Tasks {
         tasks: Vec<Task>,
+    },
+    EstimateProposal {
+        proposal: factory_process::estimates::EstimateProposal,
+    },
+    Work {
+        work: factory_process::direct::WorkAnswer,
     },
     Workflow {
         workflow: WorkflowDefinition,

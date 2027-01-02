@@ -5,6 +5,7 @@ mod bridge;
 mod client;
 mod learning;
 mod observe;
+mod work;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -70,8 +71,27 @@ struct Cli {
     #[arg(long, global = true, env = "FACTORY_TOKEN", hide_env_values = true)]
     token: Option<String>,
 
+    /// The same, read from a file, and it wins over FACTORY_TOKEN: for an
+    /// agent whose commands may run in another session's environment.
+    #[arg(long, global = true, value_name = "FILE")]
+    token_file: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Command,
+}
+
+impl Cli {
+    fn token(&self) -> Result<Option<String>> {
+        let Some(file) = &self.token_file else {
+            return Ok(self.token.clone());
+        };
+        let token = std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+        // An empty one would be read as the person at the keyboard.
+        match token.trim() {
+            "" => bail!("{} holds no token", file.display()),
+            token => Ok(Some(token.to_string())),
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -92,6 +112,13 @@ enum Command {
     /// that session.
     #[command(subcommand)]
     Bridge(BridgeCommand),
+
+    /// What a permanent agent does in its own conversation, as a task: it
+    /// opens one when it starts something and closes it when it is done. Only
+    /// that agent can say it, and only for its own session, which goes on
+    /// whatever becomes of the task.
+    #[command(subcommand)]
+    Work(work::WorkCmd),
 
     /// Which adapters are registered, and where each came from.
     Adapters,
@@ -326,6 +353,10 @@ enum Command {
         /// Only this scope and its descendants.
         #[arg(long)]
         scope: Option<String>,
+        /// Only what permanent agents did in their own conversations, as the
+        /// tasks they opened for it. Without this it is part of the sums.
+        #[arg(long)]
+        direct: bool,
     },
     /// L6 monthly scope budgets and month-to-date spend. Limits are authored
     /// in .factory/budgets/limits.yaml, never inferred from provider plans.
@@ -1865,13 +1896,16 @@ enum TaskCmd {
         /// `Europe/Berlin`. Without it they are UTC.
         #[arg(long, requires = "schedule")]
         timezone: Option<String>,
-        /// Expected seconds one run will occupy its agent (advisory only).
-        #[arg(long)]
-        estimate: Option<u64>,
-        /// Low and high seconds for a range; `--estimate` is the expected value.
-        #[arg(long)]
+        /// How long one run will take: 40m, 1h30m, or plain seconds. Every
+        /// task needs one; it never stops a run. `auto` takes the value that
+        /// finished work like this proposes, when there is enough of it.
+        #[arg(long, value_parser = parse_estimate, value_name = "DURATION|auto")]
+        estimate: Option<EstimateArg>,
+        /// Low and high for a range; `--estimate` is the expected value. With
+        /// neither, one number means give or take half of it.
+        #[arg(long, value_parser = parse_time)]
         estimate_low: Option<u64>,
-        #[arg(long)]
+        #[arg(long, value_parser = parse_time)]
         estimate_high: Option<u64>,
         /// Low, expected and high API-equivalent dollar estimate.
         #[arg(long)]
@@ -1948,12 +1982,13 @@ enum TaskCmd {
         /// Drop the schedule and go back to manual.
         #[arg(long)]
         no_schedule: bool,
-        /// Expected seconds one run will occupy its agent (advisory only).
-        #[arg(long)]
-        estimate: Option<u64>,
-        #[arg(long)]
+        /// How long one run will take: 40m, 1h30m, or plain seconds. `auto`
+        /// goes back to what finished work proposes.
+        #[arg(long, value_parser = parse_estimate, value_name = "DURATION|auto")]
+        estimate: Option<EstimateArg>,
+        #[arg(long, value_parser = parse_time)]
         estimate_low: Option<u64>,
-        #[arg(long)]
+        #[arg(long, value_parser = parse_time)]
         estimate_high: Option<u64>,
         #[arg(long)]
         estimate_cost_low: Option<f64>,
@@ -1961,9 +1996,6 @@ enum TaskCmd {
         estimate_cost: Option<f64>,
         #[arg(long)]
         estimate_cost_high: Option<f64>,
-        /// Remove the task's duration estimate.
-        #[arg(long)]
-        no_estimate: bool,
         #[arg(long)]
         ack_timeout: Option<u64>,
         #[arg(long)]
@@ -2114,6 +2146,10 @@ enum TaskCmd {
         status: Option<RunStatus>,
         #[arg(short, long)]
         message: Option<String>,
+        /// Your own estimate of the whole run, such as 40m: with your first
+        /// report. The task's value is kept beside it, and both are measured.
+        #[arg(long, value_parser = parse_time, value_name = "DURATION")]
+        estimate: Option<u64>,
         /// With `--status blocked`: answers to your question to pick from.
         #[command(flatten)]
         choice: ChoiceArgs,
@@ -2230,11 +2266,17 @@ async fn main() -> Result<()> {
         let root = cli.root.as_deref().ok_or_else(|| anyhow!("offline recovery-journal requires --root (or FACTORY_ROOT)"))?;
         return offline_recovery(root, command, cli.json);
     }
-    let client = Client::locate(cli.socket.clone(), cli.url.clone(), cli.root.clone(), cli.token.clone())?;
+    let located =
+        cli.token().and_then(|token| Client::locate(cli.socket.clone(), cli.url.clone(), cli.root.clone(), token));
+    let client = match located {
+        Err(_) if matches!(&cli.command, Command::Work(command) if command.is_hook()) => return Ok(()),
+        located => located?,
+    };
 
     match cli.command {
         Command::RecoveryJournal(_) => unreachable!("offline command is handled before locating any client"),
         Command::Bridge(BridgeCommand::Imessage(options)) => bridge::run(client, options).await,
+        Command::Work(command) => work::run(client, command, cli.json).await,
         Command::Status => {
             let payload = client.send(Request::Status).await?;
             print(&payload, cli.json, |p| match p {
@@ -2947,12 +2989,12 @@ async fn main() -> Result<()> {
             })
         }
 
-        Command::Cost { by, since, until, scope } => {
+        Command::Cost { by, since, until, scope, direct } => {
             let group_by: factory_core::usage::CostGroupBy = by.parse().map_err(|e: String| anyhow!(e))?;
             let now = chrono::Utc::now();
             let from = since.as_deref().map(|t| parse_when(t, now)).transpose()?;
             let to = until.as_deref().map(|t| parse_when(t, now)).transpose()?;
-            let payload = client.send(Request::Costs { group_by, from, to, scope }).await?;
+            let payload = client.send(Request::Costs { group_by, from, to, scope, direct }).await?;
             print(&payload, cli.json, |p| match p {
                 Payload::Costs { report } => Some(costs_text(report)),
                 _ => None,
@@ -6441,6 +6483,33 @@ fn pct(v: f64) -> String {
     format!("{:.0}%", v * 100.0)
 }
 
+/// What permanent agents did in their own conversations (#476), and that none of
+/// it is in the figures above it.
+fn direct_text(d: &factory_core::direct_figures::DirectFigures, days: i64) -> String {
+    let mut out = format!("\nDIRECT WORK  last {days}d, permanent agents' own tasks; in no figure above\n");
+    if d.is_empty() {
+        out.push_str("  none, and nobody was seen working without a task\n");
+        return out;
+    }
+    let row = |name: &str, text: String| format!("  {name:<20} {text}\n");
+    let waiting = if d.waiting > 0 { format!(" ({} waiting for an answer)", d.waiting) } else { String::new() };
+    out.push_str(&row("open now", format!("{}{waiting}", d.open)));
+    let ended = [(d.done, "done"), (d.failed, "failed"), (d.cancelled, "cancelled"), (d.no_result, "closed without a result")];
+    let ended: Vec<String> = ended.iter().filter(|(n, _)| *n > 0).map(|(n, how)| format!("{n} {how}")).collect();
+    out.push_str(&row("ended", if ended.is_empty() { "none".into() } else { ended.join(", ") }));
+    out.push_str(&row("waited for an answer", secs(d.waited_seconds as f64)));
+    let worked = (d.tracked_seconds + d.untracked_seconds) as f64;
+    out.push_str(&row(
+        "working time",
+        d.tracked_share().map(|share| format!("{}, {} of it as tasks", secs(worked), pct(share))).unwrap_or_else(|| "none seen".into()),
+    ));
+    out.push_str(&row(
+        "estimate accuracy",
+        d.accuracy().map(|a| format!("{} ({} of {} within range)", pct(a), d.within_estimate, d.estimated)).unwrap_or_else(|| "--".into()),
+    ));
+    out
+}
+
 /// `factory stats` / `factory stats summary`.
 fn stats_text(report: &OperationsReport) -> String {
     let mut out = format!(
@@ -6557,6 +6626,8 @@ fn stats_text(report: &OperationsReport) -> String {
         }
         out.push_str(&format!("  scrapped by why      {}\n", kinds.join(", ")));
     }
+
+    out.push_str(&direct_text(&report.direct, days));
 
     if !report.schedules.is_empty() {
         out.push_str("\nSCHEDULES\n");
@@ -7311,6 +7382,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                 .map(|text| parse_schedule(text, timezone.as_deref()))
                 .transpose()?;
             let retry = retry.as_deref().map(parse_retry).transpose()?;
+            let (estimate, estimate_auto) = EstimateArg::split(estimate);
             let estimate_range = estimate_from_args(
                 estimate_low,
                 estimate,
@@ -7344,6 +7416,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                     schedule,
                     estimate_seconds: estimate_range.as_ref().map(|value| value.time.expected),
                     estimate: estimate_range,
+                    estimate_auto,
                     ack_timeout_seconds: ack_timeout,
                     timeout_seconds: timeout,
                     blocked_timeout_seconds: blocked_timeout,
@@ -7353,6 +7426,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                     knowledge_hints,
                     category,
                     deliver,
+                    created_from: None,
                 }))
                 .await?;
             let created = match &payload {
@@ -7396,7 +7470,6 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
             estimate_cost_low,
             estimate_cost,
             estimate_cost_high,
-            no_estimate,
             ack_timeout,
             timeout,
             blocked_timeout,
@@ -7415,6 +7488,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
             no_deliver,
         } => {
             let retry = retry.as_deref().map(parse_retry).transpose()?;
+            let (estimate, estimate_auto) = EstimateArg::split(estimate);
             let estimate_range = estimate_from_args(
                 estimate_low,
                 estimate,
@@ -7436,7 +7510,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                 clear_schedule: no_schedule,
                 estimate_seconds: estimate_range.as_ref().map(|value| value.time.expected),
                 estimate: estimate_range,
-                clear_estimate: no_estimate,
+                estimate_auto,
                 ack_timeout_seconds: ack_timeout,
                 timeout_seconds: timeout,
                 blocked_timeout_seconds: blocked_timeout,
@@ -7606,6 +7680,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
             id,
             status,
             message,
+            estimate,
             choice,
             result,
             send_to,
@@ -7621,9 +7696,10 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                 && send_to.is_none()
                 && result_file.is_none()
                 && error.is_none()
+                && estimate.is_none()
             {
                 return Err(anyhow!(
-                    "nothing to report; pass --status, --message, --result, --result-file, or --error"
+                    "nothing to report; pass --status, --message, --estimate, --result, --result-file, or --error"
                 ));
             }
             let result = combine_result(result, result_file.as_deref())?;
@@ -7631,6 +7707,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                 .send(Request::TaskReport {
                     id: need_id(id)?,
                     report: TaskReport {
+                        estimate_seconds: estimate,
                         artifacts,
                         status,
                         message,
@@ -8094,20 +8171,40 @@ fn parse_schedule(text: &str, timezone: Option<&str>) -> Result<Schedule> {
     }))
 }
 
-/// A plain number of seconds, or one suffixed `s`/`m`/`h` -- `300`, `5m`,
-/// `1h`. Shared by `parse_schedule`'s `every` form and `parse_retry`'s
-/// backoff, so the two do not drift into accepting slightly different
-/// spellings of the same thing.
+/// A plain number of seconds, or one with units -- `300`, `5m`, `1h30m`.
+/// Shared by `parse_schedule`'s `every` form, `parse_retry`'s backoff and the
+/// estimates, so they do not drift into accepting different spellings.
 fn parse_duration_seconds(text: &str) -> Result<u64> {
-    let (digits, unit): (String, String) = text.chars().partition(|c| c.is_ascii_digit());
-    let n: u64 = digits.parse().map_err(|_| anyhow!("{text:?} is not a duration"))?;
-    let unit = unit.trim().to_lowercase();
-    Ok(match unit.as_str() {
-        "" | "s" | "sec" | "secs" | "second" | "seconds" => n,
-        "m" | "min" | "mins" | "minute" | "minutes" => n * 60,
-        "h" | "hr" | "hrs" | "hour" | "hours" => n * 3600,
-        other => return Err(anyhow!("unknown unit {other:?}; use s, m, or h")),
-    })
+    factory_core::estimates::parse_duration(text).map_err(anyhow::Error::msg)
+}
+
+fn parse_time(text: &str) -> std::result::Result<u64, String> {
+    factory_core::estimates::parse_duration(text)
+}
+
+/// What `--estimate` takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EstimateArg {
+    Seconds(u64),
+    /// Whatever finished work like it proposes.
+    Auto,
+}
+
+impl EstimateArg {
+    fn split(arg: Option<Self>) -> (Option<u64>, bool) {
+        match arg {
+            Some(Self::Seconds(seconds)) => (Some(seconds), false),
+            Some(Self::Auto) => (None, true),
+            None => (None, false),
+        }
+    }
+}
+
+fn parse_estimate(text: &str) -> std::result::Result<EstimateArg, String> {
+    if text.trim().eq_ignore_ascii_case("auto") {
+        return Ok(EstimateArg::Auto);
+    }
+    parse_time(text).map(EstimateArg::Seconds)
 }
 
 /// `none`, or `<attempts>x<backoff>` as in `3x5m` -- three retries, five
@@ -8146,7 +8243,7 @@ fn estimate_from_args(
     }
     let expected = expected.ok_or_else(|| anyhow!("--estimate is required as the expected duration"))?;
     let time = match (low, high) {
-        (None, None) => factory_core::task::TimeEstimateRange::point(expected),
+        (None, None) => factory_core::task::TimeEstimateRange::about(expected),
         (Some(low), Some(high)) => factory_core::task::TimeEstimateRange { low, expected, high },
         _ => return Err(anyhow!("--estimate-low and --estimate-high must be given together")),
     };
@@ -8743,8 +8840,10 @@ fn usage_block(u: &factory_core::usage::RunUsage) -> String {
 }
 
 fn task_usage_text(u: &factory_core::usage::TaskUsage) -> String {
-    let mut s = format!("usage over {} run{}\n", u.total.runs, if u.total.runs == 1 { "" } else { "s" });
-    if u.total.runs_unknown == u.total.runs {
+    // The run of a task a standing agent opened itself (#476) is counted beside the others.
+    let (runs, unknown) = (u.total.runs + u.total.direct.tasks, u.total.runs_unknown + u.total.direct.unknown);
+    let mut s = format!("usage over {runs} run{}\n", if runs == 1 { "" } else { "s" });
+    if unknown == runs {
         s.push_str("  total      unknown -- no run's usage was measured\n");
     } else {
         s.push_str(&format!(
@@ -8905,22 +9004,23 @@ fn costs_text(r: &factory_core::usage::CostReport) -> String {
         s.push_str(&format!("{} runs or standing agents have unknown scope attribution; scoped sums may exclude their spend.\n", r.unattributed_runs));
     }
     if r.rows.is_empty() {
-        s.push_str("no runs in that window, and no standing agent read");
+        s.push_str("nothing in that window: no run, and no standing agent read");
         return s;
     }
     let key_width = r.rows.iter().map(|row| row.key.chars().count().min(40)).max().unwrap_or(3).max(5);
     s.push_str(&format!(
-        "{:<key_width$}  {:>5}  {:>8}  {:>7}  {:>8}  {:>9}  {:<28}  {}\n",
-        "GROUP", "RUNS", "STANDING", "UNKNOWN", "TOKENS", "COST", "ESTIMATE", ""
+        "{:<key_width$}  {:>5}  {:>6}  {:>8}  {:>7}  {:>8}  {:>9}  {:<28}  {}\n",
+        "GROUP", "RUNS", "DIRECT", "STANDING", "UNKNOWN", "TOKENS", "COST", "ESTIMATE", ""
     ));
     let line = |row: &factory_core::usage::CostRow| {
         let key: String = row.key.chars().take(40).collect();
         format!(
-            "{:<key_width$}  {:>5}  {:>8}  {:>7}  {:>8}  {:>9}  {:<28}  {}",
+            "{:<key_width$}  {:>5}  {:>6}  {:>8}  {:>7}  {:>8}  {:>9}  {:<28}  {}",
             key,
             row.runs,
+            row.direct.tasks,
             row.standing.agents,
-            row.runs_unknown + row.runs_cost_unknown + row.standing.unknown,
+            row.runs_unknown + row.runs_cost_unknown + row.standing.unknown + row.direct.unknown + row.direct.cost_unknown,
             if row.runs_unknown == row.runs && row.tokens.total() == 0 && !row.has_cost() {
                 "?".to_string()
             } else {
@@ -8942,6 +9042,21 @@ fn costs_text(r: &factory_core::usage::CostReport) -> String {
             "\n\n{missing} of {} runs have no measured cost (UNKNOWN); the sums leave them out rather than count them as free.",
             r.total.runs
         ));
+    }
+    let direct = &r.total.direct;
+    if direct.tasks > 0 {
+        let (tasks, are) = if direct.tasks == 1 { ("task", "is") } else { ("tasks", "are") };
+        s.push_str(&format!(
+            "\n\n{} {tasks} permanent agents opened for their own work (DIRECT) {are} in these sums, with {} of the cost.",
+            direct.tasks,
+            if direct.costed() > 0 { fmt_usd(direct.cost_usd) } else { "?".into() }
+        ));
+        if direct.unknown > 0 {
+            s.push_str(&format!(" For {} nobody could say; what those used is counted under STANDING.", direct.unknown));
+        }
+        if direct.cost_unknown > 0 {
+            s.push_str(&format!(" For {} there is no price, so that cost is in no sum.", direct.cost_unknown));
+        }
     }
     let standing = &r.total.standing;
     if standing.agents > 0 {
@@ -9107,6 +9222,15 @@ fn detail(t: &Task) -> String {
         ));
         if let Some(cost) = estimate.cost {
             s.push_str(&format!("; {} / {} / {}", fmt_usd(cost.low), fmt_usd(cost.expected), fmt_usd(cost.high)));
+        }
+        if let Some(origin) = &t.estimate_origin {
+            let who = match (origin.from, origin.by_agent) {
+                (factory_core::task::EstimateFrom::Given, true) => "given by an agent",
+                (factory_core::task::EstimateFrom::Given, false) => "given",
+                _ => origin.reason.as_deref().unwrap_or(origin.from.as_str()),
+            };
+            let filled = if origin.filled { "; filled in, it had none" } else { "" };
+            s.push_str(&format!(" ({who}{filled})"));
         }
         s.push('\n');
     }
@@ -10763,11 +10887,31 @@ mod tests {
     }
 
     #[test]
+    fn an_estimate_is_a_duration_or_auto_and_cannot_be_taken_away() {
+        let estimate = |words: &[&str]| match Cli::try_parse_from(["factory", "task"].iter().chain(words)).map(|c| c.command) {
+            Ok(Command::Task(TaskCmd::Create { estimate, .. } | TaskCmd::Edit { estimate, .. })) => Ok(estimate),
+            Ok(_) => panic!("neither create nor edit"),
+            Err(e) => Err(e.to_string()),
+        };
+        assert_eq!(estimate(&["create", "t", "--estimate", "40m"]).unwrap(), Some(EstimateArg::Seconds(2400)));
+        assert_eq!(estimate(&["create", "t", "--estimate", "1h30m"]).unwrap(), Some(EstimateArg::Seconds(5400)));
+        assert_eq!(estimate(&["edit", "t", "--estimate", "900"]).unwrap(), Some(EstimateArg::Seconds(900)));
+        assert_eq!(estimate(&["create", "t", "--estimate", "auto"]).unwrap(), Some(EstimateArg::Auto));
+        assert!(estimate(&["create", "t", "--estimate", "soon"]).unwrap_err().contains("not a duration"));
+        assert!(estimate(&["edit", "t", "--no-estimate"]).is_err());
+        let report = ["factory", "task", "report", "t", "--status", "running", "--estimate", "40m"];
+        assert!(matches!(
+            Cli::try_parse_from(report).unwrap().command,
+            Command::Task(TaskCmd::Report { estimate: Some(2400), .. })
+        ));
+    }
+
+    #[test]
     fn task_estimate_shorthand_and_ranges_parse_without_ambiguity() {
-        let point = estimate_from_args(None, Some(900), None, None, None, None)
+        let about = estimate_from_args(None, Some(900), None, None, None, None)
             .unwrap()
             .unwrap();
-        assert_eq!(point.time, factory_core::task::TimeEstimateRange::point(900));
+        assert_eq!((about.time.low, about.time.expected, about.time.high), (450, 900, 1350));
         let range = estimate_from_args(
             Some(600),
             Some(900),
@@ -11525,6 +11669,49 @@ mod tests {
         let silent = StandingSpend { agents: 1, unknown: 1, ..Default::default() };
         let text = costs_text(&report(silent, 0.0));
         assert!(text.contains("with ? of the cost") && !text.contains("$0.00"), "nothing measured is ?, not free: {text}");
+    }
+
+    #[test]
+    fn the_cost_table_says_where_the_cost_of_direct_work_is() {
+        use factory_core::usage::{CostGroupBy, CostReport, CostRow, DirectSpend};
+        let text = |direct: DirectSpend, cost: f64| {
+            let mut row = CostRow::new("Tidy up", None);
+            (row.cost_usd, row.direct) = (cost, direct);
+            costs_text(&CostReport {
+                basis: Default::default(), finished: None,
+                group_by: CostGroupBy::Task,
+                from: chrono::Utc::now() - chrono::Duration::days(30),
+                to: chrono::Utc::now(),
+                scope: None,
+                rows: vec![row.clone()],
+                total: row,
+                unattributed_runs: 0,
+                daily: Vec::new(),
+            })
+        };
+        let some = text(DirectSpend { tasks: 3, unknown: 1, cost_unknown: 1, partial: 0, cost_usd: 2.0 }, 2.0);
+        assert!(some.contains("$2.00"), "{some}");
+        assert!(some.contains("For 1 nobody could say; what those used is counted under STANDING."), "{some}");
+        assert!(some.contains("For 1 there is no price, so that cost is in no sum."), "{some}");
+        let none = text(DirectSpend { tasks: 1, cost_unknown: 1, ..Default::default() }, 0.0);
+        assert!(!none.contains("$0.00") && !none.contains("STANDING."), "no price is ?, not free: {none}");
+    }
+
+    #[test]
+    fn a_direct_tasks_usage_counts_its_run() {
+        use factory_core::usage::{CostRow, DirectSpend, TaskUsage};
+        let text = |direct: DirectSpend, tokens: u64| {
+            let mut total = CostRow { cost_usd: direct.cost_usd, direct, ..Default::default() };
+            total.tokens.input = tokens;
+            task_usage_text(&TaskUsage {
+                task_id: "t".into(), total, original_estimate: None, actual_wall_seconds: None, actual_active_seconds: None,
+                actual_cost_usd: None, time_comparison: None, cost_comparison: None, runs: Vec::new(),
+            })
+        };
+        let read = text(DirectSpend { tasks: 1, cost_usd: 0.25, ..Default::default() }, 1200);
+        assert!(read.starts_with("usage over 1 run\n  total      1.2k tokens, $0.25"), "{read}");
+        let unread = text(DirectSpend { tasks: 1, unknown: 1, ..Default::default() }, 0);
+        assert!(unread.starts_with("usage over 1 run\n  total      unknown"), "{unread}");
     }
 
     #[test]

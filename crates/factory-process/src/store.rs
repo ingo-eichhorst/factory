@@ -27,6 +27,13 @@ pub trait TaskStore: Send + Sync {
     /// the attempt here rather than in the caller is what keeps a manual
     /// dispatch and a scheduled one from claiming the same number.
     async fn create_run(&self, new: &NewRun) -> Result<Run>;
+    /// The run of a standing agent's own work (#476). It is `running` from its
+    /// first moment: the agent is already there, so nothing is handed over. A
+    /// store that does not know such runs must not keep one as an ordinary
+    /// run, whose end would close the session, so the default refuses.
+    async fn create_direct_run(&self, _new: &NewRun, _direct: &crate::direct::DirectRun) -> Result<Run> {
+        Err(factory_kernel::FactoryError::BadRequest("the task store of this instance cannot keep the work of permanent agents as tasks".into()))
+    }
     async fn get_run(&self, id: &str) -> Result<Option<Run>>;
     async fn update_run(&self, id: &str, patch: &RunPatch) -> Result<Run>;
     /// Newest first.
@@ -34,7 +41,15 @@ pub trait TaskStore: Send + Sync {
     /// The one run of this task that has not finished, if there is one.
     async fn active_run(&self, task_id: &str) -> Result<Option<Run>>;
     /// Every run anywhere that has not finished. What the watchdog walks.
+    /// Never a standing agent's own work (#476): what walks this list ends
+    /// runs, closes sessions and counts slots, and that work has neither.
     async fn active_runs(&self) -> Result<Vec<Run>>;
+    /// A standing agent's own work that is still open (#476), oldest first.
+    /// A store that keeps none answers nothing, and the chart then shows that
+    /// work without a task.
+    async fn open_direct_runs(&self) -> Result<Vec<Run>> {
+        Ok(Vec::new())
+    }
 
     // -- standing agents ----------------------------------------------------
 
@@ -149,12 +164,23 @@ pub trait TaskStore: Send + Sync {
         Ok(Vec::new())
     }
 
-    /// Every run that overlaps the window, whatever task it belongs to.
+    /// Every run that overlaps the window, whatever task it belongs to --
+    /// except a standing agent's own work (#476), so that no figure counts
+    /// it without saying so. `direct_runs_between` has that.
     async fn runs_between(
         &self,
         from: chrono::DateTime<chrono::Utc>,
         to: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<Run>>;
+
+    /// The same for standing agents' own work.
+    async fn direct_runs_between(
+        &self,
+        _from: chrono::DateTime<chrono::Utc>,
+        _to: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Vec<Run>> {
+        Ok(Vec::new())
+    }
 }
 
 /// Fill in the fields a store owns rather than the caller.
@@ -177,6 +203,7 @@ pub fn task_from_new(new: NewTask, scope: String, agent: String, runtime: String
         estimate: new
             .estimate
             .or_else(|| new.estimate_seconds.map(crate::task::Estimate::point)),
+        estimate_origin: None,
         result: None,
         routed_to: None,
         error: None,
@@ -212,6 +239,8 @@ pub fn task_from_new(new: NewTask, scope: String, agent: String, runtime: String
         closure: None,
         slot_wait: None,
         deliver: new.deliver,
+        direct: None,
+        created_from: new.created_from,
     }
 }
 

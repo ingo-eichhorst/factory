@@ -368,6 +368,9 @@ impl L4Service<'_> {
 
         self.check_run_token(&run, report.token.as_deref(), task_id)?;
         let reporting_task = self.require(task_id).await?;
+        // Every ending below goes through `finish_run` and `close_session`,
+        // which are for sessions Factory opened (`#476`).
+        crate::direct::refuse_direct(&reporting_task, "reported on here (that is `factory work`)")?;
         if !report.artifacts.is_empty() && report.status != Some(RunStatus::Done) {
             return Err(FactoryError::BadRequest("artifacts may only be attached to a done report".into()));
         }
@@ -411,6 +414,8 @@ impl L4Service<'_> {
             ));
         }
 
+        let (agent_estimate, ask_for_estimate) = self.agents_estimate(&run, &report).await?;
+
         let artifacts = if report.artifacts.is_empty() {
             None
         } else {
@@ -441,6 +446,8 @@ impl L4Service<'_> {
 
         let mut patch = RunPatch {
             artifacts,
+            agent_estimate,
+            estimate_asked: ask_for_estimate.then_some(true),
             status: report.status,
             result: report.result,
             routed_to: report.send_to.clone(),
@@ -515,6 +522,11 @@ impl L4Service<'_> {
         if review_report && report.status == Some(RunStatus::Done) {
             self.settle_review_task(&reporting_task, &updated).await?;
         }
+        // Said as a refusal, because that is what an agent reads; what it
+        // reported is written down by now.
+        if ask_for_estimate {
+            return Err(FactoryError::BadRequest(crate::estimates::ASK_FOR_ESTIMATE.into()));
+        }
         Ok(updated)
     }
     /// Cancel a task's active run. `kind` says on whose word -- a person, an
@@ -533,6 +545,9 @@ impl L4Service<'_> {
                 run.attempt,
                 run.status.as_str()
             )));
+        }
+        if run.is_direct() {
+            return self.cancel_direct(&run, kind).await;
         }
         self.close_session(&run).await;
         self.finish_run(
@@ -684,6 +699,7 @@ impl L4Service<'_> {
             self.enqueue_capacity_release(&task.scope, &run.agent);
         }
         self.mirror_to_task(&run).await;
+        self.follow_own_runs(&run).await;
         self.settle_retry(&run).await;
         // An orchestrator's decision run that ended without deciding leaves
         // its question with the owner (`escalation.rs`).
@@ -912,6 +928,9 @@ impl L4Service<'_> {
     pub(crate) async fn mirror_to_task(&self, run: &Run) {
         let fresh = self.state.store.get_run(&run.id).await.ok().flatten();
         let run = fresh.as_ref().unwrap_or(run);
+        // Direct work that failed is over, not an open item: whoever it was
+        // for was there (`#476`).
+        let over = run.is_direct() && run.status == RunStatus::Failed;
         let recurring = self
             .state.store
             .get(&run.task_id)
@@ -927,7 +946,9 @@ impl L4Service<'_> {
         // queued retry puts it back to `Pending` (`queue_or_end_retry`), and
         // anything else leaves it blocked. A crash in between leaves it
         // blocked, never in Scheduled looking healthy.
-        let status = if run.status.is_terminal() && recurring && run.status != RunStatus::Failed {
+        let status = if over {
+            TaskStatus::Cancelled
+        } else if run.status.is_terminal() && recurring && run.status != RunStatus::Failed {
             TaskStatus::Pending
         } else {
             run.status.as_task_status()
@@ -957,8 +978,9 @@ impl L4Service<'_> {
         // attempt that succeeded must not leave the previous one's error
         // standing next to its own result -- nor its failure, nor a close
         // record from before it ran (`#122`).
-        let failed = run.status == RunStatus::Failed;
+        let failed = run.status == RunStatus::Failed && !over;
         let patch = TaskPatch {
+            direct: run.direct.as_ref().map(Into::into),
             status: Some(status),
             result: run.result.clone(),
             routed_to: run.routed_to.clone(),
@@ -1003,7 +1025,8 @@ impl L4Service<'_> {
         let Ok(run) = self.require_run(run_id).await else {
             return;
         };
-        if run.status.is_terminal() { return; }
+        // Nothing fails direct work from outside (`#476`).
+        if run.status.is_terminal() || run.is_direct() { return; }
         self.close_session(&run).await;
         self.entry(
             &run.task_id,
@@ -1031,6 +1054,10 @@ impl L4Service<'_> {
     /// actually knows a run is over rather than guessing from one caller's
     /// reason for closing it.
     pub(crate) async fn close_session(&self, run: &Run) {
+        // The conversation of direct work is not the run's (`#476`).
+        if run.is_direct() {
+            return;
+        }
         // First and unconditional, ahead of the early `return` below for a
         // run that never got as far as a session (a dispatch failure) --
         // `power.release` is the counterpart to `dispatch`'s own
