@@ -1,11 +1,12 @@
 //! What the owner should hear of now, gathered across the levels (`#463`).
 //!
 //! **Page (D5).** The attention queue, the reporting clock, the important
-//! dates, the environments, the proposed skill changes, the backup and the
-//! intake board each know part of it and belong to different levels. This
-//! reads them, puts each thing into one shape (`OwnerItem`) and hands the lot
-//! to L4's outbox, which decides what is new, when it goes and where
-//! (`outbox.rs`). No state: what was said before is the outbox's to know.
+//! dates, the environments, the proposed skill changes, the backup, the
+//! intake board and the channels' bridges each know part of it and belong to
+//! different levels. This reads them, puts each thing into one shape
+//! (`OwnerItem`) and hands the lot to L4's outbox, which decides what is new,
+//! when it goes and where (`outbox.rs`). No state: what was said before is
+//! the outbox's to know.
 //!
 //! This is the one place that knows the sources by name. A new one is a
 //! function here and, for a kind the outbox does not know yet, a `KIND_`.
@@ -13,7 +14,7 @@
 //! An item's key names the thing and never describes it: no text, no age, no
 //! count. A changed key is a new message to the owner.
 
-use crate::engine::Engine;
+use crate::engine::{Due, Engine};
 use crate::escalation::{Asking, Question};
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
@@ -21,11 +22,11 @@ use factory_core::error::Result;
 use factory_core::event::Event;
 use factory_core::operations::{Action, Exception, ExceptionKind, HealthWindow, Severity};
 use factory_core::protocol::ProposalState;
-use factory_core::run::RunStatus;
+use factory_core::run::{RunStatus, Trigger};
 use factory_direction::reporting_clock::{ClockDeadlineState, ReportingClock};
 use factory_infrastructure::backup_store::Recorded;
 use factory_infrastructure::environments::{EnvStatus, EnvironmentCard, Tier};
-use factory_kernel::{BackupFact, ClockDeadlineKind, DateSource, ImportantDateEntry, RenewalMilestone};
+use factory_kernel::{BackupFact, BridgeProblem, ChannelBridge, ChannelDeliveriesFact, ClockDeadlineKind, DateSource, ImportantDateEntry, RenewalMilestone};
 use factory_process::intake::{IntakeBoard, IntakeCard, SecurityState};
 use factory_process::owner_messages::sync::Gathered;
 use factory_process::owner_messages::{self as om, encode_segment, inbox_href, route, short_digest, task_href, Class, OwnerItem};
@@ -46,6 +47,10 @@ const DEADLINE_NEAR_HOURS: i64 = 6;
 /// A server is down once it has been for this long: one check that timed out
 /// wakes nobody.
 const DOWN_MINUTES: i64 = 2;
+/// A bridge calls every other second. With a message waiting for it, it is
+/// silent after this long, and after the other one in any case.
+const BRIDGE_SILENT_WAITED_FOR_MINUTES: i64 = 5;
+const BRIDGE_SILENT_MINUTES: i64 = 15;
 
 /// An item of `source` with everything that is often empty left empty.
 fn item(source: &str, kind: &str, key: String, class: Class, title: String, text: String, since: DateTime<Utc>) -> OwnerItem {
@@ -69,6 +74,7 @@ fn item(source: &str, kind: &str, key: String, class: Class, title: String, text
         recommendation: None,
         tried: None,
         why_owner: None,
+        also_of: Vec::new(),
     }
 }
 
@@ -86,15 +92,16 @@ fn slot(at: DateTime<Utc>) -> String {
 
 /// The attention queue, but for what it only noticed. `turns` says of its
 /// blocked runs whose turn they are; one that is not the owner's is not in
-/// the result.
+/// the result. Of a run that failed with its question open it says which
+/// question that is.
 fn from_operations(attention: &[Exception], turns: &BTreeMap<String, Asking>) -> Vec<OwnerItem> {
     let mut items = Vec::new();
     let mut keys = BTreeSet::new();
     for e in attention.iter().filter(|e| !e.observation) {
         let question = match e.run_id.as_ref().and_then(|run| turns.get(run)) {
-            Some(Asking::Held) => continue,
+            Some(Asking::Held) if e.kind == ExceptionKind::Blocked => continue,
             Some(Asking::Owner(question)) => Some(question),
-            Some(Asking::Nothing) | None => None,
+            Some(Asking::Nothing | Asking::Held) | None => None,
         };
         if let Some(item) = from_exception(e, question) {
             // Two agents on one credential are one thing to renew.
@@ -127,7 +134,13 @@ fn from_exception(e: &Exception, question: Option<&Question>) -> Option<OwnerIte
         }
         ExceptionKind::Blocked if e.actions.contains(&Action::AcceptRework) => (format!("rework:{run}"), named.to_string(), task_href()),
         ExceptionKind::Blocked => {
-            let asked = question.map_or_else(|| short_digest(&e.reason), |q| q.asked.clone());
+            let asked = question.map_or_else(|| short_digest(&e.reason), |q| q.key.clone());
+            (format!("blocked:{run}:{asked}"), named.to_string(), task_href())
+        }
+        // It went down while it waited for its answer, and waits for it
+        // still: the question that was asked already, not another thing.
+        ExceptionKind::FailedExhausted if question.is_some() => {
+            let asked = question.map(|q| q.key.as_str()).unwrap_or_default();
             (format!("blocked:{run}:{asked}"), named.to_string(), task_href())
         }
         ExceptionKind::FailedExhausted => (format!("failed_exhausted:{run}"), named.to_string(), task_href()),
@@ -230,9 +243,11 @@ fn from_dates(entries: &[ImportantDateEntry], credentials: &BTreeSet<(String, St
             None => "expires soon".to_string(),
         };
         let mut text = format!("It {when}.");
+        let mut also_of = Vec::new();
         if milestone == RenewalMilestone::ScheduledRun {
             if let Some(run) = entry.scheduled_risks.first() {
                 text.push_str(&format!(" The scheduled run of {:?} comes after that.", run.title));
+                also_of.push(run.scope.clone());
             }
         }
         if !o.renew.trim().is_empty() {
@@ -244,6 +259,7 @@ fn from_dates(entries: &[ImportantDateEntry], credentials: &BTreeSet<(String, St
         });
         let mut item = item(om::SOURCE_DATES, om::KIND_DATE, format!("date:{}:{step}", o.id), class, o.name.clone(), text, since);
         item.scope = o.scope.clone();
+        item.also_of = also_of;
         item.href = format!("#all/infra/dates/date/{}", encode_segment(&o.id));
         items.push(item);
     }
@@ -325,6 +341,50 @@ fn from_intake(board: &IntakeBoard) -> Vec<OwnerItem> {
     items
 }
 
+/// The bridges that are silent, or say that they cannot do their work. Of a
+/// channel in `used`, or with something waiting: one that nothing is sent on
+/// needs no bridge.
+fn from_bridges(bridges: &[ChannelBridge], used: &BTreeSet<&str>, now: DateTime<Utc>, tz: Tz) -> Vec<OwnerItem> {
+    let silent = |b: &ChannelBridge| {
+        let least = if b.waiting > 0 { BRIDGE_SILENT_WAITED_FOR_MINUTES } else { BRIDGE_SILENT_MINUTES };
+        b.quiet_since + Duration::minutes(least) <= now
+    };
+    bridges
+        .iter()
+        .filter(|b| b.waiting > 0 || used.contains(b.channel.as_str()))
+        .filter_map(|b| {
+            let name = &b.channel;
+            let (title, text) = match b.problem {
+                _ if silent(b) => (
+                    format!("The bridge of {name} is silent"),
+                    format!(
+                        "Nothing has been heard of it since {}, so nothing is sent on {name} and no reply arrives. \
+                         Start it in a terminal of your own session: factory bridge imessage --channel {name}",
+                        shown(b.quiet_since, tz)
+                    ),
+                ),
+                Some(BridgeProblem::CannotRead) => (
+                    format!("The bridge of {name} cannot read"),
+                    "It may not read the database of Messages, so it sees no reply and no receipt. \
+                     Give the terminal it runs in Full Disk Access, in System Settings under Privacy & Security."
+                        .into(),
+                ),
+                Some(BridgeProblem::CannotSend) => (
+                    format!("The bridge of {name} cannot send"),
+                    "Messages took nothing from it several times in a row. Look whether Messages is open and signed in, \
+                     and whether the terminal may control it, in System Settings under Privacy & Security, Automation."
+                        .into(),
+                ),
+                None => return None,
+            };
+            let mut item = item(om::SOURCE_BRIDGE, om::KIND_BRIDGE, format!("{}:{name}", om::KIND_BRIDGE), Class::Urgent, title, text, b.quiet_since);
+            item.severity = Some(Severity::High);
+            item.href = inbox_href(None);
+            Some(item)
+        })
+        .collect()
+}
+
 // =============================================================== the gather
 
 /// The sources a quick look leaves out.
@@ -355,6 +415,10 @@ impl Engine {
             Err(e) => (Err(e), BTreeSet::new()),
         };
         take(om::SOURCE_OPERATIONS, operations);
+        let bridges = crate::facts::Facts::<factory_kernel::People>::new(self).get::<ChannelDeliveriesFact>(&now).await;
+        let config = &self.factory_snapshot().config;
+        let used = config.notifications.as_ref().map(|n| n.channels()).unwrap_or_default();
+        take(om::SOURCE_BRIDGE, bridges.map(|fact| from_bridges(&fact.bridges, &used, now, tz)));
         take(om::SOURCE_INTAKE, self.l4_service().intake_board(None).await.map(|board| from_intake(&board)));
         if slow {
             take(om::SOURCE_CLOCK, self.l6_service().policy_clock(None).await.map(|clock| from_clock(&clock, tz)));
@@ -374,7 +438,8 @@ impl Engine {
     async fn owner_items_of_operations(&self, now: DateTime<Utc>) -> Result<(Vec<OwnerItem>, BTreeSet<(String, String, String)>)> {
         let report = self.operations_report(None, HealthWindow::Week, false).await?;
         let mut turns = BTreeMap::new();
-        for e in report.attention.iter().filter(|e| e.kind == ExceptionKind::Blocked && e.actions.contains(&Action::Answer)) {
+        let may_ask = [ExceptionKind::Blocked, ExceptionKind::FailedExhausted];
+        for e in report.attention.iter().filter(|e| may_ask.contains(&e.kind) && e.actions.contains(&Action::Answer)) {
             let Some(run) = &e.run_id else { continue };
             turns.insert(run.clone(), self.l4_service().asking(run, now).await?);
         }
@@ -432,7 +497,13 @@ pub(crate) async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::R
                 looked = Some(Instant::now());
             }
             let gathered = engine.owner_items(slow, now).await;
-            engine.l4_service().outbox_pass(gathered, now).await
+            engine.l4_service().outbox_pass(gathered, now).await.map(|decisions| {
+                // The orchestrator's decision tasks: dispatching one takes a
+                // while, and nothing here waits for it.
+                for task in decisions {
+                    engine.l4_spawner().spawn_start_run_due(task, Trigger::Manual, Due::now());
+                }
+            })
         } else if !off {
             // Once: what a block that was taken out of the file left behind.
             off = true;
@@ -489,7 +560,7 @@ mod tests {
     }
 
     fn question(text: &str, asked: &str) -> Question {
-        Question { asked: asked.into(), text: text.into(), why: None }
+        Question { asked: asked.into(), key: asked.into(), text: text.into(), why: None }
     }
 
     /// The ages, counts and words of a thing move while it is the same thing;
@@ -589,6 +660,18 @@ mod tests {
         assert_eq!(said.text, "It expired on 2026-11-03 09:00. To renew it: ask the vendor");
     }
 
+    /// The title of a scheduled task is its own scope's words, and not the
+    /// credential's: whoever is kept from that scope is kept from the text.
+    #[test]
+    fn a_date_that_names_a_scheduled_task_says_whose_words_it_holds() {
+        let risk = json!([{ "task": "t1", "title": "Pay the bills", "scope": "private", "agent": "clerk", "next_run_at": "2026-11-04T09:00:00Z" }]);
+        let mut entry = serde_json::to_value(date("k", "declaration", json!("scheduled_run"), json!({}))).unwrap();
+        entry["scheduled_risks"] = risk;
+        let item = from_dates(&[serde_json::from_value(entry).unwrap()], &BTreeSet::new(), Tz::UTC).remove(0);
+        assert!(item.text.contains("Pay the bills"), "{}", item.text);
+        assert_eq!((item.scope.as_deref(), item.also_of), (Some("demo"), vec!["private".to_string()]));
+    }
+
     #[test]
     fn a_credential_the_queue_reports_is_not_reported_as_a_date_too() {
         let affects = json!({ "affects": [{ "scope": "demo", "agent": "lead", "environment": null, "provider": "github-x1", "label": "l" }] });
@@ -646,5 +729,26 @@ mod tests {
         let cards = provider.recent(at("2026-11-02T08:58:30Z")).await.unwrap();
         assert!(found(&cards, "2026-11-02T08:58:30Z").is_empty(), "90 seconds");
         assert_eq!(found(&cards, NOW), [("server:trial".to_string(), Class::Update), ("server:shop".to_string(), Class::Urgent)]);
+    }
+
+    #[test]
+    fn a_bridge_is_missed_sooner_when_something_waits_for_it_and_never_when_nobody_needs_it() {
+        let bridge = |quiet_since: &str, waiting, problem| ChannelBridge { channel: "mac".into(), quiet_since: at(quiet_since), waiting, problem };
+        let items = |b: ChannelBridge, used: &[&str]| from_bridges(&[b], &used.iter().copied().collect(), at(NOW), Tz::UTC);
+        for (b, used, is) in [
+            (bridge("2026-11-02T08:55:01Z", 1, None), true, false),
+            (bridge("2026-11-02T08:55:00Z", 1, None), true, true),
+            (bridge("2026-11-02T08:55:00Z", 0, None), true, false),
+            (bridge("2026-11-02T08:45:00Z", 0, None), true, true),
+            (bridge("2026-11-02T08:45:00Z", 0, None), false, false),
+            (bridge("2026-11-02T08:45:00Z", 1, None), false, true),
+            (bridge(NOW, 0, Some(BridgeProblem::CannotRead)), true, true),
+        ] {
+            assert_eq!(!items(b.clone(), if used { &["mac"] } else { &[] }).is_empty(), is, "{b:?}, used: {used}");
+        }
+        let silent = &items(bridge("2026-11-02T08:45:00Z", 2, Some(BridgeProblem::CannotSend)), &["mac"])[0];
+        assert_eq!((silent.key.as_str(), silent.class, silent.about_channel()), ("bridge:mac", Class::Urgent, Some("mac")));
+        assert!(silent.text.contains("since 2026-11-02 08:45") && silent.text.contains("factory bridge imessage --channel mac"), "{}", silent.text);
+        assert!(items(bridge(NOW, 0, Some(BridgeProblem::CannotSend)), &["mac"])[0].title.ends_with("cannot send"));
     }
 }

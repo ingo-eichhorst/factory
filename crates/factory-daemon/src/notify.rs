@@ -468,6 +468,23 @@ impl L4Service<'_> {
                     due_at: None,
                 })
             }
+            // `#463`: in the queue of the channel's bridge. It is approved and
+            // on its way, and what becomes of it is the bridge's to say.
+            Ok(Receipt::Queued { id }) => {
+                let message = format!("queued for the bridge of {channel}: {bytes} bytes");
+                self.entry(sender.journal(), sender.entry("notify_queued", message, with(data, serde_json::json!({ "delivery": id })))).await;
+                Ok(Notified {
+                    channel: channel.to_string(),
+                    outcome: NotifyOutcome::Queued,
+                    delivery: id,
+                    messages: 0,
+                    documents: 0,
+                    sent_at: None,
+                    message_ids: Vec::new(),
+                    class: None,
+                    due_at: None,
+                })
+            }
             Err(e) => {
                 let message = format!("the send to {channel} failed: {e}");
                 self.entry(sender.journal(), sender.entry("notify_failed", message, data)).await;
@@ -517,6 +534,7 @@ fn item_for(sender: &Sender, text: String, class: Class, key: Option<String>, no
         recommendation: None,
         tried: None,
         why_owner: None,
+        also_of: Vec::new(),
     }
 }
 

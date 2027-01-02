@@ -158,6 +158,9 @@ pub trait Channels: CommandPort<Level = L3> + Send + Sync {
     /// Put `buttons` under a message sent before, in place of its own
     /// (`#463`): what was ticked, shown where it was ticked.
     async fn redraw_buttons(&self, channel: &str, message: i64, buttons: Vec<factory_environment::channels::Button>) -> Result<()>;
+    /// Take back what a channel with a bridge has queued as `id` (`#463`):
+    /// whether it will not go any more.
+    async fn withdraw(&self, channel: &str, id: &str) -> Result<bool>;
 }
 
 /// What L4 asks of the roster when an agent is renamed (`#351`). L4 holds the

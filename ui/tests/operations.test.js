@@ -9,7 +9,7 @@ import { state } from "../js/core.js";
 // imported, the same requirement `scenarios.test.js` documents.
 const bare = { addEventListener() {}, getElementById: () => null };
 globalThis.document = bare;
-const { loadOperations, showOperations, hideOperations, openActionDialog } = await import("../js/operations.js");
+const { loadOperations, loadRules, showOperations, hideOperations, openActionDialog } = await import("../js/operations.js");
 const { loadInbox } = await import("../js/dashboard.js");
 
 const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
@@ -417,6 +417,39 @@ test("an answer cannot be sent twice while the first is still on its way", async
   await first;
   assert.equal(el["oa-err"].textContent, "run r1 has no session to answer into", "the daemon's refusal, in the dialog");
   assert.equal(go.disabled, false, "a refusal gives the button back");
+});
+
+test("always is a checkbox beside an answer, and only where a rule can be made (#463)", async () => {
+  const row = { task_id: "t", run_id: "r1", scope: "demo", title: "needs a key", reason: "which key?", actions: ["answer"] };
+  const drawn = async (rules, action = "answer", over = {}) => {
+    const el = stubDialogPage();
+    let html = "";
+    globalThis.document.createElement = () => ({ set innerHTML(text) { html += text; }, onclick: null });
+    const requested = [];
+    globalThis.fetch = async (path, options) => {
+      if (path === "/api/rules") return { status: 200, json: async () => rules };
+      requested.push(JSON.parse(options.body));
+      throw new Error("refused");
+    };
+    await loadRules();
+    openActionDialog(action, { ...row, ...over });
+    return { el, html, requested };
+  };
+  const rules = { status: "ok", data: { kind: "rules", rules: { policy: "/srv/policy.md", kept_out: ["private"], rules: [] } } };
+  const { el, html, requested } = await drawn(rules);
+  assert.match(html, /id="oa-always"><span>Always do it this way/);
+  el["oa-text"].value = "the staging key";
+  el["oa-text"].oninput();
+  await el["oa-confirm"].onclick();
+  el["oa-always"].checked = true;
+  await el["oa-confirm"].onclick();
+  assert.deepEqual(requested, [{ text: "the staging key" }, { text: "the staging key", always: true }], "only when it is ticked");
+
+  assert.doesNotMatch((await drawn(rules, "answer", { scope: "private" })).html, /oa-always/);
+  assert.doesNotMatch((await drawn(rules, "run_again")).html, /oa-always/);
+  assert.doesNotMatch((await drawn({ status: "ok", data: { kind: "rules", rules: { kept_out: [], rules: [] } } })).html, /oa-always/);
+  assert.doesNotMatch((await drawn({ status: "error", message: "unknown route" })).html, /oa-always/, "a daemon that has no rules");
+  state.rules = null;
 });
 
 test("the dialog starts from what the row had ticked, and sends it with a note (#463)", async () => {

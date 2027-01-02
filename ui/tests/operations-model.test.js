@@ -10,6 +10,7 @@ import {
   STAGES,
   actionReady,
   actionRequest,
+  canBeRule,
   agingByScope,
   agingGeometry,
   attentionRows,
@@ -161,6 +162,17 @@ test("a pick is sent with the question it was made under, and any text beside it
   assert.deepEqual(actionRequest("answer", asked, { picked: [0, 2] }).body, { text: "", picked: [0, 2], asked: "0a1b2c3d" });
   assert.deepEqual(actionRequest("answer", asked, { picked: [], text: "ask legal" }).body, { text: "ask legal", picked: [], asked: "0a1b2c3d" });
   assert.equal(actionReady("answer", { text: "", picked: [0] }), true);
+});
+
+test("an answer becomes a standing rule only where there is a policy file and its scope is not kept out (#463)", () => {
+  const row = { task_id: "t1", scope: "demo" };
+  const rules = { policy: "/srv/policy.md", kept_out: ["private"], rules: [] };
+  assert.deepEqual(actionRequest("answer", row, { text: "yes", always: true }).body, { text: "yes", always: true });
+  assert.deepEqual(actionRequest("answer", row, { text: "yes", always: false }).body, { text: "yes" });
+  assert.equal(canBeRule(rules, row), true);
+  assert.equal(canBeRule(rules, { ...row, scope: "private" }), false);
+  assert.equal(canBeRule({ kept_out: [], rules: [] }, row), false, "nowhere to keep it");
+  assert.equal(canBeRule(null, row), false, "not known yet, or a daemon without rules");
 });
 
 test("an answer needs its text before it can be confirmed, and no reason", () => {

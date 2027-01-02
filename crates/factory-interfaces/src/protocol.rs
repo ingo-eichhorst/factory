@@ -275,6 +275,10 @@ pub enum Request {
         asked: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// `#463`: make the answer a standing rule as well, written into the
+        /// orchestrator's policy file (`Request::Rules`). The owner's alone.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        always: bool,
     },
     /// A reply, on `channel`, to the channel message `message` -- answering
     /// the question it carried (`daemon.escalation`) as `task.answer`
@@ -302,7 +306,8 @@ pub enum Request {
     /// A press under a question that takes several answers (`#463`):
     /// `picked` are the options ticked after it. Without `send` the buttons
     /// of `message` are drawn again with those ticks, and nothing is
-    /// answered; with it they are `run`'s answer. The owner's gateway's alone.
+    /// answered; with it they are `run`'s answer. To draw them again `run` may
+    /// be an owner message no run asked about. The owner's gateway's alone.
     #[serde(rename = "escalation.pick")]
     EscalationPick {
         channel: String,
@@ -315,7 +320,10 @@ pub enum Request {
     },
     /// The orchestrator's decision on the question its decision task `id`
     /// was made for (`daemon.orchestrator`): answer it on the owner's
-    /// behalf, or escalate it to the owner. Once per decision task.
+    /// behalf, or escalate it to the owner. Once per decision task. With
+    /// `notifications.manager_first` (`#463`) a decision task may hold
+    /// several owner messages, and any of them may be settled; then once per
+    /// message, which the decision names.
     #[serde(rename = "decision.resolve")]
     DecisionResolve {
         id: String,
@@ -508,6 +516,30 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
+    /// `#463`: the owner's word on the owner message `id`, whole or its first
+    /// characters. A run's question is answered as [`Request::TaskAnswer`]
+    /// does. Anything else becomes one task for the orchestrator, which
+    /// carries out what was decided, and nothing more is sent about it.
+    /// `picked` are options the message offers, from 0. `always` makes it a
+    /// standing rule as well. The owner's alone, like the two below.
+    #[serde(rename = "owner_message.answer")]
+    OwnerMessageAnswer {
+        id: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        picked: Vec<usize>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        always: bool,
+    },
+    /// `#463`: the owner's standing rules, as they stand in the
+    /// orchestrator's policy file.
+    #[serde(rename = "rules")]
+    Rules,
+    /// Take the standing rule `id` -- whole, or its first characters -- out
+    /// of that file. Nothing else in it moves.
+    #[serde(rename = "rule.withdraw")]
+    RuleWithdraw { id: String },
     /// `#338`: one `getUpdates` for a channel's bot token -- what came in,
     /// sorted against its `inbound:` allowlist, with an allowed message's
     /// files saved. A bot token has exactly one consumer: the first to poll
@@ -531,6 +563,55 @@ pub enum Request {
     ChannelRecord {
         channel: String,
         record: InboundRecord,
+    },
+    /// `#463`: a channel's bridge (`factory bridge imessage`) is there, and
+    /// asks what is next: the recipient, at most one message to send, and
+    /// the ones whose arrival is still to be seen. `bridge` names the caller
+    /// across its restarts; a channel has one, and any other is refused
+    /// while that one calls. Calling again says that nothing is in hand any
+    /// more. `problem` is what it cannot do at the moment. The owner's only,
+    /// like the two below: it hands over what was written to the owner.
+    #[serde(rename = "channel.claim")]
+    ChannelClaim {
+        channel: String,
+        bridge: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<factory_kernel::BridgeProblem>,
+    },
+    /// `#463`: what became of a claimed message. `channel_id` is the id the
+    /// app gave it, which a reply names; `error` is why it failed, and never
+    /// quotes the message or its recipient.
+    #[serde(rename = "channel.report")]
+    ChannelReport {
+        channel: String,
+        id: String,
+        state: factory_kernel::DeliveryState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// `#463`: the owner wrote `text` on a channel with a bridge, as the
+    /// message `channel_id`, in reply to `in_reply_to` when it was one. Taken
+    /// when it answers a message of Factory's -- the line that says so goes
+    /// into the channel's queue -- and otherwise left alone: nothing is kept
+    /// of it. The same message twice is taken once.
+    #[serde(rename = "channel.reply")]
+    ChannelReply {
+        channel: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        in_reply_to: Option<String>,
+        channel_id: String,
+        /// When it was written, which may be long ago: a number on its own
+        /// is an answer to what had been asked by then.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<chrono::DateTime<chrono::Utc>>,
+        /// The newest message that went out before it in that conversation,
+        /// Factory's or anybody else's. A number on its own approves
+        /// something only when that one was about it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
     },
     /// `#339`: add, replace or remove one entry of this task's scope's
     /// memory -- its facts, or the owner profile -- from the task's active
@@ -1714,6 +1795,8 @@ impl Request {
             Request::DependenciesVex { .. } |
             Request::DependencyDocument { .. } |
             Request::ChannelPoll { .. } |
+            Request::ChannelClaim { .. } |
+            Request::ChannelReport { .. } |
             Request::SecretSet { .. } => L2,
             // L3
             Request::RuntimeConnections |
@@ -1772,7 +1855,11 @@ impl Request {
             Request::NotificationsPreview |
             Request::NotificationsTest { .. } |
             Request::OwnerMessages { .. } |
+            Request::OwnerMessageAnswer { .. } |
+            Request::Rules |
+            Request::RuleWithdraw { .. } |
             Request::ChannelRecord { .. } |
+            Request::ChannelReply { .. } |
             Request::MemoryWrite { .. } |
             Request::SkillSubmit { .. } |
             Request::SkillAccept { .. } |
@@ -2105,9 +2192,21 @@ pub enum Payload {
     OwnerMessages {
         messages: Vec<factory_process::owner_messages::OwnerMessage>,
     },
+    /// The answer to `Request::Rules` and `Request::RuleWithdraw` (`#463`).
+    Rules {
+        rules: StandingRules,
+    },
     /// The answer to `Request::ChannelPoll` (`#338`).
     ChannelUpdates {
         batch: factory_environment::channels::InboundBatch,
+    },
+    /// The answer to `Request::ChannelClaim` (`#463`).
+    ChannelClaimed {
+        claim: factory_environment::channel_queue::ChannelClaim,
+    },
+    /// The answer to `Request::ChannelReply` (`#463`).
+    ChannelReplied {
+        outcome: ReplyOutcome,
     },
     Dependencies {
         report: DependenciesReport,
@@ -3112,6 +3211,18 @@ pub struct RouteView {
     pub route: factory_process::owner_messages::config::Route,
 }
 
+/// What was done with something the owner wrote on a channel (`#463`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyOutcome {
+    /// It was for Factory, and a line on the channel says what it did.
+    Taken,
+    /// It was for Factory, which has to know more: a line asks.
+    AskedBack,
+    /// It is somebody else's to read.
+    NotAnAnswer,
+}
+
 /// A declared channel, without its recipient.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChannelView {
@@ -3165,12 +3276,30 @@ pub struct NotificationsTested {
     pub class: factory_process::owner_messages::Class,
     pub channel: String,
     pub sent: bool,
+    /// It is in the queue of the channel's bridge, and has not gone yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queued: bool,
     /// Why it did not go, as the channel reported it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
-/// What an orchestrator decided about a blocked run's question.
+/// The owner's standing rules, and where one can be made (`#463`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StandingRules {
+    /// The file they are in. `None` without an orchestrator that has a
+    /// policy: then there is nowhere to write one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
+    /// The scopes an answer makes no rule in: the file is read by the
+    /// orchestrator's model, which is not to see theirs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_out: Vec<String>,
+    pub rules: Vec<factory_process::owner_messages::rules::StandingRule>,
+}
+
+/// What an orchestrator decided about a blocked run's question, or about
+/// another thing that was waiting for the owner (`#463`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Decision {
@@ -3195,6 +3324,27 @@ pub enum Decision {
         options: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         choice: Option<factory_process::choice::Choice>,
+        /// Which owner message, whole or its first characters. Needed only
+        /// where the decision task holds several.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<String>,
+        /// What the orchestrator did to settle it itself, why only the owner
+        /// can decide it, and what it would do. With `manager_first` an
+        /// escalation without one of them is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tried: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<factory_process::owner_messages::Why>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recommend: Option<String>,
+    },
+    /// It is dealt with, `reason` says how: the owner is sent nothing about
+    /// it for as long as its source still reports it. Not for a question or
+    /// an approval that is still waiting for a word.
+    Settle {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<String>,
     },
 }
 
@@ -3250,7 +3400,8 @@ pub enum NotifyOutcome {
     /// Not sent again: the same message went to this channel within the
     /// repeat window (`channels::REPEAT_WINDOW_HOURS`).
     Skipped,
-    /// In the outbox (`#463`), which sends it when its class is due.
+    /// In the outbox (`#463`), which sends it when its class is due -- or,
+    /// without a `class`, in the queue of the channel's own bridge.
     Queued,
 }
 

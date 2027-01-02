@@ -1503,7 +1503,7 @@ mod tests {
         let task = task_in(&engine, "demo", "needs a key", None).await;
         blocked_run(&engine, &task.id, "which key?").await;
         let response = engine
-            .handle_request(Request::TaskAnswer { id: task.id.clone(), text: "staging".into(), picked: Vec::new(), asked: None, reason: None })
+            .handle_request(Request::TaskAnswer { id: task.id.clone(), text: "staging".into(), picked: Vec::new(), asked: None, reason: None, always: false })
             .await;
         match response {
             Response::Ok { data: Payload::Text { text } } => assert!(text.contains("typed into attempt 1"), "{text}"),
@@ -1557,7 +1557,7 @@ mod tests {
     }
 
     fn pick(task: &Task, picked: &[usize], text: &str, asked: Option<String>) -> Request {
-        Request::TaskAnswer { id: task.id.clone(), text: text.into(), picked: picked.to_vec(), asked, reason: None }
+        Request::TaskAnswer { id: task.id.clone(), text: text.into(), picked: picked.to_vec(), asked, reason: None, always: false }
     }
 
     /// `#463`: the Inbox shows what may be picked, two are, and the agent

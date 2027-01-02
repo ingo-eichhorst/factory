@@ -9,7 +9,7 @@
 use super::{OwnerMessage, Send};
 use chrono::{DateTime, SecondsFormat, Utc};
 use factory_kernel::error::{FactoryError, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -150,7 +150,7 @@ impl OwnerMessageStore {
             for message in settled.into_iter().chain(open) {
                 tx.execute(
                     "INSERT INTO owner_messages (id, key, class, state, created_at, due_at, settled_at, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
-                     ON CONFLICT(id) DO UPDATE SET class = excluded.class, state = excluded.state, created_at = excluded.created_at, \
+                     ON CONFLICT(id) DO UPDATE SET key = excluded.key, class = excluded.class, state = excluded.state, created_at = excluded.created_at, \
                      due_at = excluded.due_at, settled_at = excluded.settled_at, data = excluded.data",
                     params![
                         message.id,
@@ -180,6 +180,19 @@ impl OwnerMessageStore {
             )
             .map_err(error)?;
             Ok(())
+        })
+        .await
+    }
+
+    /// The send `id`.
+    pub async fn send(&self, id: &str) -> Result<Option<Send>> {
+        let id = id.to_string();
+        self.with(move |conn| {
+            let data: Option<String> = conn
+                .query_row("SELECT data FROM owner_message_sends WHERE id = ?1", params![id], |row| row.get(0))
+                .optional()
+                .map_err(error)?;
+            data.map(|data| serde_json::from_str(&data).map_err(error)).transpose()
         })
         .await
     }
@@ -307,11 +320,15 @@ mod tests {
             id: "s1".into(),
             channel: "phone".into(),
             message_ids: vec!["a".into()],
+            digests: Vec::new(),
+            offers: Vec::new(),
             channel_ids: Vec::new(),
             reminder: 0,
             at: at("2026-11-02T09:00:00Z"),
             state: SendState::Failed,
             instead_of: None,
+            delivery: None,
+            line: None,
         };
         store.record_send(send.clone()).await.unwrap();
         (send.state, send.at, send.channel_ids) = (SendState::Sent, at("2026-11-02T09:01:00Z"), vec!["77".into()]);

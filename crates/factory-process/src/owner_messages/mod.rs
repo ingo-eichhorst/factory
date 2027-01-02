@@ -14,15 +14,21 @@
 //! - [`config`]: the root config's `notifications:` block;
 //! - [`route`]: which class an item has, when it is due, what goes together;
 //! - [`sync`]: what one look at the sources changes;
+//! - [`manager`]: the orchestrator's turn at a message, before the owner's;
+//! - [`rules`]: the owner's standing rules, in the orchestrator's policy file;
 //! - [`render`]: the words;
+//! - [`replies`]: what a reply on a channel answers, and the line back;
 //! - [`store`]: the two tables.
 //!
 //! The daemon's `owner_items.rs` gathers the items across the levels, and
 //! its `outbox.rs` runs the pass and hands the sends down to L3.
 
 pub mod config;
+pub mod manager;
 pub mod render;
+pub mod replies;
 pub mod route;
+pub mod rules;
 pub mod store;
 pub mod sync;
 
@@ -31,6 +37,8 @@ use crate::operations::{Action, ExceptionKind, Severity};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+pub use manager::{Handover, ManagerTurn, Outcome, Undecided, Why};
 
 /// How soon, and how loudly, the owner hears of something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -82,14 +90,16 @@ impl std::str::FromStr for Class {
 pub enum State {
     /// Not sent yet: its time has not come, or a send is being tried again.
     Waiting,
-    /// The orchestrator has it first. Nothing enters this state yet.
+    /// The orchestrator has it first ([`manager`]), or has settled it while
+    /// its source still reports it. Nothing goes to the owner either way.
     WithManager,
     /// The channel took it.
     Sent,
     /// The channel says it arrived. Telegram never does.
     Delivered,
     Read,
-    /// Settled by the owner's answer.
+    /// The owner has answered it. It stays open while its source still
+    /// reports it, and nothing more is sent for it.
     Answered,
     /// Its source no longer reports it, or it needed nothing but to arrive.
     Settled,
@@ -219,6 +229,10 @@ pub struct OwnerItem {
     pub tried: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why_owner: Option<String>,
+    /// Other scopes whose words are in the text. Who may not read one of
+    /// them may not read this either.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_of: Vec<String>,
 }
 
 /// Sizes, never words: an item printed by accident must not put a question
@@ -246,6 +260,11 @@ impl OwnerItem {
         self.actions.contains(&Action::Answer)
     }
 
+    /// The channel this is about: that its bridge is silent is not said on it.
+    pub fn about_channel(&self) -> Option<&str> {
+        self.key.strip_prefix(KIND_BRIDGE)?.strip_prefix(':').filter(|_| self.source == SOURCE_BRIDGE)
+    }
+
     /// Every occurrence is its own message, however soon it follows the last:
     /// the agent asked again, or a run waits for its next approval.
     pub fn asks_anew(&self) -> bool {
@@ -268,14 +287,43 @@ impl OwnerItem {
     pub fn digest(&self) -> String {
         sha256_hex(format!("{}\u{0}{}\u{0}{}", self.title, self.text, self.options().join("\u{0}")).as_bytes())
     }
+
+    /// What a number picks from, as a name for it; empty when it offers
+    /// nothing. The facts beside it may move and the numbers still hold.
+    pub fn offer(&self) -> String {
+        self.choice.as_ref().map(|choice| sha256_hex(serde_json::to_string(choice).unwrap_or_default().as_bytes())).unwrap_or_default()
+    }
 }
 
-/// The orchestrator's turn at a message, before the owner's.
+/// A send a channel's bridge has: the channel takes it into its queue, and
+/// says later what became of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManagerTurn {
-    /// The decision task it was given in.
-    pub task_id: String,
-    pub asked_at: DateTime<Utc>,
+pub struct OnItsWay {
+    /// [`Send::id`].
+    pub send: String,
+    /// What the channel's queue calls it.
+    pub delivery: String,
+    pub channel: String,
+    /// When the queue took it.
+    pub at: DateTime<Utc>,
+    /// [`OwnerMessage::digest`] of what it says.
+    pub digest: String,
+    /// It stands in for another channel, and nothing stands in for it.
+    #[serde(default)]
+    pub stood_in: bool,
+    pub leg: Leg,
+}
+
+/// How far that is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Leg {
+    /// In the queue, or in the bridge's hands.
+    Queued,
+    /// The app took it; whether it arrived is still open.
+    Went,
+    /// It did not go, and the fallback has not taken it yet.
+    Bounced,
 }
 
 /// One row of the outbox.
@@ -309,11 +357,17 @@ pub struct OwnerMessage {
     /// The channel the last send went out on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    /// Its newest send, while a bridge still has something to say about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_its_way: Option<OnItsWay>,
+    /// The orchestrator's turn at it, when it had one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager: Option<ManagerTurn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_at: Option<DateTime<Utc>>,
-    /// `source`, `delivered`, `expired`, or who answered and where.
+    /// `source`, `manager`, `delivered`, `sent`, `expired`, or who answered
+    /// and where -- which is known before it is settled, while its source
+    /// still reports what was answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settled_by: Option<String>,
     /// Why the last try failed, as the channel reported it.
@@ -337,6 +391,7 @@ impl OwnerMessage {
             tried_at: None,
             last_sent_at: None,
             channel: None,
+            on_its_way: None,
             manager: None,
             settled_at: None,
             settled_by: None,
@@ -357,7 +412,11 @@ impl OwnerMessage {
         self.settled_at = Some(now);
         self.settled_by = Some(by.to_string());
         self.due_at = None;
+        self.on_its_way = None;
         self.item.blank();
+        if let Some(turn) = &mut self.manager {
+            turn.blank();
+        }
     }
 }
 
@@ -365,7 +424,13 @@ impl OwnerMessage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SendState {
+    /// In the queue of the channel's bridge.
+    Queued,
     Sent,
+    /// Only a channel with a bridge gets further than `Sent`.
+    Delivered,
+    Read,
+    /// It did not go, or was taken back before it could.
     Failed,
 }
 
@@ -378,6 +443,14 @@ pub struct Send {
     pub channel: String,
     /// The owner messages in it.
     pub message_ids: Vec<String>,
+    /// What each of them said then ([`OwnerMessage::digest`]), in the same
+    /// order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub digests: Vec<String>,
+    /// What each of them offered to pick from then ([`OwnerItem::offer`]), in
+    /// the same order: a number in a reply is about these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<String>,
     /// The ids the channel gave it, which is what a reply names.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channel_ids: Vec<String>,
@@ -389,6 +462,25 @@ pub struct Send {
     /// The channel that did not work, when this one stood in for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instead_of: Option<String>,
+    /// What the queue of the channel's bridge calls it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
+    /// It is a line about something the owner wrote there: an answer to a
+    /// reply, with the messages it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<Line>,
+}
+
+/// What a line about the owner's reply is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Line {
+    /// It says what was done.
+    Done,
+    /// It says why nothing was done, and what would be an answer.
+    Said,
+    /// It asks which of its messages was meant: A is the first, B the second.
+    Which,
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -452,6 +544,7 @@ pub(crate) mod testing {
             recommendation: None,
             tried: None,
             why_owner: None,
+            also_of: Vec::new(),
         }
     }
 }

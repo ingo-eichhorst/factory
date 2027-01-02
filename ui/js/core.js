@@ -71,6 +71,7 @@ export const state = {
   macError: null,
   macUnavailable: false,  // the daemon predates the endpoint (a bare 404), not a fault
   macBusy: null,          // the mode being set right now, while its POST is in flight
+  rules: null,            // last /api/rules answer's `rules`: the standing rules, and for whom there can be none (#463)
   environments: null,     // last /api/environments answer's report -- see environments::EnvironmentsReport
   environmentsError: null,
   environmentsUnavailable: false, // the daemon predates the endpoint (a bare 404), not a fault

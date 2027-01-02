@@ -80,3 +80,7 @@ pub(crate) fn observer_provider(engine: &Engine) -> factory_environment::observe
         observer: engine.shared.registry.observer(&name),
     }
 }
+
+pub(super) fn deliveries_provider(engine: &Engine) -> factory_environment::channel_queue::Provider {
+    engine.l2_service().deliveries_provider()
+}

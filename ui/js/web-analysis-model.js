@@ -41,6 +41,16 @@ export function siteRows(report) {
 /// Scopes that declare a file nothing could be read from.
 export const problems = (report) => (report?.scopes || []).filter((s) => s.reason).map((s) => ({ scope: s.scope, reason: s.reason }));
 
+/// The days a custom range can name: the first known one to today.
+export function bounds(days, now) {
+  const first = Object.keys(days).sort()[0];
+  return { min: first && first < now ? first : now, max: now };
+}
+
+/// `day`, or the nearest one within `bounds`. A year typed digit by digit is
+/// 0002 first, and a chart from there would have 24,000 columns.
+export const inside = (day, { min, max }) => (day < min ? min : day > max ? max : day);
+
 /// `{ from, to, previous }`, whole days, both ends included. `previous` is the
 /// period of the same length before it, null where there is none to compare.
 export function rangeOf(range, now, days, custom = {}) {
@@ -54,8 +64,8 @@ export function rangeOf(range, now, days, custom = {}) {
   else if (range === "year") from = `${now.slice(0, 5)}01-01`;
   else if (range === "all") from = first;
   else if (range === "custom") {
-    const ends = [custom.from || addDays(now, -6), custom.to || now].sort();
-    [from, to] = ends;
+    const known = bounds(days, now);
+    [from, to] = [custom.from || addDays(now, -6), custom.to || now].map((day) => inside(day, known)).sort();
   }
   const length = span(from, to);
   const before = { from: addDays(from, -length), to: addDays(from, -1) };
@@ -85,6 +95,14 @@ export const total = (sums, field) => sums[field]?.all || 0;
 export function borrowed(history, from, to) {
   if (!history || from > history.to || to < history.from) return null;
   return { source: history.source, to: history.to, since: to > history.to ? addDays(history.to, 1) : null };
+}
+
+/// What a field came to in the period before, null where that is not known: there
+/// is no such period, or one of its days is the older service's and the field is
+/// visitors. A sum without those days would be too low to compare with.
+export function earlier(row, previous, field) {
+  if (!previous || (field === "visitors" && borrowed(row.history, previous.from, previous.to))) return null;
+  return total(totals(row.days, previous.from, previous.to), field);
 }
 
 /// The chart's columns: a day each, months once there are more than 92 days.

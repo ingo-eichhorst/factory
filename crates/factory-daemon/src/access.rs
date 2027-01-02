@@ -288,6 +288,9 @@ impl Engine {
             // Typing into a run's session, however narrowed (`#106`) -- or
             // resuming its conversation with the answer, which reaches the
             // same agent the same way.
+            // Making the answer a standing rule speaks for the owner in every
+            // case to come (`#463`).
+            Request::TaskAnswer { always: true, .. } => return Needs::Owner,
             Request::RunAnswer { .. } | Request::TaskAnswer { .. } => Grant::RunInput,
             Request::RunApprove { .. } | Request::RunReject { .. } | Request::RunRework { .. } => Grant::RunApprove,
             Request::WorkflowCreate(_) => Grant::WorkflowCreate,
@@ -486,6 +489,10 @@ impl Engine {
             // in speaks for the owner's gateway. Both are the owner's alone
             // -- the daemon's own Telegram gateway calls them as the owner.
             Request::ChannelPoll { .. } | Request::ChannelRecord { .. } => return Needs::Owner,
+            // `#463`: the same of a channel's bridge: it is handed what is
+            // written to the owner, and what it hands over answers in the
+            // owner's name.
+            Request::ChannelClaim { .. } | Request::ChannelReport { .. } | Request::ChannelReply { .. } => return Needs::Owner,
             // `#463`: what is waiting for the owner, in every scope's own
             // words, and where it is sent. An agent that could read it would
             // read past its scope; one that could write the routes could
@@ -494,7 +501,12 @@ impl Engine {
             | Request::NotificationsSet { .. }
             | Request::NotificationsPreview
             | Request::NotificationsTest { .. }
-            | Request::OwnerMessages { .. } => return Needs::Owner,
+            | Request::OwnerMessages { .. }
+            // What the owner decided, and the rules the orchestrator decides
+            // by in their name.
+            | Request::OwnerMessageAnswer { .. }
+            | Request::Rules
+            | Request::RuleWithdraw { .. } => return Needs::Owner,
             // A reply on the owner's channel answers in the owner's name;
             // only the owner's gateway relays one.
             Request::EscalationReply { .. } | Request::EscalationChoose { .. } | Request::EscalationPick { .. } => {
