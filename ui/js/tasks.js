@@ -12,7 +12,7 @@ import { entryKindLabel, entryTone } from "./operations-model.js";
 import { originText } from "./estimate-model.js";
 import { estimateComparisonView, newestRead, runUsageView, taskUsageLine } from "./usage-model.js";
 import { boardColumn, matchesFilter, closedAt, standing, taskActions, relationLabel, failKindLabel, CLOSE_REASONS, closeBody } from "./task-model.js";
-import { agentLink, confirmDialog, fold, menu, onMenu, refLinks, relPath, scopeLink, setHtml, shortId, timeText } from "./ui.js";
+import { agentLink, confirmDialog, fold, menu, onMenu, promptDialog, refLinks, relPath, scopeLink, setHtml, shortId, timeText } from "./ui.js";
 import { readTaskLayer, taskLayer } from "./ui-model.js";
 import { notStartedNote, waitingLabel } from "./pending-model.js";
 import { entryChoice, numbered, pickedLines, questionState } from "./choice-model.js";
@@ -106,6 +106,7 @@ function nowLine(t, column) {
   if (column === "waiting") {
     if (s) return { tone: "wait", html: esc(s.text) };
     // Standing instances hold every slot, so no slot opens until somebody acts.
+    if (t.slot_wait?.budget) return { tone: "wait", html: `Held by the budget of ${esc(t.slot_wait.budget.scope)} since ${ago(t.slot_wait.since)}` };
     if (t.slot_wait?.stuck) return { tone: "fault", html: `No slot will open by itself: ${esc(t.slot_wait.stuck)}`, title: t.slot_wait.stuck };
     if (t.slot_wait) return { tone: "wait", html: `Waiting for a free slot since ${ago(t.slot_wait.since)}` };
     return { tone: "wait", html: `Due ${ago(t.next_run_at)}` };
@@ -287,6 +288,7 @@ export async function openTask(id, runId, tab) {
 
   setHtml($("m-actions"), `
     <button class="btn" id="m-run">Run</button>
+    <button class="btn primary" id="m-release" hidden>Release…</button>
     <button class="btn" id="m-cancel">Cancel run</button>
     <button class="btn" id="m-reopen">Reopen</button>
     <button class="btn" id="m-edit">Edit</button>
@@ -314,6 +316,12 @@ export async function openTask(id, runId, tab) {
   frame.pane("details").innerHTML = `<dl class="d-facts" id="m-details"></dl>`;
 
   $("m-run").onclick = () => act(`/api/tasks/${state.open}/run`);
+  $("m-release").onclick = async () => {
+    const task = state.tasks.get(state.open);
+    if (!task) return;
+    const reason = await promptDialog({ title: `Release “${task.title}” for the rest of the month?`, label: "Why (optional, recorded)", action: "Release" });
+    if (reason !== null && state.open === task.id) act("/api/budget/release", "POST", { task: task.id, reason: reason || null });
+  };
   $("m-cancel").onclick = () => act(`/api/tasks/${state.open}/cancel`);
   $("m-close-back").onclick = () => { $("m-close-form").hidden = true; };
   $("m-close-reason").onchange = () => { $("m-dup-wrap").hidden = $("m-close-reason").value !== "duplicate"; };
@@ -521,7 +529,7 @@ export function renderModal() {
   if (!t) {
     // Said once the list is here: until then it may only not have arrived.
     if (!state.tasksLoading) view.head("No such task", `It was deleted, or the link is from another instance.`);
-    for (const id of ["m-run", "m-cancel", "m-reopen", "m-edit"]) $(id).hidden = true;
+    for (const id of ["m-run", "m-release", "m-cancel", "m-reopen", "m-edit"]) $(id).hidden = true;
     return;
   }
   view.head(`${refLinks(t.title, t.scope)} ${statusBadge(t.status)}`,
@@ -531,7 +539,8 @@ export function renderModal() {
   const can = taskActions(t, active);
   // Run or Cancel, whichever applies, is the one primary button; beside it
   // Reopen where that applies, else Edit. The rest is in the menu.
-  $("m-run").hidden = can.cancel;
+  $("m-run").hidden = can.cancel || can.release;
+  $("m-release").hidden = !can.release;
   $("m-run").disabled = !can.run;
   $("m-run").className = "btn primary";
   $("m-cancel").hidden = !can.cancel;

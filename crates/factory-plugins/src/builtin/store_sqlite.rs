@@ -680,6 +680,7 @@ impl TaskStore for SqliteStore {
                 turn_end_reason: None,
                 turn_ended_session_id: None,
                 timeout_warned_at: None,
+                cost_warned_at: None,
                 required_steps: Vec::new(),
                 artifacts: Vec::new(),
                 usage: None,
@@ -846,6 +847,9 @@ impl TaskStore for SqliteStore {
             }
             if let Some(v) = patch.timeout_warned_at {
                 run.timeout_warned_at = Some(v);
+            }
+            if let Some(v) = patch.cost_warned_at {
+                run.cost_warned_at = Some(v);
             }
             // A run that reached a terminal state is over, whether or not the
             // caller remembered to say when.

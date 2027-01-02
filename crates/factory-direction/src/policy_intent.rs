@@ -9,8 +9,8 @@ use factory_assurance::{
     metrics_service::{PolicyInputs, PolicyScope, QualityBudgets},
 };
 use factory_kernel::{
-    scope_ancestors, scope_subtree, FactoryError, Facts, KnowledgeTags, Provide, Result,
-    ScopeIdentity, ScopeNode, L6,
+    resolve_scope, scope_ancestors, scope_subtree, BudgetLimit, FactoryError, Facts, KnowledgeTags,
+    Provide, Result, ScopeIdentity, ScopeNode, L6,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -238,6 +238,31 @@ impl Authored {
                 error: Some(error),
             },
         })
+    }
+
+    /// The budgets that can hold or stop `task`, as L4's plain input: those of
+    /// its scope and of the ones above it, the root first (#471). A file that
+    /// cannot be read is an error, and never no budgets.
+    pub async fn budget_limits(&self, task: &str, scope: &str) -> Result<Vec<BudgetLimit>> {
+        let scope = resolve_scope(&self.config.scopes, scope)?;
+        let chain = scope_ancestors(&self.config.scopes, scope)
+            .into_iter()
+            .chain(std::iter::once(scope));
+        let chain: Vec<_> = chain.map(|s| (s.id.clone(), s.name.clone())).collect();
+        Ok(self.catalogue().await?.limits_on(task, chain))
+    }
+
+    /// The budget written for exactly this scope, if there is one.
+    pub async fn budget_of(&self, scope: &str) -> Result<Option<BudgetLimit>> {
+        let scope = resolve_scope(&self.config.scopes, scope)?;
+        let limit = self.catalogue().await?.scopes.get(&scope.id).cloned();
+        Ok(limit.map(|limit| limit.as_input(scope.id.clone(), scope.name.clone())))
+    }
+
+    async fn catalogue(&self) -> Result<budget::Catalogue> {
+        let read = self.budget_config().await?;
+        read.catalogue
+            .ok_or_else(|| FactoryError::BadRequest(read.error.unwrap_or_default()))
     }
 
     /// Every template and scope policy, read fresh -- see
@@ -812,7 +837,7 @@ mod tests {
         let valid = owner.metric_inputs(Some("child")).await.unwrap();
         assert_eq!(
             valid.scopes[0].budget.as_ref().unwrap().caps,
-            [("work".into(), 50.0), ("child".into(), 20.0)]
+            [("work", 50.0).into(), ("child", 20.0).into()]
         );
         let quality = owner
             .quality_budgets(&["child-id", "absent-id"])
@@ -821,12 +846,12 @@ mod tests {
         assert_eq!(quality.len(), 1);
         assert_eq!(
             quality["child-id"].caps,
-            [("work".into(), 50.0), ("child".into(), 20.0)]
+            [("work", 50.0).into(), ("child", 20.0).into()]
         );
         root.limits("version: 1\nscopes: {child-id: {monthly_usd: 12}}\n");
         assert_eq!(
             owner.quality_budgets(&["child-id"]).await.unwrap()["child-id"].caps,
-            [("child".into(), 12.0)]
+            [("child", 12.0).into()]
         );
         assert!(
             owner.quality_budgets(&["child-id"]).await.unwrap()["child-id"]

@@ -372,6 +372,8 @@ impl L4Service<'_> {
                             scheduled_for: run.scheduled_for,
                             since: Utc::now(),
                             stuck: stuck.clone(),
+                            budget: None,
+                            continue_from: None,
                         }),
                         ..Default::default()
                     }).await?;

@@ -73,6 +73,9 @@ pub enum SnapshotPoint {
     Dispatch,
     /// The harness said a turn ended.
     TurnEnded,
+    /// The daemon looked while the run was going, because a budget limits
+    /// what one run may cost (#471).
+    Checked,
     /// The run is ending, its session about to be closed.
     RunEnd,
 }
@@ -82,6 +85,7 @@ impl SnapshotPoint {
         match self {
             Self::Dispatch => "dispatch",
             Self::TurnEnded => "turn_ended",
+            Self::Checked => "checked",
             Self::RunEnd => "run_end",
         }
     }
@@ -1245,6 +1249,9 @@ impl CostRowExt for CostRow {
         };
         if u.partial {
             self.runs_partial += 1;
+        }
+        if u.no_model {
+            self.runs_no_model += 1;
         }
         let t = &u.tokens;
         self.tokens.input += t.input.unwrap_or(0);

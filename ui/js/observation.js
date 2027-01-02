@@ -10,8 +10,17 @@ import { agentLink, applyFilters, filterField, pageTabs, relPath, scopeLink, set
 import {
   claimsText, costCell, countsText, modelCell, quotaCell, sandboxCell, sourceCell, stateCell, tokensCell,
 } from "./observation-model.js";
+import { accessHTML } from "./agent-access-model.js";
 
-export const observationTabs = pageTabs(["live", "unassigned"], "Agent observation");
+export const observationTabs = pageTabs(["live", "unassigned", "access"], "Agent observation");
+
+/// How old what Access shows may be. To answer, the daemon asks the sandboxes
+/// that are up for their logs, so it is asked less often than the sessions and
+/// only while the tab is open.
+const ACCESS_KEPT = 60_000;
+let accessAsked = 0;
+let access = null; // { scope, when } with { report } or { error }, once there is one
+let accessShown = ""; // one assessment, or every row
 
 let asked = 0;
 let answer = null; // { report } or { error }
@@ -80,6 +89,36 @@ export function observationHTML(report) {
   return { live, unassigned, missing };
 }
 
+/// The page's part of the address. Back and Forward change the tab without a
+/// click, and Access is asked for only once it is open.
+export const observationTail = observationTabs.tail({ write: () => [], read: (_, again) => { if (again) void loadAccess(); } });
+
+/// Ask for Access, unless it is not on screen or what is there is fresh.
+export async function loadAccess({ again = false } = {}) {
+  const scope = state.scope || "";
+  if (observationTabs.current !== "access") return;
+  if (!again && access?.scope === scope && Date.now() - access.when < ACCESS_KEPT) return;
+  const mine = ++accessAsked;
+  // What is there stays until there is something newer, for the same scope.
+  access = { ...(access?.scope === scope ? access : {}), scope, when: Date.now() };
+  renderAccess();
+  let next;
+  try {
+    next = { report: (await api(`/api/observe/access${scope ? `?scope=${encodeURIComponent(scope)}` : ""}`)).report };
+  } catch (error) {
+    next = { error: error.message };
+  }
+  if (mine !== accessAsked) return;
+  access = { ...next, scope, when: Date.now() };
+  renderAccess();
+}
+
+function renderAccess(options) {
+  const section = $("observation-access");
+  setHtml(section, accessHTML(access?.report || access?.error ? access : null, accessShown), options);
+  applyFilters(section);
+}
+
 export function renderObservation() {
   const error = $("observation-error");
   error.textContent = answer?.error || "";
@@ -92,9 +131,20 @@ export function renderObservation() {
   observationTabs.apply($("observation-tabs"), [
     { id: "live", label: "Live", count: report?.live.length, els: [$("observation-live")] },
     { id: "unassigned", label: "Unassigned", count: report?.unassigned.length, els: [$("observation-unassigned")] },
+    { id: "access", label: "Access", els: [$("observation-access")] },
   ]);
+  void loadAccess();
 }
 
 export function wireObservation() {
-  $("observation-refresh").onclick = loadObservation;
+  $("observation-refresh").onclick = () => {
+    void loadObservation();
+    void loadAccess({ again: true });
+  };
+  $("observation-tabs").addEventListener("ui-tab", () => void loadAccess());
+  $("observation-access").addEventListener("change", (event) => {
+    if (event.target.id !== "access-assessment") return;
+    accessShown = event.target.value;
+    renderAccess({ force: true }); // the picker itself is in it, and has the focus
+  });
 }

@@ -914,6 +914,12 @@ pub enum Request {
         #[serde(default)]
         wait: bool,
     },
+    /// What is enforced for every declared agent, and what happened (`#469`).
+    #[serde(rename = "observe.access")]
+    ObserveAccess {
+        #[serde(default)]
+        scope: Option<String>,
+    },
     #[serde(rename = "dependencies")]
     Dependencies { scope: String },
     #[serde(rename = "dependencies.vex")]
@@ -1714,6 +1720,18 @@ pub enum Request {
         #[serde(default = "factory_direction::budget::default_group_by")]
         group_by: factory_process::usage::CostGroupBy,
     },
+    /// `#471`: let work go on for the rest of the UTC month although a budget
+    /// that holds has reached its limit: one `task`, or the whole budget of one
+    /// `scope`. Exactly one of the two. The owner's only, and recorded.
+    #[serde(rename = "budget.release")]
+    BudgetRelease {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     /// Turn this connection into an event stream. Only the socket interface
     /// answers this; HTTP uses its WebSocket instead.
     #[serde(rename = "subscribe")]
@@ -1837,6 +1855,7 @@ impl Request {
             Request::TaskAttach { .. } |
             Request::Environment |
             Request::Observe { .. } |
+            Request::ObserveAccess { .. } |
             Request::Dependencies { .. } |
             Request::DependenciesVex { .. } |
             Request::DependencyDocument { .. } |
@@ -1907,6 +1926,7 @@ impl Request {
             Request::OwnerMessageAnswer { .. } |
             Request::Rules |
             Request::RuleWithdraw { .. } |
+            Request::BudgetRelease { .. } |
             Request::ChannelRecord { .. } |
             Request::ChannelReply { .. } |
             Request::MemoryWrite { .. } |
@@ -2222,6 +2242,9 @@ pub enum Payload {
     },
     Observation {
         report: factory_composition::observation::ObservationReport,
+    },
+    AgentAccess {
+        report: factory_composition::agent_access::AccessReport,
     },
     /// The answer to `Request::SecretSet`: the entry as it now stands.
     Secret {
@@ -2620,6 +2643,10 @@ pub enum Payload {
     },
     Budget {
         report: factory_direction::budget::Report,
+    },
+    /// `Request::BudgetRelease`'s answer.
+    BudgetReleased {
+        release: factory_kernel::BudgetRelease,
     },
 }
 

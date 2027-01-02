@@ -333,6 +333,8 @@ mod tests {
             scheduled_for: None,
             since: chrono::Utc::now(),
             stuck: None,
+            budget: None,
+            continue_from: None,
         };
         engine
             .l4

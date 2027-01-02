@@ -397,7 +397,8 @@ pub struct TaskFailure {
 }
 
 /// A dispatch held before any run row existed because its agent, or its
-/// scope, already had `max_sessions` sessions in use (`#179`). Distinct from
+/// scope, already had `max_sessions` sessions in use (`#179`), or because a
+/// budget has reached its limit (`budget`, #471). Distinct from
 /// `TaskFailure`: the task needs no person, only a slot, so it stays
 /// `Pending` rather than `Blocked` -- see `Task::fires`, which skips a task
 /// carrying this so a schedule's next slot does not try (and re-hold) it
@@ -431,6 +432,23 @@ pub struct SlotWait {
     /// wait decides it again, so it follows a changed limit or count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<String>,
+    /// Set when it waits for a budget and not for a slot (#471).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<BudgetWait>,
+    /// The attempt whose conversation the waiting one goes on with, by run id,
+    /// where it was asked to (`--continue`, a workflow's rework).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continue_from: Option<String>,
+}
+
+/// The budget a task waits for: it has reached its limit for the month.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetWait {
+    /// The id of the scope the budget is written for, and its name then.
+    pub id: String,
+    pub scope: String,
+    /// When new runs start again by themselves.
+    pub until: DateTime<Utc>,
 }
 
 pub use factory_kernel::SessionRef;
@@ -1119,6 +1137,8 @@ mod tests {
             scheduled_for: None,
             since: "2024-01-01T00:00:00Z".parse().unwrap(),
             stuck: None,
+            budget: None,
+            continue_from: None,
         });
         assert!(!task.fires(), "already claimed by the wait it is in");
     }

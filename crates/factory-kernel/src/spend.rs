@@ -1,5 +1,5 @@
 //! Plain L4 spend schema (#164/#193). Aggregation and evaluation stay in their owners.
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 
 /// What `factory cost` and `GET /api/costs` group by.
@@ -95,6 +95,10 @@ pub struct CostRow {
     pub runs_unknown: u32,
     /// Measured runs whose figures are a lower bound.
     pub runs_partial: u32,
+    /// Runs of an agent that starts no model: a measured zero. They say
+    /// nothing about how well the others are measured (#471).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub runs_no_model: u32,
     pub tokens: TokenSums,
     /// Measured runs with at least one token type unknown, so `tokens` is
     /// short by whatever they used of it.
@@ -176,6 +180,147 @@ pub struct SpendQuery {
     pub to: Option<DateTime<Utc>>,
     #[serde(default)]
     pub group_by: CostGroupBy,
+    /// What a run and a standing agent are counted at (#471).
+    #[serde(default, skip_serializing_if = "SpendPrice::is_api")]
+    pub counts: SpendPrice,
+}
+
+/// What spend is counted at (#471). Neither is ever a fallback for the
+/// other: what has no figure of the kind asked for is unknown.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SpendPrice {
+    /// The API list price of the tokens, whoever pays how. Work on a
+    /// subscription counts at what it would have cost there.
+    #[default]
+    ApiPrice,
+    /// What the account is paid: the share of the plan's price for work on a
+    /// subscription, and the API price for work on a key.
+    PlanPrice,
+}
+
+impl SpendPrice {
+    pub fn is_api(&self) -> bool {
+        *self == Self::ApiPrice
+    }
+
+    /// In words, for every place that shows a figure.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::ApiPrice => "API list price, also for work on a subscription",
+            Self::PlanPrice => "share of the plan price; work on an API key at its price",
+        }
+    }
+}
+
+/// A UTC calendar month up to now: the window of a budget.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Month {
+    pub from: DateTime<Utc>,
+    pub until: DateTime<Utc>,
+    pub as_of: DateTime<Utc>,
+}
+
+impl Month {
+    pub fn at(now: DateTime<Utc>) -> Result<Self, String> {
+        let first = |year, month| Utc.with_ymd_and_hms(year, month, 1, 0, 0, 0).single();
+        let from = first(now.year(), now.month())
+            .ok_or("month start is outside the supported date range")?;
+        let (year, next) = if now.month() == 12 {
+            (now.year().checked_add(1).ok_or("year overflow")?, 1)
+        } else {
+            (now.year(), now.month() + 1)
+        };
+        let until = first(year, next).ok_or("month end is outside the supported date range")?;
+        Ok(Self {
+            from,
+            until,
+            as_of: now,
+        })
+    }
+
+    pub fn elapsed_fraction(&self) -> f64 {
+        let elapsed = (self.as_of - self.from).num_milliseconds().max(0) as f64;
+        let total = (self.until - self.from).num_milliseconds() as f64;
+        if total <= 0.0 {
+            return 0.0;
+        }
+        (elapsed / total).clamp(0.0, 1.0)
+    }
+
+    /// `2027-01`: the month as a name.
+    pub fn name(&self) -> String {
+        self.from.format("%Y-%m").to_string()
+    }
+}
+
+/// One authored budget as plain input to L4, which decides with it at
+/// dispatch and while a run goes (#471). L6 owns the file it comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BudgetLimit {
+    /// The id of the scope it is written for.
+    pub id: String,
+    pub scope: String,
+    pub monthly_usd: f64,
+    pub counts: SpendPrice,
+    /// Whether reaching it holds new runs. Reporting alone is the default.
+    pub holds: bool,
+    /// The most one run may cost.
+    pub run_usd: Option<f64>,
+}
+
+/// The budgets asked about, as authored; L4 adds what it measured.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BudgetHoldsQuery {
+    pub limits: Vec<BudgetLimit>,
+    /// Tasks the budgets leave alone, as somebody wrote their ids down.
+    pub exempt_tasks: Vec<String>,
+    pub now: Option<DateTime<Utc>>,
+}
+
+/// What L4 does about the budgets that may hold (#471): the ones that have
+/// reached their limit this month, and nothing about the others.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BudgetHoldsFact {
+    pub holds: Vec<BudgetHold>,
+    /// Which of the exempted ids no task has: those exempt nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown_tasks: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BudgetHold {
+    /// The id of the scope the budget is written for.
+    pub id: String,
+    /// Tasks that wait for it now.
+    pub waiting: u32,
+    /// When new runs start again by themselves: the end of the month.
+    pub until: DateTime<Utc>,
+    /// Set when a person let work go on in spite of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<BudgetRelease>,
+}
+
+/// A person's word that work goes on although a budget has reached its
+/// limit: one task's, or the whole budget's, until the month is over.
+/// Append-only (#471).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BudgetRelease {
+    pub id: String,
+    /// The scope id of the budget, when the whole budget is released.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<String>,
+    /// The task, when it is one task that may run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// The first moment it no longer holds.
+    pub until: DateTime<Utc>,
+    pub by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

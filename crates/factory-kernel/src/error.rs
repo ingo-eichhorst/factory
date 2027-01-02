@@ -48,6 +48,18 @@ pub enum FactoryError {
         stuck: Option<String>,
     },
 
+    /// A budget of the task's scope, or of one above it, has reached its
+    /// limit and holds new runs (#471). Like `CapacityHeld` it comes before
+    /// any run row exists and leaves the task `Pending`: the month ends, the
+    /// limit is raised, or a person releases the task or the budget.
+    #[error("held by the budget of {scope}: its limit for the month is reached; new runs start again at {}, or when a person releases it", .until.format("%Y-%m-%d %H:%M UTC"))]
+    BudgetHeld {
+        /// The id of the scope the budget is written for.
+        budget: String,
+        scope: String,
+        until: chrono::DateTime<chrono::Utc>,
+    },
+
     /// Another dispatch already claimed this task or advanced its attempt.
     /// Not a failure of the winning run: callers must leave it alone.
     #[error("dispatch superseded: {0}")]
@@ -76,6 +88,7 @@ impl FactoryError {
             Self::Denied(_) => "denied",
             Self::HarnessUnhealthy(_) => "harness_unhealthy",
             Self::CapacityHeld { .. } => "capacity_held",
+            Self::BudgetHeld { .. } => "budget_held",
             Self::DispatchSuperseded(_) => "dispatch_superseded",
             Self::Other(_) => "internal",
         }

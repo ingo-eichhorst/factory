@@ -58,6 +58,8 @@ pub use session::SessionRef;
 pub mod session_observation;
 pub use session_observation::{AccountStandingsFact, Observed, ObservedSessionsFact, SessionAccessFact, SessionOwner, SessionUsageFact, StandingAgentUsage, StandingAgentUsageFact};
 pub mod session_usage;
+mod grant_use;
+pub use grant_use::{AgentGrantUse, GrantUse, GrantUseFact, RoleHome, GRANT_USE_DAYS};
 mod scope;
 pub use scope::{resolve_scope, scope_ancestors, scope_subtree, ScopeIdentity, ScopeNode, ScopeTree};
 mod slug;
@@ -101,8 +103,8 @@ pub use facts::{
 pub use facts::{RecoveryJournalFact, ScriptRecoveryAction, ScriptRecoveryFinish};
 pub use facts::{ReleaseBuildFact, ReleaseSbomFact};
 pub use spend::{
-    CostGroupBy, CostReport, CostRow, DailySpend, FinishedSpend, SpendBasis, SpendFigure, SpendQuery,
-    StandingSpend, TokenSums,
+    BudgetHold, BudgetHoldsFact, BudgetHoldsQuery, BudgetLimit, BudgetRelease, CostGroupBy, CostReport, CostRow,
+    DailySpend, FinishedSpend, Month, SpendBasis, SpendFigure, SpendPrice, SpendQuery, StandingSpend, TokenSums,
 };
 pub use workspace::{WorkspaceLifetime, WorkspaceSpec};
 pub mod renewals;

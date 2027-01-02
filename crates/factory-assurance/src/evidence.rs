@@ -187,11 +187,30 @@ pub trait Ports {
     fn spend(&self) -> &Self::Spend;
 }
 
+/// One authored monthly cap: whose, how much, and what it counts (#471).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BudgetCap {
+    pub scope: String,
+    pub monthly_usd: f64,
+    pub counts: factory_kernel::SpendPrice,
+}
+
+/// A cap that counts what every cap counts by default.
+impl From<(&str, f64)> for BudgetCap {
+    fn from((scope, monthly_usd): (&str, f64)) -> Self {
+        Self {
+            scope: scope.into(),
+            monthly_usd,
+            counts: Default::default(),
+        }
+    }
+}
+
 /// Applicable authored caps in ancestor-to-child order, with no spend or
 /// verdict. L6 resolves its own catalogue ids; L5 gathers the live evidence.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BudgetIntent {
-    pub caps: Vec<(String, f64)>,
+    pub caps: Vec<BudgetCap>,
     pub error: Option<String>,
 }
 
@@ -360,13 +379,19 @@ impl<'a, P: Ports> Service<'a, P> {
         if input.error.is_some() {
             return Ok(input);
         }
-        for (scope, limit) in &intent.caps {
+        for cap in &intent.caps {
             let spend = self
-                .month_spend(Some(scope.clone()), CostGroupBy::Scope, &input.month)
+                .month_spend(
+                    Some(cap.scope.clone()),
+                    CostGroupBy::Scope,
+                    cap.counts,
+                    &input.month,
+                )
                 .await?;
             input.caps.push(budget::PolicyCap {
-                scope: scope.clone(),
-                monthly_usd: *limit,
+                scope: cap.scope.clone(),
+                monthly_usd: cap.monthly_usd,
+                counts: cap.counts,
                 spend,
             });
         }
@@ -379,6 +404,7 @@ impl<'a, P: Ports> Service<'a, P> {
         &self,
         scope: Option<String>,
         group_by: CostGroupBy,
+        counts: factory_kernel::SpendPrice,
         month: &budget::Month,
     ) -> Result<CostReport> {
         if month.from == month.as_of {
@@ -403,6 +429,7 @@ impl<'a, P: Ports> Service<'a, P> {
                     from: Some(month.from),
                     to: Some(month.as_of),
                     group_by,
+                    counts,
                     ..Default::default()
                 },
             )
@@ -1254,7 +1281,7 @@ mod tests {
         let budgets = Ok(BTreeMap::from([(
             "parent-id".into(),
             BudgetIntent {
-                caps: vec![("parent".into(), 0.0)],
+                caps: vec![("parent", 0.0).into()],
                 error: None,
             },
         )]));
@@ -1602,7 +1629,7 @@ mod tests {
         let bench = BenchStore::in_memory().unwrap();
         let service = service(&recorder, &bench);
         let mut intent = BudgetIntent {
-            caps: vec![("parent".into(), 5.0), ("child".into(), 3.0)],
+            caps: vec![("parent", 5.0).into(), ("child", 3.0).into()],
             error: None,
         };
         for generation in [1, 6] {

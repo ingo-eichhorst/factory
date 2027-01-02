@@ -2,6 +2,7 @@
 //! runs until it is told to stop.
 
 mod access;
+mod access_page;
 mod run_settle;
 mod run_start;
 mod scheduling;
@@ -31,6 +32,7 @@ mod assignments;
 mod agents;
 mod backup;
 mod bench;
+mod budget_hold;
 mod budgets;
 mod channel_bridge;
 mod channels;
@@ -49,6 +51,7 @@ mod evidence_store_tests;
 mod facts;
 mod intent;
 mod goals;
+mod grant_use;
 mod github_intake;
 mod github_outbound;
 mod github_deployments;
@@ -430,10 +433,14 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     let channel_queue = factory_environment::channel_queue::ChannelQueue::open(&factory.database_path())?;
     let owner_messages = factory_process::owner_messages::store::OwnerMessageStore::open(&factory.database_path())?;
     let standing_usage = factory_process::standing_usage::store::StandingUsageStore::open(&factory.database_path())?;
+    let budget_releases = factory_process::budget_hold::store::BudgetReleaseStore::open(&factory.database_path())?;
+    let grant_use = factory_agents::grant_use::GrantUseStore::open(&factory.database_path())?;
     let engine = Arc::new(
         Engine::new(factory.clone(), registry, store, factory_bin(), interface_names)
+            .with_grant_use_store(grant_use)
             .with_workflow_store(workflow_store)
             .with_standing_usage_store(standing_usage)
+            .with_budget_release_store(budget_releases)
             .with_bench_store(bench_store)
             .with_policy_store(policy_store)
             .with_suggestion_store(suggestion_store)
@@ -568,6 +575,8 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     let provisioning = tokio::spawn(provision::run(engine.clone(), shutdown_rx.clone()));
     // Since when each session on this host is in its state (`#468`).
     let sessions = tokio::spawn(session_watch::run(engine.clone(), shutdown_rx.clone()));
+    // Which agent holds which grant, and since when (`#469`).
+    let grants = tokio::spawn(grant_use::run(engine.clone(), shutdown_rx.clone()));
     let recovery_receipts = tokio::spawn(recovery_journal::run(engine.clone(), shutdown_rx.clone()));
     let important_dates = tokio::spawn(renewals::run(engine.clone(), shutdown_rx.clone()));
     // `daemon.skill_curation` (`#339`): archiving takes a moment per skill,
@@ -624,6 +633,7 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     health.abort();
     provisioning.abort();
     sessions.abort();
+    grants.abort();
     recovery_receipts.abort();
     important_dates.abort();
     curation.abort();

@@ -1,45 +1,8 @@
 //! L5 budget-check evaluation. Authored catalogues and intent stay in L6.
-use chrono::{DateTime, Datelike, TimeZone, Utc};
-use factory_kernel::{CostReport, CostRow};
+use chrono::{DateTime, Utc};
+pub use factory_kernel::Month;
+use factory_kernel::{CostReport, CostRow, SpendPrice};
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Month {
-    pub from: DateTime<Utc>,
-    pub until: DateTime<Utc>,
-    pub as_of: DateTime<Utc>,
-}
-
-impl Month {
-    pub fn at(now: DateTime<Utc>) -> Result<Self, String> {
-        let from = Utc
-            .with_ymd_and_hms(now.year(), now.month(), 1, 0, 0, 0)
-            .single()
-            .ok_or("month start is outside the supported date range")?;
-        let (year, next) = if now.month() == 12 {
-            (now.year().checked_add(1).ok_or("year overflow")?, 1)
-        } else {
-            (now.year(), now.month() + 1)
-        };
-        let until = Utc
-            .with_ymd_and_hms(year, next, 1, 0, 0, 0)
-            .single()
-            .ok_or("month end is outside the supported date range")?;
-        Ok(Self {
-            from,
-            until,
-            as_of: now,
-        })
-    }
-    pub fn elapsed_fraction(&self) -> f64 {
-        let elapsed = (self.as_of - self.from).num_milliseconds().max(0) as f64;
-        let total = (self.until - self.from).num_milliseconds() as f64;
-        if total <= 0.0 {
-            return 0.0;
-        }
-        (elapsed / total).clamp(0.0, 1.0)
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,6 +24,36 @@ pub struct Assessment {
     /// A disclosed linear pace estimate, never a repricing or safe verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projected_month_usd: Option<f64>,
+    /// So much of the use is not fully measured that the figure is only the
+    /// least it can be, and has to be read as "at least" (#471).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lower_bound: bool,
+}
+
+/// From this part of the runs and standing agents on, use that is not fully
+/// measured is noticeable: one in twenty.
+const NOTICEABLE: f64 = 0.05;
+
+/// Whether so much of `spend` is not fully measured that its figure is a
+/// lower bound worth saying. By count: what an unmeasured run cost is exactly
+/// what nobody knows. Agents that start no model are measured by doing
+/// nothing, and however many of them there are, they measure nobody else.
+pub fn is_lower_bound(spend: &CostRow, unattributed_runs: u32) -> bool {
+    let standing = &spend.standing;
+    // A run without a cost may be partial too, and is still one run.
+    let runs = spend.runs.saturating_sub(spend.runs_no_model);
+    let open = spend
+        .runs_unknown
+        .saturating_add(spend.runs_cost_unknown)
+        .saturating_add(spend.runs_partial)
+        .min(runs);
+    let agents = standing
+        .unknown
+        .saturating_add(standing.partial)
+        .min(standing.agents);
+    let open = f64::from(open) + f64::from(agents) + f64::from(unattributed_runs);
+    let all = f64::from(runs) + f64::from(standing.agents) + f64::from(unattributed_runs);
+    open > 0.0 && open >= all * NOTICEABLE
 }
 
 pub fn assess(
@@ -75,6 +68,7 @@ pub fn assess(
         remaining_usd: None,
         used_fraction: None,
         projected_month_usd: None,
+        lower_bound: is_lower_bound(spend, unattributed_runs),
     };
     let Some(limit) = limit else {
         out.state = State::Unconfigured;
@@ -135,6 +129,9 @@ pub fn assess(
 pub struct PolicyCap {
     pub scope: String,
     pub monthly_usd: f64,
+    /// What `spend` was counted at, as the budget says.
+    #[serde(default, skip_serializing_if = "SpendPrice::is_api")]
+    pub counts: SpendPrice,
     pub spend: CostReport,
 }
 
@@ -236,6 +233,7 @@ mod tests {
         let cap = |scope: &str, spent: f64, limit: f64| PolicyCap {
             scope: scope.into(),
             monthly_usd: limit,
+            counts: SpendPrice::ApiPrice,
             spend: CostReport {
                 basis: Default::default(),
                 finished: None,
@@ -258,6 +256,45 @@ mod tests {
             month,
             error: None,
         }
+    }
+
+    #[test]
+    fn a_figure_is_a_lower_bound_from_one_in_twenty_on_and_not_for_agents_without_a_model() {
+        let spent = |runs, unknown| CostRow {
+            runs,
+            runs_unknown: unknown,
+            ..CostRow::new("total", None)
+        };
+        assert!(!is_lower_bound(&spent(0, 0), 0));
+        assert!(!is_lower_bound(&spent(21, 1), 0));
+        assert!(is_lower_bound(&spent(20, 1), 0));
+        for gap in [
+            CostRow {
+                runs_cost_unknown: 1,
+                ..spent(20, 0)
+            },
+            CostRow {
+                runs_partial: 1,
+                ..spent(20, 0)
+            },
+            // A hundred shell runs say nothing about the twenty others.
+            CostRow {
+                runs: 120,
+                runs_no_model: 100,
+                ..spent(0, 1)
+            },
+        ] {
+            assert!(is_lower_bound(&gap, 0), "{gap:?}");
+        }
+        assert!(
+            is_lower_bound(&spent(19, 0), 1),
+            "a run nobody can place counts"
+        );
+        let mut standing = spent(19, 0);
+        (standing.standing.agents, standing.standing.unknown) = (1, 1);
+        assert!(is_lower_bound(&standing, 0), "and so does a standing agent");
+        let month = Month::at("2026-10-16T00:00:00Z".parse().unwrap()).unwrap();
+        assert!(assess(Some(5.0), &spent(2, 1), 0, &month).lower_bound);
     }
 
     #[test]

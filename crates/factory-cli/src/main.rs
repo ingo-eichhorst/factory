@@ -107,6 +107,10 @@ enum Command {
         /// Only this scope and the scopes under it.
         #[arg(long)]
         scope: Option<String>,
+        /// Instead: what is enforced for every agent, by whom, and what
+        /// happened.
+        #[arg(long)]
+        access: bool,
     },
     /// L1 Infrastructure: the host, the daemon on it, and which declared AI
     /// account each agent's model calls go to. Read-only; never reads a
@@ -325,11 +329,15 @@ enum Command {
     },
     /// L6 monthly scope budgets and month-to-date spend. Limits are authored
     /// in .factory/budgets/limits.yaml, never inferred from provider plans.
+    /// One that says `on_exceeded: hold` starts no new run once it is reached.
+    #[command(args_conflicts_with_subcommands = true)]
     Budget {
         #[arg(long)]
         scope: Option<String>,
         #[arg(long, default_value = "scope")]
         by: String,
+        #[command(subcommand)]
+        command: Option<BudgetCmd>,
     },
     /// The L6 Goals tab: vision, mission, the north star and its inputs,
     /// every cycle's own summary, the asked (or current) cycle's graded
@@ -1529,6 +1537,23 @@ enum AgentCmd {
         /// Repeatable: `--key enter`, `--key esc`, `--key ctrl-c`.
         #[arg(long = "key")]
         keys: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum BudgetCmd {
+    /// Let work go on for the rest of the UTC month although a budget that
+    /// holds has reached its limit. For the owner; recorded for good.
+    #[command(group(clap::ArgGroup::new("what").required(true).args(["scope", "task"])))]
+    Release {
+        /// The whole budget of this scope.
+        #[arg(long)]
+        scope: Option<String>,
+        /// This task only, from every budget.
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
     },
 }
 
@@ -2939,7 +2964,15 @@ async fn main() -> Result<()> {
             })
         }
 
-        Command::Observe { scope } => {
+        Command::Observe { scope, access: true } => {
+            let payload = client.send(Request::ObserveAccess { scope }).await?;
+            print(&payload, cli.json, |p| match p {
+                Payload::AgentAccess { report } => Some(observe::access_text(report)),
+                _ => None,
+            })
+        }
+
+        Command::Observe { scope, access: false } => {
             let payload = client.send(Request::Observe { scope, wait: true }).await?;
             print(&payload, cli.json, |p| match p {
                 Payload::Observation { report } => Some(observe::text(report)),
@@ -2947,7 +2980,14 @@ async fn main() -> Result<()> {
             })
         }
 
-        Command::Budget { scope, by } => {
+        Command::Budget { command: Some(BudgetCmd::Release { scope, task, reason }), .. } => {
+            let payload = client.send(Request::BudgetRelease { scope, task, reason }).await?;
+            print(&payload, cli.json, |p| match p {
+                Payload::BudgetReleased { release } => Some(released_text(release)),
+                _ => None,
+            })
+        }
+        Command::Budget { scope, by, command: None } => {
             let group_by = by.parse().map_err(|e: String| anyhow!(e))?;
             let payload = client.send(Request::Budget { scope, group_by }).await?;
             print(&payload, cli.json, |p| match p {
@@ -8838,12 +8878,49 @@ fn budget_text(report: &factory_core::budget::Report) -> String {
         let limit = row.monthly_usd.map(|v| format!("${v:.2}")).unwrap_or_else(|| "unconfigured".into());
         let remaining = row.assessment.remaining_usd.map(|v| format!("${v:.2}")).unwrap_or_else(|| "unknown".into());
         let projected = row.assessment.projected_month_usd.map(|v| format!("${v:.2}")).unwrap_or_else(|| "unknown".into());
-        text.push_str(&format!("{} [{}]: limit {limit}; ${:.2} known; remaining {remaining}; month projection {projected}\n  {}\n", row.scope, row.relation, row.spent.cost_usd, row.assessment.reason));
+        let known = if row.assessment.lower_bound { "at least " } else { "" };
+        text.push_str(&format!("{} [{}]: limit {limit}; {known}${:.2} known; remaining {remaining}; month projection {projected}\n  {}\n", row.scope, row.relation, row.spent.cost_usd, row.assessment.reason));
+        if row.monthly_usd.is_some() {
+            text.push_str(&format!("  Counts: {}\n", row.counts.words()));
+        }
+        text.push_str(&hold_text(row));
     }
     for finding in &report.findings { text.push_str(&format!("Finding: {finding}\n")); }
     text.push_str("\nSelected spend:\n");
     text.push_str(&costs_text(&report.spend));
     text
+}
+
+/// What a budget does beyond reporting, if anything.
+fn hold_text(row: &factory_core::budget::ScopeBudget) -> String {
+    let mut text = String::new();
+    if let Some(usd) = row.run_usd {
+        text.push_str(&format!("  One run may cost ${usd:.2}; then it is stopped\n"));
+    }
+    if row.on_exceeded == factory_core::budget::OnExceeded::Hold {
+        text.push_str(&match &row.hold {
+            None => "  Holds new runs once the limit is reached\n".to_string(),
+            Some(hold) => match &hold.released {
+                Some(release) => format!("  Limit reached, and released until {} by {}: new runs start\n", release.until.format("%Y-%m-%d"), release.by),
+                None => format!(
+                    "  Limit reached: no new run starts before {}; {} {}. Let it go on with: factory budget release --scope {}\n",
+                    hold.until.format("%Y-%m-%d %H:%M UTC"),
+                    hold.waiting,
+                    if hold.waiting == 1 { "task waits" } else { "tasks wait" },
+                    row.scope
+                ),
+            },
+        });
+    }
+    text
+}
+
+fn released_text(release: &factory_core::budget::BudgetRelease) -> String {
+    let what = match &release.task {
+        Some(task) => format!("task {task} is released from every budget"),
+        None => "the budget holds no new run".to_string(),
+    };
+    format!("{what} until {} (released by {} at {})", release.until.format("%Y-%m-%d %H:%M UTC"), release.by, release.at.format("%Y-%m-%d %H:%M UTC"))
 }
 
 fn costs_text(r: &factory_core::usage::CostReport) -> String {
@@ -9004,7 +9081,15 @@ fn detail(t: &Task) -> String {
     if let Some(next) = t.next_run_at {
         s.push_str(&format!("  next run   {}\n", next.to_rfc3339()));
     }
-    if let Some(wait) = &t.slot_wait {
+    if let Some((wait, budget)) = t.slot_wait.as_ref().and_then(|wait| Some((wait, wait.budget.as_ref()?))) {
+        s.push_str(&format!(
+            "  held       by the budget of {} since {}; starts at {}, or after `factory budget release --task {}`\n",
+            budget.scope,
+            wait.since.to_rfc3339(),
+            budget.until.to_rfc3339(),
+            t.id
+        ));
+    } else if let Some(wait) = &t.slot_wait {
         s.push_str(&format!("  waiting    for a {} slot since {}", wait.agent, wait.since.to_rfc3339()));
         if let Some(why) = &wait.stuck {
             s.push_str(&format!("; this will not clear by itself: {why}"));
@@ -11363,9 +11448,9 @@ mod tests {
     #[test]
     fn budget_cli_defaults_to_scope_and_accepts_provider_account_grouping() {
         let cli = Cli::try_parse_from(["factory", "budget"]).unwrap();
-        assert!(matches!(cli.command, Command::Budget { by, scope: None } if by == "scope"));
+        assert!(matches!(cli.command, Command::Budget { by, scope: None, command: None } if by == "scope"));
         let cli = Cli::try_parse_from(["factory", "budget", "--scope", "work", "--by", "provider"]).unwrap();
-        assert!(matches!(cli.command, Command::Budget { by, scope: Some(scope) } if by == "provider" && scope == "work"));
+        assert!(matches!(cli.command, Command::Budget { by, scope: Some(scope), command: None } if by == "provider" && scope == "work"));
     }
 
     #[test]
@@ -11377,12 +11462,46 @@ mod tests {
         let assessment = budget::assess(Some(50.0), &spent, 1, &month);
         let report = budget::Report { catalogue: ".factory/budgets/limits.yaml".into(), group_by: CostGroupBy::Scope,
             spend: CostReport { basis: Default::default(), finished: None, group_by: CostGroupBy::Scope, from: month.from, to: month.as_of, scope: Some("work".into()), rows: vec![spent.clone()], total: spent.clone(), unattributed_runs: 1, daily: Vec::new() },
-            budgets: vec![budget::ScopeBudget { id: "stable".into(), scope: "work".into(), path: "projects/work".into(), relation: "ancestor".into(), monthly_usd: Some(50.0), spent, unattributed_runs: 1, daily: Vec::new(), assessment }],
+            budgets: vec![budget::ScopeBudget { id: "stable".into(), scope: "work".into(), path: "projects/work".into(), relation: "ancestor".into(), monthly_usd: Some(50.0), spent, unattributed_runs: 1, daily: Vec::new(), assessment,
+                counts: Default::default(), on_exceeded: Default::default(), run_usd: None, step: None, hold: None }],
             month, findings: Vec::new() };
         let text = budget_text(&report);
         assert!(text.contains("remaining unknown") && text.contains("month projection unknown"), "{text}");
         assert!(text.contains("unknown scope attribution") && text.contains("[ancestor]"), "{text}");
         assert!(text.contains("Subtree caps overlap: they are not summed."), "{text}");
+        // `#471`: what it counts is always said, and here the figure is a lower bound.
+        assert!(text.contains("Counts: API list price, also for work on a subscription") && text.contains("at least $0.00"), "{text}");
+        assert!(!text.contains("new run"), "a budget that only reports: {text}");
+
+        let now = month_start();
+        let mut row = report.budgets[0].clone();
+        (row.on_exceeded, row.run_usd) = (budget::OnExceeded::Hold, Some(2.0));
+        assert!(hold_text(&row).contains("One run may cost $2.00") && hold_text(&row).contains("once the limit is reached"));
+        let release = budget::BudgetRelease { id: "r".into(), budget: Some("stable".into()), task: None, until: now, by: "the owner".into(), reason: None, at: now };
+        let mut hold: budget::BudgetHold = serde_json::from_value(serde_json::json!({ "id": "stable", "waiting": 2, "until": now })).unwrap();
+        row.hold = Some(hold.clone());
+        let held = hold_text(&row);
+        assert!(held.contains("no new run starts before 2027-02-01 00:00 UTC; 2 tasks wait.") && held.contains("factory budget release --scope work"), "{held}");
+        hold.released = Some(release.clone());
+        row.hold = Some(hold);
+        assert!(hold_text(&row).contains("released until 2027-02-01 by the owner"), "{}", hold_text(&row));
+        assert!(released_text(&release).starts_with("the budget holds no new run until 2027-02-01"));
+        assert!(released_text(&budget::BudgetRelease { task: Some("t1".into()), budget: None, ..release }).starts_with("task t1 is released from every budget"));
+    }
+
+    fn month_start() -> chrono::DateTime<chrono::Utc> {
+        "2027-02-01T00:00:00Z".parse().unwrap()
+    }
+
+    #[test]
+    fn a_release_names_one_task_or_one_scope() {
+        let parsed = |args: &[&str]| Cli::try_parse_from(["factory", "budget", "release"].iter().chain(args));
+        assert!(matches!(parsed(&["--task", "t1", "--reason", "urgent"]).unwrap().command,
+            Command::Budget { command: Some(BudgetCmd::Release { scope: None, task: Some(task), reason: Some(reason) }), .. } if task == "t1" && reason == "urgent"));
+        assert!(matches!(parsed(&["--scope", "work"]).unwrap().command,
+            Command::Budget { command: Some(BudgetCmd::Release { scope: Some(scope), task: None, reason: None }), .. } if scope == "work"));
+        assert!(parsed(&[]).is_err());
+        assert!(parsed(&["--scope", "work", "--task", "t1"]).is_err());
     }
 
     #[test]

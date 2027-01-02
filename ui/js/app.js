@@ -27,7 +27,7 @@ import { showSite, hideSite, refreshSite, siteMode, setSiteMode, loadFootprint }
 import { loadEnvironment, renderSandboxes, sandboxTabs } from "./sandboxes.js";
 import { onSecretSaved, renderSecrets, secretTabs } from "./secrets.js";
 import { dependencyTabs, loadDependencies, wireDependencies } from "./dependencies.js";
-import { loadObservation, observationTabs, wireObservation } from "./observation.js";
+import { loadObservation, observationTail, wireObservation } from "./observation.js";
 import { touchesSessions } from "./observation-model.js";
 import { benchTail, loadBenchmarks, readBenchTail, renderBenchmarks, wireBenchmarkSegments } from "./benchmarks.js";
 import { loadDatasets, openDataset, renderDatasetsSegment, wireDatasets } from "./datasets.js";
@@ -143,7 +143,7 @@ const VIEWS = {
   sandboxes: { onShow: startEnvironment, onHide: stopAgentPoll, tail: sandboxTabs.tail() },
   secrets: { onShow: startEnvironment, onHide: stopAgentPoll, tail: secretTabs.tail() },
   dependencies: { onShow: startDependencies, onHide: stopAgentPoll, tail: dependencyTabs.tail() },
-  observation: { onShow: startObservation, onHide: stopAgentPoll, tail: observationTabs.tail() },
+  observation: { onShow: startObservation, onHide: stopAgentPoll, tail: observationTail },
   benchmarks: {
     onShow: startBenchmarks,
     onHide: stopAgentPoll,

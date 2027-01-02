@@ -400,6 +400,13 @@ port!(
     l3::service_provider
 );
 port!(
+    GrantUseFact,
+    crate::l3_service::ServiceProvider<'a>,
+    (),
+    GrantUseFact,
+    l3::service_provider
+);
+port!(
     SessionUsageFact,
     factory_environment::observer::Provider,
     factory_core::task::SessionRef,
@@ -545,6 +552,13 @@ port!(
     factory_core::usage::SpendQuery,
     CostReport,
     l4::measurement_provider
+);
+port!(
+    BudgetHoldsFact,
+    factory_process::budget_hold::Provider<'a>,
+    BudgetHoldsQuery,
+    BudgetHoldsFact,
+    l4::budget_holds_provider
 );
 port!(
     OwnerMessagesFact,
@@ -775,6 +789,9 @@ mod tests {
             <CostReport as Port>::Provider<'static>,
         ) -> factory_process::measurements::MeasurementProvider<'static> = |provider| provider;
         let _: fn(
+            <BudgetHoldsFact as Port>::Provider<'static>,
+        ) -> factory_process::budget_hold::Provider<'static> = |provider| provider;
+        let _: fn(
             <AttestedRun as Port>::Provider<'static>,
         ) -> factory_process::measurements::MeasurementProvider<'static> = |provider| provider;
         let _: fn(
@@ -925,6 +942,7 @@ mod tests {
         registered::<StandingAgentObservationsFact>();
         registered::<StandingAgentActionsFact>();
         registered::<StandingAgentUsageFact>();
+        registered::<GrantUseFact>();
         registered::<SessionUsageFact>();
         registered::<ObservedSessionsFact>();
         registered::<AccountStandingsFact>();
@@ -942,6 +960,7 @@ mod tests {
         registered::<AttestedRun>();
         registered::<ArtifactProvenance>();
         registered::<CostReport>();
+        registered::<BudgetHoldsFact>();
         registered::<ConfirmedSecurityReport>();
         registered::<GateFact>();
         registered::<KnowledgeTags>();

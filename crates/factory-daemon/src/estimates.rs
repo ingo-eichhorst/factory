@@ -10,7 +10,7 @@ use chrono::Utc;
 use factory_agents::adapter::EstimateContext;
 use factory_core::error::{FactoryError, Result};
 use factory_core::event::Event;
-use factory_core::run::{Run, RunPatch, RunStatus};
+use factory_core::run::{Run, RunStatus};
 use factory_core::task::{Estimate, EstimateFrom, EstimateOrigin, Task, TaskEntry, TaskFilter, TaskPatch, TaskReport};
 use factory_process::estimates::{self, EstimateProposal, Found, Subject, ORDINARY, OWN_RUNS};
 

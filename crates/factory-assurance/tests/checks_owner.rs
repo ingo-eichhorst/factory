@@ -116,6 +116,7 @@ fn complete_evidence() -> Evidence {
             month: month.clone(),
             error: None,
             caps: vec![factory_assurance::budget::PolicyCap {
+                counts: Default::default(),
                 scope: "demo".into(),
                 monthly_usd: 100.0,
                 spend: factory_kernel::CostReport {

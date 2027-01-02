@@ -36,7 +36,8 @@ use factory_process::owner_messages::manager::{self, goes_in_a_batch, short_id};
 use factory_process::owner_messages::rules::{self, StandingRule};
 use factory_process::owner_messages::sync::Change;
 use factory_process::owner_messages::{
-    route, Class, Handover, ManagerTurn, Outcome, OwnerItem, OwnerMessage, State, Undecided, SOURCE_BRIDGE, SOURCE_NOTIFY,
+    route, Class, Handover, ManagerTurn, Outcome, OwnerItem, OwnerMessage, State, Undecided,
+    SOURCE_BRIDGE, SOURCE_BUDGET, SOURCE_NOTIFY,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -199,8 +200,9 @@ impl L4Service<'_> {
     async fn begin(&self, message: &mut OwnerMessage, now: DateTime<Utc>) -> Result<bool> {
         let item = &message.item;
         // What somebody wrote to the owner, and that the owner cannot be
-        // reached, are for the owner.
-        if [SOURCE_NOTIFY, SOURCE_BRIDGE].contains(&item.source.as_str()) || self.item_kept_from_manager(item) {
+        // reached, are for the owner. So is a budget (#471): nobody else may
+        // release it, and the manager's own run may be what it holds.
+        if [SOURCE_NOTIFY, SOURCE_BRIDGE, SOURCE_BUDGET].contains(&item.source.as_str()) || self.item_kept_from_manager(item) {
             return Ok(false);
         }
         if let Some(task) = match &item.task_id {
@@ -674,6 +676,9 @@ impl L4Service<'_> {
             return bad(format!("it waits for your approval and not for an answer: factory run approve {run} --reason \"<why>\", reject, or rework"));
         }
         let decided = decided_words(item, text, picked)?;
+        if item.source == SOURCE_BUDGET {
+            return bad(format!("only you can release a budget; the orchestrator cannot. In Factory: {}, or factory budget release", item.href));
+        }
         let orchestrator = self.wiring.snapshot().config.daemon.orchestrator.filter(|o| o.enabled);
         let Some(orchestrator) = orchestrator else {
             return bad(format!("nobody asked a question here, and there is no orchestrator to carry out what you decide. Do it in Factory: {}", item.href));

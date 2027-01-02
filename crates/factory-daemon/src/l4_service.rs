@@ -55,8 +55,9 @@ pub(crate) struct L4Service<'a> {
 #[async_trait::async_trait]
 pub(crate) trait SpawnAuthority: Send + Sync {
     /// The authority a hand-typed `task.create` immediately followed by `task.run` would need from `caller`:
-    /// exactly what a workflow node's spawn must never exceed.
-    async fn authorize_workflow_spawn(&self, caller: &Caller, template: &NewTask) -> Result<()>;
+    /// exactly what a workflow node's spawn must never exceed. `asked` is whether the caller asks for it now, which
+    /// is counted as a use of its grants (`#469`).
+    async fn authorize_workflow_spawn(&self, caller: &Caller, template: &NewTask, asked: bool) -> Result<()>;
 }
 
 impl crate::engine::Engine {
@@ -381,7 +382,17 @@ impl L4Service<'_> {
 
     /// May `caller` spawn this workflow node's task? Asked of the authorization check; see [`SpawnAuthority`].
     pub(crate) async fn authorize_workflow_spawn(&self, caller: &Caller, template: &NewTask) -> Result<()> {
-        self.authority.authorize_workflow_spawn(caller, template).await
+        self.may_spawn(caller, template, true).await
+    }
+
+    /// The same once more, when a node of a workflow somebody started earlier is spawned: a role can have changed
+    /// since. Nobody asks for anything then, so it is no further use of a grant.
+    pub(crate) async fn recheck_workflow_spawn(&self, caller: &Caller, template: &NewTask) -> Result<()> {
+        self.may_spawn(caller, template, false).await
+    }
+
+    async fn may_spawn(&self, caller: &Caller, template: &NewTask, asked: bool) -> Result<()> {
+        self.authority.authorize_workflow_spawn(caller, template, asked).await
     }
 }
 

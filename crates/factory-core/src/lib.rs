@@ -35,6 +35,7 @@ pub mod metrics;
 pub mod metrics_catalogue;
 pub mod occupancy;
 pub mod openshell;
+pub mod agent_access;
 pub mod observation;
 pub mod operations;
 pub mod owner_messages;

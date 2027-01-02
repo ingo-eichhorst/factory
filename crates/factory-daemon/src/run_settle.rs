@@ -775,6 +775,16 @@ impl L4Service<'_> {
             self.block_on_failure(&task.id, &why).await;
             return;
         }
+        // Nor is a run that was stopped for what it cost (`#471`): a retry
+        // would spend the same again, on its own.
+        if run.fail_kind == Some(FailKind::CostLimit) {
+            let why = format!("attempt {} cost more than one run may; not retried -- a retry would cost the same again", run.attempt);
+            if let Some(pending) = &task.pending_retry {
+                self.end_retry_streak(task, pending.resume_at, &why).await;
+            }
+            self.block_on_failure(&task.id, &why).await;
+            return;
+        }
         let policy = task
             .retry
             .unwrap_or(self.wiring.snapshot().config.daemon.default_retry);

@@ -287,6 +287,8 @@ impl Engine {
                 attention: Default::default(),
                 lifecycle: Default::default(),
                 labelled: Default::default(),
+                grant_use: factory_agents::grant_use::GrantUseStore::in_memory()
+                    .expect("an in-memory grant use store should open"),
                 chats: Default::default(),
                 learning: Default::default(),
             },
@@ -298,6 +300,10 @@ impl Engine {
                 standing_usage_cursor: Default::default(),
                 standing_usage: factory_process::standing_usage::store::StandingUsageStore::in_memory()
                     .expect("an in-memory standing usage store should open"),
+                budgets: crate::budget_hold::BudgetState::new(
+                    factory_process::budget_hold::store::BudgetReleaseStore::in_memory()
+                        .expect("an in-memory budget release store should open"),
+                ),
                 workflows: crate::workflows::WorkflowStore::in_memory()
                     .expect("an in-memory workflow store should open"),
                 workflow_edit: tokio::sync::Mutex::new(()),
@@ -636,7 +642,7 @@ impl Engine {
                 let cap = self.l4_service().capacity_for(&scope.name, &name, Some(max)).await?;
                 let waiting = tasks
                     .iter()
-                    .filter(|t| t.slot_wait.as_ref().is_some_and(|w| w.scope == scope.name && w.agent == name))
+                    .filter(|t| t.slot_wait.as_ref().is_some_and(|w| w.budget.is_none() && w.scope == scope.name && w.agent == name))
                     .count() as u32;
                 capacity.push(CapacityRow { scope: scope.name.clone(), agent: name, in_use: cap.in_use, max, waiting });
             }
@@ -1086,8 +1092,9 @@ impl Engine {
         }
         // A wait names the agent and scope it is waiting on (`#179`); moving
         // either makes the wait meaningless -- it would go on counting
-        // against a slot this task no longer means to use.
-        let clears_wait = current.slot_wait.is_some() && (patch.agent.is_some() || patch.scope.is_some());
+        // against a slot this task no longer means to use. A wait for a
+        // budget stays (`#471`): the next sweep asks the budgets it has now.
+        let clears_wait = current.slot_wait.as_ref().is_some_and(|wait| wait.budget.is_none()) && (patch.agent.is_some() || patch.scope.is_some());
         if clears_wait {
             patch.clear_slot_wait = true;
         }
@@ -4856,6 +4863,7 @@ mod tests {
             turn_end_reason: None,
             turn_ended_session_id: None,
             timeout_warned_at: None,
+            cost_warned_at: None,
             required_steps: Vec::new(),
             usage: None,
         };
@@ -4920,6 +4928,7 @@ mod tests {
             turn_end_reason: None,
             turn_ended_session_id: None,
             timeout_warned_at: None,
+            cost_warned_at: None,
             required_steps: Vec::new(),
             usage: None,
         };
@@ -5098,6 +5107,7 @@ mod tests {
             turn_end_reason: None,
             turn_ended_session_id: None,
             timeout_warned_at: None,
+            cost_warned_at: None,
             required_steps: Vec::new(),
             usage: None,
         };

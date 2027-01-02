@@ -47,6 +47,7 @@ const KINDS = {
   intake: "Intake",
   notify: "Text from an agent",
   bridge: "Message bridge",
+  budget: "Budget",
 };
 
 export function kindLabel(kind) {
@@ -63,6 +64,7 @@ const SOURCES = {
   intake: "Intake",
   notify: "factory notify owner",
   bridge: "Message bridges",
+  budget: "Budgets",
 };
 
 export const sourceLabel = (source) => SOURCES[source] || words(source);
@@ -108,6 +110,8 @@ function was({ kind, key, agent }) {
     }
     case "notify": return "A text from an agent";
     case "bridge": return `The message bridge of ${named} was silent or could not do its work`;
+    // `budget:<scope id>:<month>:<percent>` (#471).
+    case "budget": return `A budget that had used ${String(key).split(":").at(-1)}% of its limit`;
     default: return kindLabel(kind);
   }
 }

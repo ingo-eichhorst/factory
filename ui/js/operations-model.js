@@ -68,6 +68,7 @@ export const FAIL_KIND_LABELS = {
   ack_timeout: "never acknowledged",
   run_timeout: "ran past its timeout",
   blocked_timeout: "blocked past its timeout",
+  cost_limit: "cost more than one run may",
   session_gone: "session gone",
   agent_failed: "agent reported failure",
   stop_failure: "harness stop failure",
@@ -717,6 +718,10 @@ export const ENTRY_KINDS = {
   migrated: "moved to blocked",
   harness_unhealthy: "harness does not start",
   harness_recovered: "harness answers again",
+  budget_held: "held by a budget",
+  budget_released: "released from a budget",
+  budget_slots_passed: "slots passed while held",
+  cost_warning: "near its cost limit",
 };
 
 export function entryKindLabel(kind) {
@@ -729,6 +734,8 @@ export function entryKindLabel(kind) {
 /// sitting on half a line.
 export function entryTone(entry) {
   if (entry.kind === "schedule_skipped") return "missed";
+  // The daemon's own, too: nobody asked for either (#471).
+  if (entry.kind === "budget_held" || entry.kind === "cost_warning") return "";
   if (entry.kind === "answer_unsent" || entry.kind === "harness_unhealthy") return "fault";
   // The daemon's own lines about a failure (#122), not somebody's ask.
   if (entry.kind === "blocked_on_failure") return "fault";
