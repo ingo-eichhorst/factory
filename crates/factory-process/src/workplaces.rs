@@ -84,7 +84,11 @@ impl Checkout {
             (git, false)
         } else {
             let text = std::fs::read_to_string(&git).ok()?;
-            let own = root.join(text.lines().find_map(|line| line.strip_prefix("gitdir:"))?.trim());
+            let own = root.join(
+                text.lines()
+                    .find_map(|line| line.strip_prefix("gitdir:"))?
+                    .trim(),
+            );
             // A linked worktree names the repository's own folder; a
             // submodule is its own repository.
             match std::fs::read_to_string(own.join("commondir")) {
@@ -92,7 +96,11 @@ impl Checkout {
                 Err(_) => (own, false),
             }
         };
-        Some(Self { root: root.to_path_buf(), repository: repository.canonicalize().ok()?, linked })
+        Some(Self {
+            root: root.to_path_buf(),
+            repository: repository.canonicalize().ok()?,
+            linked,
+        })
     }
 }
 
@@ -180,7 +188,8 @@ struct Told {
 impl Session {
     /// Whether it may have been at work at `from` or at any moment since.
     fn may_have_worked(&self, from: DateTime<Utc>) -> bool {
-        self.unsaid || (self.began.is_some() && self.ended.is_none_or(|ended| ended >= from - SLACK))
+        self.unsaid
+            || (self.began.is_some() && self.ended.is_none_or(|ended| ended >= from - SLACK))
     }
 
     /// Whether it was at work at `moment`.
@@ -194,14 +203,22 @@ impl Session {
     fn may_reach(&self, checkout: &Path, scope: &Path, now: DateTime<Utc>) -> bool {
         let part = checkout.join(scope);
         let inside = self.base.as_deref() == Some(checkout)
-            && self.folder.as_ref().is_some_and(|own| own.starts_with(&part) || part.starts_with(own));
-        inside || self.visited.get(checkout).is_some_and(|(_, last)| now - *last < LATELY)
+            && self
+                .folder
+                .as_ref()
+                .is_some_and(|own| own.starts_with(&part) || part.starts_with(own));
+        inside
+            || self
+                .visited
+                .get(checkout)
+                .is_some_and(|(_, last)| now - *last < LATELY)
     }
 
     /// The folder that changed last, and when.
     fn newest(&self) -> Option<(String, Option<DateTime<Utc>>)> {
         let all = self.changed.values().flatten();
-        all.max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0))).map(|(name, at)| (name.clone(), *at))
+        all.max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+            .map(|(name, at)| (name.clone(), *at))
     }
 }
 
@@ -230,7 +247,13 @@ impl Workplaces {
     /// `seen` is every session on this host, or `None` when nobody can say.
     /// Then only the worktrees Factory made are asked about: whose a change
     /// in another checkout is cannot be told without knowing who is there.
-    pub fn look(&mut self, seen: Option<&[Seen]>, subjects: &[Subject], skip: &[&str], now: DateTime<Utc>) -> Vec<Asked> {
+    pub fn look(
+        &mut self,
+        seen: Option<&[Seen]>,
+        subjects: &[Subject],
+        skip: &[&str],
+        now: DateTime<Utc>,
+    ) -> Vec<Asked> {
         let (blind, seen) = (seen.is_none(), seen.unwrap_or_default());
         let before = self.last_look;
         if !blind {
@@ -239,14 +262,23 @@ impl Workplaces {
         }
         // Who cannot be seen for a moment is not gone.
         if !blind || before.is_none() {
-            let there: BTreeSet<&Who> = seen.iter().map(|s| &s.who).chain(subjects.iter().map(|s| &s.who)).collect();
+            let there: BTreeSet<&Who> = seen
+                .iter()
+                .map(|s| &s.who)
+                .chain(subjects.iter().map(|s| &s.who))
+                .collect();
             self.sessions.retain(|who, _| there.contains(who));
         }
         for one in seen {
-            self.sessions.entry(one.who.clone()).or_default().note(one, before, now);
+            self.sessions
+                .entry(one.who.clone())
+                .or_default()
+                .note(one, before, now);
         }
-        let taken: BTreeMap<&Path, &Who> =
-            subjects.iter().filter_map(|s| Some((s.worktree.as_ref()?.0.as_path(), &s.who))).collect();
+        let taken: BTreeMap<&Path, &Who> = subjects
+            .iter()
+            .filter_map(|s| Some((s.worktree.as_ref()?.0.as_path(), &s.who)))
+            .collect();
         let mut asked: BTreeMap<Question, Vec<Who>> = BTreeMap::new();
         for subject in subjects {
             let session = self.sessions.entry(subject.who.clone()).or_default();
@@ -254,21 +286,30 @@ impl Workplaces {
             session.forget_gone(subject.worktree.as_ref().map(|(root, _)| root.as_path()));
             let one = seen.iter().find(|s| s.who == subject.who);
             let home = Checkout::of(&subject.scope);
-            let scope = home.as_ref().and_then(|home| subject.scope.strip_prefix(&home.root).ok()).map(Path::to_path_buf);
-            session.inside = one.filter(|_| !blind).and_then(|one| inside(one, subject, home.as_ref(), scope.as_deref(), skip));
+            let scope = home
+                .as_ref()
+                .and_then(|home| subject.scope.strip_prefix(&home.root).ok())
+                .map(Path::to_path_buf);
+            session.inside = one
+                .filter(|_| !blind)
+                .and_then(|one| inside(one, subject, home.as_ref(), scope.as_deref(), skip));
             let (Some(home), Some(scope)) = (home, scope) else {
                 session.remember(now);
                 continue;
             };
             let mut ask = |checkout: &Path, branch: Option<String>| {
                 let question = Question {
-                    linked: branch.is_some() || Checkout::of(checkout).is_some_and(|checkout| checkout.linked),
+                    linked: branch.is_some()
+                        || Checkout::of(checkout).is_some_and(|checkout| checkout.linked),
                     checkout: checkout.to_path_buf(),
                     scope: scope.clone(),
                     branch,
                 };
                 let told = self.questions.get(&question);
-                let due = blind || told.is_none_or(|told| told.upto != Some(told.asked) || session.may_have_worked(told.asked));
+                let due = blind
+                    || told.is_none_or(|told| {
+                        told.upto != Some(told.asked) || session.may_have_worked(told.asked)
+                    });
                 if due {
                     asked.entry(question).or_default().push(subject.who.clone());
                 }
@@ -280,12 +321,23 @@ impl Workplaces {
                 continue;
             }
             let own = subject.worktree.as_ref().map(|(root, _)| root.as_path());
-            let free = |root: &Path| Some(root) != own && taken.get(root).is_none_or(|who| **who == subject.who);
-            if let Some(base) = session.base.as_ref().filter(|base| free(base) && is_of(base, &home)) {
+            let free = |root: &Path| {
+                Some(root) != own && taken.get(root).is_none_or(|who| **who == subject.who)
+            };
+            if let Some(base) = session
+                .base
+                .as_ref()
+                .filter(|base| free(base) && is_of(base, &home))
+            {
                 ask(base, None);
             }
             // One look may be somebody passing by.
-            for root in session.visited.iter().filter(|(_, (first, last))| first < last).map(|(root, _)| root) {
+            for root in session
+                .visited
+                .iter()
+                .filter(|(_, (first, last))| first < last)
+                .map(|(root, _)| root)
+            {
                 if free(root) && is_of(root, &home) {
                     ask(root, None);
                 }
@@ -293,10 +345,24 @@ impl Workplaces {
             session.remember(now);
         }
         for question in asked.keys() {
-            self.questions.entry(question.clone()).or_insert(Told { asked: now, upto: None }).asked = now;
+            self.questions
+                .entry(question.clone())
+                .or_insert(Told {
+                    asked: now,
+                    upto: None,
+                })
+                .asked = now;
         }
-        let out: Vec<Asked> = asked.into_iter().map(|(question, who)| Asked { question, who, at: now }).collect();
-        let (sessions, asked): (_, BTreeSet<&Question>) = (&self.sessions, out.iter().map(|a| &a.question).collect());
+        let out: Vec<Asked> = asked
+            .into_iter()
+            .map(|(question, who)| Asked {
+                question,
+                who,
+                at: now,
+            })
+            .collect();
+        let (sessions, asked): (_, BTreeSet<&Question>) =
+            (&self.sessions, out.iter().map(|a| &a.question).collect());
         // What nobody is in any more is asked about afresh if somebody returns.
         self.questions.retain(|question, _| {
             asked.contains(question)
@@ -313,11 +379,20 @@ impl Workplaces {
     /// it. What a question without an answer would have said is looked for in
     /// the next one.
     pub fn answer(&mut self, asked: &Asked, folders: &[ChangedFolder]) {
-        let Asked { question, who, at: now } = asked;
-        let told = self.questions.entry(question.clone()).or_insert(Told { asked: *now, upto: None });
+        let Asked {
+            question,
+            who,
+            at: now,
+        } = asked;
+        let told = self.questions.entry(question.clone()).or_insert(Told {
+            asked: *now,
+            upto: None,
+        });
         let from = told.upto.replace(*now).or(self.first_look).unwrap_or(*now);
-        let visible: BTreeMap<String, Option<DateTime<Utc>>> =
-            folders.iter().map(|folder| (folder.name.clone(), folder.changed_at)).collect();
+        let visible: BTreeMap<String, Option<DateTime<Utc>>> = folders
+            .iter()
+            .map(|folder| (folder.name.clone(), folder.changed_at))
+            .collect();
         for who in who {
             // Somebody else who could have changed something there at `moment`.
             let rival = |moment: DateTime<Utc>| {
@@ -327,23 +402,40 @@ impl Workplaces {
                         && session.may_reach(&question.checkout, &question.scope, *now)
                 })
             };
-            let Some(session) = self.sessions.get(who) else { continue };
+            let Some(session) = self.sessions.get(who) else {
+                continue;
+            };
             // Its own worktree: all of it, whenever it was.
             let (mine, shared) = if question.branch.is_some() {
                 (visible.clone(), false)
             } else {
                 let arrived = session.came_to(&question.checkout);
                 let new = visible.iter().filter(|(_, at)| {
-                    at.is_some_and(|at| at > from - SLACK && session.worked_at(at) && arrived.is_none_or(|first| at >= first))
+                    at.is_some_and(|at| {
+                        at > from - SLACK
+                            && session.worked_at(at)
+                            && arrived.is_none_or(|first| at >= first)
+                    })
                 });
-                let (others, new): (Vec<_>, Vec<_>) = new.partition(|(_, at)| at.is_some_and(rival));
-                let known = session.changed.get(&question.checkout).into_iter().flatten();
+                let (others, new): (Vec<_>, Vec<_>) =
+                    new.partition(|(_, at)| at.is_some_and(rival));
+                let known = session
+                    .changed
+                    .get(&question.checkout)
+                    .into_iter()
+                    .flatten();
                 let still = known.filter(|(name, _)| visible.contains_key(*name));
-                let mine: BTreeMap<_, _> = still.chain(new).map(|(name, at)| (name.clone(), *at)).collect();
+                let mine: BTreeMap<_, _> = still
+                    .chain(new)
+                    .map(|(name, at)| (name.clone(), *at))
+                    .collect();
                 let shared = mine.is_empty() && (session.shared || !others.is_empty());
                 (mine, shared)
             };
-            let session = self.sessions.get_mut(who).expect("it was there a moment ago");
+            let session = self
+                .sessions
+                .get_mut(who)
+                .expect("it was there a moment ago");
             session.changed.insert(question.checkout.clone(), mine);
             session.shared = shared;
             session.remember(*now);
@@ -354,14 +446,26 @@ impl Workplaces {
     pub fn place(&self, who: &Who) -> Result<Workplace, NoPlace> {
         let session = self.sessions.get(who).ok_or(NoPlace::NotObserved)?;
         if let Some((folder, at)) = session.now(self.last_look) {
-            return Ok(Workplace { folder, at, last: false });
+            return Ok(Workplace {
+                folder,
+                at,
+                last: false,
+            });
         }
         if let Some((folder, at)) = session.last.clone() {
-            return Ok(Workplace { folder, at, last: true });
+            return Ok(Workplace {
+                folder,
+                at,
+                last: true,
+            });
         }
         Err(match session {
             Session { shared: true, .. } => NoPlace::Shared,
-            Session { worktree: true, changed, .. } if !changed.is_empty() => NoPlace::NothingChanged,
+            Session {
+                worktree: true,
+                changed,
+                ..
+            } if !changed.is_empty() => NoPlace::NothingChanged,
             Session { base: Some(_), .. } => NoPlace::NoneSeen,
             _ => NoPlace::NotObserved,
         })
@@ -369,8 +473,15 @@ impl Workplaces {
 
     /// The other folders it has changed, the newest first.
     pub fn touched(&self, who: &Who) -> Vec<String> {
-        let Some(session) = self.sessions.get(who) else { return Vec::new() };
-        let mut all: Vec<_> = session.changed.values().flatten().map(|(name, at)| (at, name)).collect();
+        let Some(session) = self.sessions.get(who) else {
+            return Vec::new();
+        };
+        let mut all: Vec<_> = session
+            .changed
+            .values()
+            .flatten()
+            .map(|(name, at)| (at, name))
+            .collect();
         all.sort_by(|a, b| b.0.cmp(a.0).then_with(|| a.1.cmp(b.1)));
         let mut seen = BTreeSet::new();
         let names = all.into_iter().filter(|(_, name)| seen.insert(*name));
@@ -385,20 +496,31 @@ impl Session {
         let said = one.since.filter(|since| *since <= now);
         let since = said.unwrap_or(now);
         match one.doing {
-            Doing::Working if self.began.is_none() || self.ended.is_some() => (self.began, self.ended) = (Some(since), None),
-            Doing::Resting if self.began.is_some() && self.ended.is_none() => self.ended = Some(since),
+            Doing::Working if self.began.is_none() || self.ended.is_some() => {
+                (self.began, self.ended) = (Some(since), None)
+            }
+            Doing::Resting if self.began.is_some() && self.ended.is_none() => {
+                self.ended = Some(since)
+            }
             // It rested at the last look as well, but not all the time since.
             // Only a time that was said shows that.
             Doing::Resting
-                if said.is_some() && before.is_some_and(|before| since > before) && self.ended.is_none_or(|ended| ended < since) =>
+                if said.is_some()
+                    && before.is_some_and(|before| since > before)
+                    && self.ended.is_none_or(|ended| ended < since) =>
             {
                 (self.began, self.ended) = (before, Some(since));
             }
             _ => {}
         }
-        self.visited.retain(|root, (_, last)| now - *last < VISIT && root.join(".git").exists());
+        self.visited
+            .retain(|root, (_, last)| now - *last < VISIT && root.join(".git").exists());
         self.folder = one.folder.clone();
-        let base = one.folder.as_deref().and_then(Checkout::of).map(|checkout| checkout.root);
+        let base = one
+            .folder
+            .as_deref()
+            .and_then(Checkout::of)
+            .map(|checkout| checkout.root);
         if base != self.base {
             if let Some((left, came)) = self.base.take().zip(self.arrived.take()) {
                 self.visited.insert(left, (came, before.unwrap_or(now)));
@@ -411,10 +533,18 @@ impl Session {
             });
             self.base = base;
         }
-        for root in one.programs.iter().filter_map(|folder| Checkout::of(folder)).map(|checkout| checkout.root) {
+        for root in one
+            .programs
+            .iter()
+            .filter_map(|folder| Checkout::of(folder))
+            .map(|checkout| checkout.root)
+        {
             if self.base.as_ref() != Some(&root) {
                 let first = self.first_in(&root, now);
-                self.visited.entry(root).and_modify(|(_, last)| *last = now).or_insert((first, now));
+                self.visited
+                    .entry(root)
+                    .and_modify(|(_, last)| *last = now)
+                    .or_insert((first, now));
             }
         }
     }
@@ -422,7 +552,9 @@ impl Session {
     /// Since when a session seen in `root` for the first time `now` may have
     /// been there: in a worktree made while it worked, from the start.
     fn first_in(&self, root: &Path, now: DateTime<Utc>) -> DateTime<Utc> {
-        made_at(root).filter(|made| *made <= now && self.worked_at(*made)).unwrap_or(now)
+        made_at(root)
+            .filter(|made| *made <= now && self.worked_at(*made))
+            .unwrap_or(now)
     }
 
     fn came_to(&self, checkout: &Path) -> Option<DateTime<Utc>> {
@@ -436,16 +568,24 @@ impl Session {
     /// gone. What it changed there is then only the last place known. `own` is
     /// the worktree Factory made for it.
     fn forget_gone(&mut self, own: Option<&Path>) {
-        let Self { changed, visited, base, .. } = self;
+        let Self {
+            changed,
+            visited,
+            base,
+            ..
+        } = self;
         changed.retain(|root, _| {
-            let here = base.as_ref() == Some(root) || visited.contains_key(root) || own == Some(root.as_path());
+            let here = base.as_ref() == Some(root)
+                || visited.contains_key(root)
+                || own == Some(root.as_path());
             here && root.join(".git").exists()
         });
     }
 
     /// What shows where it is right now.
     fn now(&self, look: Option<DateTime<Utc>>) -> Option<(String, Option<DateTime<Utc>>)> {
-        self.newest().or_else(|| self.inside.clone().map(|folder| (folder, look)))
+        self.newest()
+            .or_else(|| self.inside.clone().map(|folder| (folder, look)))
     }
 
     fn remember(&mut self, now: DateTime<Utc>) {
@@ -456,28 +596,46 @@ impl Session {
 /// When the linked worktree at `root` was made: git writes its `.git` once.
 fn made_at(root: &Path) -> Option<DateTime<Utc>> {
     let about = std::fs::metadata(root.join(".git")).ok()?;
-    about.is_file().then(|| about.modified().ok())?.map(DateTime::from)
+    about
+        .is_file()
+        .then(|| about.modified().ok())?
+        .map(DateTime::from)
 }
 
 /// Whether the checkout at `root` is one of the same repository as `home`.
 fn is_of(root: &Path, home: &Checkout) -> bool {
-    root == home.root || Checkout::of(root).is_some_and(|checkout| checkout.repository == home.repository)
+    root == home.root
+        || Checkout::of(root).is_some_and(|checkout| checkout.repository == home.repository)
 }
 
 /// The top-level folder of its scope a session is in: its own, or while it
 /// works that of its newest program in one.
-fn inside(one: &Seen, subject: &Subject, home: Option<&Checkout>, scope: Option<&Path>, skip: &[&str]) -> Option<String> {
+fn inside(
+    one: &Seen,
+    subject: &Subject,
+    home: Option<&Checkout>,
+    scope: Option<&Path>,
+    skip: &[&str],
+) -> Option<String> {
     let programs = one.programs.iter().filter(|_| one.doing != Doing::Resting);
     programs.chain(&one.folder).find_map(|folder| {
         // The scope's folder may be in this very checkout, or in another one
         // of its repository. A repository of its own may be below the scope.
         let below = match (Checkout::of(folder), home, scope) {
             (Some(checkout), Some(home), Some(scope)) if checkout.repository == home.repository => {
-                folder.strip_prefix(checkout.root.join(scope)).ok()?.to_path_buf()
+                folder
+                    .strip_prefix(checkout.root.join(scope))
+                    .ok()?
+                    .to_path_buf()
             }
             _ => folder.strip_prefix(&subject.scope).ok()?.to_path_buf(),
         };
-        let first = below.components().next()?.as_os_str().to_string_lossy().into_owned();
+        let first = below
+            .components()
+            .next()?
+            .as_os_str()
+            .to_string_lossy()
+            .into_owned();
         (!skip.contains(&first.as_str())).then_some(first)
     })
 }

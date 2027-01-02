@@ -261,6 +261,9 @@ test("the site in a sentence", () => {
   assert.equal(sentence(busy.site.instances, inboxItems(busy.operations)),
     "5 agents are working. 1 task waits for you, 2 tasks are stuck, 1 agent does not start.");
   assert.equal(sentence([], []), "Nobody is working. Nothing is stuck.");
+  const asks = { scope: "core", agent: "keeper", instance: 1, doing: "waiting" };
+  assert.equal(sentence([asks], []), "Nobody is working, 1 waits for you in its own conversation. Nothing is stuck.");
+  assert.equal(sentence([{ ...asks, run: { status: "blocked" } }], []), "Nobody is working. Nothing is stuck.", "that one is the Inbox's");
   assert.equal(sentence([], [], false), "Nobody is working. What is stuck could not be read.");
 });
 

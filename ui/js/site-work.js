@@ -454,7 +454,10 @@ const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 /// The whole site, or one place, in a sentence or two.
 export function sentence(instances, rows, known = true) {
   const working = instances.filter((one) => BUSY.has(one.doing)).length;
-  const first = working ? `${count(working, "agent is", "agents are")} working.` : "Nobody is working.";
+  // A question in a standing agent's own conversation is in no list of problems.
+  const asks = instances.filter((one) => one.doing === "waiting" && one.instance != null && one.run?.status !== "blocked").length;
+  const first = `${working ? `${count(working, "agent is", "agents are")} working` : "Nobody is working"}${
+    asks ? `, ${count(asks, "waits for you in its own conversation", "wait for you in their own conversations")}` : ""}.`;
   if (!known) return `${first} What is stuck could not be read.`;
   const waits = rows.filter((r) => r.kind === "blocked").length;
   const down = rows.filter((r) => r.kind === "harness_unhealthy").length;

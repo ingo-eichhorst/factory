@@ -8315,11 +8315,12 @@ and the agents. Rooms are only roughly to scale.
 
 **Every instance is a figure** (`#493`): each open run, and each instance of a
 standing agent that is up, at work or not. Two instances of one agent are two
-figures (`keeper`, `keeper #2`); a run and an instance that share a session are
-one. An instance that should be up and is not is there too, in red. One that
-was stopped on purpose, and a task agent without a run, are only in the panel.
-A room shows up to five figures and `+N` for the rest; the panel lists all.
-Picking a figure opens its run, or the instance when it has none.
+figures (`keeper`, `keeper #2`); an instance and the task it is at are one, also
+a task it opened for itself (`#476`). An instance that should be up and is not
+is there too, in red. One that was stopped on purpose, and a task agent without
+a run, are only in the panel. A room shows up to five figures and `+N` for the
+rest; the panel lists all. Picking a figure opens the instance on its agent's
+page, or the task of a run in a session of its own.
 
 A figure stands where its instance works, the first of these that is known:
 
@@ -8333,7 +8334,8 @@ session and those of the programs it runs, never a conversation or a terminal.
 Git is asked for folder names only, and at most every ten seconds while
 somebody looks at the plan, every minute otherwise. When several sessions are
 at work in one checkout, a change is given to none of them, unless only one
-can have made it. Whoever has no place is in the common room, and the panel
+can have made it. What a worktree held before a session came there is not its
+work, unless it made that worktree. Whoever has no place is in the common room, and the panel
 says why: nothing changed yet, others work in the same folder, or the session
 cannot be seen. A free instance stays, in grey, where it worked last. Places
 are kept in memory, so after a restart of the daemon they are found again with

@@ -73,10 +73,20 @@ impl Told {
     fn differs(&self, before: Option<&Told>) -> bool {
         let drawn = |told: &Told| {
             let places = told.places.iter().map(|(who, found)| {
-                let place = found.place.as_ref().map(|place| (place.folder.clone(), place.last)).map_err(|why| *why);
+                let place = found
+                    .place
+                    .as_ref()
+                    .map(|place| (place.folder.clone(), place.last))
+                    .map_err(|why| *why);
                 (who.clone(), place, found.touched.clone())
             });
-            (told.doing.iter().map(|(who, doing)| (who.clone(), doing.0)).collect::<Vec<_>>(), places.collect::<Vec<_>>())
+            (
+                told.doing
+                    .iter()
+                    .map(|(who, doing)| (who.clone(), doing.0))
+                    .collect::<Vec<_>>(),
+                places.collect::<Vec<_>>(),
+            )
         };
         before.is_none_or(|before| drawn(before) != drawn(self))
     }
@@ -88,7 +98,10 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// A run's session, or the run itself while it has none.
 fn who_of(run: &Run) -> Who {
-    run.session.as_ref().map(key).unwrap_or_else(|| ("run".into(), run.id.clone()))
+    run.session
+        .as_ref()
+        .map(key)
+        .unwrap_or_else(|| ("run".into(), run.id.clone()))
 }
 
 fn key(session: &SessionRef) -> Who {
@@ -146,7 +159,9 @@ impl L4Service<'_> {
         let before = held(&self.state.workplaces.told).clone();
         let told = self.look_now().await;
         if self.is_plan_watched() && told.differs(before.as_deref()) {
-            self.wiring.bus().publish(Event::SessionsObserved { at: Utc::now() });
+            self.wiring
+                .bus()
+                .publish(Event::SessionsObserved { at: Utc::now() });
         }
     }
 
@@ -165,7 +180,12 @@ impl L4Service<'_> {
         let doing = observed
             .iter()
             .flatten()
-            .map(|session| ((session.runtime.clone(), session.handle.clone()), session.doing()))
+            .map(|session| {
+                (
+                    (session.runtime.clone(), session.handle.clone()),
+                    session.doing(),
+                )
+            })
             .collect();
 
         // Many small questions to the disk.
@@ -177,7 +197,9 @@ impl L4Service<'_> {
                 for run in launched {
                     match seen.iter_mut().find(|one| one.who == run.who) {
                         // Not every harness can be read, but the run is going.
-                        Some(one) if one.doing == Doing::Unknown => (one.doing, one.since) = (run.doing, run.since),
+                        Some(one) if one.doing == Doing::Unknown => {
+                            (one.doing, one.since) = (run.doing, run.since)
+                        }
                         Some(_) => {}
                         // A run nobody sees is where it was started.
                         None => seen.push(run),
@@ -199,10 +221,20 @@ impl L4Service<'_> {
 
         let places = {
             let memory = held(&self.state.workplaces.memory);
-            let found = |who: &Who| Found { place: memory.place(who), touched: memory.touched(who) };
-            whose.into_iter().map(|who| (who.clone(), found(&who))).collect()
+            let found = |who: &Who| Found {
+                place: memory.place(who),
+                touched: memory.touched(who),
+            };
+            whose
+                .into_iter()
+                .map(|who| (who.clone(), found(&who)))
+                .collect()
         };
-        let told = Arc::new(Told { at: Instant::now(), doing, places });
+        let told = Arc::new(Told {
+            at: Instant::now(),
+            doing,
+            places,
+        });
         *held(&self.state.workplaces.told) = Some(told.clone());
         told
     }
@@ -215,28 +247,60 @@ impl L4Service<'_> {
             let path = factory.scope_path(scope).ok()?;
             Some(path.canonicalize().unwrap_or(path))
         };
-        let real = |path: &str| Path::new(path).canonicalize().unwrap_or_else(|_| PathBuf::from(path));
+        let real = |path: &str| {
+            Path::new(path)
+                .canonicalize()
+                .unwrap_or_else(|_| PathBuf::from(path))
+        };
         let (mut subjects, mut launched) = (Vec::new(), Vec::new());
         for run in self.state.store.active_runs().await? {
-            let Some(task) = self.state.store.get(&run.task_id).await? else { continue };
-            let Some(scope) = folder(&task.scope) else { continue };
+            let Some(task) = self.state.store.get(&run.task_id).await? else {
+                continue;
+            };
+            let Some(scope) = folder(&task.scope) else {
+                continue;
+            };
             let who = who_of(&run);
-            let worktree = run.worktree_path.as_deref().map(real).zip(run.worktree_branch.clone());
+            let worktree = run
+                .worktree_path
+                .as_deref()
+                .map(real)
+                .zip(run.worktree_branch.clone());
             launched.push(Seen {
                 who: who.clone(),
-                folder: Some(worktree.as_ref().map_or_else(|| scope.clone(), |(root, _)| root.clone())),
+                folder: Some(
+                    worktree
+                        .as_ref()
+                        .map_or_else(|| scope.clone(), |(root, _)| root.clone()),
+                ),
                 programs: Vec::new(),
-                doing: if run.status == RunStatus::Blocked { Doing::Unknown } else { Doing::Working },
+                doing: if run.status == RunStatus::Blocked {
+                    Doing::Unknown
+                } else {
+                    Doing::Working
+                },
                 since: Some(run.started_at),
             });
-            subjects.push(Subject { who, scope, worktree });
+            subjects.push(Subject {
+                who,
+                scope,
+                worktree,
+            });
         }
         for agent in self.state.store.agents().await? {
-            let Some(session) = agent.session.as_ref().filter(|_| agent.state.is_live()) else { continue };
-            let Some(scope) = folder(&agent.scope) else { continue };
+            let Some(session) = agent.session.as_ref().filter(|_| agent.state.is_live()) else {
+                continue;
+            };
+            let Some(scope) = folder(&agent.scope) else {
+                continue;
+            };
             // A run carried out in this very session is there already.
             if subjects.iter().all(|known| known.who != key(session)) {
-                subjects.push(Subject { who: key(session), scope, worktree: None });
+                subjects.push(Subject {
+                    who: key(session),
+                    scope,
+                    worktree: None,
+                });
             }
         }
         Ok((subjects, launched))
@@ -245,31 +309,57 @@ impl L4Service<'_> {
     /// Every instance of every agent, each once: the open `runs`, and the
     /// standing instances in `agents`. An instance's own work has no session;
     /// it names the instance instead.
-    pub(crate) async fn instances(&self, runs: &[(&Run, &Task)], agents: &[AgentSession]) -> Vec<SiteInstance> {
+    pub(crate) async fn instances(
+        &self,
+        runs: &[(&Run, &Task)],
+        agents: &[AgentSession],
+    ) -> Vec<SiteInstance> {
         let told = self.told().await;
         let factory = self.wiring.snapshot();
         let autostart = |agent: &AgentSession| {
-            let scope = factory.config.scopes.iter().find(|scope| scope.name == agent.scope);
-            let declared = scope.map(|scope| scope.agents_with(&factory.config.daemon.foreman)).unwrap_or_default();
-            let own = declared.into_iter().find(|declared| declared.name() == agent.name);
-            own.map_or(agent.lifetime == Lifetime::Permanent, |declared| declared.autostart())
+            let scope = factory
+                .config
+                .scopes
+                .iter()
+                .find(|scope| scope.name == agent.scope);
+            let declared = scope
+                .map(|scope| scope.agents_with(&factory.config.daemon.foreman))
+                .unwrap_or_default();
+            let own = declared
+                .into_iter()
+                .find(|declared| declared.name() == agent.name);
+            own.map_or(agent.lifetime == Lifetime::Permanent, |declared| {
+                declared.autostart()
+            })
         };
         let mut out = Vec::new();
         let mut taken: Vec<Who> = Vec::new();
         for agent in agents {
-            let who = agent.session.as_ref().filter(|_| agent.state.is_live()).map(key);
+            let who = agent
+                .session
+                .as_ref()
+                .filter(|_| agent.state.is_live())
+                .map(key);
             let open = runs.iter().find(|(run, _)| match &run.direct {
                 Some(direct) => direct.subject == agent.id,
                 None => Some(who_of(run)) == who,
             });
-            let asked = open.and_then(|(run, _)| run.direct.as_ref()).and_then(|direct| direct.waiting_since());
+            let asked = open
+                .and_then(|(run, _)| run.direct.as_ref())
+                .and_then(|direct| direct.waiting_since());
             // What a dispatched run does is for the run to say.
             let run = open.map(|(run, _)| *run).filter(|run| !run.is_direct());
-            let (seen, since) = who.as_ref().and_then(|who| told.doing.get(who)).copied().unwrap_or_default();
+            let (seen, since) = who
+                .as_ref()
+                .and_then(|who| told.doing.get(who))
+                .copied()
+                .unwrap_or_default();
             let doing = match (agent.state, run) {
                 (_, Some(run)) => doing_of(run),
                 (AgentState::Starting, _) => InstanceDoing::Starting,
-                (AgentState::Ready, _) if asked.is_some() && seen != ObservedState::Working => InstanceDoing::Waiting,
+                (AgentState::Ready, _) if asked.is_some() && seen != ObservedState::Working => {
+                    InstanceDoing::Waiting
+                }
                 (AgentState::Ready, _) => match seen {
                     ObservedState::Working => InstanceDoing::Working,
                     ObservedState::Idle => InstanceDoing::Resting,
@@ -283,8 +373,16 @@ impl L4Service<'_> {
                 _ => InstanceDoing::Down,
             };
             let since = match run {
-                Some(run) => Some(StateSince { at: run.started_at, at_least: false }),
-                None if doing == InstanceDoing::Waiting => asked.map(|at| StateSince { at, at_least: false }).or(since),
+                Some(run) => Some(StateSince {
+                    at: run.started_at,
+                    at_least: false,
+                }),
+                None if doing == InstanceDoing::Waiting => asked
+                    .map(|at| StateSince {
+                        at,
+                        at_least: false,
+                    })
+                    .or(since),
                 None => since,
             };
             let instance = SiteInstance {
@@ -296,7 +394,10 @@ impl L4Service<'_> {
                 doing,
                 since,
                 // One left stopped by a restart that went wrong says so too.
-                error: agent.error.clone().filter(|_| matches!(doing, InstanceDoing::Failed | InstanceDoing::Down)),
+                error: agent
+                    .error
+                    .clone()
+                    .filter(|_| matches!(doing, InstanceDoing::Failed | InstanceDoing::Down)),
                 place: None,
                 no_place: None,
                 touched: Vec::new(),
@@ -307,7 +408,10 @@ impl L4Service<'_> {
             });
             taken.extend(who);
         }
-        for (run, task) in runs.iter().filter(|(run, _)| !run.is_direct() && !taken.contains(&who_of(run))) {
+        for (run, task) in runs
+            .iter()
+            .filter(|(run, _)| !run.is_direct() && !taken.contains(&who_of(run)))
+        {
             let instance = SiteInstance {
                 id: run.id.clone(),
                 scope: factory.canonical_scope_name(&task.scope),
@@ -315,7 +419,10 @@ impl L4Service<'_> {
                 instance: None,
                 run: Some(carried_out(run, task)),
                 doing: doing_of(run),
-                since: Some(StateSince { at: run.started_at, at_least: false }),
+                since: Some(StateSince {
+                    at: run.started_at,
+                    at_least: false,
+                }),
                 error: None,
                 place: None,
                 no_place: None,
@@ -331,17 +438,30 @@ impl Told {
     fn placed(&self, instance: SiteInstance, who: &Who) -> SiteInstance {
         // One that came up since the last look was not seen yet.
         let found = self.places.get(who).cloned();
-        let found = found.unwrap_or(Found { place: Err(NoPlace::NotObserved), touched: Vec::new() });
+        let found = found.unwrap_or(Found {
+            place: Err(NoPlace::NotObserved),
+            touched: Vec::new(),
+        });
         let (place, no_place) = match found.place {
             Ok(place) => (Some(place), None),
             Err(why) => (None, Some(why)),
         };
-        SiteInstance { place, no_place, touched: found.touched, ..instance }
+        SiteInstance {
+            place,
+            no_place,
+            touched: found.touched,
+            ..instance
+        }
     }
 }
 
 fn carried_out(run: &Run, task: &Task) -> InstanceRun {
-    InstanceRun { run_id: run.id.clone(), task_id: task.id.clone(), task_title: task.title.clone(), status: run.status }
+    InstanceRun {
+        run_id: run.id.clone(),
+        task_id: task.id.clone(),
+        task_title: task.title.clone(),
+        status: run.status,
+    }
 }
 
 fn doing_of(run: &Run) -> InstanceDoing {

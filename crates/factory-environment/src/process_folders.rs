@@ -29,7 +29,12 @@ pub fn below(roots: &[u32]) -> BTreeMap<u32, Vec<PathBuf>> {
         .map(|(root, pids)| {
             let mut seen = BTreeSet::new();
             let folders = pids.into_iter().filter_map(system::folder);
-            (root, folders.filter(|folder| seen.insert(folder.clone())).collect())
+            (
+                root,
+                folders
+                    .filter(|folder| seen.insert(folder.clone()))
+                    .collect(),
+            )
         })
         .collect()
 }
@@ -75,7 +80,15 @@ mod system {
         let mut value = std::mem::MaybeUninit::<T>::zeroed();
         // SAFETY: the kernel writes at most `size` bytes into `value`, which
         // is that large, and both structs asked for are plain data.
-        let got = unsafe { libc::proc_pidinfo(pid as libc::c_int, flavor, 0, value.as_mut_ptr().cast(), size) };
+        let got = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                flavor,
+                0,
+                value.as_mut_ptr().cast(),
+                size,
+            )
+        };
         // SAFETY: all of it was written.
         (got == size).then(|| unsafe { value.assume_init() })
     }
@@ -94,7 +107,13 @@ mod system {
             .filter_map(|pid| {
                 let about: libc::proc_bsdinfo = info(pid as u32, libc::PROC_PIDTBSDINFO)?;
                 let started = about.pbi_start_tvsec * 1_000_000 + about.pbi_start_tvusec;
-                Some((pid as u32, Process { parent: about.pbi_ppid, started }))
+                Some((
+                    pid as u32,
+                    Process {
+                        parent: about.pbi_ppid,
+                        started,
+                    },
+                ))
             })
             .collect()
     }
@@ -102,7 +121,11 @@ mod system {
     pub(super) fn folder(pid: u32) -> Option<PathBuf> {
         let about: libc::proc_vnodepathinfo = info(pid, libc::PROC_PIDVNODEPATHINFO)?;
         let path = about.pvi_cdir.vip_path.as_flattened();
-        let bytes: Vec<u8> = path.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+        let bytes: Vec<u8> = path
+            .iter()
+            .take_while(|c| **c != 0)
+            .map(|c| *c as u8)
+            .collect();
         (!bytes.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(&bytes)))
     }
 }
@@ -121,7 +144,10 @@ mod system {
             .flatten()
             .filter_map(|entry| {
                 let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
-                Some((pid, process(&std::fs::read_to_string(entry.path().join("stat")).ok()?)?))
+                Some((
+                    pid,
+                    process(&std::fs::read_to_string(entry.path().join("stat")).ok()?)?,
+                ))
             })
             .collect()
     }
@@ -130,7 +156,10 @@ mod system {
     /// anything, brackets too, so what counts starts after the last one.
     fn process(stat: &str) -> Option<Process> {
         let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
-        Some(Process { parent: fields.get(1)?.parse().ok()?, started: fields.get(19)?.parse().ok()? })
+        Some(Process {
+            parent: fields.get(1)?.parse().ok()?,
+            started: fields.get(19)?.parse().ok()?,
+        })
     }
 
     pub(super) fn folder(pid: u32) -> Option<PathBuf> {
@@ -160,20 +189,65 @@ mod tests {
     #[test]
     fn everything_below_a_root_is_found_newest_first_and_nothing_beside_it() {
         let table = HashMap::from([
-            (10, Process { parent: 1, started: 1 }),
-            (11, Process { parent: 10, started: 2 }),
-            (12, Process { parent: 11, started: 9 }),
-            (13, Process { parent: 10, started: 5 }),
-            (20, Process { parent: 1, started: 7 }),
+            (
+                10,
+                Process {
+                    parent: 1,
+                    started: 1,
+                },
+            ),
+            (
+                11,
+                Process {
+                    parent: 10,
+                    started: 2,
+                },
+            ),
+            (
+                12,
+                Process {
+                    parent: 11,
+                    started: 9,
+                },
+            ),
+            (
+                13,
+                Process {
+                    parent: 10,
+                    started: 5,
+                },
+            ),
+            (
+                20,
+                Process {
+                    parent: 1,
+                    started: 7,
+                },
+            ),
             // Two that name each other, as a reused number can.
-            (30, Process { parent: 31, started: 1 }),
-            (31, Process { parent: 30, started: 1 }),
+            (
+                30,
+                Process {
+                    parent: 31,
+                    started: 1,
+                },
+            ),
+            (
+                31,
+                Process {
+                    parent: 30,
+                    started: 1,
+                },
+            ),
         ]);
         let found = descendants(&table, &[10, 20, 30, 99]);
         assert_eq!(found[&10], [12, 13, 11]);
         assert_eq!(found[&20], Vec::<u32>::new());
         assert_eq!(found[&30], [31]);
-        assert!(!found.contains_key(&99), "it is not running, which is another answer than nothing");
+        assert!(
+            !found.contains_key(&99),
+            "it is not running, which is another answer than nothing"
+        );
     }
 
     /// The real table: a program this test started, in a folder of its own.
@@ -194,7 +268,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
             seen = below(&[shell.id()]).remove(&shell.id()).unwrap_or_default();
         }
-        let _ = std::process::Command::new("pkill").args(["-P", &shell.id().to_string()]).status();
+        let _ = std::process::Command::new("pkill")
+            .args(["-P", &shell.id().to_string()])
+            .status();
         let _ = shell.kill();
         let _ = shell.wait();
         std::fs::remove_dir_all(&folder).ok();
