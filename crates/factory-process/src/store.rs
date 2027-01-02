@@ -27,6 +27,13 @@ pub trait TaskStore: Send + Sync {
     /// the attempt here rather than in the caller is what keeps a manual
     /// dispatch and a scheduled one from claiming the same number.
     async fn create_run(&self, new: &NewRun) -> Result<Run>;
+    /// The run of a standing agent's own work (#476). It is `running` from its
+    /// first moment: the agent is already there, so nothing is handed over. A
+    /// store that does not know such runs must not keep one as an ordinary
+    /// run, whose end would close the session, so the default refuses.
+    async fn create_direct_run(&self, _new: &NewRun, _direct: &crate::direct::DirectRun) -> Result<Run> {
+        Err(factory_kernel::FactoryError::BadRequest("the task store of this instance cannot keep the work of permanent agents as tasks".into()))
+    }
     async fn get_run(&self, id: &str) -> Result<Option<Run>>;
     async fn update_run(&self, id: &str, patch: &RunPatch) -> Result<Run>;
     /// Newest first.

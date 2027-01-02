@@ -1767,6 +1767,7 @@ mod tests {
                 max_sessions,
                 instances: None,
                 ack_timeout_seconds: None,
+                track_work: None,
             }
         }
 
@@ -2710,6 +2711,7 @@ mod tests {
                 max_sessions: None,
                 instances: None,
                 ack_timeout_seconds: None,
+                track_work: None,
             });
         }
 
@@ -3323,6 +3325,7 @@ mod tests {
                 max_sessions: None,
                 instances: None,
                 ack_timeout_seconds: None,
+                track_work: None,
             });
             factory.config.daemon.foreman.enabled = true;
         }
@@ -4649,6 +4652,7 @@ mod tests {
             policy_frameworks: Vec::new(),
             goal: None,
             quality: Vec::new(),
+            own_work: None,
         };
         let agent = HarnessAgent::pi().with_args(vec!["--model".into(), "sonnet".into()]);
         let mut launch = agent.launch_spec(&ctx).await.unwrap();
@@ -4874,6 +4878,7 @@ mod tests {
             timeout_warned_at: None,
             required_steps: Vec::new(),
             usage: None,
+            direct: None,
         };
         let first = t0 + chrono::Duration::minutes(5);
         assert_eq!(skip_reason_of(Some(&run), first), SkipReason::StillActive);
@@ -4938,6 +4943,7 @@ mod tests {
             timeout_warned_at: None,
             required_steps: Vec::new(),
             usage: None,
+            direct: None,
         };
         let first = t0 + chrono::Duration::minutes(5);
         assert_eq!(skip_reason_of(Some(&run), first), SkipReason::Queued);
@@ -5116,6 +5122,7 @@ mod tests {
             timeout_warned_at: None,
             required_steps: Vec::new(),
             usage: None,
+            direct: None,
         };
         let slot = t(60);
         let booted = t(1000);
@@ -6816,6 +6823,7 @@ edges: [{id: next, from: implement, to: review}]
                 max_sessions: None,
                 instances: None,
                 ack_timeout_seconds: None,
+                track_work: None,
             });
             let store: Arc<dyn TaskStore> = Arc::new(SqliteStore::in_memory().unwrap());
             let engine = Arc::new(Engine::new(factory, registry, store, PathBuf::from("factory"), Vec::new()));

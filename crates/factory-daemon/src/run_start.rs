@@ -770,6 +770,7 @@ impl L4Service<'_> {
             policy_frameworks,
             goal,
             quality,
+            own_work: None,
         };
 
         // Process asks Agent through its command port (#193, S8a): the adapter's launch with

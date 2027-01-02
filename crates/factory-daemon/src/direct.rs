@@ -87,6 +87,19 @@ pub(crate) fn refuse_direct_edit(task: &Task, tracking: TrackWork, patch: &TaskP
 }
 
 impl L4Service<'_> {
+    /// What a request may change about direct work.
+    pub(crate) async fn direct_change(&self, id: &str, patch: &mut TaskPatch) -> Result<()> {
+        // The mark is the daemon's alone: with it, or without it, a task is somebody else's.
+        patch.direct = None;
+        let task = self.require(id).await?;
+        if task.direct.is_none() {
+            return Ok(());
+        }
+        let kept = self.state.store.runs(id, 1).await?.into_iter().next().and_then(|run| run.direct).map(|d| d.tracking);
+        let tracking = self.tracking_of(&task.scope, &task.agent);
+        refuse_direct_edit(&task, kept.map_or(tracking, |k| k.max(tracking)), patch)
+    }
+
     /// How the work of this agent is tracked now: its declaration, read live.
     pub(crate) fn tracking_of(&self, scope: &str, name: &str) -> TrackWork {
         let factory = self.wiring.snapshot();
@@ -177,18 +190,20 @@ impl L4Service<'_> {
         let started = self
             .state
             .store
-            .create_run(&NewRun {
-                task_id: task.id.clone(),
-                trigger: Trigger::Direct,
-                agent: agent.name.clone(),
-                adapter: agent.adapter.clone(),
-                runtime: agent.runtime.clone(),
-                // Every run has one. Nobody is given it: this run is spoken for by the session's own.
-                token: factory_core::new_token(),
-                queued_at: None,
-                scheduled_for: None,
-                direct: Some(DirectRun::open(&agent.id, tracking, now)),
-            })
+            .create_direct_run(
+                &NewRun {
+                    task_id: task.id.clone(),
+                    trigger: Trigger::Direct,
+                    agent: agent.name.clone(),
+                    adapter: agent.agent.clone(),
+                    runtime: agent.runtime.clone(),
+                    // Every run has one. Nobody is given it: this run is spoken for by the session's own.
+                    token: factory_core::new_token(),
+                    queued_at: None,
+                    scheduled_for: None,
+                },
+                &DirectRun::open(&agent.id, tracking, now),
+            )
             .await;
         let run = match started {
             Ok(run) => run,

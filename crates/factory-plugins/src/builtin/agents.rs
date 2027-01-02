@@ -8,6 +8,7 @@ use factory_core::adapter::agent::{
 };
 use std::path::{Path, PathBuf};
 use factory_core::adapter::KnowledgeHints;
+use factory_core::direct::TrackWork;
 use factory_core::error::{FactoryError, Result};
 use factory_core::harness::{HealthProbe, ModelSource};
 use factory_core::openshell::SANDBOX_USAGE_FILE;
@@ -855,7 +856,7 @@ fn open_files(pid: u32) -> Option<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use factory_core::adapter::agent::TaskBinding;
+    use factory_core::adapter::agent::{OwnWork, TaskBinding};
     use factory_core::task::{Task, TaskStatus};
     use std::path::PathBuf;
 
@@ -1078,6 +1079,8 @@ mod tests {
             closure: None,
             slot_wait: None,
             deliver: None,
+            direct: None,
+            created_from: None,
         }
     }
 

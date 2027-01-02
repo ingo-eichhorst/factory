@@ -406,10 +406,6 @@ pub struct NewRun {
     /// See `Run::scheduled_for`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled_for: Option<DateTime<Utc>>,
-    /// See `Run::direct`. Such a run is `running` from its first moment: the
-    /// agent is already there, so there is nothing to wait for.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub direct: Option<crate::direct::DirectRun>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

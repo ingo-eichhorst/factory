@@ -212,25 +212,8 @@ impl TaskStore for PluginStore {
             .await
     }
 
-    // A store answers with every run it holds; which of them are a standing
-    // agent's own work (`#476`) is told apart here, so a plugin need not know.
     async fn active_runs(&self) -> Result<Vec<Run>> {
-        let runs: Vec<Run> = self.proc.call("run.active_all", json!({})).await?;
-        Ok(runs.into_iter().filter(|run| !run.is_direct()).collect())
-    }
-
-    async fn open_direct_runs(&self) -> Result<Vec<Run>> {
-        let runs: Vec<Run> = self.proc.call("run.active_all", json!({})).await?;
-        Ok(runs.into_iter().filter(Run::is_direct).collect())
-    }
-
-    async fn direct_runs_between(
-        &self,
-        from: chrono::DateTime<chrono::Utc>,
-        to: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Vec<Run>> {
-        let runs: Vec<Run> = self.proc.call("run.between", json!({ "from": from, "to": to })).await?;
-        Ok(runs.into_iter().filter(Run::is_direct).collect())
+        self.proc.call("run.active_all", json!({})).await
     }
 
     async fn runs_between(
@@ -238,8 +221,9 @@ impl TaskStore for PluginStore {
         from: chrono::DateTime<chrono::Utc>,
         to: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<Run>> {
-        let runs: Vec<Run> = self.proc.call("run.between", json!({ "from": from, "to": to })).await?;
-        Ok(runs.into_iter().filter(|run| !run.is_direct()).collect())
+        self.proc
+            .call("run.between", json!({ "from": from, "to": to }))
+            .await
     }
 
     async fn put_agent(&self, agent: &AgentSession) -> Result<()> {

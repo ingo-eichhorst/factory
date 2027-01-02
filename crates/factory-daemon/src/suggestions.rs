@@ -448,6 +448,7 @@ mod tests {
                     max_sessions: None,
                     instances: None,
                     ack_timeout_seconds: None,
+                    track_work: None,
                 },
                 ScopeAgent {
                     name: Some("plain-worker".into()),
@@ -462,6 +463,7 @@ mod tests {
                     max_sessions: None,
                     instances: None,
                     ack_timeout_seconds: None,
+                    track_work: None,
                 },
             ],
             ..Default::default()
@@ -484,6 +486,7 @@ mod tests {
                     max_sessions: None,
                     instances: None,
                     ack_timeout_seconds: None,
+                    track_work: None,
                 }]
             } else {
                 Vec::new()

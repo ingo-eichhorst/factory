@@ -1486,6 +1486,7 @@ mod tests {
                     max_sessions: None,
                     instances: None,
                     ack_timeout_seconds: None,
+                    track_work: None,
                 }],
                 runtime: Some("quiet".into()),
                 ..Default::default()

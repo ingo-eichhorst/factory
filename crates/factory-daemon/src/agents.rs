@@ -6,7 +6,8 @@
 //! is still there.
 
 use chrono::Utc;
-use factory_core::adapter::agent::{Agent, AgentContext, LiveConversation};
+use factory_agents::roster::TrackWork;
+use factory_core::adapter::agent::{Agent, AgentContext, LiveConversation, OwnWork};
 use factory_core::adapter::runtime::{AgentRuntime, RuntimeStatus, Screen, StartRequest};
 use factory_core::agent::{
     AgentSession, AgentState, AttachTarget, HarnessChoice, HarnessChosen, KeptInstance, KeptUp, Lifetime, MovedInstance,
@@ -433,6 +434,11 @@ impl L3Service<'_> {
             // standing agent's guide is written once and kept for its whole
             // life, so any status in it would soon be a stale claim.
             quality: Vec::new(),
+            // How its own work is kept as tasks (`#476`): agreed at its
+            // start, because a session keeps the guide it began with. The
+            // daemon still asks the declaration on every call.
+            own_work: Some(OwnWork { track: decl.track_work(), instance })
+                .filter(|own| own.track != TrackWork::Off && adapter.tracks_own_work()),
         };
 
         // `#340`: a standing codex agent whose model the backend does not
@@ -1939,6 +1945,8 @@ pub(crate) mod tests {
             closure: None,
             slot_wait: None,
             deliver: None,
+            direct: None,
+            created_from: None,
         };
         let task = engine.l4.store.create(&task).await.unwrap();
         let run = engine
@@ -3859,6 +3867,8 @@ pub(crate) mod tests {
             closure: None,
             slot_wait: None,
             deliver: None,
+            direct: None,
+            created_from: None,
         };
         engine.l4.store.create(&task).await.unwrap();
 

@@ -5813,6 +5813,7 @@ mod tests {
                 timeout_warned_at: None,
                 required_steps: Vec::new(),
                 usage: cost.map(known_cost),
+                direct: None,
             }
         }
 

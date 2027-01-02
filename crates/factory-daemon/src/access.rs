@@ -2077,6 +2077,8 @@ mod tests {
             closure: None,
             slot_wait: None,
             deliver: None,
+            direct: None,
+            created_from: None,
         };
         engine.l4.store.create(&task).await.unwrap()
     }

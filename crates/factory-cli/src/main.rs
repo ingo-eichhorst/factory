@@ -7327,6 +7327,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                     knowledge_hints,
                     category,
                     deliver,
+                    created_from: None,
                 }))
                 .await?;
             let created = match &payload {

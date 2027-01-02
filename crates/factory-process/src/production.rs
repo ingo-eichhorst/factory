@@ -405,6 +405,7 @@ mod tests {
             queued_at: None,
             scheduled_for: None,
             fail_kind: None,
+            direct: None,
         }
     }
 
