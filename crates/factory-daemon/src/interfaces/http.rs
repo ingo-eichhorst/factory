@@ -141,6 +141,7 @@ pub(super) fn router(engine: Arc<Engine>) -> Router {
         .route("/api/production", get(production))
         .route("/api/site", get(site_footprint))
         .route("/api/environment", get(environment))
+        .route("/api/observe", get(observe))
         .route("/api/secrets/{name}", put(secret_set))
         .route("/api/dependencies", get(dependencies))
         .route("/api/dependencies/documents/{id}", get(dependency_document))
@@ -539,6 +540,19 @@ async fn site_footprint(State(engine): State<Arc<Engine>>) -> AxumResponse {
 
 async fn environment(State(engine): State<Arc<Engine>>) -> AxumResponse {
     run(&engine, Request::Environment).await
+}
+
+#[derive(serde::Deserialize)]
+struct ObserveQuery {
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    wait: bool,
+}
+
+/// `GET /api/observe?scope=&wait=` -- the Agent observation tab (`#468`).
+async fn observe(State(engine): State<Arc<Engine>>, Query(q): Query<ObserveQuery>) -> AxumResponse {
+    run(&engine, Request::Observe { scope: q.scope, wait: q.wait }).await
 }
 
 /// `PUT /api/secrets/{name}` -- a declared secret's `expires`, `renew` and

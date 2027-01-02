@@ -65,6 +65,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("channels.rs", L2),
     ("mail.rs", L2), // the way out to a channel of kind email (#463)
     ("mail_tests.rs", L2),
+    ("session_watch.rs", L2), // the eye on this host's sessions, and who is asked what they used (#468)
     ("channel_bridge.rs", L2), // the channels whose messages a bridge fetches, and what it reports (#463)
     ("secrets/", L2),
     ("dependencies.rs", L2),
@@ -153,6 +154,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("router/l6.rs", L6),
     ("router/mod.rs", Wiring), // request routing: the entry point
     ("router/own.rs", Wiring), // routing for requests no level owns
+    ("observation_page.rs", Wiring), // L2's sessions with L3's standing agents and L4's open runs (#468)
     ("scope_views.rs", Wiring), // scope read views over L3 agents and L4 tasks
     ("runtime_events.rs", Wiring), // L2 runtime push events fanned to L3 agents and L4 runs
     ("engine.rs", Wiring), // the Engine: status and infrastructure composition, construction, the forwarders that remain
@@ -249,6 +251,9 @@ const PAGE_BASELINE: &[(&str, &str, usize)] = &[
     ("main.rs", "services", 5),
     ("metrics.rs", "services", 2),
     ("metrics_page.rs", "services", 1),
+    ("observation_page.rs", "people", 1),
+    ("observation_page.rs", "reach", 3),
+    ("observation_page.rs", "services", 2),
     ("occupancy_page.rs", "reach", 3),
     ("occupancy_page.rs", "services", 1),
     ("github_deployments.rs", "reach", 5),

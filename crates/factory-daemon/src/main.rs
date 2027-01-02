@@ -64,6 +64,7 @@ mod metrics;
 mod metrics_page;
 mod escalation;
 mod notify;
+mod observation_page;
 mod occupancy;
 mod occupancy_page;
 mod openshell;
@@ -99,6 +100,7 @@ mod standing_usage;
 mod scheduler;
 mod secrets;
 mod service_observations;
+mod session_watch;
 mod schedule;
 mod site;
 mod stores;
@@ -561,6 +563,8 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     // and never awaited: a build takes minutes and a gateway start seconds,
     // and neither may hold up startup or any dispatch but its own agent's.
     let provisioning = tokio::spawn(provision::run(engine.clone(), shutdown_rx.clone()));
+    // Since when each session on this host is in its state (`#468`).
+    let sessions = tokio::spawn(session_watch::run(engine.clone(), shutdown_rx.clone()));
     let recovery_receipts = tokio::spawn(recovery_journal::run(engine.clone(), shutdown_rx.clone()));
     let important_dates = tokio::spawn(renewals::run(engine.clone(), shutdown_rx.clone()));
     // `daemon.skill_curation` (`#339`): archiving takes a moment per skill,
@@ -616,6 +620,7 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     backups.abort();
     health.abort();
     provisioning.abort();
+    sessions.abort();
     recovery_receipts.abort();
     important_dates.abort();
     curation.abort();

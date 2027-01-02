@@ -1,5 +1,7 @@
 pub mod agents;
 mod chat;
+mod herdr_api;
+mod herdr_events;
 pub mod knowledge_keyword;
 pub mod observer_herdr;
 pub mod runtime_herdr;

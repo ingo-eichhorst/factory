@@ -7,7 +7,7 @@
 
 use chrono::Utc;
 use factory_core::adapter::agent::{Agent, AgentContext, LiveConversation};
-use factory_core::adapter::runtime::{AgentRuntime, RuntimeStatus, Screen, StartRequest};
+use factory_core::adapter::runtime::{owner_labels, write_labels, AgentRuntime, RuntimeStatus, Screen, StartRequest};
 use factory_core::agent::{
     AgentSession, AgentState, AttachTarget, HarnessChoice, HarnessChosen, KeptInstance, KeptUp, Lifetime, MovedInstance,
     MaxSessionsReport, RenameCheck, RenameSessions, Restarted, ScaleReport, StopCheck, StopReason,
@@ -489,6 +489,11 @@ impl L3Service<'_> {
 
         agent.attach = runtime.attach_command(&session);
         agent.session = Some(session);
+        // A new session, even when herdr gives it the pane id of the last one.
+        if let Ok(mut labelled) = self.state.labelled.lock() {
+            labelled.remove(&agent.id);
+        }
+        self.write_owner(&agent).await;
         agent.state = AgentState::Ready;
         agent.last_seen_at = Utc::now();
         self.state.agents.put_agent(&agent).await?;
@@ -497,6 +502,23 @@ impl L3Service<'_> {
         });
         tracing::info!(agent = %agent.id, "standing agent is up");
         Ok(agent)
+    }
+
+    /// Write on a standing agent's session whose it is (`#468`), once for
+    /// each session: a daemon that takes one over does not know whether an
+    /// older one did.
+    async fn write_owner(&self, agent: &AgentSession) {
+        let Some(session) = &agent.session else { return };
+        let written = |labelled: &std::collections::HashMap<String, String>| labelled.get(&agent.id) == Some(&session.handle);
+        if self.state.labelled.lock().is_ok_and(|labelled| written(&labelled)) {
+            return;
+        }
+        let Ok(runtime) = self.wiring.registry().runtime(&session.runtime) else { return };
+        if write_labels(&*runtime, session, &owner_labels(&agent.scope, &agent.name, None)).await {
+            if let Ok(mut labelled) = self.state.labelled.lock() {
+                labelled.insert(agent.id.clone(), session.handle.clone());
+            }
+        }
     }
 
     async fn mark_agent_failed(
@@ -1942,6 +1964,7 @@ impl L3Service<'_> {
                     // runtime and the harness, and is only for `bring_back_held`.
                     if now.timestamp() / 60 != a.last_seen_at.timestamp() / 60 {
                         self.note_conversation(&mut a).await;
+                        self.write_owner(&a).await;
                     }
                     a.last_seen_at = now;
                     a.state = AgentState::Ready;
@@ -2364,6 +2387,15 @@ pub(crate) mod tests {
         cleared: std::sync::Mutex<Vec<String>>,
         /// What was submitted, in order.
         said: std::sync::Mutex<Vec<String>>,
+        /// The labels on each session, by handle, and every write of them.
+        labels: std::sync::Mutex<std::collections::HashMap<String, std::collections::BTreeMap<String, String>>>,
+        pub(crate) label_writes: std::sync::atomic::AtomicUsize,
+        pub(crate) label_failing: std::sync::atomic::AtomicBool,
+        /// What `sessions` answers, and the changes it tells of.
+        pub(crate) observed: std::sync::Mutex<Vec<factory_core::adapter::observer::ObservedSession>>,
+        pub(crate) changes: std::sync::Mutex<Option<mpsc::Sender<factory_core::adapter::observer::ObservedChange>>>,
+        /// How often `usage` was asked.
+        pub(crate) usage_asked: std::sync::atomic::AtomicUsize,
     }
 
     impl StubRuntime {
@@ -2383,7 +2415,19 @@ pub(crate) mod tests {
                 resume_failing: std::sync::atomic::AtomicBool::new(false),
                 cleared: std::sync::Mutex::new(Vec::new()),
                 said: std::sync::Mutex::new(Vec::new()),
+                labels: Default::default(),
+                label_writes: Default::default(),
+                label_failing: Default::default(),
+                observed: Default::default(),
+                changes: Default::default(),
+                usage_asked: Default::default(),
             }
+        }
+
+        /// What is written on the session with this handle, as `name=value`.
+        pub(crate) fn labels_on(&self, handle: &str) -> Vec<String> {
+            let labels = self.labels.lock().unwrap();
+            labels.get(handle).into_iter().flatten().map(|(name, value)| format!("{name}={value}")).collect()
         }
 
         pub(crate) fn said(&self) -> Vec<String> {
@@ -2521,6 +2565,21 @@ pub(crate) mod tests {
             self.statuses.lock().unwrap().insert(session.handle.clone(), RuntimeStatus::Gone);
             Ok(())
         }
+        async fn label(&self, session: &SessionRef, labels: &factory_core::adapter::runtime::SessionLabels) -> Result<bool> {
+            self.label_writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.label_failing.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(FactoryError::adapter("stub", "the pane takes no labels"));
+            }
+            let mut written = self.labels.lock().unwrap();
+            let on = written.entry(session.handle.clone()).or_default();
+            for (name, value) in labels {
+                match value {
+                    Some(value) => on.insert(name.clone(), value.clone()),
+                    None => on.remove(name),
+                };
+            }
+            Ok(true)
+        }
         async fn clear_remains(&self, session: &SessionRef) -> Result<()> {
             self.cleared.lock().unwrap().push(session.handle.clone());
             Ok(())
@@ -2542,6 +2601,7 @@ pub(crate) mod tests {
         }
         async fn usage(&self, session: &SessionRef) -> Result<Option<factory_core::usage::SessionUsage>> {
             use std::sync::atomic::Ordering;
+            self.usage_asked.fetch_add(1, Ordering::SeqCst);
             let hangs = self.usage_hanging.lock().unwrap().contains(&session.handle);
             if hangs {
                 std::future::pending::<()>().await;
@@ -2551,6 +2611,14 @@ pub(crate) mod tests {
             }
             let usages = self.usages.lock().unwrap();
             Ok(usages.get(&session.handle).or_else(|| usages.get("")).cloned())
+        }
+        async fn sessions(&self) -> Result<Option<Vec<factory_core::adapter::observer::ObservedSession>>> {
+            Ok(Some(self.observed.lock().unwrap().clone()))
+        }
+        async fn watch(&self) -> Result<Option<factory_core::adapter::observer::ObservedChanges>> {
+            let (tx, rx) = mpsc::channel(16);
+            *self.changes.lock().unwrap() = Some(tx);
+            Ok(Some(rx))
         }
     }
 

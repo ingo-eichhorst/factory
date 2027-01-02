@@ -351,6 +351,7 @@ impl Engine {
             | Request::Production { .. }
             | Request::SiteFootprint
             | Request::Environment
+            | Request::Observe { .. }
             | Request::Dependencies { .. }
             | Request::DependenciesVex { .. }
             | Request::Doctor
