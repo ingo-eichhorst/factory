@@ -615,7 +615,23 @@ fn on_telegram(bot: &FakeBotApi, part: &str) -> usize {
     bot.calls().iter().filter(|(path, body)| path.ends_with("/sendMessage") && body.windows(part.len()).any(|w| w == part.as_bytes())).count()
 }
 
+/// Whether `text` says `numbers`, and not with the end of one longer number or
+/// id and the start of the next, as a time beside an id can.
+fn says_numbers(text: &str, numbers: &str) -> bool {
+    let goes_on = |c: Option<char>| c.is_some_and(|c| c.is_ascii_hexdigit());
+    text.match_indices(numbers)
+        .any(|(at, _)| !goes_on(text[..at].chars().next_back()) && !goes_on(text[at + numbers.len()..].chars().next()))
+}
+
 // --------------------------------------------------------------- the tests
+
+#[test]
+fn an_answer_in_numbers_is_told_from_a_time_beside_an_id() {
+    assert!(!says_numbers("2027-01-02 01:03:11 30435b92 sent\n", "1 3"));
+    for written in ["1 3", "2027-01-02 01:03:11 30435b92 took 1 3\n", r#"{"text":"1 3"}"#, r"said\n1 3\n"] {
+        assert!(says_numbers(written, "1 3"), "{written}");
+    }
+}
 
 /// Acceptance 2 of `#463`: three options arrive as a numbered list, `1 3`
 /// resumes the run with exactly those two, and the Inbox has it as answered.
@@ -653,9 +669,10 @@ fn a_question_goes_to_the_mac_and_1_3_resumes_the_run_with_exactly_those_two() {
     assert_eq!(bot.calls().len(), 0);
     for file in [daemon.root.join("daemon.log"), phone.dir.join("console"), phone.dir.join("taken.json")] {
         let text = std::fs::read_to_string(&file).unwrap();
-        for private in ["MARKER", OWNER, "Tidy up", "1 3"] {
+        for private in ["MARKER", OWNER, "Tidy up"] {
             assert!(!text.contains(private), "{} says {private:?}: {text}", file.display());
         }
+        assert!(!says_numbers(&text, "1 3"), "{} says what the owner answered: {text}", file.display());
     }
 }
 
