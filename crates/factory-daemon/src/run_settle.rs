@@ -9,7 +9,7 @@ use factory_core::adapter::agent::{
     knowledge_hints_path, memory_path, run_guide_path, run_hook_settings_path, run_shell_script_path,
     upstream_output_path,
 };
-use factory_core::adapter::runtime::RuntimeStatus;
+use factory_core::adapter::runtime::{run_is_over, write_labels, RuntimeStatus};
 use factory_core::adapter::{Agent, AgentRuntime};
 use factory_core::error::{FactoryError, Result};
 use factory_core::event::Event;
@@ -1086,6 +1086,8 @@ impl L4Service<'_> {
             }
             // The last reading, while the session is still there to ask.
             Box::pin(self.snapshot_usage(run, factory_core::usage::SnapshotPoint::RunEnd)).await;
+            // Before the stop, which can fail and leave the session standing.
+            write_labels(&*runtime, session, &run_is_over()).await;
             // `#178`: a failed stop used to be silently discarded here (`let
             // _ =`); journaled instead, since `resolve_continue`'s "never
             // run two processes on one conversation" check relies on the

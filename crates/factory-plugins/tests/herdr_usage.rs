@@ -1,6 +1,6 @@
 //! `HerdrObserver` against a real herdr (#117, #467).
 //!
-//! Two tests, each skipped -- with a line saying why -- when what it needs is
+//! Three tests, each skipped -- with a line saying why -- when what it needs is
 //! not there:
 //!
 //! * `a_fixture_plugin_answers_through_an_isolated_herdr` stands up a herdr
@@ -8,6 +8,8 @@
 //!   session: a separate `HOME` means a separate config, plugin list and
 //!   socket), links `tests/fixtures/herdr-usage-plugin`, opens a pane and
 //!   reads its usage. Skipped when there is no `herdr` on `PATH`.
+//! * `states_labels_and_a_closed_tab_are_told_over_one_subscription` (#468)
+//!   follows the events of a server of the same kind.
 //! * `an_installed_usage_plugin_answers_in_the_contract` asks the herdr
 //!   session this test process is pointed at (`HERDR_SESSION`) for the
 //!   usage of the pane `FACTORY_USAGE_TEST_PANE` names, through whichever
@@ -16,9 +18,11 @@
 //!   own -- and when that session is not running or no plugin offers the
 //!   action.
 
+use factory_core::adapter::observer::{ObservedChange, ObservedChanges};
+use factory_core::adapter::runtime::{owner_labels, run_is_over, AgentRuntime, RuntimeEventKind, RuntimeStatus};
 use factory_core::adapter::Observer;
 use factory_core::task::SessionRef;
-use factory_plugins::HerdrObserver;
+use factory_plugins::{HerdrObserver, HerdrRuntime};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -80,6 +84,21 @@ impl IsolatedHerdr {
         c
     }
 
+    /// A `herdr` that reaches this server whatever the test's own shell
+    /// points at, for what starts herdr itself.
+    fn wrapper(&self) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.home.join("herdr");
+        let script = format!(
+            "#!/bin/sh\nunset HERDR_SOCKET_PATH HERDR_CLIENT_SOCKET_PATH HERDR_ENV HERDR_PANE_ID\nHOME='{}' HERDR_SESSION='{}' exec herdr \"$@\"\n",
+            self.home.display(),
+            Self::SESSION
+        );
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    }
+
     fn socket(&self) -> PathBuf {
         self.home.join(".config/herdr/sessions").join(Self::SESSION).join("herdr.sock")
     }
@@ -134,6 +153,80 @@ async fn a_fixture_plugin_answers_through_an_isolated_herdr() {
         None,
         "with no plugin offering usage the observer has no source, which is not an error"
     );
+}
+
+/// #468: one subscription to herdr's own events tells the runtime that a
+/// session of its own changed state or is gone, and the observer that a label
+/// changed. What the runtime writes on a pane, the observer reads there.
+#[tokio::test]
+async fn states_labels_and_a_closed_tab_are_told_over_one_subscription() {
+    if !herdr_on_path() {
+        eprintln!("skipped: no herdr on PATH");
+        return;
+    }
+    let herdr = IsolatedHerdr::start();
+    let created = herdr.json(&["workspace", "create", "--label", "one", "--no-focus"]);
+    // A second one, because closing the only tab closes its workspace.
+    herdr.json(&["workspace", "create", "--label", "two", "--no-focus"]);
+    let id = |at: &str| created.pointer(at).and_then(Value::as_str).unwrap_or_else(|| panic!("{created}")).to_string();
+    let (pane, tab) = (id("/result/root_pane/pane_id"), id("/result/tab/tab_id"));
+    let agent_is = |state: &str| {
+        let out = IsolatedHerdr::command(&herdr.home)
+            .args(["pane", "report-agent", "--source", "test", "--agent", "claude", "--state", state, &pane])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    agent_is("idle");
+
+    let runtime = HerdrRuntime::with_bin(herdr.wrapper());
+    let observer = HerdrObserver::beside(&runtime);
+    let mut pushed = runtime.watch().await.unwrap().expect("herdr pushes");
+    let mut changes = observer.watch().await.unwrap().expect("and tells the observer");
+    let mut session = session(&pane);
+    session.meta.insert("mode".into(), "agent".into());
+    assert_eq!(runtime.status(&session).await.unwrap(), RuntimeStatus::Idle, "asked once, so it is known");
+
+    // Nothing is told of before the subscription is up, so say it again.
+    let mut states = ["working", "idle"].into_iter().cycle();
+    let told = loop {
+        agent_is(states.next().unwrap());
+        if let Ok(event) = tokio::time::timeout(Duration::from_secs(2), pushed.recv()).await {
+            break event.expect("the runtime still pushes");
+        }
+    };
+    assert_eq!(told.session.handle, pane);
+    assert!(matches!(told.kind, RuntimeEventKind::StatusChanged(RuntimeStatus::Working | RuntimeStatus::Idle)), "{:?}", told.kind);
+
+    // Everything about the states is said by now.
+    while tokio::time::timeout(Duration::from_secs(1), changes.recv()).await.is_ok() {}
+    assert!(runtime.label(&session, &owner_labels("demo", "builder", Some("r1"))).await.unwrap());
+    assert_eq!(soon(&mut changes).await, ObservedChange::Sessions);
+    let owner = || async { observer.sessions().await.unwrap().unwrap().remove(0).owner.expect("it says whose it is") };
+    let told = owner().await;
+    assert_eq!((told.system.as_deref(), told.scope.as_deref(), told.agent.as_deref(), told.run.as_deref()), (Some("factory"), Some("demo"), Some("builder"), Some("r1")));
+    assert!(runtime.label(&session, &run_is_over()).await.unwrap());
+    assert_eq!(soon(&mut changes).await, ObservedChange::Sessions);
+    let told = owner().await;
+    assert_eq!((told.agent.as_deref(), told.run), (Some("builder"), None), "only the run is over");
+
+    herdr.json(&["pane", "report-metadata", "--source", "irrlicht", "--token", "irr_cost_usd=1.25", &pane]);
+    assert_eq!(soon(&mut changes).await, ObservedChange::Usage(pane.clone()), "a figure moves no session");
+
+    herdr.json(&["tab", "close", &tab]);
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(10), pushed.recv()).await.expect("the closed tab is told of").unwrap();
+        if matches!(event.kind, RuntimeEventKind::SessionGone) {
+            break;
+        }
+    }
+    assert!(observer.sessions().await.unwrap().unwrap().is_empty());
+    let gone = runtime.label(&session, &run_is_over()).await.unwrap_err().to_string();
+    assert!(gone.contains("pane_not_found") || gone.contains("not found"), "{gone}");
+}
+
+async fn soon(changes: &mut ObservedChanges) -> ObservedChange {
+    tokio::time::timeout(Duration::from_secs(10), changes.recv()).await.expect("a change is told of").unwrap()
 }
 
 #[tokio::test]

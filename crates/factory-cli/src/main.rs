@@ -4,6 +4,7 @@
 mod bridge;
 mod client;
 mod learning;
+mod observe;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
@@ -99,6 +100,14 @@ enum Command {
     Login(LoginCmd),
     /// The scopes, their agents, and what each is doing right now.
     Agents,
+    /// Every agent session on this host: those of agents Factory knows, with
+    /// what each does and uses, and those of nobody it knows. Waits until each
+    /// has said what it used.
+    Observe {
+        /// Only this scope and the scopes under it.
+        #[arg(long)]
+        scope: Option<String>,
+    },
     /// L1 Infrastructure: the host, the daemon on it, and which declared AI
     /// account each agent's model calls go to. Read-only; never reads a
     /// credential.
@@ -2921,6 +2930,14 @@ async fn main() -> Result<()> {
             let payload = client.send(Request::Costs { group_by, from, to, scope }).await?;
             print(&payload, cli.json, |p| match p {
                 Payload::Costs { report } => Some(costs_text(report)),
+                _ => None,
+            })
+        }
+
+        Command::Observe { scope } => {
+            let payload = client.send(Request::Observe { scope, wait: true }).await?;
+            print(&payload, cli.json, |p| match p {
+                Payload::Observation { report } => Some(observe::text(report)),
                 _ => None,
             })
         }
@@ -9064,6 +9081,7 @@ fn describe_retry(p: RetryPolicy) -> String {
 fn describe_event(e: &Event) -> String {
     match e {
         Event::ImportantDatesUpdated { .. } => "important dates refreshed".into(),
+        Event::SessionsObserved { .. } => "the sessions on this host changed".into(),
         Event::DaemonStarted { instance, .. } => format!("daemon up: {instance}"),
         Event::TaskCreated { task } => format!("created  {}", one_line(task)),
         Event::TaskUpdated { task } => format!("updated  {}", one_line(task)),

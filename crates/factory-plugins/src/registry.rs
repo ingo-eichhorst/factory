@@ -36,9 +36,12 @@ impl Registry {
         r.add_agent(Arc::new(HarnessAgent::codex()), "builtin");
         r.add_agent(Arc::new(HarnessAgent::opencode()), "builtin");
         r.add_agent(Arc::new(ShellAgent), "builtin");
-        r.add_runtime(Arc::new(HerdrRuntime::new()), "builtin");
+        // One herdr, one subscription to its events.
+        let herdr = HerdrRuntime::new();
+        let observer = HerdrObserver::beside(&herdr);
+        r.add_runtime(Arc::new(herdr), "builtin");
         r.add_knowledge(Arc::new(KeywordKnowledge), "builtin");
-        r.add_observer(Arc::new(HerdrObserver::new()), "builtin");
+        r.add_observer(Arc::new(observer), "builtin");
         r.add_observer(Arc::new(NoObserver), "builtin");
         r
     }

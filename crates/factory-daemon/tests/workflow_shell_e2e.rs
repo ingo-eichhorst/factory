@@ -2141,6 +2141,135 @@ fn a_shell_instruction_over_eleven_hundred_bytes_still_reaches_done() {
     );
 }
 
+/// `#468` against a real herdr: a run's session is in Live under its agent
+/// while it goes, its state follows the pane, the event an open page waits
+/// for comes by itself, and it is gone when the run ends. A session somebody
+/// started by hand is in Unassigned. Irrlicht is not there until a made-up
+/// label says so.
+#[test]
+fn a_runs_session_is_observed_live_and_one_started_by_hand_is_unassigned() {
+    if missing_prerequisites() {
+        return;
+    }
+    let daemon = provision();
+    let base = daemon.base_url();
+    let herdr = |args: &[&str]| -> Value {
+        let out = scrub(&mut Command::new(&daemon.herdr.bin), &daemon.herdr.session).args(args).output().expect("run herdr");
+        assert!(out.status.success(), "herdr {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap_or_default()
+    };
+    let observe = |query: &str| {
+        let url = format!("{base}/api/observe{query}");
+        expect_ok(&url, &get(&url))["report"].clone()
+    };
+    let rows = |report: &Value, list: &str| report[list].as_array().cloned().unwrap_or_default();
+    let missing = |report: &Value, what: &str| rows(report, "missing").iter().any(|m| m["what"] == what);
+    // Herdr sees no agent in a shell pane, so the test says in its place what
+    // a harness's own hook would.
+    let agent_is = |pane: &str, state: &str| {
+        herdr(&["pane", "report-agent", "--source", "e2e", "--agent", "claude", "--state", state, pane]);
+    };
+
+    // Everything the daemon pushes, as an open page hears it.
+    let heard = daemon.root.join("events.log");
+    struct Watching(Child);
+    impl Drop for Watching {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let watching = scrub(&mut Command::new(&daemon.factory_bin), &daemon.herdr.session)
+        .arg("--root")
+        .arg(&daemon.root)
+        .args(["--json", "watch"])
+        .stdout(Stdio::from(std::fs::File::create(&heard).unwrap()))
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("run factory watch");
+    let _watching = Watching(watching);
+    let pushes = || std::fs::read_to_string(&heard).unwrap_or_default().matches("sessions_observed").count();
+
+    let report = observe("");
+    assert_eq!((rows(&report, "live").len(), rows(&report, "unassigned").len()), (0, 0), "{report}");
+
+    let may_end = daemon.root.join("may-end");
+    let created = expect_ok(
+        "create",
+        &post(
+            &format!("{base}/api/tasks"),
+            &json!({
+                "title": "Sort the shelves", "scope": "demo", "agent": "shell", "worktree": false,
+                "instructions": format!("until [ -e '{}' ]; do sleep 0.2; done; echo sorted", may_end.display()),
+            }),
+        ),
+    );
+    let task = created["task"]["id"].as_str().unwrap().to_string();
+    expect_ok("run", &post(&format!("{base}/api/tasks/{task}/run"), &json!({})));
+    let row = wait_for("the run's session in Live", Duration::from_secs(30), || rows(&observe(""), "live").first().cloned());
+    assert_eq!((&row["scope"], &row["agent"], &row["task"], &row["owner_from"]), (&json!("demo"), &json!("shell"), &json!(task), &json!("record")), "{row}");
+    assert_eq!((&row["task_title"], &row["sandboxed"]), (&json!("Sort the shelves"), &json!(false)));
+    let pane = row["handle"].as_str().unwrap().to_string();
+
+    // What L3 wrote on the pane, as any other program reads it there.
+    let labels = herdr(&["pane", "get", &pane]).pointer("/result/pane/tokens").cloned().unwrap_or_default();
+    assert_eq!(
+        labels,
+        json!({ "owner_system": "factory", "owner_scope": "demo", "owner_agent": "shell", "owner_run": row["run"] }),
+    );
+
+    let live_state = |wanted: &str| {
+        wait_for(&format!("the run's session to be {wanted}"), Duration::from_secs(20), || {
+            rows(&observe(""), "live").into_iter().find(|row| row["state"] == wanted)
+        })
+    };
+    agent_is(&pane, "working");
+    let row = live_state("working");
+    assert_eq!((&row["from"]["state"], &row["harness"]), (&json!("herdr"), &json!("claude")), "{row}");
+    let report = observe("");
+    assert!(missing(&report, "hints") && missing(&report, "elsewhere"), "without Irrlicht the page says so: {report}");
+
+    // A change comes by itself: nothing is asked between the two counts.
+    let before = pushes();
+    agent_is(&pane, "blocked");
+    wait_for("the daemon to say that something changed", Duration::from_secs(10), || (pushes() > before).then(|| json!(true)));
+    let row = live_state("blocked");
+    assert!(row["since"]["at"].is_string() && row["since"]["at_least"].is_null(), "seen from its beginning: {row}");
+    assert!(row["unknown"]["cost"].is_string(), "no usage source here, and it says why: {row}");
+
+    // Started by hand, in a folder of its own.
+    let folder = daemon.root.join("by-hand");
+    std::fs::create_dir_all(&folder).unwrap();
+    let opened = herdr(&["workspace", "create", "--cwd", folder.to_str().unwrap(), "--label", "by-hand", "--no-focus"]);
+    let by_hand = opened.pointer("/result/root_pane/pane_id").and_then(Value::as_str).unwrap_or_else(|| panic!("{opened}")).to_string();
+    agent_is(&by_hand, "idle");
+    let row = wait_for("the session started by hand", Duration::from_secs(20), || rows(&observe(""), "unassigned").first().cloned());
+    assert_eq!((&row["handle"], &row["agent"], &row["scope"], &row["state"]), (&json!(by_hand), &Value::Null, &json!("demo"), &json!("idle")), "{row}");
+    assert!(row["folder"].as_str().unwrap().ends_with("/by-hand"), "{row}");
+
+    // Labels as Irrlicht will write them (ingo-eichhorst/Irrlicht#2373).
+    herdr(&["pane", "report-metadata", "--source", "irrlicht", "--token", "irr_state=waiting", "--token", "irr_reason=permission_prompt",
+        "--token", "irr_cost_usd=1.25", &by_hand]);
+    let row = wait_for("Irrlicht's word", Duration::from_secs(20), || {
+        rows(&observe("?scope=demo"), "unassigned").into_iter().find(|row| row["state"] == "blocked")
+    });
+    assert_eq!((&row["reason"], &row["cost_usd"], &row["from"]["cost"]), (&json!("permission_prompt"), &json!(1.25), &json!("irrlicht")), "{row}");
+    assert!(!missing(&observe(""), "hints"));
+
+    // The same over the CLI.
+    let out = scrub(&mut Command::new(&daemon.factory_bin), &daemon.herdr.session)
+        .arg("--root")
+        .arg(&daemon.root)
+        .arg("observe")
+        .output()
+        .expect("run factory observe");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("demo/shell") && text.contains(&by_hand) && text.contains("(permission_prompt)"), "{text}");
+
+    std::fs::write(&may_end, "").unwrap();
+    wait_for("the run's session to be gone from Live", Duration::from_secs(30), || rows(&observe(""), "live").is_empty().then(|| json!(true)));
+}
+
 /// A local stand-in for Telegram's Bot API (`#337`): it records every call
 /// and answers each with a fresh message id. No real Telegram traffic, ever.
 struct FakeBotApi {
