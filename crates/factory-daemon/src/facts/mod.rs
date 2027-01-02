@@ -395,7 +395,7 @@ port!(
 port!(
     StandingAgentUsageFact,
     crate::l3_service::ServiceProvider<'a>,
-    (u64, bool),
+    factory_kernel::StandingUsageQuery,
     StandingAgentUsageFact,
     l3::service_provider
 );
