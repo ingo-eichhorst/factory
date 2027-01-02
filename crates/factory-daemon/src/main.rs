@@ -63,6 +63,8 @@ mod escalation;
 mod estimates;
 #[cfg(test)]
 mod estimates_tests;
+#[cfg(test)]
+mod direct_tests;
 mod notify;
 mod occupancy;
 mod occupancy_page;

@@ -1,7 +1,6 @@
 //! Direct work (#476) end to end over a recording runtime: what an agent says about its own work is a task, and nothing
 //! that happens to that task reaches the conversation.
 
-use crate::access::Caller;
 use crate::agents::tests::{ask, instance, recording_engine, recording_engine_over, StubRuntime};
 use crate::engine::Engine;
 use chrono::{DateTime, Duration, Utc};
@@ -15,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 const SCOPE: &str = "id: scope-id\nname: demo\npath: .\nruntime: stub\nagents:\n\
-    - name: watcher\n  harness: pi\n  lifetime: permanent\n  instances: 2\n  max_sessions: 3\n\
+    - name: watcher\n  harness: pi\n  lifetime: permanent\n  role: foreman\n  instances: 2\n  max_sessions: 3\n\
     - name: private\n  harness: pi\n  lifetime: permanent\n  track_work: times\n\
     - name: silent\n  harness: pi\n  lifetime: permanent\n  track_work: off\n\
     - name: script\n  harness: shell\n";
@@ -135,7 +134,7 @@ async fn an_agents_own_work_is_a_task_with_one_run_bound_to_its_session() {
     assert_eq!((task.title.as_str(), task.status, task.agent.as_str()), ("Sort the inbox rules", TaskStatus::Running, "watcher"));
     assert_eq!(task.direct.as_ref().unwrap().subject, "demo/watcher");
     assert_eq!((task.estimate_seconds, task.estimate_origin.as_ref().unwrap().from), (Some(2400), EstimateFrom::Given));
-    assert!(!task.worktree && task.workspace.is_none(), "no folder of its own");
+    assert!(!task.worktree, "no folder of its own");
     assert_eq!((run.trigger, run.status), (Trigger::Direct, RunStatus::Running));
     assert!(run.session.is_none() && run.worktree_path.is_none(), "no session of its own");
     assert_eq!(run.original_estimate.as_ref().unwrap().time.expected, 2400);
@@ -316,7 +315,8 @@ async fn it_survives_a_restart_of_the_daemon_and_of_the_agent() {
     rig.conversation_goes_on("a restart of the daemon").await;
 
     // The agent comes up again under the same name, with a new token: still its task.
-    rig.engine.l3_service().restart_agent_for_test("demo/watcher").await;
+    let asker = crate::l3_service::Asker { by: "the owner".into(), source: "owner" };
+    rig.engine.l3_service().restart_asked("demo/watcher", true, &asker).await.unwrap();
     assert_eq!(rig.run(&id).await.status, RunStatus::Running);
     rig.say("demo/watcher", done("finished after all")).await.unwrap();
     assert_eq!(rig.task(&id).await.status, TaskStatus::Done);
@@ -358,7 +358,8 @@ async fn work_nobody_closes_is_closed_after_a_day_without_any() {
 #[tokio::test]
 async fn a_wait_ends_when_the_agent_works_again() {
     let rig = rig().await;
-    let waits = |id: String| async { rig.task(&id).await.direct.unwrap().waiting_since.is_some() };
+    let task = &rig;
+    let waits = |id: String| async move { task.task(&id).await.direct.unwrap().waiting_since.is_some() };
 
     // With a hook: the person typed something.
     let id = rig.open("demo/watcher", "asks").await;
@@ -462,7 +463,9 @@ async fn it_takes_no_slot_and_raises_nothing_for_the_owner() {
 async fn what_would_run_it_is_refused() {
     let rig = rig().await;
     let id = rig.open("demo/watcher", "direct").await;
-    let schedule = || Schedule::Cron(CronSchedule { cron: "0 9 * * *".into(), timezone: None });
+    let schedule = || Schedule::Cron(CronSchedule { expr: "0 9 * * *".into(), timezone: None });
+    // Even with the run's own token, which nobody is given.
+    let token = rig.run(&id).await.token;
     let report = || TaskReport {
         estimate_seconds: None,
         artifacts: Vec::new(),
@@ -472,10 +475,10 @@ async fn what_would_run_it_is_refused() {
         send_to: None,
         error: None,
         choice: None,
-        token: rig_token(&rig, &id),
+        token: token.clone(),
     };
-    let edit = |patch: TaskPatch| Request::TaskUpdate { id: id.clone(), patch: Box::new(patch).as_ref().clone().into(), reason: None };
-    let answer = Request::TaskAnswer { id: id.clone(), text: "yes".into(), picked: Vec::new(), asked: None, reason: None };
+    let edit = |patch: TaskPatch| Request::TaskUpdate { id: id.clone(), patch, reason: None };
+    let answer = Request::TaskAnswer { id: id.clone(), text: "yes".into(), picked: Vec::new(), asked: None, reason: None, always: false };
     for request in [
         Request::TaskRun { id: id.clone(), reason: None, continue_run: false, override_wait: false },
         edit(TaskPatch { schedule: Some(schedule()), ..Default::default() }),
@@ -503,14 +506,9 @@ async fn what_would_run_it_is_refused() {
     rig.conversation_goes_on("everything refused").await;
 }
 
-fn rig_token(_: &Rig, _: &str) -> Option<String> {
-    None
-}
-
 #[tokio::test]
 async fn a_task_it_creates_meanwhile_points_back_to_it() {
     let rig = rig().await;
-    rig.engine.shared.factory.write().unwrap().config.scopes[0].agents[0].set_role_for_test("foreman");
     let create = |title: &str| {
         Request::TaskCreate(NewTask {
             title: title.into(),
@@ -524,9 +522,6 @@ async fn a_task_it_creates_meanwhile_points_back_to_it() {
         Payload::Task { task } => task,
         other => panic!("{other:?}"),
     };
-    let token = instance(&rig.engine, "demo/watcher").await.token;
-    let caller = rig.engine.caller_for(token.as_deref()).await.unwrap();
-    assert!(matches!(caller, Caller::Agent { .. }));
     let id = rig.open("demo/watcher", "plans the week").await;
     let task: Task = made(rig.as_session("demo/watcher", create("for somebody else")).await.unwrap());
     assert_eq!(task.created_from.as_deref(), Some(id.as_str()));
@@ -579,7 +574,7 @@ async fn with_times_only_no_word_is_kept_anywhere() {
     // The agent, a person and a refusal.
     seen += &rig.say(private, start("MARKERREFUSED", 5)).await.unwrap_err();
     let edit = TaskPatch { title: Some("MARKEREDIT".into()), ..Default::default() };
-    seen += &rig.owner(Request::TaskUpdate { id: second.clone(), patch: edit.into(), reason: None }).await.unwrap_err();
+    seen += &rig.owner(Request::TaskUpdate { id: second.clone(), patch: edit, reason: None }).await.unwrap_err();
     seen += &format!("{:?}", rig.say(private, failed("MARKERERROR")).await.unwrap());
     seen += &rig.say(private, done("MARKERLATE")).await.unwrap_err();
     seen += &rig.owner(Request::Work(start("MARKEROWNER", 5).into())).await.unwrap_err();

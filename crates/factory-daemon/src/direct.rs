@@ -274,7 +274,7 @@ impl L4Service<'_> {
     }
 
     /// The harness saying a turn began, used a tool or ended.
-    async fn turn(&self, agent: &AgentSession, tracking: TrackWork, event: TurnEvent, now: DateTime<Utc>) -> WorkAnswer {
+    pub(crate) async fn turn(&self, agent: &AgentSession, tracking: TrackWork, event: TurnEvent, now: DateTime<Utc>) -> WorkAnswer {
         let (due, began) = {
             let mut turns = self.state.direct.turns.lock().unwrap_or_else(|p| p.into_inner());
             match event {

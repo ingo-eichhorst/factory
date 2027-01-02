@@ -2152,7 +2152,7 @@ pub(crate) mod tests {
     }
 
     impl StubRuntime {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             Self {
                 tx: std::sync::Mutex::new(None),
                 starts: std::sync::Mutex::new(Vec::new()),
@@ -2311,7 +2311,7 @@ pub(crate) mod tests {
 
     /// The same engine over a store and a runtime that outlive it: a second
     /// one built over both is a daemon restarted under sessions still running.
-    fn recording_engine_over(
+    pub(crate) fn recording_engine_over(
         scope_yaml: &str,
         root: &std::path::Path,
         stub: Arc<StubRuntime>,
