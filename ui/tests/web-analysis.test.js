@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import {
-  agreeing, borrowed, columns, comparisonRows, connection, countryName, csv, hours, origins, percentText, problems,
+  addDays, agreeing, borrowed, bounds, columns, comparisonRows, connection, countryName, csv, earlier, hours, inside, origins, percentText, problems,
   originOf, rangeOf, ranked, siteRows, snippet, sourceName, today, total, totals, trendText, weekdays,
 } from "../js/web-analysis-model.js";
 import { state } from "../js/core.js";
@@ -65,6 +65,18 @@ test("a range is whole days, with the same length before it where that was count
   assert.deepEqual(rangeOf("custom", "2026-12-26", DAYS, { from: "2026-12-24", to: "2026-12-20" }).to, "2026-12-24", "ends the wrong way round");
 });
 
+test("a custom range stays within the known days, whatever a field was given", () => {
+  const custom = (from, to) => rangeOf("custom", "2026-12-26", DAYS, { from, to });
+  assert.deepEqual(custom("0002-12-20", "2026-12-26"), { from: "2026-12-20", to: "2026-12-26", previous: null });
+  assert.deepEqual([custom("2026-12-22", "9999-12-31").to, custom("0002-12-20", "0020-12-20").to, custom("9999-01-01", "9999-12-31").from], ["2026-12-26", "2026-12-20", "2026-12-26"]);
+  const cut = custom("0002-12-20");
+  assert.equal(columns(DAYS, cut.from, cut.to).length, 7);
+  assert.deepEqual(bounds(DAYS, "2026-12-26"), { min: "2026-12-20", max: "2026-12-26" });
+  assert.deepEqual(bounds({}, "2026-12-26"), { min: "2026-12-26", max: "2026-12-26" });
+  assert.deepEqual(bounds(DAYS, "2026-12-19"), { min: "2026-12-19", max: "2026-12-19" }, "a clock behind the data");
+  assert.deepEqual(["0002-12-20", "2026-12-24", "2027-01-01"].map((d) => inside(d, bounds(DAYS, "2026-12-26"))), ["2026-12-20", "2026-12-24", "2026-12-26"]);
+});
+
 test("totals, rankings and origins are sums over the days", () => {
   const sums = totals(DAYS, "2026-12-20", "2026-12-26");
   assert.deepEqual([total(sums, "visits"), total(sums, "views"), total(sums, "nothing")], [16, 32, 0]);
@@ -96,6 +108,17 @@ test("a trend is a percentage only where one means something", () => {
   assert.equal(trendText(3, 1), "1 before");
   assert.equal(trendText(3, null), null);
   assert.deepEqual([percentText(0), percentText(0.004), percentText(0.5)], ["0 %", "<1 %", "50 %"]);
+});
+
+test("visitors are not compared with a period that holds days they are unknown for", () => {
+  const old = (visits) => ({ visits: { all: visits }, views: { all: visits * 2 } });
+  const row = { days: { "2026-12-18": old(8), "2026-12-19": old(6), "2026-12-20": day(5), "2026-12-21": day(7) }, history: { source: "old.example", from: "2026-12-01", to: "2026-12-19" } };
+  const all = (previous, from = row) => ["visits", "visitors", "views"].map((field) => earlier(from, previous, field));
+  assert.deepEqual(all({ from: "2026-12-18", to: "2026-12-19" }), [14, null, 28], "only such days");
+  assert.deepEqual(all({ from: "2026-12-19", to: "2026-12-20" }), [11, null, 22], "one of them is enough");
+  assert.deepEqual(all({ from: "2026-12-20", to: "2026-12-21" }), [12, 12, 24]);
+  assert.deepEqual(all({ from: "2026-12-18", to: "2026-12-19" }, { ...row, history: null }), [14, 0, 28], "nothing says they are unknown");
+  assert.deepEqual(all(null), [null, null, null]);
 });
 
 test("the connection says connected, no visits yet, or not fetched", () => {
@@ -166,6 +189,58 @@ test("a period is picked without asking again", async () => {
     assert.ok(els["web-analysis"].innerHTML.includes(`data-range="${range}" aria-pressed="true"`), range);
   }
   assert.equal(asked, 1);
+});
+
+test("a week after the older service's last day compares visits and page views, not visitors", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const els = stub(["web-analysis"]);
+  const back = (n) => addDays("2026-12-26", -n);
+  const days = Object.fromEntries(Array.from({ length: 30 }, (_, n) => [back(n), n < 7 ? day(12) : { visits: { all: 10 }, views: { all: 20 } }]));
+  const report = { scopes: [{ scope: "ai-cards", generated_at: NOW.toISOString(), zone: "Europe/Berlin", sites: { "example.org": { days, history: { source: "old.example", from: back(29), to: back(7) } } } }] };
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ status: "ok", data: { report } }) });
+  await loadWebAnalysis();
+  wireWebAnalysis();
+  for (const fn of els["web-analysis"].listeners.click) fn({ target: { closest: (q) => (q === "[data-range]" ? { dataset: { range: "7d" } } : null) } });
+  const figures = els["web-analysis"].innerHTML.match(/<dl class="wa-figs">[\s\S]*?<\/dl>/)[0];
+  assert.match(figures, /Visits<\/dt><dd>84<\/dd><span class="sub">\+20 % against/);
+  assert.match(figures, /Visitors<\/dt><dd>84<\/dd><\/div>/);
+  assert.match(figures, /Page views<\/dt><dd>168<\/dd><span class="sub">\+20 % against/);
+});
+
+test("a date being typed draws nothing until it is a known day, and then only what is below it", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: NOW });
+  const els = stub(["web-analysis", "wa-cut"]);
+  const host = els["web-analysis"];
+  const cut = els["wa-cut"];
+  cut.dataset = { of: "ai-cards example.org" };
+  let unfinished = false; // what `:invalid` finds: half a date, or a day outside min and max
+  host.querySelector = () => (unfinished ? {} : null);
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ status: "ok", data: { report: REPORT } }) });
+  await loadWebAnalysis();
+  wireWebAnalysis();
+  for (const fn of host.listeners.click) fn({ target: { closest: (q) => (q === "[data-range]" ? { dataset: { range: "custom" } } : null) } });
+  for (const end of ["from", "to"]) assert.ok(host.innerHTML.includes(`<input type="date" id="wa-${end}" min="2026-12-20" max="2026-12-26" value="">`), end);
+  assert.match(host.innerHTML, /counted since 20 Dec</);
+
+  const type = (value, valid) => { unfinished = !valid; for (const fn of host.listeners.change) fn({ target: { id: "wa-from", value, validity: { valid } } }); };
+  host.innerHTML = "the fields";
+  cut.innerHTML = "the chart";
+  for (const value of ["", "0002-12-24", "0020-12-24", "0202-12-24"]) type(value, false);
+  await loadWebAnalysis(); // new numbers arrive meanwhile
+  assert.equal(host.innerHTML, "the fields");
+  assert.equal(cut.innerHTML, "the chart");
+  type("2026-12-24", true);
+  assert.equal(host.innerHTML, "the fields");
+  assert.match(cut.innerHTML, /title="24 Dec: 5 visits/);
+  assert.doesNotMatch(cut.innerHTML, /title="2[0-3] Dec|type="date"/);
+
+  // Another scope's page has other fields, whatever was left in these.
+  cut.dataset.of = "blog other.example";
+  unfinished = true;
+  await loadWebAnalysis();
+  assert.match(host.innerHTML, /id="wa-from"[^>]* value="2026-12-24"/);
+  cut.dataset.of = "ai-cards example.org";
+  for (const fn of host.listeners.click) fn({ target: { closest: (q) => (q === "[data-range]" ? { dataset: { range: "30d" } } : null) } });
 });
 
 test("nothing declared shows the config to write; a failed read says why", async () => {
