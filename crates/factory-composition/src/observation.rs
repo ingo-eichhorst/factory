@@ -173,9 +173,14 @@ pub fn report(given: Given) -> ObservationReport {
                 ));
             }
             if let Some(why) = no_usage_at_all(sessions, given.readings) {
+                let but = if sessions.iter().any(has_labelled_figures) {
+                    " where no label says them"
+                } else {
+                    ""
+                };
                 say(
                     "usage",
-                    format!("Model, tokens, cost and quota are unknown: {why}."),
+                    format!("Model, tokens, cost and quota are unknown{but}: {why}."),
                 );
             }
         }
@@ -235,6 +240,13 @@ impl ObservationReport {
         }
         Ok(self)
     }
+}
+
+/// Whether a label on it says at least one of tokens, cost and quota.
+fn has_labelled_figures(session: &ObservedSession) -> bool {
+    session.hints.as_ref().is_some_and(|hints| {
+        hints.tokens.is_some() || hints.cost_usd.is_some() || hints.quota_used_percent.is_some()
+    })
 }
 
 /// The reason no session's usage is known, when it is the same for all that

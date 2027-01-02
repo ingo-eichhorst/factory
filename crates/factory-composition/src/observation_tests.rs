@@ -374,6 +374,43 @@ fn what_is_missing_is_said_with_its_reason() {
 }
 
 #[test]
+fn usage_is_not_called_unknown_where_a_label_says_it() {
+    let missing = |hints: SessionHints| {
+        let why = Reading {
+            at: now(),
+            usage: Observed::unknown("herdr", "no usage plugin is linked"),
+        };
+        let out = With {
+            readings: [("p1".to_string(), why)].into(),
+            ..With::sessions([ObservedSession {
+                hints: Some(hints),
+                ..session("p1")
+            }])
+        }
+        .report();
+        out.missing.into_iter().map(|m| m.why).collect::<Vec<_>>()
+    };
+    let by = || SessionHints {
+        by: "irrlicht".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        missing(SessionHints {
+            cost_usd: Some(1.0),
+            ..by()
+        }),
+        ["Model, tokens, cost and quota are unknown where no label says them: no usage plugin is linked."]
+    );
+    assert_eq!(
+        missing(SessionHints {
+            state: Some(ObservedState::Idle),
+            ..by()
+        }),
+        ["Model, tokens, cost and quota are unknown: no usage plugin is linked."]
+    );
+}
+
+#[test]
 fn without_an_observer_factorys_own_sessions_are_still_listed() {
     let out = With {
         recorded: vec![record("p1", "builder")],

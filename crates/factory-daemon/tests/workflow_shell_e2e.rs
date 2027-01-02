@@ -2189,6 +2189,23 @@ fn a_runs_session_is_observed_live_and_one_started_by_hand_is_unassigned() {
         .expect("run factory watch");
     let _watching = Watching(watching);
     let pushes = || std::fs::read_to_string(&heard).unwrap_or_default().matches("sessions_observed").count();
+    // A program that never ran before can take seconds to start, and nobody
+    // hears what was said until then. So something is said until it is heard.
+    wait_for("somebody to listen", Duration::from_secs(60), || {
+        post(
+            &format!("{base}/api/tasks"),
+            &json!({ "title": "Knock", "scope": "demo", "agent": "shell", "instructions": "true" }),
+        );
+        std::fs::metadata(&heard).is_ok_and(|log| log.len() > 0).then(|| json!(true))
+    });
+    // How many came, once none follows what was done before.
+    let settled = || loop {
+        let so_far = pushes();
+        std::thread::sleep(Duration::from_secs(2));
+        if pushes() == so_far {
+            return so_far;
+        }
+    };
 
     let report = observe("");
     assert_eq!((rows(&report, "live").len(), rows(&report, "unassigned").len()), (0, 0), "{report}");
@@ -2230,7 +2247,7 @@ fn a_runs_session_is_observed_live_and_one_started_by_hand_is_unassigned() {
     assert!(missing(&report, "hints") && missing(&report, "elsewhere"), "without Irrlicht the page says so: {report}");
 
     // A change comes by itself: nothing is asked between the two counts.
-    let before = pushes();
+    let before = settled();
     agent_is(&pane, "blocked");
     wait_for("the daemon to say that something changed", Duration::from_secs(10), || (pushes() > before).then(|| json!(true)));
     let row = live_state("blocked");
