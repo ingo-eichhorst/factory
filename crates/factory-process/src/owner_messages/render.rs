@@ -8,7 +8,7 @@
 //! channel learns nothing.
 
 use super::config::{Language, Notifications};
-use super::{inbox_href, Class, OwnerItem, OwnerMessage, SOURCE_NOTIFY};
+use super::{inbox_href, Class, Outcome, OwnerItem, OwnerMessage, Undecided, Why, SOURCE_NOTIFY};
 use crate::choice::Choice;
 use crate::operations::Action;
 use std::collections::BTreeMap;
@@ -37,6 +37,9 @@ pub struct Frame<'a> {
     pub link_base: Option<&'a str>,
     /// A reply on this channel reaches Factory.
     pub takes_replies: bool,
+    /// The manager does what the owner says about it. Only for what no run
+    /// asked; a question's answer is its agent's.
+    pub carries_out: bool,
     /// There is a button for each option. The text lists them all the same:
     /// a phone cuts a long button short, and a reply names one by its number.
     pub buttons: bool,
@@ -46,7 +49,7 @@ pub struct Frame<'a> {
 
 impl<'a> Frame<'a> {
     pub fn new(config: &'a Notifications) -> Self {
-        Self { language: config.language, link_base: config.link_base.as_deref(), takes_replies: false, buttons: false, instead_of: None }
+        Self { language: config.language, link_base: config.link_base.as_deref(), takes_replies: false, carries_out: false, buttons: false, instead_of: None }
     }
 }
 
@@ -138,6 +141,18 @@ impl Words {
             self.pick("Reply to this message with 1 to accept the rework.", "Antworte auf diese Nachricht mit 1, um die Nacharbeit anzunehmen.")
         })
     }
+    /// The same for what nobody asked about: what the manager is to do.
+    fn how_to_say(&self, choice: Option<&Choice>, buttons: bool) -> String {
+        match choice {
+            Some(_) => format!("{} {}", self.how(choice, buttons), self.pick("The manager carries it out.", "Der Manager führt es aus.")),
+            None => self
+                .pick(
+                    "Reply to this message with what is to be done, and the manager carries it out.",
+                    "Antworte auf diese Nachricht mit dem, was geschehen soll, und der Manager führt es aus.",
+                )
+                .into(),
+        }
+    }
     /// `choice::taken` in the configured language: "1 and 3 taken".
     pub(super) fn taken(&self, picked: &[usize]) -> String {
         let numbers: Vec<String> = picked.iter().map(|i| (i + 1).to_string()).collect();
@@ -158,6 +173,30 @@ impl Words {
             (Language::De, least, most) if least == most => format!("genau {least}"),
             (Language::De, least, most) if most >= all => format!("mindestens {least}"),
             (Language::De, least, most) => format!("{least} bis {most}"),
+        }
+    }
+    /// That the manager had it first and did not decide it. Without a manager
+    /// there is nothing to say.
+    fn undecided(&self, message: &OwnerMessage) -> Option<&'static str> {
+        match message.outcome()? {
+            Outcome::Undecided { because: Undecided::TimeUp, .. } => {
+                Some(self.pick("The manager had it first and did not decide in time.", "Der Manager hatte es zuerst und hat nicht rechtzeitig entschieden."))
+            }
+            Outcome::Undecided { because: Undecided::Ended, .. } => {
+                Some(self.pick("The manager had it first and ended without deciding.", "Der Manager hatte es zuerst und hat nichts entschieden."))
+            }
+            _ => None,
+        }
+    }
+    fn why(&self, why: Why) -> &'static str {
+        match why {
+            Why::Money => self.pick("it costs money", "es kostet Geld"),
+            Why::People => self.pick("it reaches people outside", "es erreicht Menschen außerhalb"),
+            Why::Legal => self.pick("it is a legal matter", "es ist eine rechtliche Frage"),
+            Why::Secret => self.pick("it needs a secret", "es braucht ein Geheimnis"),
+            Why::Irreversible => self.pick("it cannot be undone", "es lässt sich nicht zurücknehmen"),
+            Why::Sensitive => self.pick("it is sensitive", "es ist vertraulich"),
+            Why::Preference => self.pick("it is a matter of preference", "es ist Geschmackssache"),
         }
     }
     fn instead_of(&self, channel: &str) -> String {
@@ -251,8 +290,20 @@ pub fn single(shown: Shown<'_>, frame: &Frame<'_>) -> String {
             parts.push(shorten(item.text.trim(), if alone { TEXT_LIMIT } else { beside }));
         }
         parts.extend(options);
+        parts.extend(words.undecided(message).map(str::to_string));
+        // The kind of reason in the owner's language, the reason itself as
+        // the manager wrote it.
+        let kind = match message.outcome() {
+            Some(Outcome::Escalated { handover, .. }) => handover.why.map(|w| words.why(w)),
+            _ => None,
+        };
+        let why = match (kind, &item.why_owner) {
+            (Some(kind), Some(said)) => Some(format!("{kind}. {said}")),
+            (Some(kind), None) => Some(format!("{kind}.")),
+            (None, said) => said.clone(),
+        };
         for (label, said) in [
-            (words.pick("Why you", "Warum du"), &item.why_owner),
+            (words.pick("Why you", "Warum du"), &why),
             (words.pick("Tried", "Versucht"), &item.tried),
             (words.pick("Recommended", "Empfohlen"), &item.recommendation),
         ] {
@@ -265,7 +316,8 @@ pub fn single(shown: Shown<'_>, frame: &Frame<'_>) -> String {
     if item.is_answerable() && frame.takes_replies && !reduced {
         end.push(words.how(item.choice.as_ref(), frame.buttons));
     } else if frame.takes_replies && !reduced {
-        end.extend(words.how_to_decide(item).map(str::to_string));
+        let said = words.how_to_decide(item).map(str::to_string);
+        end.extend(said.or_else(|| frame.carries_out.then(|| words.how_to_say(item.choice.as_ref(), frame.buttons))));
     }
     end.extend(link(frame, &item.href));
     end.extend(frame.instead_of.map(|c| words.instead_of(c)));
@@ -336,6 +388,9 @@ pub fn list(messages: &[Shown<'_>], frame: &Frame<'_>) -> String {
             if shown.message.sends > 0 {
                 title.push_str(words.pick(" (reminder)", " (Erinnerung)"));
             }
+            if words.undecided(shown.message).is_some() {
+                title.push_str(words.pick(" (the manager did not decide)", " (der Manager hat nicht entschieden)"));
+            }
             if class.is_none() {
                 title = format!("{} {title}", icon(shown.message.class));
             }
@@ -391,10 +446,11 @@ pub fn test(class: Class, frame: &Frame<'_>) -> String {
 mod tests {
     use super::super::route::went;
     use super::super::testing::{at, item};
+    use super::super::Handover;
     use super::*;
 
     fn frame(language: Language) -> Frame<'static> {
-        Frame { language, link_base: Some("https://factory.example.net/"), takes_replies: true, buttons: false, instead_of: None }
+        Frame { language, link_base: Some("https://factory.example.net/"), takes_replies: true, carries_out: false, buttons: false, instead_of: None }
     }
 
     fn question() -> OwnerMessage {
@@ -432,6 +488,30 @@ mod tests {
         let send_only = single(open(&asked), &Frame { takes_replies: false, link_base: None, ..frame(Language::En) });
         assert!(send_only.ends_with("2. Dublin"), "no promise the channel cannot keep: {send_only}");
         assert!(!send_only.contains("Reply") && !send_only.contains("http"), "no promise the channel cannot keep: {send_only}");
+    }
+
+    #[test]
+    fn what_nobody_asked_says_what_a_reply_does_where_somebody_would_do_it() {
+        let mut down = plain("server:shop", "demo");
+        let does = |language| Frame { carries_out: true, ..frame(language) };
+        assert_eq!(
+            single(open(&down), &does(Language::En)),
+            "ℹ️ title of server:shop (demo):\n\ntext of server:shop\n\n\
+             Reply to this message with what is to be done, and the manager carries it out.\nhttps://factory.example.net/#demo/proc/tasks/task/t1"
+        );
+        assert!(single(open(&down), &does(Language::De)).contains("mit dem, was geschehen soll, und der Manager führt es aus."));
+        for silent in [frame(Language::En), Frame { takes_replies: false, ..does(Language::En) }] {
+            assert!(!single(open(&down), &silent).contains("Reply"), "no promise nobody keeps");
+        }
+        assert!(!single(Shown { message: &down, reduced: true }, &does(Language::En)).contains("Reply"));
+        down.item.choice = Choice::one_of(vec!["restart it".into(), "leave it".into()]);
+        let said = single(open(&down), &does(Language::En));
+        assert!(said.contains("1. restart it\n2. leave it\n\nReply to this message with a number or in your own words. The manager carries it out."), "{said}");
+        // An approval is given, and nobody carries it out.
+        down.item.actions = vec![Action::Approve, Action::Reject];
+        down.item.choice = None;
+        let held = single(open(&down), &does(Language::En));
+        assert!(held.contains("with 1 to approve or 2 to reject") && !held.contains("manager"), "{held}");
     }
 
     #[test]
@@ -473,6 +553,37 @@ mod tests {
         asked.item.recommendation = Some("Frankfurt".into());
         let said = single(open(&asked), &frame(Language::En));
         assert!(said.contains("Why you: it costs money\n\nTried: compared the prices\n\nRecommended: Frankfurt"), "{said}");
+    }
+
+    #[test]
+    fn what_kind_of_reason_it_is_goes_before_the_managers_own_words() {
+        let mut asked = question();
+        let now = at("2026-11-02T09:20:00Z");
+        let handover = Handover { reason: "the large plan is 40 a month".into(), why: Some(Why::Money), ..Default::default() };
+        asked.end_turn(Outcome::Escalated { at: now, handover }, now);
+        assert!(single(open(&asked), &frame(Language::En)).contains("Why you: it costs money. the large plan is 40 a month"));
+        assert!(single(open(&asked), &frame(Language::De)).contains("Warum du: es kostet Geld. the large plan"));
+        for why in Why::ALL {
+            assert!(!Words(Language::En).why(why).is_empty() && Words(Language::En).why(why) != Words(Language::De).why(why));
+        }
+    }
+
+    #[test]
+    fn what_the_manager_did_not_decide_says_so_in_one_line() {
+        let now = at("2026-11-02T09:30:00Z");
+        let undecided = |because, message: &mut OwnerMessage| message.end_turn(Outcome::Undecided { at: now, because }, now);
+        let mut asked = question();
+        undecided(Undecided::TimeUp, &mut asked);
+        let said = single(open(&asked), &frame(Language::En));
+        assert_eq!(said.matches("The manager had it first and did not decide in time.").count(), 1, "{said}");
+        assert!(single(open(&asked), &frame(Language::De)).contains("nicht rechtzeitig entschieden"));
+        let mut one = plain("a", "site");
+        undecided(Undecided::Ended, &mut one);
+        assert!(list(&[open(&one), open(&plain("b", "app"))], &frame(Language::En)).contains("• title of a (the manager did not decide)\n"));
+        // No manager any more: it is simply the owner's.
+        let mut gone = question();
+        undecided(Undecided::NoManager, &mut gone);
+        assert_eq!(single(open(&gone), &frame(Language::En)), single(open(&question()), &frame(Language::En)));
     }
 
     #[test]

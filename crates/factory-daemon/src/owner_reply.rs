@@ -12,7 +12,11 @@
 //! Somebody else may write there too, and ask for a number. So an approval
 //! takes one on its own only right after a message of ours about it, and is
 //! asked about by letter in every other case: what it lets go may not be
-//! undone.
+//! undone. The same holds for what the manager carries out once it is said.
+//!
+//! A number is about the options its message showed. When others are offered
+//! by now -- an urgent message goes out before the manager has put any to it
+//! -- the number picks nothing.
 //!
 //! What it says is read by fixed rules (`owner_messages::replies`) and
 //! carried out by the handlers the Inbox uses, as the owner, with the reason
@@ -31,7 +35,7 @@ use factory_core::run::{BlockSource, RunStatus};
 use factory_environment::channels::{self as ch, ChannelDecl, Receipt};
 use factory_process::control_plan::AttestationVerdict;
 use factory_process::owner_messages::replies::{self, Answer, Asks};
-use factory_process::owner_messages::{inbox_href, Line, OwnerMessage, Send, SendState, SOURCE_NOTIFY};
+use factory_process::owner_messages::{inbox_href, Line, OwnerMessage, Send, SendState, State, SOURCE_NOTIFY};
 use std::sync::Arc;
 
 /// How far back a reply may reach for the message it is to.
@@ -135,13 +139,13 @@ impl L4Service<'_> {
         match open.as_slice() {
             [] => Ok(Read::Said(OwnerReply::NotAnAnswer)),
             [one] => {
-                let told = |sends: &[Send]| sends.iter().find(|s| s.line.is_none() && s.message_ids.contains(&one.id)).cloned();
+                let told = |sends: &[Send]| sends.iter().find(|s| s.line.is_none() && reached(s) && s.message_ids.contains(&one.id)).cloned();
                 // A rejected approval stays open, and a number under "rejected"
                 // is no answer to what was asked before it.
                 let asked = |b: &Send| b.message_ids == [one.id.clone()] && b.line != Some(Line::Done);
                 let said = match Asks::of(&one.item) {
-                    Asks::Approval | Asks::Rework if before.is_some_and(asked) => told(&seen),
-                    Asks::Approval | Asks::Rework => return Ok(self.which(setup, &[one])),
+                    Asks::Approval | Asks::Rework | Asks::Decision(_) if before.is_some_and(asked) => told(&seen),
+                    Asks::Approval | Asks::Rework | Asks::Decision(_) => return Ok(self.which(setup, &[one])),
                     Asks::Question(_) | Asks::Nothing => told(&sends),
                 };
                 self.read_answer(setup, channel, said.as_ref(), &one.id, text).await
@@ -166,7 +170,12 @@ impl L4Service<'_> {
         ids.sort();
         ids.dedup();
         let mut open = self.state.outbox.store.get(&ids).await?;
-        open.retain(|m| m.is_open() && !setup.reduced(m, Some(channel)) && Asks::of(&m.item).is_answered_by(text));
+        open.retain(|m| {
+            let asks = Asks::of(&m.item);
+            // Nobody waits for a word on what the manager has settled.
+            let over = matches!(asks, Asks::Decision(_)) && m.is_dealt_with();
+            m.is_open() && !over && !setup.reduced(m, Some(channel)) && asks.is_answered_by(text)
+        });
         open.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         let mut waiting = Vec::new();
         for message in open {
@@ -223,19 +232,21 @@ impl L4Service<'_> {
         if !message.is_open() || !self.still_waits(&message).await? {
             return Ok(taken(replies::stale(language), about));
         }
-        if asks == Asks::Nothing {
-            // `#463`, step 4, gives an item without a question an answer of
-            // its own (`answer_item`). This is the place for it: until then
-            // the owner is told where it can be dealt with.
+        // Nobody asked anything, and nobody would do what is said: the owner
+        // is told where it can be dealt with.
+        if asks == Asks::Nothing || (matches!(asks, Asks::Decision(_)) && !setup.carries_out(&message.item)) {
             return Ok(taken(replies::no_question(language, link.as_deref()), about));
         }
+        let at = |s: &Send| s.message_ids.iter().position(|m| m == id);
         // An approval is about what its message said. The run may be held for
         // another step by now, under the same message.
-        let said = send.and_then(|s| s.digests.get(s.message_ids.iter().position(|m| m == id)?));
+        let said = send.and_then(|s| s.digests.get(at(s)?));
         if matches!(asks, Asks::Approval | Asks::Rework) && said != Some(&message.digest) {
             return Ok(taken(replies::changed(language, link.as_deref()), about));
         }
+        let offered = send.and_then(|s| s.offers.get(at(s)?));
         Ok(match asks.read(text) {
+            Answer::Picked(_) if offered != Some(&message.item.offer()) => taken(replies::changed(language, link.as_deref()), about),
             Answer::Unclear => taken(replies::unclear(language, &asks), about),
             answer => Read::Do { asked: message.item.asked.clone(), message: Box::new(message), answer },
         })
@@ -244,9 +255,15 @@ impl L4Service<'_> {
     /// Whether what `message` asked is still waiting this moment; the row may
     /// be a look behind.
     async fn still_waits(&self, message: &OwnerMessage) -> Result<bool> {
+        let asks = Asks::of(&message.item);
+        // The manager has the owner's word, and its source goes on reporting
+        // it until that is done.
+        if matches!(asks, Asks::Decision(_)) {
+            return Ok(message.state != State::Answered);
+        }
         let (Some(task), Some(run)) = (&message.item.task_id, &message.item.run_id) else { return Ok(true) };
-        match Asks::of(&message.item) {
-            Asks::Nothing => Ok(true),
+        match asks {
+            Asks::Nothing | Asks::Decision(_) => Ok(true),
             Asks::Question(_) => match self.still_asking(task, run).await {
                 // The same words with other options are another question.
                 Ok(waiting) => Ok(message.item.asked.as_ref().is_none_or(|asked| *asked == waiting.key())),
@@ -258,6 +275,22 @@ impl L4Service<'_> {
                 Ok(run.status == RunStatus::Blocked && run.blocked_source == Some(BlockSource::Verification))
             }
         }
+    }
+
+    async fn is_owner_message(&self, id: &str) -> Result<bool> {
+        Ok(!self.state.outbox.store.get(std::slice::from_ref(&id.to_string())).await?.is_empty())
+    }
+
+    /// Draw the buttons under `channel`'s message `message` again, with
+    /// `picked` ticked, when it is about the owner message `about`. Whether it
+    /// is: otherwise `about` is a run.
+    pub(crate) async fn tick_item(&self, channel: &str, about: &str, message: i64, picked: &[usize]) -> Result<bool> {
+        let Some(row) = self.state.outbox.store.get(std::slice::from_ref(&about.to_string())).await?.pop() else { return Ok(false) };
+        if !row.is_open() || !self.still_waits(&row).await? {
+            return Err(FactoryError::BadRequest("that has been answered already".into()));
+        }
+        self.redraw_ticks(channel, about, row.item.choice.as_ref(), message, picked).await?;
+        Ok(true)
     }
 
     /// What was done with the message `channel_id` before, when the bridge
@@ -284,6 +317,7 @@ impl L4Service<'_> {
             channel: channel.to_string(),
             message_ids: about,
             digests: Vec::new(),
+            offers: Vec::new(),
             channel_ids: Vec::new(),
             reminder: 0,
             at: now,
@@ -338,11 +372,16 @@ impl Engine {
         let item = &message.item;
         let (task, run) = (item.task_id.clone().unwrap_or_default(), item.run_id.clone().unwrap_or_default());
         let how = format!("replied on {channel}");
+        // What no run asked is the manager's to carry out.
+        let decides = matches!(Asks::of(item), Asks::Decision(_)).then(|| message.id.clone());
         let answers = |text: &str, picked: &[usize]| {
-            let (engine, asked) = (self.clone(), asked.clone());
+            let (engine, asked, decides) = (self.clone(), asked.clone(), decides.clone());
             let by = Asked::new(&Caller::Owner, Some(how.clone()));
             let (text, picked) = (text.to_string(), picked.to_vec());
             Box::pin(async move {
+                if let Some(id) = decides {
+                    return engine.answer_item(&id, &text, &picked, &by).await.map(drop);
+                }
                 let answer = crate::operations::Answer { text: &text, picked: &picked, asked: asked.as_deref() };
                 engine.answer_task(task.clone(), answer, &by).await.map(drop)
             })
@@ -357,13 +396,29 @@ impl Engine {
         };
         let language = setup.config.language;
         let about = vec![message.id.clone()];
+        let said = if decides.is_some() { replies::carried_out } else { replies::done };
         let reply = match done {
-            Ok(()) => OwnerReply::Done { line: replies::done(language, &item.title, &answer), about },
+            Ok(()) => OwnerReply::Done { line: said(language, &item.title, &answer), about },
             Err(e) => OwnerReply::Taken { line: replies::refused(language, &e.to_string()), about },
         };
         // The message it answered is over: look, before a reminder of it goes.
         l4.wake_outbox();
         Ok(reply)
+    }
+
+    /// A press of a button under the message `about` (`escalation::buttons`),
+    /// in the channel's own `message`: the numbers it stands for, as a reply
+    /// to that. `None` when `about` is no message of the outbox's, but the run
+    /// whose question it is.
+    pub(crate) async fn owner_press(self: &Arc<Self>, channel: &str, about: &str, message: i64, picked: &[usize]) -> Result<Option<OwnerReply>> {
+        if !self.l4_service().is_owner_message(about).await? {
+            return Ok(None);
+        }
+        let numbers: Vec<String> = picked.iter().map(|i| (i + 1).to_string()).collect();
+        let text = if numbers.is_empty() { "none".to_string() } else { numbers.join(" ") };
+        let to = message.to_string();
+        let written = Written { text: &text, in_reply_to: Some(&to), at: Utc::now(), after: None };
+        self.owner_reply(channel, written).await.map(Some)
     }
 
     /// `Request::ChannelReply`: [`Self::owner_reply`] for a channel with a

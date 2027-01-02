@@ -68,6 +68,7 @@ mod occupancy;
 mod occupancy_page;
 mod openshell;
 mod outbox;
+mod outbox_manager;
 mod outbox_report;
 #[cfg(test)]
 mod outbox_tests;

@@ -636,7 +636,7 @@ async fn what_has_no_question_says_where_it_is_dealt_with() {
     assert!(rig.carry(2).await.iter().any(|t| t.contains("2 updates")));
     assert_eq!(rig.write("in-1", "restart it", Some("guid-1")).await, ReplyOutcome::Taken);
     let line = rig.line("guid-8").await;
-    assert_eq!(line, "That cannot be answered here yet; open it in Factory: https://factory.example.net/#demo/proc/environments");
+    assert_eq!(line, "That cannot be answered here; open it in Factory: https://factory.example.net/#demo/proc/environments");
     let sends = rig.engine.l4.outbox.store.sends("mac", now - Duration::days(1)).await.unwrap();
     let list = sends.iter().find(|s| s.message_ids.len() == 2).unwrap();
     assert_eq!(rig.write("in-2", "1", Some(&list.channel_ids[0])).await, ReplyOutcome::Taken);
@@ -738,3 +738,7 @@ async fn the_daily_report_says_nothing_of_the_lines_that_went_back_and_a_note_on
     assert!(!rig.message("notify:").await.is_open(), "and it is over with the report");
     assert!(rig.look_and_carry(5).await.is_empty());
 }
+
+// With the manager behind it: what a reply to something nobody asked does.
+#[path = "owner_reply_tests.rs"]
+mod manager;

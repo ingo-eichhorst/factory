@@ -318,6 +318,7 @@ pub(crate) fn item(key: &str, class: Class, scope: &str) -> OwnerItem {
         recommendation: None,
         tried: None,
         why_owner: None,
+        also_of: Vec::new(),
     }
 }
 

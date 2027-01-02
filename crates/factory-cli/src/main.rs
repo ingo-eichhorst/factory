@@ -141,6 +141,10 @@ enum Command {
         #[command(subcommand)]
         command: Option<NotificationsCmd>,
     },
+    /// The owner's standing rules (`#463`): what was answered with "always",
+    /// kept in the orchestrator's policy file for it to decide by.
+    #[command(subcommand)]
+    Rule(RuleCmd),
     /// L1 Mac (`#260`): the host's macOS power mode for AC and battery, and
     /// whether Factory may change it. With a mode -- automatic,
     /// high-performance or energy-saving -- sets it for every power source
@@ -1324,6 +1328,23 @@ enum NotificationsCmd {
         #[arg(long)]
         all: bool,
     },
+    /// Answer one of them, by its id or the first characters of it. A run's
+    /// question is answered as `factory task answer` does. Anything else
+    /// becomes one task for the orchestrator, which carries out what you
+    /// decide; nothing more is sent about it.
+    Answer {
+        id: String,
+        #[arg(required_unless_present = "pick")]
+        text: Option<String>,
+        /// Pick from what it offers, by number: 1 or 1,3, or none. Any text
+        /// is then a note beside them.
+        #[arg(long)]
+        pick: Vec<String>,
+        /// Make it a standing rule as well: the orchestrator decides the
+        /// like of it this way from now on.
+        #[arg(long)]
+        always: bool,
+    },
     /// What the next bundle of each class would say if it went now.
     Preview,
     /// Send a test to the channel of a class, now.
@@ -1331,6 +1352,15 @@ enum NotificationsCmd {
         #[arg(long, default_value = "question")]
         class: factory_core::owner_messages::Class,
     },
+}
+
+#[derive(Subcommand)]
+enum RuleCmd {
+    /// The standing rules there are, and the file they are in.
+    List,
+    /// Take one out of that file, by its id or the first characters of it.
+    /// The rest of the file stays as it is.
+    Withdraw { id: String },
 }
 
 #[derive(Subcommand)]
@@ -1719,12 +1749,39 @@ enum DecisionCmd {
         #[arg(long)]
         task: Option<String>,
     },
-    /// Leave the question to the owner, saying why, with options the owner
-    /// can answer by picking. Without any, the owner gets the ones the
-    /// question came with.
-    Escalate {
+    /// Deal with something that was waiting for the owner, so that it goes
+    /// no further: nothing is sent about it for as long as its source still
+    /// reports it. Not for a question or an approval that still waits.
+    Settle {
+        /// Which of the messages the decision task holds, by the first
+        /// characters of its id. Not needed when it holds one.
+        item: Option<String>,
+        /// What you did, or why nothing needs doing. The owner reads it.
         #[arg(long)]
         reason: String,
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// Leave it to the owner, saying why, with options the owner can answer
+    /// by picking. Without any, the owner gets the ones a question came
+    /// with. With `notifications.manager_first` it must also say what was
+    /// tried, why only the owner can decide, and what you would do.
+    Escalate {
+        /// Which of the messages the decision task holds, by the first
+        /// characters of its id. Not needed when it holds one.
+        item: Option<String>,
+        #[arg(long)]
+        reason: String,
+        /// What you did or looked up to settle it yourself.
+        #[arg(long)]
+        tried: Option<String>,
+        /// Why only the owner can decide: money, people, legal, secret,
+        /// irreversible, sensitive or preference.
+        #[arg(long)]
+        why: Option<factory_core::owner_messages::Why>,
+        /// What you would do.
+        #[arg(long)]
+        recommend: Option<String>,
         #[command(flatten)]
         choice: ChoiceArgs,
         #[arg(long)]
@@ -1979,6 +2036,10 @@ enum TaskCmd {
         /// note beside them.
         #[arg(long)]
         pick: Vec<String>,
+        /// Make it a standing rule as well: the orchestrator answers the
+        /// like of it this way from now on. `factory rule list` shows them.
+        #[arg(long)]
+        always: bool,
         #[arg(long)]
         reason: Option<String>,
     },
@@ -2388,6 +2449,14 @@ async fn main() -> Result<()> {
                 let payload = client.send(Request::OwnerMessages { open_only: !all, limit: None }).await?;
                 print(&payload, cli.json, owner_messages_text)
             }
+            NotificationsCmd::Answer { id, text, pick, always } => {
+                let request = Request::OwnerMessageAnswer { id, text: text.unwrap_or_default(), picked: picked(&pick)?, always };
+                let payload = client.send(request).await?;
+                print(&payload, cli.json, |p| match p {
+                    Payload::Text { text } => Some(text.clone()),
+                    _ => None,
+                })
+            }
             NotificationsCmd::Preview => {
                 let payload = client.send(Request::NotificationsPreview).await?;
                 print(&payload, cli.json, notifications_preview_text)
@@ -2401,6 +2470,15 @@ async fn main() -> Result<()> {
                 }
             }
         },
+
+        Command::Rule(cmd) => {
+            let request = match cmd {
+                RuleCmd::List => Request::Rules,
+                RuleCmd::Withdraw { id } => Request::RuleWithdraw { id },
+            };
+            let payload = client.send(request).await?;
+            print(&payload, cli.json, rules_text)
+        }
 
         Command::PowerMode { mode } => {
             let request = match mode {
@@ -2616,8 +2694,9 @@ async fn main() -> Result<()> {
                 DecisionCmd::Answer { text, pick, reason, task } => {
                     (task, Decision::Answer { text: text.unwrap_or_default(), reason, picked: picked(&pick)? })
                 }
-                DecisionCmd::Escalate { reason, choice, task } => {
-                    (task, Decision::Escalate { reason, options: Vec::new(), choice: choice.choice() })
+                DecisionCmd::Settle { item, reason, task } => (task, Decision::Settle { reason, item }),
+                DecisionCmd::Escalate { item, reason, tried, why, recommend, choice, task } => {
+                    (task, Decision::Escalate { reason, options: Vec::new(), choice: choice.choice(), item, tried, why, recommend })
                 }
             };
             let payload = client.send(Request::DecisionResolve { id: need_id(task)?, decision }).await?;
@@ -3726,6 +3805,10 @@ fn notifications_text(payload: &Payload) -> Option<String> {
     }
     let quiet = block.quiet_hours.map_or_else(|| "none".to_string(), |q| format!("{} to {}", q.from, q.until));
     out.push_str(&format!("\nQuiet hours: {quiet} ({})\n", block.timezone()));
+    if let Some(first) = &block.manager_first {
+        let minutes = |span: chrono::Duration| format!("{}m", span.num_minutes());
+        out.push_str(&format!("Manager first: decides within {}, updates together every {}\n", minutes(first.max_wait()), minutes(first.batch())));
+    }
     if !block.rules.is_empty() {
         out.push_str("\nRULES, the first that matches\n");
         for rule in &block.rules {
@@ -3751,8 +3834,10 @@ fn owner_messages_text(payload: &Payload) -> Option<String> {
         // A settled one has no words left; its key says what it was.
         let title = if m.item.title.is_empty() { m.item.key.as_str() } else { m.item.title.as_str() };
         let scope = m.item.scope.as_ref().map(|s| format!(" ({s})")).unwrap_or_default();
-        out.push_str(&format!("{:<9} {:<9} {title}{scope}\n", m.class.as_str(), m.state.as_str()));
+        // The id as far as a command needs it.
+        out.push_str(&format!("{} {:<9} {:<12} {title}{scope}\n", short_id(&m.id), m.class.as_str(), m.state.as_str()));
         let mut told = Vec::new();
+        told.extend(manager_told(m));
         if let (Some(at), Some(channel)) = (m.last_sent_at, &m.channel) {
             told.push(format!("sent {} time(s), last on {channel} at {}", m.sends, utc_minute(at)));
         }
@@ -3773,8 +3858,41 @@ fn owner_messages_text(payload: &Payload) -> Option<String> {
             told.push(format!("{failed}{}", error.lines().next().unwrap_or_default()));
         }
         if !told.is_empty() {
-            out.push_str(&format!("{:<19} {}\n", "", told.join("; ")));
+            out.push_str(&format!("{:<31} {}\n", "", told.join("; ")));
         }
+    }
+    Some(out.trim_end().to_string())
+}
+
+/// What the orchestrator had to do with a message, when it had it first.
+fn manager_told(m: &factory_core::owner_messages::OwnerMessage) -> Option<String> {
+    use factory_core::owner_messages::{Outcome, Undecided};
+    let turn = m.manager.as_ref()?;
+    let task = turn.task_id.as_ref().map(|t| format!(" (task {})", short_id(t))).unwrap_or_default();
+    Some(match &turn.outcome {
+        None if turn.task_id.is_none() => "the manager gets it with the next batch".to_string(),
+        None => format!("the manager has it since {}{task}", utc_minute(turn.since)),
+        Some(Outcome::Answered { .. }) => format!("the manager answered it{task}"),
+        Some(Outcome::Settled { reason, .. }) if reason.is_empty() => format!("the manager settled it{task}"),
+        Some(Outcome::Settled { reason, .. }) => format!("the manager settled it{task}: {reason}"),
+        Some(Outcome::Escalated { .. }) => format!("the manager left it to you{task}"),
+        Some(Outcome::Undecided { because: Undecided::NoManager, .. }) => return None,
+        Some(Outcome::Undecided { .. }) => format!("the manager did not decide it{task}"),
+    })
+}
+
+fn rules_text(payload: &Payload) -> Option<String> {
+    let Payload::Rules { rules } = payload else { return None };
+    let Some(policy) = &rules.policy else {
+        return Some("There is nowhere to keep a standing rule: daemon.orchestrator names no policy.".into());
+    };
+    if rules.rules.is_empty() {
+        return Some(format!("No standing rules in {policy}."));
+    }
+    let mut out = format!("{} standing rule(s) in {policy}:\n", rules.rules.len());
+    for rule in &rules.rules {
+        let scope = rule.scope.as_ref().map(|s| format!(", scope {s}")).unwrap_or_default();
+        out.push_str(&format!("\n{}  {}{scope}\n  asked:  {}\n  always: {}\n", rule.id, rule.date, rule.asked, rule.answer));
     }
     Some(out.trim_end().to_string())
 }
@@ -7358,8 +7476,8 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
             })
         }
 
-        TaskCmd::Answer { id, text, pick, reason } => {
-            let answer = Request::TaskAnswer { id, text: text.unwrap_or_default(), picked: picked(&pick)?, asked: None, reason };
+        TaskCmd::Answer { id, text, pick, always, reason } => {
+            let answer = Request::TaskAnswer { id, text: text.unwrap_or_default(), picked: picked(&pick)?, asked: None, reason, always };
             let payload = client.send(answer).await?;
             print(&payload, json, |p| match p {
                 Payload::Text { text } => Some(text.clone()),
@@ -9305,6 +9423,66 @@ mod tests {
     }
 
     #[test]
+    fn the_list_says_what_the_manager_did_and_by_which_id_to_answer() {
+        let message = |turn: serde_json::Value| {
+            let value = serde_json::json!({
+                "id": "0123456789abcdef", "class": "question", "state": "waiting", "created_at": "2026-11-02T09:00:00Z", "digest": "d", "manager": turn,
+                "item": { "key": "server:shop", "kind": "server", "source": "environments", "class": "urgent", "title": "shop is down", "text": "",
+                          "href": "", "since": "2026-11-02T09:00:00Z" } });
+            owner_messages_text(&Payload::OwnerMessages { messages: vec![serde_json::from_value(value).unwrap()] }).unwrap()
+        };
+        let at = "2026-11-02T09:00:00Z";
+        for (turn, said) in [
+            (serde_json::json!({ "since": at }), "the manager gets it with the next batch"),
+            (serde_json::json!({ "since": at, "task_id": "abcdef0123456789" }), "the manager has it since 2026-11-02 09:00 UTC (task abcdef01)"),
+            (serde_json::json!({ "since": at, "outcome": { "decision": "settled", "at": at, "reason": "restarted it" } }), "the manager settled it: restarted it"),
+            (serde_json::json!({ "since": at, "outcome": { "decision": "undecided", "at": at, "because": "time_up" } }), "the manager did not decide it"),
+        ] {
+            let text = message(turn);
+            assert!(text.starts_with("01234567 question") && text.contains(said), "{said}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_decision_settles_or_escalates_one_of_the_things_it_holds() {
+        let parse = |args: &[&str]| Cli::try_parse_from(["factory", "decision"].iter().chain(args)).map(|cli| cli.command);
+        match parse(&["settle", "0a1b2c3d", "--reason", "restarted it"]).unwrap() {
+            Command::Decision(DecisionCmd::Settle { item, reason, .. }) => assert_eq!((item.as_deref(), reason.as_str()), (Some("0a1b2c3d"), "restarted it")),
+            _ => panic!("settle"),
+        }
+        assert!(parse(&["settle", "0a1b2c3d"]).is_err(), "a reason is part of it");
+        match parse(&["escalate", "0a1b2c3d", "--reason", "r", "--tried", "t", "--why", "money", "--recommend", "x", "--option", "a", "--option", "b"]).unwrap() {
+            Command::Decision(DecisionCmd::Escalate { item, why, .. }) => {
+                assert_eq!((item.as_deref(), why), (Some("0a1b2c3d"), Some(factory_core::owner_messages::Why::Money)))
+            }
+            _ => panic!("escalate"),
+        }
+        let refused = Cli::try_parse_from(["factory", "decision", "escalate", "--reason", "r", "--why", "because"]).err().unwrap().to_string();
+        assert!(refused.contains("money, people, legal, secret, irreversible, sensitive or preference"), "{refused}");
+    }
+
+    #[test]
+    fn an_owner_message_is_answered_by_its_id_and_a_rule_taken_back_by_its_own() {
+        match Cli::try_parse_from(["factory", "notifications", "answer", "0a1b2c3d", "--pick", "1,3", "--always"]).unwrap().command {
+            Command::Notifications { command: Some(NotificationsCmd::Answer { id, text, pick, always }) } => {
+                assert_eq!((id.as_str(), text, picked(&pick).unwrap(), always), ("0a1b2c3d", None, vec![0, 2], true))
+            }
+            _ => panic!("answer"),
+        }
+        assert!(Cli::try_parse_from(["factory", "notifications", "answer", "0a1b2c3d"]).is_err(), "nothing was said");
+        assert!(matches!(Cli::try_parse_from(["factory", "rule", "withdraw", "aaaa"]).unwrap().command, Command::Rule(RuleCmd::Withdraw { id }) if id == "aaaa"));
+        let rules = factory_core::protocol::StandingRules {
+            policy: Some("/srv/policy.md".into()),
+            kept_out: Vec::new(),
+            rules: vec![serde_json::from_value(serde_json::json!({ "id": "aaaa1111", "date": "2026-11-02", "scope": "demo", "asked": "Which region?", "answer": "Frankfurt" })).unwrap()],
+        };
+        let text = rules_text(&Payload::Rules { rules }).unwrap();
+        for part in ["/srv/policy.md", "aaaa1111  2026-11-02, scope demo", "asked:  Which region?", "always: Frankfurt"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+
+    #[test]
     fn notify_files_are_made_absolute_and_checked_for_telegrams_limit_before_anything_is_sent() {
         let dir = std::env::temp_dir().join(format!("factory-cli-notify-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -11007,7 +11185,7 @@ mod tests {
             _ => panic!("edit"),
         }
         match parse(&["decision", "escalate", "--reason", "widens the mandate", "--option", "Merge as-is", "--option", "Wait"]).command {
-            Command::Decision(DecisionCmd::Escalate { reason, choice, task }) => {
+            Command::Decision(DecisionCmd::Escalate { reason, choice, task, .. }) => {
                 assert_eq!((reason.as_str(), choice.options, task), ("widens the mandate", vec!["Merge as-is".to_string(), "Wait".to_string()], None));
             }
             _ => panic!("decision escalate"),
@@ -11017,7 +11195,7 @@ mod tests {
             _ => panic!("decision answer"),
         }
         match parse(&["task", "answer", "t1", "merge as-is"]).command {
-            Command::Task(TaskCmd::Answer { id, text, pick, reason }) => {
+            Command::Task(TaskCmd::Answer { id, text, pick, reason, .. }) => {
                 assert_eq!((id.as_str(), text.as_deref(), pick.len(), reason), ("t1", Some("merge as-is"), 0, None));
             }
             _ => panic!("task answer"),

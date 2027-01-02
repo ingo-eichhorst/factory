@@ -1,7 +1,10 @@
 //! When a run's agent needs a decision. With `daemon.orchestrator` set, the
 //! question goes first to that agent, which answers it on the owner's
 //! behalf within the run's mandate or escalates it -- see `on_blocked`.
-//! Without one, or once it escalates, the question is the owner's
+//! With `notifications.manager_first` (`#463`) it gets its turn from the
+//! outbox instead, like everything else the owner would hear of
+//! (`outbox_manager.rs`), and what follows here is what it is told and what
+//! becomes of its answer. Without one, or once it escalates, the question is the owner's
 //! (`daemon.escalation`). Its question is in the Inbox either way. With a channel configured it is also sent
 //! there, and a reply to that message -- or a press of one of its buttons --
 //! answers it, through the same `task.answer` the Inbox and the CLI use: typed
@@ -27,6 +30,7 @@
 
 use crate::access::Caller;
 use crate::l4_service::L4Service;
+use crate::outbox_manager::{handover_of, DECIDES_ITEMS};
 use chrono::{DateTime, Duration, Utc};
 use factory_agents::dispatch::Channels;
 use factory_core::choice::{self, Choice, Reply, Waiting};
@@ -35,6 +39,7 @@ use factory_core::error::{FactoryError, Result};
 use factory_core::protocol::Decision;
 use factory_core::run::{BlockSource, Run, RunStatus};
 use factory_core::task::{NewTask, Task, TaskEntry};
+use factory_process::owner_messages::{manager, Handover, Outcome, OwnerItem, Undecided};
 use std::collections::BTreeMap;
 use factory_environment::channels::{self as ch, Button};
 
@@ -45,7 +50,7 @@ pub(crate) const ESCALATION_SENT_KIND: &str = "escalation_sent";
 const ANSWER_WINDOW_DAYS: i64 = 14;
 
 /// How much of a run's journal is read for its question.
-const QUESTION_ENTRIES: u32 = 50;
+pub(crate) const QUESTION_ENTRIES: u32 = 50;
 
 /// The labels that make a task a decision task: the task and the run whose
 /// question it decides. Set by the daemon when it makes one.
@@ -57,9 +62,13 @@ pub(crate) const DECIDES_RUN: &str = "decides.run";
 pub(crate) const ORCHESTRATOR_ASKED_KIND: &str = "orchestrator_asked";
 pub(crate) const ORCHESTRATOR_DECIDED_KIND: &str = choice::DECIDED_KIND;
 pub(crate) const ORCHESTRATOR_ESCALATED_KIND: &str = choice::ESCALATED_KIND;
-const ORCHESTRATOR_SILENT_KIND: &str = "orchestrator_silent";
+pub(crate) const ORCHESTRATOR_SILENT_KIND: &str = "orchestrator_silent";
 pub(crate) const DECISION_STALE_KIND: &str = "decision_stale";
-/// On the decision task: what it decided, once. A second is refused.
+/// On the decision task: what it decided, once per thing it was given. A
+/// second is refused. Its data is the record of it: `decision` (`answer`,
+/// `settle` or `escalate`), `reason`, and `items`, each with its `key`,
+/// `kind`, `scope`, `task_id` and -- where it is an owner message (`#463`) --
+/// `id`. `stale: true` when it came too late and was dropped.
 pub(crate) const DECISION_KIND: &str = "decision";
 
 /// How much of a blocked run the orchestrator is shown.
@@ -74,7 +83,10 @@ const SHOWN_ENTRY_CHARS: usize = 400;
 pub(crate) enum Decided {
     Answer { task: String, text: String, picked: Vec<usize>, asked: String },
     Escalated,
-    /// The question was answered some other way first.
+    /// It dealt with the thing (`#463`), and the owner hears nothing of it.
+    Settled,
+    /// The question was answered some other way first, or the owner has it
+    /// already.
     Stale,
 }
 
@@ -117,10 +129,23 @@ pub(crate) enum Asking {
 pub(crate) struct Question {
     /// Its short name, `Waiting::key`.
     pub asked: String,
+    /// What names it for as long as it waits, whoever adds options to it
+    /// (`choice::question_key`).
+    pub key: String,
     /// In the agent's own words.
     pub text: String,
     /// Why it is the owner's, when the orchestrator had it first.
     pub why: Option<String>,
+}
+
+/// What an orchestrator has had to do with a question by now (`handing`).
+pub(crate) enum Handing {
+    Nothing,
+    /// It was asked, and its decision task is open.
+    Asked { task_id: String, at: DateTime<Utc> },
+    /// It had its turn, and the question is the owner's: with what it gave
+    /// the owner along, or nothing when its answer never arrived.
+    Over(Option<Outcome>),
 }
 
 /// How long a new question may be on its way -- to the orchestrator, or into
@@ -138,6 +163,7 @@ const ON_ITS_WAY_SECONDS: i64 = 60;
 /// count: what the person last saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Tick {
+    /// The run that asked, or the owner message no run asked about.
     pub run: String,
     /// The option pressed, or `None` for Send.
     pub option: Option<usize>,
@@ -147,10 +173,10 @@ pub(crate) struct Tick {
 pub(crate) const TICK_BUTTON: &str = "tick";
 
 impl Tick {
-    fn data(run: &str, option: Option<usize>, ticked: &[usize]) -> String {
+    fn data(about: &str, option: Option<usize>, ticked: &[usize]) -> String {
         let mask = ticked.iter().fold(0u32, |mask, i| mask | 1 << i);
         let option = option.map_or("send".to_string(), |i| i.to_string());
-        format!("{TICK_BUTTON}:{run}:{option}:{mask:x}")
+        format!("{TICK_BUTTON}:{about}:{option}:{mask:x}")
     }
 
     /// Read what follows `tick:`.
@@ -207,7 +233,12 @@ impl L4Service<'_> {
             return Ok(None);
         }
         match self.orchestrator_for(&task).await? {
-            Ok(orchestrator) => Ok(Some(self.ask_orchestrator(&task, &run, &waiting, &orchestrator, &entries).await?)),
+            // The outbox gives it its turn, with a limit on it, and looks now.
+            Ok(_) if self.manager_goes_first() => {
+                self.wake_outbox();
+                Ok(None)
+            }
+            Ok(orchestrator) => Ok(Some(self.ask_orchestrator(&task, &run, &waiting, &orchestrator, &entries, None).await?)),
             Err(why) => {
                 self.escalate_to_owner(&run, &waiting.question, why.as_deref(), waiting.choice.as_ref()).await?;
                 Ok(None)
@@ -217,7 +248,7 @@ impl L4Service<'_> {
 
     /// The orchestrator that may decide `task`'s question, or why the owner
     /// is asked instead -- `None` when there is nothing worth saying.
-    async fn orchestrator_for(&self, task: &Task) -> Result<std::result::Result<OrchestratorConfig, Option<String>>> {
+    pub(crate) async fn orchestrator_for(&self, task: &Task) -> Result<std::result::Result<OrchestratorConfig, Option<String>>> {
         let snapshot = self.wiring.snapshot();
         let Some(orchestrator) = snapshot.config.daemon.orchestrator.clone().filter(|o| o.enabled) else {
             return Ok(Err(None));
@@ -225,9 +256,17 @@ impl L4Service<'_> {
         // The orchestrator's own question, the owner's own conversation,
         // and a scope the owner keeps for themselves are the owner's.
         if task.labels.contains_key(DECIDES_RUN)
+            || task.labels.contains_key(DECIDES_ITEMS)
             || task.labels.contains_key(ch::LABEL_CHANNEL)
             || orchestrator.exclude.contains(&task.scope)
         {
+            return Ok(Err(None));
+        }
+        // With `manager_first:` (`#463`) a scope is kept from it with those
+        // nested below. And what the orchestrator's own agent asks, whatever
+        // it is working on, is asked of the owner: to have it decide its own
+        // question is how one came to be asked three times.
+        if self.manager_goes_first() && (self.kept_from_manager([task.scope.as_str()]) || task.agent == orchestrator.agent) {
             return Ok(Err(None));
         }
         let asked = self
@@ -247,14 +286,16 @@ impl L4Service<'_> {
     }
 
     /// Make the decision task for `run`'s question, in the instance root's
-    /// scope, for the orchestrator. The caller starts it.
-    async fn ask_orchestrator(
+    /// scope, for the orchestrator. The caller starts it. `handed` is the
+    /// owner message the question is (`#463`), with the id the task gets.
+    pub(crate) async fn ask_orchestrator(
         &self,
         task: &Task,
         run: &Run,
         waiting: &Waiting,
         orchestrator: &OrchestratorConfig,
         entries: &[TaskEntry],
+        handed: Option<(&str, &str)>,
     ) -> Result<String> {
         let snapshot = self.wiring.snapshot();
         let root = snapshot
@@ -274,21 +315,35 @@ impl L4Service<'_> {
             None => snapshot.scope_path(&task.scope)?.display().to_string(),
         };
         let policy = orchestrator.policy.as_ref().map(|p| snapshot.root.join(p).display().to_string());
-        let shown = Shown { task, run, waiting, entries, screen: screen.as_deref(), workdir: &workdir, policy: policy.as_deref() };
+        let shown = Shown {
+            task,
+            run,
+            waiting,
+            entries,
+            screen: screen.as_deref(),
+            workdir: &workdir,
+            policy: policy.as_deref(),
+            reasons: handed.is_some(),
+        };
         let mut labels = BTreeMap::new();
         labels.insert(DECIDES_TASK.to_string(), task.id.clone());
         labels.insert(DECIDES_RUN.to_string(), run.id.clone());
-        let decision = self
-            .create(NewTask {
-                title: format!("Decide: {}", truncate(&task.title, 80)),
-                instructions: decision_prompt(&shown),
-                scope: Some(root.name.clone()),
-                agent: Some(orchestrator.agent.clone()),
-                worktree: Some(false),
-                labels,
-                ..Default::default()
-            })
-            .await?;
+        if let Some((message, _)) = handed {
+            labels.insert(DECIDES_ITEMS.to_string(), message.to_string());
+        }
+        let new = NewTask {
+            title: format!("Decide: {}", truncate(&task.title, 80)),
+            instructions: decision_prompt(&shown),
+            scope: Some(root.name.clone()),
+            agent: Some(orchestrator.agent.clone()),
+            worktree: Some(false),
+            labels,
+            ..Default::default()
+        };
+        let decision = match handed {
+            Some((_, id)) => self.create_named(new, id.to_string()).await?,
+            None => self.create(new).await?,
+        };
         self.entry(
             &task.id,
             TaskEntry::new("daemon", ORCHESTRATOR_ASKED_KIND, format!("the orchestrator was asked to decide (task {})", decision.id))
@@ -310,6 +365,10 @@ impl L4Service<'_> {
     /// dropped.
     pub(crate) async fn resolve_decision(&self, id: &str, decision: Decision) -> Result<Decided> {
         let decider = self.require(id).await?;
+        let handed = self.handed_to(&decider).await?;
+        if !handed.is_empty() {
+            return self.decide_item(&decider, handed, decision, Utc::now()).await;
+        }
         let (Some(task_id), Some(run_id)) = (decider.labels.get(DECIDES_TASK), decider.labels.get(DECIDES_RUN)) else {
             return Err(FactoryError::BadRequest(format!("task {id} is not deciding anyone's question")));
         };
@@ -321,14 +380,8 @@ impl L4Service<'_> {
         // use up the one a decision task gets.
         let waiting = self.question_decided(&task_id, &run_id, id).await;
         let bad = |why: &str| Err(FactoryError::BadRequest(why.into()));
-        let (kind, said) = match &decision {
-            Decision::Answer { text, reason, picked } => {
-                let none = waiting.as_ref().is_some_and(Waiting::takes_none);
-                if reason.trim().is_empty() || (text.trim().is_empty() && picked.is_empty() && !none) {
-                    return bad("a decision needs its answer and its reason");
-                }
-                ("answer", format!("answered: {} -- {reason}", answered(waiting.as_ref(), text, picked)?))
-            }
+        let (kind, said, reason) = match &decision {
+            Decision::Answer { text, reason, picked } => ("answer", answer_said(waiting.as_ref(), text, reason, picked)?, reason),
             Decision::Escalate { reason, choice, .. } => {
                 if reason.trim().is_empty() {
                     return bad("an escalation needs its reason");
@@ -336,10 +389,22 @@ impl L4Service<'_> {
                 if let Some(choice) = choice {
                     choice.validate().map_err(FactoryError::BadRequest)?;
                 }
-                ("escalate", format!("escalated: {reason}"))
+                ("escalate", format!("escalated: {reason}"), reason)
             }
+            Decision::Settle { .. } => return bad("a question is answered or escalated, not settled: its agent waits for a word"),
         };
-        self.entry(id, TaskEntry::new("agent", DECISION_KIND, said).with_data(serde_json::json!({ "decision": kind }))).await;
+        let about = self.require(&task_id).await.ok();
+        let item = serde_json::json!({
+            "key": waiting.as_ref().map_or_else(|| format!("blocked:{run_id}"), |w| format!("blocked:{run_id}:{}", w.key())),
+            "kind": "blocked",
+            "scope": about.map(|t| t.scope),
+            "task_id": task_id,
+        });
+        let mut data = serde_json::json!({ "decision": kind, "reason": reason, "items": [item] });
+        if waiting.is_none() {
+            data["stale"] = true.into();
+        }
+        self.entry(id, TaskEntry::new("agent", DECISION_KIND, said).with_data(data)).await;
 
         let Some(waiting) = waiting else {
             self.entry(
@@ -352,32 +417,15 @@ impl L4Service<'_> {
         };
         match decision {
             Decision::Answer { text, reason, picked } => {
-                // The text is recorded: unlike a person's answer, it is a
-                // decision made on the owner's behalf, and the owner reads
-                // what was decided and why.
                 let answer = answered(Some(&waiting), &text, &picked)?;
-                self.entry(
-                    &task_id,
-                    TaskEntry::new("agent", ORCHESTRATOR_DECIDED_KIND, format!("the orchestrator answered: {answer}"))
-                        .in_run(&run_id)
-                        .with_data(serde_json::json!({ "decision_task": id, "answer": answer, "reason": reason })),
-                )
-                .await;
+                self.journal_answered(&task_id, &run_id, id, &answer, &reason).await;
                 Ok(Decided::Answer { task: task_id, text, picked, asked: waiting.key() })
             }
-            Decision::Escalate { reason, options, choice } => {
-                // The plain list an older CLI sends is taken as it always
-                // was: what does not fit a phone's row is left out.
-                let choice = choice
-                    .or_else(|| Choice::one_of(options.into_iter().filter(|o| !o.trim().is_empty()).take(choice::MAX_OPTIONS).collect()));
-                let options = choice.as_ref().map(|c| c.options.clone()).unwrap_or_default();
-                self.entry(
-                    &task_id,
-                    TaskEntry::new("agent", ORCHESTRATOR_ESCALATED_KIND, format!("the orchestrator escalated to the owner: {reason}"))
-                        .in_run(&run_id)
-                        .with_data(serde_json::json!({ "decision_task": id, "reason": reason, "options": options, "choice": choice })),
-                )
-                .await;
+            Decision::Settle { .. } => bad("a question is not settled"),
+            Decision::Escalate { reason, options, choice, tried, why, recommend, .. } => {
+                let choice = choice.or_else(|| plain_options(&options));
+                let handover = Handover { reason: reason.clone(), tried, why, recommend, choice: choice.clone() };
+                self.journal_escalated(&task_id, &run_id, id, &handover).await;
                 let run = self.require_run(&run_id).await?;
                 // Without options of its own, the owner gets the agent's.
                 let offered = choice.or(waiting.choice);
@@ -386,6 +434,73 @@ impl L4Service<'_> {
                 Ok(Decided::Escalated)
             }
         }
+    }
+
+    /// The question `item` is, while it still waits: its task, its run, and
+    /// the run's journal.
+    pub(crate) async fn question_behind(&self, item: &OwnerItem) -> Result<Option<(Task, Run, Waiting, Vec<TaskEntry>)>> {
+        let (true, Some(task), Some(run)) = (item.is_answerable(), &item.task_id, &item.run_id) else { return Ok(None) };
+        let Ok(waiting) = self.still_asking(task, run).await else { return Ok(None) };
+        let entries = self.state.store.run_entries(run, QUESTION_ENTRIES).await?;
+        // The key names the question, so another one since is another item.
+        let same = choice::question_key(&entries).is_some_and(|key| item.key.ends_with(&format!(":{key}")));
+        Ok(if same { Some((self.require(task).await?, self.require_run(run).await?, waiting, entries)) } else { None })
+    }
+
+    /// Whether an orchestrator has had `item`'s question before.
+    pub(crate) async fn handing(&self, item: &OwnerItem) -> Result<Handing> {
+        let Some((_, _, waiting, entries)) = self.question_behind(item).await? else { return Ok(Handing::Nothing) };
+        let kinds = [ORCHESTRATOR_ASKED_KIND, ORCHESTRATOR_DECIDED_KIND, ORCHESTRATOR_ESCALATED_KIND, ORCHESTRATOR_SILENT_KIND];
+        let Some(last) = entries.iter().rev().find(|e| e.at >= waiting.since && kinds.contains(&e.kind.as_str())) else {
+            return Ok(passed_on_before(&entries, waiting.since).map_or(Handing::Nothing, |outcome| Handing::Over(Some(outcome))));
+        };
+        let silent = || Handing::Over(Some(Outcome::Undecided { at: last.at, because: Undecided::Ended }));
+        Ok(match last.kind.as_str() {
+            ORCHESTRATOR_ESCALATED_KIND => Handing::Over(Some(Outcome::Escalated { at: last.at, handover: handover_of(last) })),
+            ORCHESTRATOR_SILENT_KIND => silent(),
+            ORCHESTRATOR_DECIDED_KIND => Handing::Over(None),
+            _ => match last.data.as_ref().and_then(|d| d.get("decision_task")?.as_str()) {
+                Some(id) if self.state.store.get(id).await?.is_some_and(|t| !t.is_settled()) => {
+                    Handing::Asked { task_id: id.to_string(), at: last.at }
+                }
+                _ => silent(),
+            },
+        })
+    }
+
+    /// On the blocked task: the orchestrator answered its question.
+    pub(crate) async fn journal_answered(&self, task: &str, run: &str, decider: &str, answer: &str, reason: &str) {
+        // The text is recorded: unlike a person's answer, it is a decision
+        // made on the owner's behalf, and the owner reads what was decided
+        // and why.
+        let entry = TaskEntry::new("agent", ORCHESTRATOR_DECIDED_KIND, format!("the orchestrator answered: {answer}"))
+            .in_run(run)
+            .with_data(serde_json::json!({ "decision_task": decider, "answer": answer, "reason": reason }));
+        self.entry(task, entry).await;
+    }
+
+    /// On the blocked task: the orchestrator left its question to the owner.
+    /// What it offers is what a pick's numbers mean from here on
+    /// (`choice::waiting`).
+    pub(crate) async fn journal_escalated(&self, task: &str, run: &str, decider: &str, handover: &Handover) {
+        let options = handover.choice.as_ref().map(|c| c.options.clone()).unwrap_or_default();
+        let mut data = serde_json::json!({
+            "decision_task": decider,
+            "reason": handover.reason,
+            "options": options,
+            "choice": handover.choice,
+        });
+        if let Some(tried) = &handover.tried {
+            data["tried"] = tried.clone().into();
+        }
+        if let Some(why) = handover.why {
+            data["why"] = why.as_str().into();
+        }
+        if let Some(recommend) = &handover.recommend {
+            data["recommend"] = recommend.clone().into();
+        }
+        let said = format!("the orchestrator escalated to the owner: {}", handover.reason);
+        self.entry(task, TaskEntry::new("agent", ORCHESTRATOR_ESCALATED_KIND, said).in_run(run).with_data(data)).await;
     }
 
     /// The question decision task `decider` was made for, while it is still
@@ -406,6 +521,7 @@ impl L4Service<'_> {
     /// leaves its question with the owner.
     pub(crate) async fn settle_decision(&self, run: &Run) {
         let Ok(Some(decider)) = self.state.store.get(&run.task_id).await else { return };
+        self.decision_task_ended(&decider, Utc::now()).await;
         let (Some(task_id), Some(run_id)) = (decider.labels.get(DECIDES_TASK), decider.labels.get(DECIDES_RUN)) else {
             return;
         };
@@ -492,15 +608,15 @@ impl L4Service<'_> {
     pub(crate) async fn escalated_question(&self, channel: &str, message: Option<i64>, run: Option<&str>) -> Result<Sent> {
         let since = Utc::now() - Duration::days(ANSWER_WINDOW_DAYS);
         let mut sent = self.state.store.entries_of_kinds(&[ESCALATION_SENT_KIND], since).await?;
-        sent.retain(|(_, entry)| {
-            entry.data.as_ref().and_then(|d| d.get("channel")?.as_str()) == Some(channel)
-                && run.is_none_or(|run| entry.run_id.as_deref() == Some(run))
-        });
+        sent.retain(|(_, entry)| entry.data.as_ref().and_then(|d| d.get("channel")?.as_str()) == Some(channel));
         let as_message = |entry: &TaskEntry| {
             let ids = entry.data.as_ref().and_then(|d| d.get("message_ids")?.as_array());
             message.is_some() && ids.is_some_and(|ids| ids.iter().any(|id| id.as_i64() == message))
         };
-        let at = sent.iter().rposition(|(_, entry)| as_message(entry)).or(run.and(sent.len().checked_sub(1)));
+        // The message first: a later attempt that asks the same goes on under
+        // it (`outbox_manager.rs`), and its buttons name the one before.
+        let of_run = || run.and_then(|run| sent.iter().rposition(|(_, entry)| entry.run_id.as_deref() == Some(run)));
+        let at = sent.iter().rposition(|(_, entry)| as_message(entry)).or_else(of_run);
         let (task, entry) = at.map(|at| sent.swap_remove(at)).ok_or_else(|| {
             FactoryError::TaskNotFound(match run {
                 Some(run) => format!("a question sent for run {run} on {channel}"),
@@ -534,7 +650,11 @@ impl L4Service<'_> {
         if task.bench_origin.is_some() {
             return Ok(Asking::Held);
         }
-        let owner = |why: Option<String>| Asking::Owner(Question { asked: waiting.key(), text: waiting.question.clone(), why });
+        let key = choice::question_key(&entries).unwrap_or_else(|| waiting.key());
+        let owner = |why: Option<String>| Asking::Owner(Question { asked: waiting.key(), key: key.clone(), text: waiting.question.clone(), why });
+        // Whose turn it is then is the outbox's to say, and what the
+        // orchestrator did with it is on the message.
+        let first = self.manager_goes_first();
         let owner_unless = |held: bool| if held { Asking::Held } else { owner(None) };
         let on_its_way = |since: DateTime<Utc>| now - since < Duration::seconds(ON_ITS_WAY_SECONDS);
         let said = |kinds: &[&str]| entries.iter().rev().find(|e| e.at >= waiting.since && kinds.contains(&e.kind.as_str()));
@@ -545,22 +665,23 @@ impl L4Service<'_> {
         if conversation(&task, &self.wiring.snapshot().config.channels).is_some() {
             return Ok(owner_unless(on_its_way(waiting.since) || said(&[ESCALATION_SENT_KIND]).is_some()));
         }
-        // `#463`, step 4, gives the orchestrator its turn inside the outbox,
-        // with a limit on it. Until then it is asked first exactly as without
-        // one, and the owner is told when it hands the question back.
+        // Without `manager_first:` the orchestrator is asked first exactly as
+        // without an outbox, and the owner is told when it hands the question
+        // back.
         let turn = said(&[ORCHESTRATOR_ASKED_KIND, ORCHESTRATOR_DECIDED_KIND, ORCHESTRATOR_ESCALATED_KIND, ORCHESTRATOR_SILENT_KIND]);
         let Some(turn) = turn else {
             return Ok(match self.orchestrator_for(&task).await? {
-                Ok(_) => owner_unless(on_its_way(waiting.since)),
+                Ok(_) => owner_unless(!first && on_its_way(waiting.since)),
                 Err(why) => owner(why),
             });
         };
         Ok(match turn.kind.as_str() {
             ORCHESTRATOR_ESCALATED_KIND => owner(waiting.escalated.clone()),
-            ORCHESTRATOR_SILENT_KIND => owner(Some(turn.message.clone())),
+            ORCHESTRATOR_SILENT_KIND => owner(Some(turn.message.clone()).filter(|_| !first)),
             // Decided: the answer is being typed. Still asking a minute
             // later, it did not get there.
             ORCHESTRATOR_DECIDED_KIND => owner_unless(on_its_way(turn.at)),
+            _ if first => owner(None),
             _ => match turn.data.as_ref().and_then(|d| d.get("decision_task")?.as_str()) {
                 Some(id) => owner_unless(self.state.store.get(id).await?.is_some_and(|t| !t.is_settled())),
                 None => owner(None),
@@ -598,12 +719,10 @@ impl L4Service<'_> {
         Ok(())
     }
 
-    /// Draw the buttons under `message` again, with `picked` ticked.
-    pub(crate) async fn redraw_ticks(&self, channel: &str, sent: &Sent, message: i64, picked: &[usize]) -> Result<()> {
-        let choice = sent
-            .waiting
-            .choice
-            .as_ref()
+    /// Draw the buttons under `message` again, with `picked` ticked. `about`
+    /// is what they name (`buttons`).
+    pub(crate) async fn redraw_ticks(&self, channel: &str, about: &str, choice: Option<&Choice>, message: i64, picked: &[usize]) -> Result<()> {
+        let choice = choice
             .filter(|c| c.multi)
             .ok_or_else(|| FactoryError::BadRequest("this question takes one answer, not several".into()))?;
         // Too few is not wrong yet; more than may be picked never becomes
@@ -614,7 +733,7 @@ impl L4Service<'_> {
         if picked.iter().any(|i| *i >= choice.options.len()) {
             return Err(FactoryError::BadRequest("that question has no such option".into()));
         }
-        self.wiring.l3().port().redraw_buttons(channel, message, buttons(&sent.run, choice, picked)).await
+        self.wiring.l3().port().redraw_buttons(channel, message, buttons(about, choice, picked)).await
     }
 
     /// `run_id`'s question, while it is still the one its task waits on: its
@@ -628,9 +747,46 @@ impl L4Service<'_> {
     }
 }
 
+/// The line an orchestrator's answer leaves on its decision task. Refused
+/// when it lacks its answer or its reason.
+pub(crate) fn answer_said(waiting: Option<&Waiting>, text: &str, reason: &str, picked: &[usize]) -> Result<String> {
+    let none = waiting.is_some_and(Waiting::takes_none);
+    if reason.trim().is_empty() || (text.trim().is_empty() && picked.is_empty() && !none) {
+        return Err(FactoryError::BadRequest("a decision needs its answer and its reason".into()));
+    }
+    Ok(format!("answered: {} -- {reason}", answered(waiting, text, picked)?))
+}
+
+/// The plain list an older CLI sends with an escalation, taken as it always
+/// was: what does not fit a phone's row is left out.
+pub(crate) fn plain_options(options: &[String]) -> Option<Choice> {
+    Choice::one_of(options.iter().filter(|o| !o.trim().is_empty()).take(choice::MAX_OPTIONS).cloned().collect())
+}
+
+/// What an orchestrator left to the owner before `since` in the same
+/// standstill: nobody has answered, and the agent has done nothing but ask
+/// again, in other words. It is the owner's already, and the orchestrator is
+/// not asked a second time. Its options were for the other wording.
+fn passed_on_before(entries: &[TaskEntry], since: DateTime<Utc>) -> Option<Outcome> {
+    for entry in entries.iter().rev().filter(|e| e.at < since) {
+        match entry.kind.as_str() {
+            ORCHESTRATOR_ESCALATED_KIND => {
+                let handover = Handover { choice: None, ..handover_of(entry) };
+                return Some(Outcome::Escalated { at: entry.at, handover });
+            }
+            ORCHESTRATOR_SILENT_KIND => return Some(Outcome::Undecided { at: entry.at, because: Undecided::Ended }),
+            "answer" | ORCHESTRATOR_DECIDED_KIND => return None,
+            "blocked" | "note" => {}
+            _ if entry.source == "agent" => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// A decision's answer as the blocked agent will read it, and as the journal
 /// keeps it. Refused when it picks what the question does not offer.
-fn answered(waiting: Option<&Waiting>, text: &str, picked: &[usize]) -> Result<String> {
+pub(crate) fn answered(waiting: Option<&Waiting>, text: &str, picked: &[usize]) -> Result<String> {
     match waiting {
         Some(waiting) if !picked.is_empty() || text.trim().is_empty() => {
             let (choice, picked) = waiting.pick(picked).map_err(FactoryError::BadRequest)?;
@@ -659,12 +815,14 @@ struct Shown<'a> {
     screen: Option<&'a str>,
     workdir: &'a str,
     policy: Option<&'a str>,
+    /// An escalation must give its reasons (`manager_first:`).
+    reasons: bool,
 }
 
 /// A decision task's instructions: the question and everything the
 /// orchestrator needs to decide it, and the two ways it may.
 fn decision_prompt(shown: &Shown<'_>) -> String {
-    let Shown { task, run, waiting, entries, screen, workdir, policy } = shown;
+    let Shown { task, run, waiting, entries, screen, workdir, policy, reasons } = shown;
     let question = &waiting.question;
     let mut out = String::from(
         "A Factory run is blocked on a question. Decide it on the owner's behalf, or escalate it to the owner. \
@@ -706,13 +864,18 @@ fn decision_prompt(shown: &Shown<'_>) -> String {
         ),
         None => (String::new(), ""),
     };
+    let (escalate, rules) = if *reasons {
+        (manager::how_to_escalate(None), format!("{} ", manager::ESCALATION_RULES))
+    } else {
+        ("\x20 factory decision escalate --reason \"<why the owner must decide>\" --option \"<choice>\" --option \"<choice>\"\n".into(), String::new())
+    };
     out.push_str(&format!(
         "\nIts working directory, to read: {workdir}\n\n\
          Decide with exactly one of these, then report done:\n\n\
          {pick}\
          \x20 factory decision answer \"<the answer, as the blocked agent should read it>\" --reason \"<why, with the evidence>\"\n\
-         \x20 factory decision escalate --reason \"<why the owner must decide>\" --option \"<choice>\" --option \"<choice>\"\n\n\
-         Escalate anything that would widen what the task is allowed to do -- merging outside its stated rule, \
+         {escalate}\n\
+         {rules}Escalate anything that would widen what the task is allowed to do -- merging outside its stated rule, \
          releasing, publishing, sending, spending, deleting -- and anything where reasonable owners could choose \
          differently and a wrong guess is costly. Give the owner two to four short options; when several of them may \
          be picked, add --multi, with --min and --max if it matters (up to twelve options).{or_theirs}\n"
@@ -720,7 +883,7 @@ fn decision_prompt(shown: &Shown<'_>) -> String {
     out
 }
 
-fn truncate(text: &str, chars: usize) -> String {
+pub(crate) fn truncate(text: &str, chars: usize) -> String {
     if text.chars().count() <= chars {
         return text.to_string();
     }
@@ -757,16 +920,17 @@ fn notice(title: &str, scope: &str, task_id: &str, attempt: u32, question: &str,
 
 /// The buttons under a question: one per option, each answering with it --
 /// or, where several may be picked, a row per option to tick, with `picked`
-/// ticked, and Send below them.
-pub(crate) fn buttons(run_id: &str, choice: &Choice, picked: &[usize]) -> Vec<Button> {
+/// ticked, and Send below them. `about` is the run that asked, or the owner
+/// message no run asked about (`#463`).
+pub(crate) fn buttons(about: &str, choice: &Choice, picked: &[usize]) -> Vec<Button> {
     let options = choice.options.iter().enumerate();
     if !choice.multi {
-        return options.map(|(i, text)| Button { text: text.clone(), data: format!("{ANSWER_BUTTON}:{run_id}:{i}"), row: false }).collect();
+        return options.map(|(i, text)| Button { text: text.clone(), data: format!("{ANSWER_BUTTON}:{about}:{i}"), row: false }).collect();
     }
     let mut out: Vec<Button> = options
         .map(|(i, text)| {
             let mark = if picked.contains(&i) { "☑" } else { "☐" };
-            Button { text: format!("{mark} {}. {text}", i + 1), data: Tick::data(run_id, Some(i), picked), row: true }
+            Button { text: format!("{mark} {}. {text}", i + 1), data: Tick::data(about, Some(i), picked), row: true }
         })
         .collect();
     let send = match picked.len() {
@@ -774,7 +938,7 @@ pub(crate) fn buttons(run_id: &str, choice: &Choice, picked: &[usize]) -> Vec<Bu
         0 => "Send".to_string(),
         n => format!("Send ({n})"),
     };
-    out.push(Button { text: send, data: Tick::data(run_id, None, picked), row: true });
+    out.push(Button { text: send, data: Tick::data(about, None, picked), row: true });
     out
 }
 
@@ -1048,6 +1212,10 @@ mod orchestrator_tests {
             reason: "merging outside the task's CLEAN rule widens its mandate".into(),
             options: vec!["Merge as-is".into(), "Suppress, then merge".into()],
             choice: None,
+            item: None,
+            tried: None,
+            why: None,
+            recommend: None,
         };
         assert!(matches!(engine.l4_service().resolve_decision(&decision, escalate).await.unwrap(), Decided::Escalated));
         assert!(runtime.typed.lock().unwrap().is_empty(), "nothing is answered");
@@ -1121,14 +1289,15 @@ mod orchestrator_tests {
             let decision = engine.l4_service().on_blocked(&run.id).await.unwrap();
 
             let bad = Choice { options: vec!["only one".into()], ..three(false) };
-            let escalate = |choice| Decision::Escalate { reason: "yours to weigh".into(), options: Vec::new(), choice };
+            let escalate = |choice| Decision::Escalate {
+                reason: "yours to weigh".into(), options: Vec::new(), choice, item: None, tried: None, why: None, recommend: None };
             assert!(engine.l4_service().resolve_decision(&decision, escalate(Some(bad))).await.is_err(), "refused, and not used up");
             assert!(matches!(engine.l4_service().resolve_decision(&decision, escalate(offered)).await.unwrap(), Decided::Escalated));
 
             let item = inbox_item(&engine, &task).await;
             assert_eq!(item.choice(), Some(expected));
             assert!(item.reason.contains("the orchestrator escalated it: yours to weigh"), "{}", item.reason);
-            let pick = Request::TaskAnswer { id: task.id.clone(), text: String::new(), picked: vec![1], asked: item.asked, reason: None };
+            let pick = Request::TaskAnswer { id: task.id.clone(), text: String::new(), picked: vec![1], asked: item.asked, reason: None, always: false };
             assert!(matches!(engine.handle_request(pick).await, Response::Ok { .. }));
             assert_eq!(runtime.typed.lock().unwrap()[0], answer);
             std::fs::remove_dir_all(root).ok();

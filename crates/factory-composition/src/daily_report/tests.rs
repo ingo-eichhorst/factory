@@ -40,6 +40,7 @@ fn message(id: &str, class: Class, scope: &str, title: &str) -> OwnerMessage {
         recommendation: None,
         tried: None,
         why_owner: None,
+        also_of: Vec::new(),
     };
     OwnerMessage::new(item, class, ago(300))
 }

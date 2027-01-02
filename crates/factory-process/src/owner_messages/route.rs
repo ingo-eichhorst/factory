@@ -177,7 +177,7 @@ fn stands_in(message: &OwnerMessage, route: &Route) -> Option<(String, DateTime<
 /// -- a bundle time the daemon was not running for is made up once -- and
 /// never inside quiet hours its route respects, not even then.
 pub fn next_due(message: &OwnerMessage, config: &Notifications, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    if !message.is_open() || message.state == State::WithManager {
+    if !message.is_open() || message.state == State::WithManager || message.is_dealt_with() {
         return None;
     }
     let route = route_of(message, config);
@@ -263,7 +263,9 @@ pub fn batches(messages: &[OwnerMessage], config: &Notifications, now: DateTime<
             instead.entry((&way.send, fallback)).or_default().push(message);
             continue;
         }
-        if message.item.choice.is_some() {
+        // A list shows neither options nor what the manager says to it, and
+        // no reply could say which of it is meant.
+        if message.item.choice.is_some() || message.item.why_owner.is_some() {
             alone.push((message, route));
             continue;
         }
@@ -373,8 +375,9 @@ pub fn send_id(channel: &str, members: &[&OwnerMessage]) -> String {
 /// The send went out on `channel`; `told` when it carried the message's own
 /// words and not only that something is waiting.
 pub fn went(message: &mut OwnerMessage, channel: &str, told: bool, now: DateTime<Utc>) {
-    // A reminder that was under way when the first one was read.
-    if message.state != State::Read {
+    // A reminder that was under way when the first one was read, or a send
+    // when the owner answered somewhere else.
+    if !matches!(message.state, State::Read | State::Answered) {
         message.state = State::Sent;
     }
     message.on_its_way = None;
@@ -447,7 +450,9 @@ fn bounced(message: &mut OwnerMessage, way: OnItsWay, error: &str, config: &Noti
             message.sends = message.sends.saturating_sub(1);
             message.rounds = message.rounds.saturating_sub(1);
             if message.sends == 0 {
-                message.state = State::Waiting;
+                if message.state != State::Answered {
+                    message.state = State::Waiting;
+                }
                 message.last_sent_at = None;
                 message.channel = None;
             }
@@ -479,14 +484,16 @@ pub fn did_not_go(message: &mut OwnerMessage, error: &str, now: DateTime<Utc>) {
         // try; otherwise it stays in the list as failed.
         message.attempts = 0;
         message.rounds += 1;
-        message.state = State::Failed;
+        if message.state != State::Answered {
+            message.state = State::Failed;
+        }
     }
 }
 
 /// The routes were changed: what never arrived is tried again from the
 /// start, now that there may be a channel that works.
 pub fn try_again(message: &mut OwnerMessage) -> bool {
-    if !message.is_open() || message.sends > 0 || (message.attempts == 0 && message.state != State::Failed) {
+    if !message.is_open() || message.is_dealt_with() || message.sends > 0 || (message.attempts == 0 && message.state != State::Failed) {
         return false;
     }
     message.state = State::Waiting;
@@ -750,6 +757,16 @@ mod tests {
     }
 
     #[test]
+    fn what_the_manager_escalated_is_no_line_in_a_bundle() {
+        let config = config("routes: { question: { channel: phone }, update: { channel: phone, send: { at: [\"12:00\"] } } }");
+        let mut messages = ["a", "b", "c"].map(|k| message(k, Class::Update, "2026-11-02T08:00:00Z"));
+        messages[1].item.why_owner = Some("it costs money".into());
+        let sent = batches(&messages, &config, at("2026-11-02T12:00:00Z"));
+        let of: Vec<_> = sent.iter().map(|b| (b.shape, b.ids.join(""))).collect();
+        assert_eq!(of, [(Shape::Single, "b".to_string()), (Shape::List, "ac".to_string())]);
+    }
+
+    #[test]
     fn what_goes_to_different_places_is_not_one_list() {
         let config = config("burst: 1\nroutes: { question: { channel: phone }, urgent: { channel: mail } }");
         let messages: Vec<_> = [("a", Class::Question), ("b", Class::Question), ("u", Class::Urgent), ("v", Class::Urgent)]
@@ -858,6 +875,7 @@ mod tests {
             channel: way.channel,
             message_ids: vec![message.id.clone()],
             digests: Vec::new(),
+            offers: Vec::new(),
             channel_ids: Vec::new(),
             reminder: 0,
             at: way.at,
@@ -963,6 +981,24 @@ mod tests {
         assert_eq!((asked.state, next_due(&asked, &config, at("2026-11-02T12:00:00Z"))), (State::Read, None));
         reported(&mut asked, &second, true, None, &config, at("2026-11-02T10:03:00Z"));
         assert_eq!((asked.state, asked.sends), (State::Read, 2), "the reminder went all the same, and it is still read");
+    }
+
+    /// The owner answered elsewhere while the bridge had it in its hands.
+    #[test]
+    fn what_was_answered_stays_so_whatever_is_reported_of_it_afterwards() {
+        let config = bridged();
+        let mut asked = with_the_bridge("q", "2026-11-02T09:00:00Z");
+        let report = |state| Send { state, ..send(&with_the_bridge("q", "2026-11-02T09:00:00Z"), state) };
+        asked.state = State::Answered;
+        for (state, error) in [(SendState::Sent, None), (SendState::Delivered, None), (SendState::Read, None), (SendState::Failed, Some("error 22"))] {
+            reported(&mut asked, &report(state), true, error, &config, at("2026-11-02T09:01:00Z"));
+            assert_eq!((asked.state, next_due(&asked, &config, at("2026-11-02T18:00:00Z"))), (State::Answered, None), "{state:?}");
+        }
+        for _ in 0..=RETRY_MINUTES.len() {
+            did_not_go(&mut asked, "refused", at("2026-11-02T09:02:00Z"));
+        }
+        asked.attempts = 1;
+        assert!(!try_again(&mut asked) && asked.state == State::Answered);
     }
 
     #[test]

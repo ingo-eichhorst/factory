@@ -8,6 +8,9 @@
 //! what is due, hand it down to L3 (`Commands<L4, L3Port>`), which passes it
 //! to the channel's owner in L2, and write down what became of it.
 //!
+//! With `manager_first:` the orchestrator has a message before the owner:
+//! whose turn each one is, and what becomes of it, is `outbox_manager.rs`.
+//!
 //! A channel with a bridge takes a message into its queue and says later how
 //! far it got. That is read, not told: every pass begins with
 //! `ChannelDeliveriesFact`. What did not go within `fallback_after` is taken
@@ -22,6 +25,7 @@
 //! the message's own row, which `factory notifications list` shows the owner.
 
 use crate::l4_service::L4Service;
+use crate::outbox_manager::Turns;
 use chrono::{DateTime, Duration, Utc};
 use factory_agents::dispatch::Channels;
 use factory_core::error::{FactoryError, Result};
@@ -33,6 +37,7 @@ use factory_environment::channels::{self as ch, ChannelDecl, Outgoing, Receipt, 
 use factory_kernel::{ChannelDeliveriesFact, DeliveryState, ScopeTree};
 use factory_process::owner_messages::config::{Notifications, SendTiming};
 use factory_process::owner_messages::render::{self, Frame, Shown};
+use factory_process::owner_messages::replies::Asks;
 use factory_process::owner_messages::route::{self, Batch, Shape};
 use factory_process::owner_messages::store::OwnerMessageStore;
 use factory_process::owner_messages::sync::{self, Change, Gathered};
@@ -54,7 +59,7 @@ pub(crate) struct Outbox {
     /// Held while rows are read, changed and written back, and never while
     /// something is being sent: `factory notify owner` does not wait for a
     /// channel that hangs.
-    edit: tokio::sync::Mutex<()>,
+    pub(crate) edit: tokio::sync::Mutex<()>,
     /// One reader of what the bridges reported: a pass, or a reply that
     /// cannot wait for one.
     follow: tokio::sync::Mutex<()>,
@@ -65,11 +70,22 @@ pub(crate) struct Outbox {
     pub(crate) report: tokio::sync::Mutex<()>,
     /// Something was put in, or the routes were changed: look now.
     wake: tokio::sync::Notify,
+    /// One writer of the orchestrator's policy file at a time.
+    pub(crate) policy: std::sync::Mutex<()>,
 }
 
 impl Outbox {
     pub(crate) fn new(store: OwnerMessageStore) -> Self {
-        Self { store, pass: Default::default(), edit: Default::default(), follow: Default::default(), replies: Default::default(), report: Default::default(), wake: Default::default() }
+        Self {
+            store,
+            pass: Default::default(),
+            edit: Default::default(),
+            follow: Default::default(),
+            replies: Default::default(),
+            report: Default::default(),
+            wake: Default::default(),
+            policy: Default::default(),
+        }
     }
 }
 
@@ -82,20 +98,26 @@ impl crate::engine::Engine {
     }
 }
 
+/// `scope` with every scope it is nested in.
+pub(crate) fn lineage(scopes: &ScopeTree, scope: &str) -> Vec<String> {
+    let Ok(node) = scopes.scope(scope) else { return vec![scope.to_string()] };
+    std::iter::once(node).chain(scopes.ancestors_of(node)).map(|s| s.name.clone()).collect()
+}
+
 /// The block in effect, and what of the instance it is read against.
 pub(crate) struct Setup {
     pub(crate) config: Notifications,
     pub(crate) channels: Vec<ChannelDecl>,
     pub(crate) scopes: ScopeTree,
     pub(crate) sensitive: Vec<String>,
+    /// What the orchestrator is kept out of; `None` without one.
+    kept_out: Option<Vec<String>>,
 }
 
 impl Setup {
     /// `scope` with every scope it is nested in.
     fn lineage(&self, scope: Option<&str>) -> Vec<String> {
-        let Some(name) = scope else { return Vec::new() };
-        let Ok(node) = self.scopes.scope(name) else { return vec![name.to_string()] };
-        std::iter::once(node).chain(self.scopes.ancestors_of(node)).map(|s| s.name.clone()).collect()
+        scope.map(|name| lineage(&self.scopes, name)).unwrap_or_default()
     }
 
     fn class_for(&self, item: &OwnerItem) -> Class {
@@ -104,12 +126,20 @@ impl Setup {
 
     /// Whether `channel` may say of `message` only that it is there.
     pub(crate) fn reduced(&self, message: &OwnerMessage, channel: Option<&ChannelDecl>) -> bool {
-        self.counts_only(message.item.scope.as_deref(), channel)
+        let mut scopes = message.item.scope.iter().chain(&message.item.also_of);
+        scopes.any(|s| self.counts_only(Some(s), channel))
     }
 
     /// Whether `channel` may say of `scope` only that there is something.
     pub(crate) fn counts_only(&self, scope: Option<&str>, channel: Option<&ChannelDecl>) -> bool {
         channel.is_none_or(|c| c.sensitive() == Sensitive::Reduced) && self.lineage(scope).iter().any(|s| self.sensitive.contains(s))
+    }
+
+    /// Whether the orchestrator carries out what the owner says about `item`.
+    /// What a run asked is its agent's to hear, and no business of its.
+    pub(crate) fn carries_out(&self, item: &OwnerItem) -> bool {
+        let kept = |out: &Vec<String>| item.scope.iter().chain(&item.also_of).any(|s| self.lineage(Some(s)).iter().any(|s| out.contains(s)));
+        matches!(Asks::of(item), Asks::Decision(_)) && self.kept_out.as_ref().is_some_and(|out| !kept(out))
     }
 
     /// `href` as an address the owner can open from anywhere, when one is set.
@@ -136,15 +166,21 @@ impl Setup {
         let (text, buttons) = match (shape, shown.as_slice()) {
             (Shape::Single, [one]) => {
                 let item = &one.message.item;
-                let buttons = match &item.run_id {
-                    // A press is answered by the gateway that takes the
-                    // channel's messages in; without one it would do nothing.
-                    Some(run) if item.is_answerable() && !one.reduced && channel.is_some_and(|c| c.inbound.is_some()) => {
-                        item.choice.as_ref().map(|c| crate::escalation::buttons(run, c, &[])).unwrap_or_default()
-                    }
+                let carries_out = self.carries_out(item);
+                // What a press names: the run that asked, or the message
+                // nobody had asked about.
+                let about = match &item.run_id {
+                    Some(run) if item.is_answerable() => Some(run),
+                    _ => carries_out.then_some(&one.message.id),
+                };
+                // A press is answered by the gateway that takes the channel's
+                // messages in; without one it would do nothing.
+                let pressed = !one.reduced && channel.is_some_and(|c| c.inbound.is_some());
+                let buttons = match (about, &item.choice) {
+                    (Some(about), Some(choice)) if pressed => crate::escalation::buttons(about, choice, &[]),
                     _ => Vec::new(),
                 };
-                (render::single(*one, &self.frame(channel, !buttons.is_empty(), instead_of)), buttons)
+                (render::single(*one, &Frame { carries_out, ..self.frame(channel, !buttons.is_empty(), instead_of) }), buttons)
             }
             _ => (render::list(&shown, &self.frame(channel, false, instead_of)), Vec::new()),
         };
@@ -194,9 +230,10 @@ impl L4Service<'_> {
         let config = snapshot.config.notifications.clone()?;
         // Unless the block says otherwise, what the orchestrator is kept out
         // of is not for a channel's provider to read either.
-        let excluded = || snapshot.config.daemon.orchestrator.as_ref().map(|o| o.exclude.clone()).unwrap_or_default();
-        let sensitive = config.sensitive.clone().unwrap_or_else(excluded);
-        Some(Setup { config, channels: snapshot.config.channels.clone(), scopes: snapshot.scope_tree(), sensitive })
+        let orchestrator = snapshot.config.daemon.orchestrator.as_ref();
+        let sensitive = config.sensitive.clone().unwrap_or_else(|| orchestrator.map(|o| o.exclude.clone()).unwrap_or_default());
+        let kept_out = orchestrator.filter(|o| o.enabled).map(|o| o.exclude.clone());
+        Some(Setup { config, channels: snapshot.config.channels.clone(), scopes: snapshot.scope_tree(), sensitive, kept_out })
     }
 
     fn no_outbox() -> FactoryError {
@@ -229,12 +266,14 @@ impl L4Service<'_> {
 
     /// Bring the outbox up to date with what the sources say, and send what
     /// is due. Does nothing without a `notifications:` block, and writes
-    /// nothing when nothing changed.
-    pub(crate) async fn outbox_pass(&self, gathered: Gathered, now: DateTime<Utc>) -> Result<()> {
-        let Some(setup) = self.setup() else { return Ok(()) };
+    /// nothing when nothing changed. The decision tasks it made for the
+    /// orchestrator, for the caller to start.
+    pub(crate) async fn outbox_pass(&self, gathered: Gathered, now: DateTime<Utc>) -> Result<Vec<String>> {
+        let Some(setup) = self.setup() else { return Ok(Vec::new()) };
         let _pass = self.state.outbox.pass.lock().await;
         self.follow_deliveries(&setup, now).await?;
-        let open = self.bring_up_to_date(&setup, &gathered, now).await?;
+        let (open, turns) = self.bring_up_to_date(&setup, &gathered, now).await?;
+        let start = self.ask(turns).await;
         let by_id: BTreeMap<&str, &OwnerMessage> = open.iter().map(|m| (m.id.as_str(), m)).collect();
         // A mail server may take minutes to say no, and whatever is behind it
         // waits: what is urgent goes first, and of that what goes by chat.
@@ -251,7 +290,7 @@ impl L4Service<'_> {
             self.send_batch(&setup, &batch, &members, now).await?;
         }
         self.state.outbox.store.prune(now - Duration::days(sync::KEEP_DAYS)).await?;
-        Ok(())
+        Ok(start)
     }
 
     /// What the bridges reported since the last pass, on the sends it is
@@ -368,11 +407,16 @@ impl L4Service<'_> {
         Ok(true)
     }
 
-    /// Nobody has to hear any more what these were, or has read it: what of
-    /// them a bridge still has to send is not sent.
+    /// Nobody has to hear any more what these were -- they are over, read,
+    /// answered, or the orchestrator settled them: what of them a bridge still
+    /// has to send is not sent. Nor is what waits again under another text,
+    /// which then goes out as that.
     async fn recall_the_needless(&self, setup: &Setup, known: &[OwnerMessage], rows: &BTreeMap<String, OwnerMessage>, now: DateTime<Utc>) -> Result<()> {
         let waiting = |m: &&OwnerMessage| m.on_its_way.as_ref().is_some_and(|w| w.leg == Leg::Queued);
-        let needed = |m: &OwnerMessage| rows.get(&m.id).is_some_and(|r| r.is_open() && !matches!(r.state, State::Read | State::Answered));
+        let under_way = |m: &OwnerMessage| m.on_its_way.as_ref().map(|w| w.delivery.clone());
+        let needed = |m: &OwnerMessage| {
+            rows.get(&m.id).is_some_and(|r| r.is_open() && r.state != State::Read && !r.is_dealt_with() && under_way(r) == under_way(m))
+        };
         let queued: Vec<&OwnerMessage> = known.iter().filter(|m| m.is_open()).filter(waiting).collect();
         let kept: BTreeSet<&str> = queued.iter().filter(|m| needed(m)).filter_map(|m| Some(m.on_its_way.as_ref()?.delivery.as_str())).collect();
         let needless: BTreeMap<&str, &OnItsWay> =
@@ -383,8 +427,9 @@ impl L4Service<'_> {
         Ok(())
     }
 
-    /// The open messages after one look at the sources.
-    async fn bring_up_to_date(&self, setup: &Setup, gathered: &Gathered, now: DateTime<Utc>) -> Result<Vec<OwnerMessage>> {
+    /// The open messages after one look at the sources, and what there is to
+    /// do about the orchestrator's.
+    async fn bring_up_to_date(&self, setup: &Setup, gathered: &Gathered, now: DateTime<Utc>) -> Result<(Vec<OwnerMessage>, Turns)> {
         let edit = self.state.outbox.edit.lock().await;
         let known = self.state.outbox.store.known(now - Duration::minutes(sync::FLAP_MINUTES)).await?;
         let mut changes = sync::sync(&known, gathered, &|item| setup.class_for(item), now);
@@ -396,9 +441,17 @@ impl L4Service<'_> {
                 }
             }
         }
+        // Only a new question can be one that was asked before, and then the
+        // look goes further back.
+        let mut taken = Vec::new();
+        if changes.iter().any(|c| matches!(c, Change::Queued(m) if m.item.is_answerable())) {
+            let earlier = self.state.outbox.store.known(now - Duration::days(sync::SAME_QUESTION_DAYS)).await?;
+            taken = sync::same_question(&mut changes, &earlier, now);
+        }
 
         let mut rows: BTreeMap<String, OwnerMessage> = known.iter().filter(|m| m.is_open()).map(|m| (m.id.clone(), m.clone())).collect();
         rows.extend(changes.iter().map(|c| (c.message().id.clone(), c.message().clone())));
+        let turns = self.turns(&changes, &taken, &mut rows, now).await?;
         for message in rows.values_mut() {
             message.due_at = route::next_due(message, &setup.config, now);
         }
@@ -416,8 +469,9 @@ impl L4Service<'_> {
                 Change::Refreshed(_) => {}
             }
         }
+        self.journal_turns(&turns, &rows).await;
         self.recall_the_needless(setup, &known, &rows, now).await?;
-        Ok(rows.into_values().filter(OwnerMessage::is_open).collect())
+        Ok((rows.into_values().filter(OwnerMessage::is_open).collect(), turns))
     }
 
     async fn journal_queued(&self, message: &OwnerMessage, back: bool) {
@@ -503,6 +557,7 @@ impl L4Service<'_> {
                 channel: channel.to_string(),
                 message_ids: batch.ids.clone(),
                 digests: members.iter().map(|m| m.digest.clone()).collect(),
+                offers: members.iter().map(|m| m.item.offer()).collect(),
                 channel_ids: Vec::new(),
                 reminder: members.iter().map(|m| m.sends).max().unwrap_or_default(),
                 at: now,

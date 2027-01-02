@@ -65,6 +65,11 @@ pub(crate) fn rig(block: &str) -> Rig {
 
 /// The same with another root config: what `edit` makes of it.
 pub(crate) fn rig_with(block: &str, edit: impl FnOnce(String) -> String) -> Rig {
+    rig_changed(block, edit, |_, _| {})
+}
+
+/// [`rig_with`], with the config changed once it is read.
+fn rig_changed(block: &str, edit: impl FnOnce(String) -> String, change: impl FnOnce(&std::path::Path, &mut Config)) -> Rig {
     let bot = FakeBotApi::start();
     let root = std::env::temp_dir().join(format!("factory-outbox-{}", uuid::Uuid::new_v4()));
     for dir in [".factory", "projects/demo", "projects/private"] {
@@ -98,6 +103,7 @@ pub(crate) fn rig_with(block: &str, edit: impl FnOnce(String) -> String) -> Rig 
         let scope: Scope = serde_yaml_ng::from_str(&format!("id: {name}-id\nname: {name}\npath: projects/{name}\nruntime: quiet\n")).unwrap();
         config.scopes.push(scope);
     }
+    change(&root, &mut config);
     config.validate().unwrap();
     let database = root.join(".factory/factory.sqlite");
     let store: Arc<dyn factory_core::adapter::TaskStore> = Arc::new(SqliteStore::open(&database).unwrap());
@@ -131,6 +137,7 @@ pub(crate) fn item(key: &str, class: Class, since: &str) -> OwnerItem {
         recommendation: None,
         tried: None,
         why_owner: None,
+        also_of: Vec::new(),
     }
 }
 
@@ -981,3 +988,8 @@ async fn without_the_block_there_is_no_outbox_and_nothing_is_sent_or_written() {
         other => panic!("{other:?}"),
     }
 }
+
+// ========================================================== the manager first
+
+#[path = "outbox_manager_tests.rs"]
+pub(crate) mod manager;

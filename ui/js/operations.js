@@ -51,6 +51,7 @@ import {
   bulkOffers,
   capGroups,
   bulkPreview,
+  canBeRule,
   capacityText,
   cfdGeometry,
   dayLabel,
@@ -164,6 +165,17 @@ export function showOperations() {
   reportScope = state.scope;
   seenBaseline = storageRead(reportScope);
   loadOperations();
+}
+
+/// The standing rules, for the answer dialog's checkbox (#463). Without them
+/// -- no daemon that has them, or a policy file it cannot read -- there is no
+/// checkbox, and an answer is an answer.
+export async function loadRules() {
+  try {
+    state.rules = (await api("/api/rules")).rules || null;
+  } catch {
+    state.rules = null;
+  }
 }
 
 /// `onHide`: this is now what was last looked at.
@@ -714,6 +726,7 @@ export function openActionDialog(action, row, onDone = loadOperations, ticked = 
   // What the question offers (#463): picked here, with the text as a note;
   // or the text alone, as the answer to any other question.
   const choice = needsText ? choiceOf(row) : null;
+  const mayAlways = needsText && canBeRule(state.rules, row);
   const reasonNote = needsText
     ? "optional — journaled as an intervention, with who answered"
     : "optional — journaled with who asked";
@@ -728,6 +741,7 @@ export function openActionDialog(action, row, onDone = loadOperations, ticked = 
         <textarea id="oa-text" rows="3"></textarea>` : ""}
       <label for="oa-reason">Reason <span class="sub" style="text-transform:none">${esc(reasonNote)}</span></label>
       <textarea id="oa-reason" rows="2"></textarea>
+      ${mayAlways ? `<label class="checkrow"><input type="checkbox" id="oa-always"><span>Always do it this way — your answer becomes a standing rule for the orchestrator, in its policy file</span></label>` : ""}
       <div class="err" id="oa-err" role="alert"></div>
       <div class="row-btns" style="margin-top:16px">
         <button class="btn ${action === "cancel" ? "danger" : "primary"}" id="oa-confirm">${esc(actionLabel(action))}</button>
@@ -737,7 +751,7 @@ export function openActionDialog(action, row, onDone = loadOperations, ticked = 
   // Nothing ticked is never sent as "none of them" from here: the button
   // does not say so, as the Inbox's own does.
   const picked = () => [...($("oa-picks")?.querySelectorAll("input:checked") || [])].map((box) => Number(box.value));
-  const values = () => ({ reason: $("oa-reason").value, text: needsText ? $("oa-text").value : "", ...(choice && picked().length ? { picked: picked() } : {}) });
+  const values = () => ({ reason: $("oa-reason").value, text: needsText ? $("oa-text").value : "", ...(choice && picked().length ? { picked: picked() } : {}), ...(mayAlways && $("oa-always").checked ? { always: true } : {}) });
   const go = $("oa-confirm");
   // While a request is out the button stays off, whatever is typed: an
   // answer sent twice is typed into the agent's session twice.
