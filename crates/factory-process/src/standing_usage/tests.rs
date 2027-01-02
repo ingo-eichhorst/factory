@@ -334,6 +334,32 @@ async fn use_of_a_process_that_goes_without_a_conversation_is_missing_for_good()
 }
 
 #[tokio::test]
+async fn a_conversation_of_a_run_is_what_a_process_was_only_when_it_was_not_there_before() {
+    let run = |from, to| {
+        vec![RunReading {
+            first: Some((at(from), used("shared", 10, 0.1))),
+            last: (at(to), used("shared", 20, 0.2)),
+            open: true,
+        }]
+    };
+    let shared = || used("shared", 20, 0.2);
+
+    // Listed beside it from the start, so what the process used is gone.
+    let books = Books::new();
+    books.read_beside(reading(5, vec![shared(), used("proc-42", 50, 0.5)]), run(3, 5)).await;
+    books.read_beside(silent(15), run(3, 15)).await;
+    books.read_beside(reading(25, vec![shared()]), run(3, 25)).await;
+    let notes = |rows: Vec<StandingUsage>| rows.iter().any(|row| row.notes.contains(UNNAMED));
+    assert!(notes(books.rows().await), "{:?}", books.rows().await);
+
+    // Listed in its place, it is the run's now.
+    let books = Books::new();
+    books.read(reading(5, vec![used("proc-42", 50, 0.5)])).await;
+    books.read_beside(reading(25, vec![shared()]), run(6, 25)).await;
+    assert!(!notes(books.rows().await), "{:?}", books.rows().await);
+}
+
+#[tokio::test]
 async fn booking_begins_once_and_an_older_reading_changes_nothing() {
     let dir = std::env::temp_dir().join(format!("factory-standing-usage-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();

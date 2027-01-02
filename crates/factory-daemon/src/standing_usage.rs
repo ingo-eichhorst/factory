@@ -504,6 +504,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_instance_added_while_a_rename_waits_is_not_moved_unheld() {
+        // Added while the rename waits for the first one, and while it asks
+        // the first one what it used.
+        for asking in [false, true] {
+            let (engine, stub, root) = scaled_engine("- name: keeper\n  harness: configured\n  lifetime: permanent\n");
+            let marker = std::fs::read_to_string(config_file(&root)).unwrap();
+            engine.l3_service().reconcile_agents().await;
+            stub.set_status(KEEPER, RuntimeStatus::Idle);
+            stub.set_usage_hanging(KEEPER, asking);
+            let busy = if asking { None } else { Some(engine.l3.lifecycle.hold(KEEPER).await) };
+            let renaming = tokio::spawn({
+                let engine = engine.clone();
+                let rename = Request::AgentRename { scope: "demo".into(), from: "keeper".into(), to: "warden".into() };
+                async move { engine.handle_request(rename).await }
+            });
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let second = "demo/keeper#2";
+            let first = engine.l3.agents.get_agent(KEEPER).await.unwrap().unwrap();
+            let mut added = first.as_instance(2);
+            (added.state, added.session) = (factory_core::agent::AgentState::Ready, None);
+            engine.l3.agents.put_agent(&added).await.unwrap();
+            let _starting = engine.l3.lifecycle.try_hold(second).expect("nobody has it yet");
+            drop(busy);
+            match renaming.await.unwrap() {
+                Response::Error { message, .. } => assert!(message.contains(second), "{message}"),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(std::fs::read_to_string(config_file(&root)).unwrap(), marker);
+            assert!(stub.stopped_handles().is_empty());
+            assert!(engine.l3.agents.get_agent(second).await.unwrap().is_some());
+            std::fs::remove_dir_all(root).ok();
+        }
+    }
+
+    #[tokio::test]
     async fn one_slow_session_costs_a_rename_only_its_own_reading() {
         let (engine, stub, root) =
             scaled_engine("- name: keeper\n  harness: configured\n  lifetime: permanent\n  instances: 2\n");

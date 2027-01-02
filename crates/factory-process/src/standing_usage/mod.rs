@@ -86,6 +86,10 @@ pub struct StandingUsage {
     /// with figures that are in no count yet.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub unnamed: BTreeSet<String>,
+    /// The conversations an open run already had beside them. They have no
+    /// mark to be known by, and none of them is what a process turns out to be.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub beside: BTreeSet<String>,
 }
 
 impl StandingUsage {
@@ -107,6 +111,7 @@ impl StandingUsage {
             lost: Gaps::default(),
             notes: BTreeSet::new(),
             unnamed: BTreeSet::new(),
+            beside: BTreeSet::new(),
         }
     }
 
@@ -208,8 +213,8 @@ pub fn book(
     row.at = reading.at;
     row.source = reading.usage.source.clone();
     // The agent's newest word on what it could not say.
-    let (said, unnamed) = newest
-        .map(|newest| ((newest.hour, newest.unknown.is_some(), newest.open), newest.unnamed))
+    let (said, unnamed, beside) = newest
+        .map(|newest| ((newest.hour, newest.unknown.is_some(), newest.open), newest.unnamed, newest.beside))
         .unwrap_or_default();
 
     let Some(usage) = &reading.usage.value else {
@@ -218,8 +223,9 @@ pub fn book(
         if reading.ended && !marks.values().any(|mark| mark.in_session && mark.session == reading.started_at) {
             row.lose(Gaps::BOTH, NEVER_READ);
         }
-        row.unnamed = unnamed.clone();
+        (row.unnamed, row.beside) = (unnamed.clone(), beside);
         if reading.ended && !std::mem::take(&mut row.unnamed).is_empty() {
+            row.beside.clear();
             row.lose(Gaps::BOTH, UNNAMED);
         }
         // Said once an hour while it lasts, so that every window somebody
@@ -231,6 +237,7 @@ pub fn book(
     row.unknown = None;
     row.open = Gaps::default();
     row.unnamed.clear();
+    row.beside.clear();
 
     let mut listed = BTreeSet::new();
     let mut appeared = 0;
@@ -246,10 +253,11 @@ pub fn book(
         }
         listed.insert(now.session_id.as_str());
         let followed = marks.get(&now.session_id).is_some_and(|mark| mark.in_session && mark.agent == reading.subject);
-        appeared += usize::from(!followed);
+        appeared += usize::from(!followed && !beside.contains(&now.session_id));
         let read_by_runs = runs.get(&now.session_id).map(Vec::as_slice).unwrap_or_default();
         if read_by_runs.iter().any(|run| run.open) {
             // The run books it, up to its own end.
+            row.beside.insert(now.session_id.clone());
             continue;
         }
         let mark = marks.entry(now.session_id.clone()).or_insert_with(|| Mark {
@@ -302,11 +310,15 @@ pub fn book(
         row.lose(open, NEVER_KNOWN);
         row.unnamed.clear();
     }
+    if row.unnamed.is_empty() {
+        row.beside.clear();
+    }
 
     let keep = grew(&before, &row)
         || row.lost != before.lost
         || (said.1, said.2) != (false, row.open)
-        || row.unnamed != unnamed;
+        || row.unnamed != unnamed
+        || row.beside != beside;
     (keep.then_some(row), marks.into_values().collect())
 }
 

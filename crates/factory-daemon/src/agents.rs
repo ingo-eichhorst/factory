@@ -20,6 +20,7 @@ use factory_core::event::Event;
 use factory_core::task::SessionRef;
 use factory_core::usage::SessionUsage;
 use factory_kernel::{Observed, StandingAgentUsage};
+use std::collections::HashMap;
 
 use crate::engine::append_declared_args;
 use crate::l3_service::{Asker, L3Service, Presence};
@@ -1803,20 +1804,29 @@ impl L3Service<'_> {
     }
 
     /// Hold every instance of `from`, so that nobody else starts, stops or
-    /// reads one until all of them have moved. One that somebody is in the
-    /// middle of is not waited for long: no run starts during a rename.
-    async fn hold_for_rename(&self, scope: &str, from: &str) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>> {
-        let mut held = Vec::new();
-        for row in self.instances_of(scope, from).await? {
-            let hold = self.state.lifecycle.hold(&row.id);
-            held.push(tokio::time::timeout(RENAME_HOLD_WAIT, hold).await.map_err(|_| {
+    /// reads one until all of them have moved, and answer their rows as they
+    /// are then. One that somebody is in the middle of is not waited for
+    /// long: no run starts during a rename.
+    async fn hold_for_rename(
+        &self,
+        scope: &str,
+        from: &str,
+    ) -> Result<(HashMap<String, tokio::sync::OwnedMutexGuard<()>>, Vec<AgentSession>)> {
+        let mut held = HashMap::new();
+        loop {
+            // Waiting for one took a moment, and a scale-up may have added
+            // another in it: done only when every row listed is held.
+            let rows = self.instances_of(scope, from).await?;
+            let Some(id) = rows.iter().map(|row| &row.id).find(|id| !held.contains_key(*id)) else {
+                return Ok((held, rows));
+            };
+            let hold = tokio::time::timeout(RENAME_HOLD_WAIT, self.state.lifecycle.hold(id)).await.map_err(|_| {
                 FactoryError::BadRequest(format!(
-                    "{} is being started, stopped or restarted; rename {from:?} once that is through. Nothing was changed",
-                    row.id
+                    "{id} is being started, stopped or restarted; rename {from:?} once that is through. Nothing was changed"
                 ))
-            })?);
+            })?;
+            held.insert(id.clone(), hold);
         }
-        Ok(held)
     }
 
     /// Rename a declared agent (`#351`): its declaration first, so a refused
@@ -1833,12 +1843,16 @@ impl L3Service<'_> {
             return Ok((RenameSessions::default(), Vec::new()));
         }
         let (scope, to) = (check.scope, check.to);
-        let _held = self.hold_for_rename(&scope, from).await?;
-        // Read once they are held: whatever was on file before is not what
-        // is on file now.
-        let rows = self.instances_of(&scope, from).await?;
+        let (held, rows) = self.hold_for_rename(&scope, from).await?;
         let used = futures_util::future::join_all(rows.iter().map(|row| self.read_usage_briefly(row))).await;
         self.refuse_rename_in_flight(&scope, from).await?;
+        // Asking took a moment too.
+        if let Some(new) = self.instances_of(&scope, from).await?.iter().find(|row| !held.contains_key(&row.id)) {
+            return Err(FactoryError::BadRequest(format!(
+                "{} was added just now; rename {from:?} once it is up. Nothing was changed",
+                new.id
+            )));
+        }
         self.wiring.rename_declaration(&scope, from, &to, true)?;
         let decl = self.declared(&scope, &to)?;
 
