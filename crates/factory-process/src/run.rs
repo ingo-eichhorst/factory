@@ -532,7 +532,7 @@ pub struct RunPatch {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -616,7 +616,7 @@ mod tests {
         assert_ne!(a, "the-actual-secret", "a digest, never the token itself");
     }
 
-    fn minimal_finished_run() -> Run {
+    pub(crate) fn minimal_finished_run() -> Run {
         let json = r#"{
             "id": "r1", "task_id": "t1", "attempt": 1, "status": "failed",
             "trigger": "manual", "agent": "shell", "runtime": "herdr",

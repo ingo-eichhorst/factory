@@ -18,6 +18,7 @@ pub mod facts;
 pub mod intake;
 pub mod measurements;
 pub mod occupancy;
+pub mod occupancy_direct;
 pub mod occupancy_history;
 pub mod operations;
 pub mod origin;

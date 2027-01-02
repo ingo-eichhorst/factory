@@ -390,6 +390,11 @@ impl L4Service<'_> {
         self.entry(&run.task_id, TaskEntry::new("daemon", "working", "working on it again").in_run(&run.id)).await;
     }
 
+    /// What standing agents did in their own conversations between two times.
+    pub(crate) async fn direct_runs(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Run>> {
+        self.state.store.direct_runs_between(from, to).await
+    }
+
     /// The open direct task of one standing session, if it has one.
     pub(crate) async fn open_direct(&self, subject: &str) -> Result<Option<Run>> {
         let open = self.state.store.open_direct_runs().await?;
