@@ -749,7 +749,8 @@ owner. An agent in another private scope is outside this one.
 Like a role, this bounds an agent that goes through Factory. It is not a wall:
 every agent runs as the same user of the same machine, so what a scope's files
 say is protected by [a sandbox](#sandboxes) or by not being there. Discovery
-runs at startup, so a scope becomes private with the next restart.
+runs at startup, so a scope becomes private with the next restart; a Factory
+from before the setting ignores it without a word.
 
 > **This is not a security boundary.** Every agent runs as the owner of the
 > instance and can reach the same socket, so an agent that simply leaves the

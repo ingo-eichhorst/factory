@@ -34,7 +34,7 @@ pub(crate) struct KeptFrom {
 
 /// The keys that say which task or run a row is about, the most telling first:
 /// a run carries its own id beside its task's.
-const SUBJECT_KEYS: [&str; 5] = ["task_id", "task", "run_id", "run", "id"];
+const SUBJECT_KEYS: [&str; 4] = ["task_id", "task", "run_id", "run"];
 
 /// What a request says rather than names: a path or an id in there is a word
 /// in a sentence, and mentioning a private scope is not acting in it.
@@ -163,7 +163,7 @@ fn json(what: &impl serde::Serialize) -> Result<Value> {
 
 /// Whether the string under `key` is the id of something.
 fn is_id(key: &str, value: &str) -> bool {
-    SUBJECT_KEYS.contains(&key) || uuid::Uuid::parse_str(value).is_ok()
+    key == "id" || SUBJECT_KEYS.contains(&key) || uuid::Uuid::parse_str(value).is_ok()
 }
 
 /// The ids in an answer that say whose a row is, where its `scope` does not.
@@ -177,12 +177,16 @@ fn subjects(value: &Value, ids: &mut BTreeSet<String>) {
         }),
         Value::Object(row) => {
             if !row.get("scope").is_some_and(Value::is_string) {
-                let text = |key: &str| row.get(key).and_then(Value::as_str);
+                let text = |key: &str| row.get(key).and_then(Value::as_str).map(str::to_string);
                 match SUBJECT_KEYS.iter().find_map(|key| text(key)) {
                     Some(subject) => {
-                        ids.insert(subject.to_string());
+                        ids.insert(subject);
                     }
-                    None => ids.extend(row.values().filter_map(Value::as_str).filter(|s| uuid::Uuid::parse_str(s).is_ok()).map(str::to_string)),
+                    // Nothing says so outright: whatever in it is an id.
+                    None => {
+                        ids.extend(text("id"));
+                        ids.extend(row.values().filter_map(Value::as_str).filter(|s| uuid::Uuid::parse_str(s).is_ok()).map(str::to_string));
+                    }
                 }
                 ids.extend(row.keys().filter(|key| uuid::Uuid::parse_str(key).is_ok()).cloned());
             }
@@ -471,6 +475,7 @@ mod tests {
             instructions: format!("{mark} instructions"),
             scope: Some(scope.into()),
             agent: Some(agent.into()),
+            estimate_seconds: Some(600),
             ..Default::default()
         };
         let Payload::Task { task } = owner(engine, op("task.create", serde_json::to_value(new).unwrap())).await else { panic!() };
@@ -512,7 +517,7 @@ mod tests {
         engine.l5.suggestions.put(&suggestion.file(format!("suggestion-{scope}"), chrono::Utc::now())).await.unwrap();
 
         let flow = json!({"name": format!("{mark} flow"), "description": mark, "scope": scope, "nodes": [
-            {"id": "one", "task": {"title": format!("{mark} step"), "instructions": mark, "agent": agent, "scope": scope}}
+            {"id": "one", "task": {"title": format!("{mark} step"), "instructions": mark, "agent": agent, "scope": scope, "estimate_seconds": 600}}
         ], "edges": []});
         let Payload::Workflow { workflow } = owner(engine, op("workflow.create", flow)).await else { panic!() };
 
@@ -599,6 +604,8 @@ mod tests {
         );
         reads.extend([
             json!({"op": "run.list", "task_id": task}),
+            json!({"op": "estimate.propose", "task": task}),
+            json!({"op": "estimate.propose", "scope": scope, "agent": agent}),
             json!({"op": "suggestion.get", "id": format!("suggestion-{scope}")}),
             json!({"op": "workflow.get", "id": seeded.workflow}),
             json!({"op": "workflow.lint", "workflow": seeded.workflow}),
@@ -613,6 +620,41 @@ mod tests {
             json!({"op": "knowledge.search", "scope": scope, "text": "page"}),
         ]);
         reads
+    }
+
+    /// Rows the world above has none of, each told by something else.
+    #[tokio::test]
+    async fn a_row_is_told_by_its_scope_its_task_its_run_its_agent_or_what_it_holds() {
+        let w = world().await;
+        let kept = w.engine.kept_from(&outsiders()[0]);
+        let (task, run) = (&w.secret.task.id, &w.secret.run);
+        let hidden = [
+            json!({"id": "finding-1", "subject": task}),
+            json!({"run_id": run, "note": "x"}),
+            json!({"agent": "vault/keeper#2"}),
+            json!({"scope": "projects/vault"}),
+            json!({"about": {"task_id": task}}),
+            json!(["vault", 3]),
+            json!({"name": "a group", "rows": [{"scope": "vault-inner"}]}),
+        ];
+        let seen = [
+            json!({"id": "finding-1", "subject": w.open.task.id}),
+            json!({"scope": "shop", "text": "about vault/keeper"}),
+            json!({"text": "vault is private"}),
+            json!(["shop", 3]),
+            json!({"name": "a group", "rows": [{"scope": "shop"}]}),
+            json!({"name": "an empty group", "rows": []}),
+        ];
+        let mut rows = json!({"rows": hidden.iter().chain(&seen).collect::<Vec<_>>()});
+        let (mut named, mut ids) = (BTreeSet::new(), BTreeSet::new());
+        subjects(&rows, &mut named);
+        for id in named {
+            if w.engine.scope_of(&id).await.unwrap().is_some_and(|scope| kept.scope(&scope).is_some()) {
+                ids.insert(id);
+            }
+        }
+        kept.take_out("", &mut rows, &ids, &mut BTreeSet::new());
+        assert_eq!(rows, json!({"rows": seen}));
     }
 
     fn outsiders() -> [Caller; 2] {
@@ -720,10 +762,11 @@ mod tests {
             .map(|rest| rest.split(|c: char| !c.is_alphanumeric()).next().unwrap().to_string())
             .collect();
         assert!(listed.len() > 60, "{listed:?}");
-        // Each is refused by what it names, which `acting_…` holds for a write
-        // the same way, or is about the host and not about a scope.
+        // Each is refused by what it names, as the writes below are, or is
+        // about the host or the caller's own session and not about a scope.
+        // The events have a test of their own.
         let named = ["DependencyDocument", "DeployMirrorPlan", "EnvironmentSamples", "HarnessModels", "PolicyTemplate", "ReleaseDetail", "SkillProposal",
-            "Subscribe", "WorkflowRunGet"];
+            "Subscribe", "Work", "WorkflowRunGet"];
         let missing: Vec<&String> = listed.iter().filter(|name| !tried.contains(*name) && !named.contains(&name.as_str())).collect();
         assert!(missing.is_empty(), "not tried: {missing:?}");
     }
