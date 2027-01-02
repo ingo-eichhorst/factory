@@ -588,7 +588,7 @@ mod tests {
             ] })),
             "pane.process_info" => ok(json!({ "type": "pane_process_info", "process_info": {
                 "pane_id": "w1:p1", "shell_pid": pid,
-                "foreground_processes": [{ "pid": pid, "name": "sh", "cmdline": "sh -c something private" }],
+                "foreground_processes": [{ "pid": pid, "name": "sh", "cmdline": "sh -c open-sesame" }],
             } })),
             _ => panic!("{method}"),
         });
@@ -607,7 +607,7 @@ mod tests {
         let _ = shell.wait();
         std::fs::remove_dir_all(&folder).ok();
         assert_eq!(seen[0].programs_in, [wanted], "the folder, and not the session's own");
-        assert!(!serde_json::to_string(&seen).unwrap().contains("private"));
+        assert!(!serde_json::to_string(&seen).unwrap().contains("sesame"));
         let asked = || fake.seen.lock().unwrap().iter().filter(|r| r["method"] == "pane.process_info").count();
         assert_eq!(asked(), 1);
         for _ in 0..2 {

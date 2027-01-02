@@ -173,6 +173,29 @@ fn a_worktree_it_made_itself_is_found_by_its_programs() {
 }
 
 #[test]
+fn a_worktree_made_while_it_worked_is_its_own_from_the_start() {
+    let mut ground = Ground::new();
+    let shop = ground.path("repo/shop");
+    let tree = ground.worktree("new");
+    let made = std::fs::File::options().append(true).open(tree.join(".git")).unwrap();
+    made.set_modified(at(20).into()).unwrap();
+    let subjects = [of("a", &shop)];
+    let first = ground.look(&[seen("a", &shop, Doing::Working, 0)], &subjects, 1);
+    ground.places.answer(&first[0], &[]);
+    // It made the worktree and changed something there, all since that look.
+    let there = Seen { programs: vec![tree.clone()], ..seen("a", &shop, Doing::Working, 0) };
+    let asked = ground.look(&[there.clone()], &subjects, 60);
+    let about = asked.iter().find(|a| a.question.checkout == tree).expect("nobody else can be passing by there");
+    ground.places.answer(about, &changed(&[("docs", 30)]));
+    assert_eq!(ground.places.place(&who("a")), place("docs", 30, false));
+
+    // To a session that began later it is a worktree like any other.
+    let late = Seen { programs: vec![tree.clone()], ..seen("b", &shop, Doing::Working, 40) };
+    let asked = ground.look(&[late], &[of("b", &shop)], 70);
+    assert!(asked.iter().all(|a| a.question.checkout != tree));
+}
+
+#[test]
 fn a_worktree_of_another_repository_and_somebody_elses_run_are_not_its_checkout() {
     let mut ground = Ground::new();
     let (shop, tree) = (ground.path("repo/shop"), ground.worktree("run"));

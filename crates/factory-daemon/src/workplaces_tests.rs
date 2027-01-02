@@ -156,6 +156,24 @@ async fn a_run_without_factorys_worktree_stands_where_it_changed_something_last(
     std::fs::remove_dir_all(&tree).ok();
 }
 
+/// Not every harness says what it is doing, and nobody looked between the
+/// worktree and the change. But the run is going, and it made the worktree.
+#[tokio::test]
+async fn a_run_whose_harness_says_nothing_has_its_own_worktree_from_the_start() {
+    let (engine, stub, root) = up().await;
+    let run = run_of(&engine, "builder").await;
+    let handle = run.session.clone().unwrap().handle;
+    *stub.observed.lock().unwrap() = vec![session(&handle, ObservedState::Unknown, &root)];
+    assert_eq!(stands(of(&plan(&engine).await, &run.id)), None);
+    let tree = root.parent().unwrap().join(format!("{}-tree", root.file_name().unwrap().to_string_lossy()));
+    run_git(&root, &["worktree", "add", "-q", "-b", "mine", tree.to_str().unwrap()]);
+    write(&tree, "src/new.rs", "new");
+    let there = vec![tree.to_string_lossy().into_owned()];
+    *stub.observed.lock().unwrap() = vec![ObservedSession { programs_in: there, ..session(&handle, ObservedState::Unknown, &root) }];
+    assert_eq!(stands(of(&plan(&engine).await, &run.id)), Some(("src", false)));
+    std::fs::remove_dir_all(&tree).ok();
+}
+
 #[tokio::test]
 async fn an_instance_moves_to_what_it_changes_and_stays_there_when_it_is_done() {
     let (engine, stub, root) = up().await;

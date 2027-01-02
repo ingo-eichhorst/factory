@@ -174,9 +174,15 @@ impl L4Service<'_> {
         let asked = tokio::task::spawn_blocking(move || {
             let seen = observed.map(|sessions| {
                 let mut seen: Vec<Seen> = sessions.iter().map(seen).collect();
-                // A run nobody sees is where it was started.
-                let unseen: Vec<Seen> = launched.into_iter().filter(|one| seen.iter().all(|s| s.who != one.who)).collect();
-                seen.extend(unseen);
+                for run in launched {
+                    match seen.iter_mut().find(|one| one.who == run.who) {
+                        // Not every harness can be read, but the run is going.
+                        Some(one) if one.doing == Doing::Unknown => (one.doing, one.since) = (run.doing, run.since),
+                        Some(_) => {}
+                        // A run nobody sees is where it was started.
+                        None => seen.push(run),
+                    }
+                }
                 seen
             });
             held(&memory).look(seen.as_deref(), &subjects, SKIP, Utc::now())

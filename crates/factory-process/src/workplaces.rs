@@ -391,7 +391,9 @@ impl Session {
         self.base = one.folder.as_deref().and_then(Checkout::of).map(|checkout| checkout.root);
         for root in one.programs.iter().filter_map(|folder| Checkout::of(folder)).map(|checkout| checkout.root) {
             if self.base.as_ref() != Some(&root) {
-                self.visited.entry(root).and_modify(|(_, last)| *last = now).or_insert((now, now));
+                // In one that was made while it worked, it was from the start.
+                let first = made_at(&root).filter(|made| *made <= now && self.worked_at(*made)).unwrap_or(now);
+                self.visited.entry(root).and_modify(|(_, last)| *last = now).or_insert((first, now));
             }
         }
     }
@@ -404,6 +406,12 @@ impl Session {
     fn remember(&mut self, now: DateTime<Utc>) {
         self.last = self.now(Some(now)).or(self.last.take());
     }
+}
+
+/// When the linked worktree at `root` was made: git writes its `.git` once.
+fn made_at(root: &Path) -> Option<DateTime<Utc>> {
+    let about = std::fs::metadata(root.join(".git")).ok()?;
+    about.is_file().then(|| about.modified().ok())?.map(DateTime::from)
 }
 
 /// Whether the checkout at `root` is one of the same repository as `home`.
