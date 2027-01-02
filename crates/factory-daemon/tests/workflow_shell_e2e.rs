@@ -538,7 +538,7 @@ fn openshell_observations_are_real_enforcement_evidence_and_survive_vm_cleanup()
     let instance = config["instance"]["id"].as_str().unwrap().to_string();
     std::fs::write(&path, serde_yaml_ng::to_string(&config).unwrap()).unwrap(); daemon.spawn();
     let base = daemon.base_url(); let url = format!("{base}/api/tasks");
-    let task = expect_ok(&url, &post(&url, &json!({"title": "Observed services acceptance", "scope": "demo", "agent": "shell", "worktree": false,
+    let task = expect_ok(&url, &post(&url, &json!({"estimate_seconds": 600, "title": "Observed services acceptance", "scope": "demo", "agent": "shell", "worktree": false,
         "instructions": format!("curl --noproxy '*' --max-time 10 -sS http://host.openshell.internal:{}/api/status >/dev/null || true; curl --noproxy '*' --max-time 10 -sS http://host.openshell.internal:1 >/dev/null || true; printf observations-done", daemon.port)})))["task"].clone();
     let id = task["id"].as_str().unwrap(); let start = format!("{base}/api/tasks/{id}/run");
     expect_ok(&start, &post(&start, &json!({})));
@@ -630,7 +630,7 @@ fn task_inventory_links_follow_real_shell_completion_and_restart() {
     assert_eq!(links(), (Value::Null, Value::Null));
     let task_url = format!("{base}/api/tasks");
     let created = expect_ok(&task_url, &post(&task_url, &json!({
-        "title": "Inventory shell acceptance", "instructions": "printf inventory-acceptance",
+        "estimate_seconds": 600, "title": "Inventory shell acceptance", "instructions": "printf inventory-acceptance",
         "scope": "demo", "agent": "shell", "worktree": false,
         "labels": {"policy": "house/missing", "quality": "demo/reliability/someday"}
     })));
@@ -668,7 +668,7 @@ fn important_dates_are_live_metadata_warnings_not_a_scheduler_gate() {
     let cli = Command::new(&daemon.factory_bin).arg("--root").arg(&daemon.root).arg("--url").arg(&base).args(["--json", "dates", "--scope", "demo"]).env_remove("FACTORY_TOKEN").env_remove("FACTORY_TASK_TOKEN").env_remove("FACTORY_RUN_TOKEN").output().unwrap();
     assert!(cli.status.success(), "{}", String::from_utf8_lossy(&cli.stderr));
     let cli: Value = serde_json::from_slice(&cli.stdout).unwrap(); assert_eq!(cli["report"]["overdue"], 1);
-    let created = expect_ok(&format!("{base}/api/tasks"), &post(&format!("{base}/api/tasks"), &json!({"title": "scheduled audit", "instructions": "true", "scope": "demo", "agent": "shell", "schedule": {"every": {"seconds": 90 * 86400}}})));
+    let created = expect_ok(&format!("{base}/api/tasks"), &post(&format!("{base}/api/tasks"), &json!({"estimate_seconds": 600, "title": "scheduled audit", "instructions": "true", "scope": "demo", "agent": "shell", "schedule": {"every": {"seconds": 90 * 86400}}})));
     let task = created["task"].clone();
     let r = report(); assert_eq!(r["entries"][0]["scheduled_risks"][0]["task"], task["id"]);
     assert_eq!(r["entries"][0]["scheduled_risks"][0]["next_run_at"], task["next_run_at"]);
@@ -719,7 +719,7 @@ fn scope_memory_and_skills_round_trip_through_shell_runs_the_inbox_and_curation(
     let task_url = format!("{base}/api/tasks");
     let run_shell = |title: &str, command: &str| -> (String, Value) {
         let created = expect_ok(&task_url, &post(&task_url, &json!({
-            "title": title, "instructions": command, "scope": "demo", "agent": "shell", "worktree": false,
+            "estimate_seconds": 600, "title": title, "instructions": command, "scope": "demo", "agent": "shell", "worktree": false,
         })));
         let id = created["task"]["id"].as_str().unwrap().to_string();
         let start = format!("{base}/api/tasks/{id}/run");
@@ -1047,7 +1047,7 @@ fn release_evidence_matches_a_real_build_and_sbom_and_survives_git_changes_and_r
         sbom(&commit, "build"), sbom(&"a".repeat(40), "build"), sbom(&commit, "operations")
     );
     let task_url = format!("{base}/api/tasks");
-    let task = expect_ok(&task_url, &post(&task_url, &json!({ "title": "Build product with provenance", "instructions": instructions,
+    let task = expect_ok(&task_url, &post(&task_url, &json!({ "estimate_seconds": 600, "title": "Build product with provenance", "instructions": instructions,
         "scope": "demo", "agent": "shell", "worktree": false, "category": "release" })))["task"].clone();
     let task_id = task["id"].as_str().unwrap();
     let run_url = format!("{task_url}/{task_id}/run");
@@ -1179,7 +1179,7 @@ fn a_no_worktree_scope_in_the_instance_repo_reports_artifacts_through_the_shell_
         exit $reported\n";
     let base = daemon.base_url();
     let task_url = format!("{base}/api/tasks");
-    let task = expect_ok(&task_url, &post(&task_url, &json!({ "title": "Conference radar", "instructions": instructions,
+    let task = expect_ok(&task_url, &post(&task_url, &json!({ "estimate_seconds": 600, "title": "Conference radar", "instructions": instructions,
         "scope": "radar", "agent": "shell", "worktree": false })))["task"].clone();
     let task_id = task["id"].as_str().unwrap();
     let run_url = format!("{task_url}/{task_id}/run");
@@ -1756,7 +1756,7 @@ fn workspace_files_survive_fresh_shell_retry_restart_and_are_released_only_after
     }
     let base = daemon.base_url();
     let created = expect_ok(&format!("{base}/api/tasks"), &post(&format!("{base}/api/tasks"), &json!({
-        "title": "Workspace continuity", "instructions": "printf 'unfinished work' > unfinished; exit 7",
+        "estimate_seconds": 600, "title": "Workspace continuity", "instructions": "printf 'unfinished work' > unfinished; exit 7",
         "agent": "shell", "worktree": true,
     })));
     let id = created["task"]["id"].as_str().unwrap().to_string();
@@ -2194,7 +2194,7 @@ fn a_runs_session_is_observed_live_and_one_started_by_hand_is_unassigned() {
     wait_for("somebody to listen", Duration::from_secs(60), || {
         post(
             &format!("{base}/api/tasks"),
-            &json!({ "title": "Knock", "scope": "demo", "agent": "shell", "instructions": "true" }),
+            &json!({ "estimate_seconds": 60, "title": "Knock", "scope": "demo", "agent": "shell", "instructions": "true" }),
         );
         std::fs::metadata(&heard).is_ok_and(|log| log.len() > 0).then(|| json!(true))
     });
@@ -2216,7 +2216,7 @@ fn a_runs_session_is_observed_live_and_one_started_by_hand_is_unassigned() {
         &post(
             &format!("{base}/api/tasks"),
             &json!({
-                "title": "Sort the shelves", "scope": "demo", "agent": "shell", "worktree": false,
+                "estimate_seconds": 60, "title": "Sort the shelves", "scope": "demo", "agent": "shell", "worktree": false,
                 "instructions": format!("until [ -e '{}' ]; do sleep 0.2; done; echo sorted", may_end.display()),
             }),
         ),
@@ -2402,7 +2402,7 @@ fn a_scheduled_task_with_standing_approval_delivers_to_a_fake_bot_api_and_one_wi
     // Created by the owner (no token over HTTP), on a schedule.
     let url = format!("{base}/api/tasks");
     let approved = expect_ok(&url, &post(&url, &json!({
-        "title": "Konferenz-Radar", "scope": "demo", "agent": "shell", "worktree": false,
+        "estimate_seconds": 600, "title": "Konferenz-Radar", "scope": "demo", "agent": "shell", "worktree": false,
         "instructions": instructions, "schedule": {"every": {"seconds": 2}}, "deliver": "owner-telegram",
     })))["task"]["id"].as_str().unwrap().to_string();
     assert!(entries(&base, &approved).iter().any(|e| e["kind"] == "delivery_approved"));
@@ -2434,7 +2434,7 @@ fn a_scheduled_task_with_standing_approval_delivers_to_a_fake_bot_api_and_one_wi
 
     // No approval: refused, journaled on the run, nothing reaches the Bot API.
     let refused = expect_ok(&url, &post(&url, &json!({
-        "title": "Unapproved", "scope": "demo", "agent": "shell", "worktree": false,
+        "estimate_seconds": 600, "title": "Unapproved", "scope": "demo", "agent": "shell", "worktree": false,
         "instructions": format!("\"$FACTORY_BIN\" notify owner-telegram 'should not go'"),
     })))["task"]["id"].as_str().unwrap().to_string();
     let start = format!("{base}/api/tasks/{refused}/run");
@@ -3361,7 +3361,7 @@ fn workflow_preview_owners_read_live_requirements_but_dispatch_freezes_its_own_p
     assert_eq!(first_report["workflow_enforcement"].as_array().unwrap().len(), 3);
     assert!(first_report.get("workflow_findings").is_none());
     let tasks_url = format!("{base}/api/tasks");
-    let task = expect_ok(&tasks_url, &post(&tasks_url, &json!({"title":"Fresh dispatch", "scope":"demo", "agent":"shell",
+    let task = expect_ok(&tasks_url, &post(&tasks_url, &json!({"estimate_seconds": 600, "title":"Fresh dispatch", "scope":"demo", "agent":"shell",
         "category":"feature", "worktree":true, "instructions":"printf 'fresh dispatch proof\\n'"})))["task"].clone();
     let task_id = task["id"].as_str().unwrap();
     // Authored requirements change after task creation and the first preview.
@@ -3609,9 +3609,10 @@ fn telegram_messages_reach_the_shell_agent_files_go_both_ways_and_schedules_chan
     });
     assert_eq!(ignored["data"]["user"], 999);
 
-    // The owner: acknowledged within seconds, answered when the run ends.
+    // The owner: acknowledged within seconds, answered when the run ends. The
+    // estimate (`#476`) is the message's last word.
     let asked = Instant::now();
-    bot.push(message(2, 11, OWNER, "echo pong-from-shell"));
+    bot.push(message(2, 11, OWNER, "echo pong-from-shell ~1m"));
     wait_for("the acknowledgement", Duration::from_secs(10), || bot.answer_to(11, "answer here"));
     assert!(asked.elapsed() < Duration::from_secs(10), "acknowledged in {:?}", asked.elapsed());
     wait_for("the run's answer", Duration::from_secs(90), || bot.answer_to(11, "pong-from-shell"));
@@ -3621,12 +3622,12 @@ fn telegram_messages_reach_the_shell_agent_files_go_both_ways_and_schedules_chan
     bot.files.lock().unwrap().push(("DOC-1".into(), "documents/file_1.txt".into(), b"hello from the phone".to_vec()));
     bot.push(json!({ "update_id": 3, "message": { "message_id": 12, "date": 1_790_000_000,
         "from": { "id": OWNER }, "chat": { "id": CHAT, "type": "private" },
-        "caption": "cat .factory/channels/owner-telegram/inbox/*/3-0-note.txt",
+        "caption": "cat .factory/channels/owner-telegram/inbox/*/3-0-note.txt ~1m",
         "document": { "file_id": "DOC-1", "file_name": "note.txt", "mime_type": "text/plain", "file_size": 20 } } }));
     wait_for("the document's content in the answer", Duration::from_secs(90), || bot.answer_to(12, "hello from the phone"));
 
     // A file the run makes goes back as a document, under the task's approval.
-    bot.push(message(4, 13, OWNER, "mkdir -p out && printf 'E2E-REPORT-BODY' > out/report.md && \"$FACTORY_BIN\" notify owner-telegram 'Hier ist der Bericht' --file out/report.md && echo report-sent"));
+    bot.push(message(4, 13, OWNER, "mkdir -p out && printf 'E2E-REPORT-BODY' > out/report.md && \"$FACTORY_BIN\" notify owner-telegram 'Hier ist der Bericht' --file out/report.md && echo report-sent ~1m"));
     wait_for("the answer after the send", Duration::from_secs(90), || bot.answer_to(13, "report-sent"));
     let document = bot.calls.lock().unwrap().iter().find(|(p, _)| p.ends_with("/sendDocument")).cloned().expect("a document went");
     assert!(String::from_utf8_lossy(&document.1).contains("E2E-REPORT-BODY"));
@@ -3634,7 +3635,7 @@ fn telegram_messages_reach_the_shell_agent_files_go_both_ways_and_schedules_chan
     // Schedules, from the chat: list, reschedule only on a yes, run now.
     let url = format!("{base}/api/tasks");
     let radar = expect_ok(&url, &post(&url, &json!({
-        "title": "Konferenz-Radar", "scope": "demo", "agent": "shell", "worktree": false, "instructions": "echo radar",
+        "estimate_seconds": 600, "title": "Konferenz-Radar", "scope": "demo", "agent": "shell", "worktree": false, "instructions": "echo radar",
         "schedule": {"cron": {"expr": "0 9 * * 1", "timezone": "Europe/Berlin"}},
     })))["task"]["id"].as_str().unwrap().to_string();
     bot.push(message(5, 14, OWNER, "/jobs"));
@@ -3675,7 +3676,10 @@ fn telegram_messages_reach_the_shell_agent_files_go_both_ways_and_schedules_chan
     assert!(why.contains("already has its one getUpdates consumer on this host") && why.contains(&daemon.root.display().to_string()), "{why}");
     assert!(!why.contains(&token));
     // The first keeps taking messages in.
+    // Without an estimate nothing runs until the owner says one.
     bot.push(message(9, 17, OWNER, "echo still-here"));
+    wait_for("how long it may take", Duration::from_secs(15), || bot.answer_to(17, "How long may this take?"));
+    bot.push(message(10, 18, OWNER, "1m"));
     wait_for("the first daemon still answers", Duration::from_secs(90), || bot.answer_to(17, "still-here"));
 
     let journal = serde_json::to_string(&entries(&base, channels)).unwrap();

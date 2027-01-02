@@ -1782,6 +1782,7 @@ mod tests {
                 .report(
                     task_id,
                     TaskReport {
+                        estimate_seconds: None,
                         artifacts: Vec::new(),
                         status: Some(RunStatus::Done),
                         message: None,
@@ -3067,7 +3068,8 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
-    async fn created(engine: &Arc<Engine>, new: NewTask) -> Task {
+    async fn created(engine: &Arc<Engine>, mut new: NewTask) -> Task {
+        new.estimate_seconds = new.estimate_seconds.or(Some(600));
         match engine.handle_request(Request::TaskCreate(new)).await {
             Response::Ok { data: Payload::Task { task } } => task,
             other => panic!("expected a task: {other:?}"),
@@ -3701,6 +3703,7 @@ mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: None,
                     message: Some("the hook was wrong, I am still here".into()),
@@ -3759,6 +3762,7 @@ mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     result: Some("did it".into()),
@@ -4677,6 +4681,7 @@ mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Failed),
                     message: None,
@@ -4709,6 +4714,7 @@ mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,
@@ -4836,6 +4842,9 @@ mod tests {
             resume_context: None,
             resumed_session: None,
             original_estimate: None,
+            estimate_origin: None,
+            agent_estimate: None,
+            estimate_asked: false,
             provider_account: None,
             re_estimate: None,
             result: None,
@@ -4896,6 +4905,9 @@ mod tests {
             resume_context: None,
             resumed_session: None,
             original_estimate: None,
+            estimate_origin: None,
+            agent_estimate: None,
+            estimate_asked: false,
             provider_account: None,
             re_estimate: None,
             result: None,
@@ -5074,6 +5086,9 @@ mod tests {
             resume_context: None,
             resumed_session: None,
             original_estimate: None,
+            estimate_origin: None,
+            agent_estimate: None,
+            estimate_asked: false,
             provider_account: None,
             re_estimate: None,
             result: None,
@@ -5982,6 +5997,7 @@ mod tests {
             engine
                 .l4_service()
                 .report(&task.id, TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,
@@ -6136,6 +6152,7 @@ edges: []
             let first_path = PathBuf::from(first.worktree_path.clone().unwrap());
             let sibling_path = PathBuf::from(sibling.worktree_path.clone().unwrap());
             engine.l4_service().report(&b.id, TaskReport {
+                estimate_seconds: None,
                 status: Some(RunStatus::Blocked), result: None, choice: None, token: sibling.token.clone(),
                 artifacts: Vec::new(), message: Some("need a person".into()), send_to: None, error: None,
             }).await.unwrap();
@@ -6186,6 +6203,7 @@ edges: [{id: next, from: implement, to: review}]
             let old_token = first.token.clone().unwrap();
             seed_session_id(&engine, &first, "implement-session").await;
             engine.l4_service().report(&implement.id, TaskReport {
+                estimate_seconds: None,
                 status: Some(RunStatus::Done), result: Some("first work".into()), choice: None, token: first.token,
                 artifacts: Vec::new(), message: None, send_to: None, error: None,
             }).await.unwrap();
@@ -6193,6 +6211,7 @@ edges: [{id: next, from: implement, to: review}]
             let (review, review_first) = wait_node_attempt(&engine, "review", 1).await;
             seed_session_id(&engine, &review_first, "review-session").await;
             engine.l4_service().report(&review.id, TaskReport {
+                estimate_seconds: None,
                 status: Some(RunStatus::Done), result: Some("fix the parser".into()),
                 send_to: Some("implement".into()), choice: None, token: review_first.token,
                 artifacts: Vec::new(), message: None, error: None,
@@ -6210,6 +6229,7 @@ edges: [{id: next, from: implement, to: review}]
             engine.recover_workflows().await;
             assert_eq!(engine.l4.store.runs(&implement.id, 50).await.unwrap().len(), 2, "recovery cannot replay feedback");
             engine.l4_service().report(&implement.id, TaskReport {
+                estimate_seconds: None,
                 status: Some(RunStatus::Done), result: Some("fixed".into()), choice: None, token: second.token,
                 artifacts: Vec::new(), message: None, send_to: None, error: None,
             }).await.unwrap();
@@ -6228,6 +6248,7 @@ edges: [{id: next, from: implement, to: review}]
                 assert_eq!(review_second.resumed_session.as_deref(), Some("review-session"));
             }
             engine.l4_service().report(&review.id, TaskReport {
+                estimate_seconds: None,
                 status: Some(RunStatus::Done), result: Some("passed".into()), choice: None, token: review_second.token,
                 artifacts: Vec::new(), message: None, send_to: None, error: None,
             }).await.unwrap();
@@ -6589,6 +6610,7 @@ edges: [{id: next, from: implement, to: review}]
             assert!(run.resumed_session.is_some(), "sanity: this one actually resumed");
 
             let stale_report = TaskReport {
+                estimate_seconds: None,
                 artifacts: Vec::new(),
                 status: Some(RunStatus::Running),
                 message: Some("still going".into()),
@@ -6604,6 +6626,8 @@ edges: [{id: next, from: implement, to: review}]
 
             // The new run's own token still works.
             let fresh_report = TaskReport {
+                // Its estimate came from the table, so its first report brings one.
+                estimate_seconds: Some(600),
                 artifacts: Vec::new(),
                 status: Some(RunStatus::Running),
                 message: Some("continuing".into()),
@@ -6864,6 +6888,7 @@ edges: [{id: next, from: implement, to: review}]
                 .report(
                     task_id,
                     TaskReport {
+                        estimate_seconds: None,
                         artifacts: Vec::new(),
                         status: Some(RunStatus::Done),
                         message: None,
@@ -7121,6 +7146,7 @@ edges: [{id: next, from: implement, to: review}]
                 .report(
                     &task.id,
                     TaskReport {
+                        estimate_seconds: None,
                         artifacts: Vec::new(),
                         status: Some(RunStatus::Done),
                         message: None,

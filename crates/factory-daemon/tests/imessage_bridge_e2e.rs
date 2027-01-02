@@ -578,7 +578,7 @@ fn asks(daemon: &Daemon, title: &str, question: &str) -> String {
         "\"$FACTORY_BIN\" task report \"$FACTORY_TASK_ID\" --status blocked --message '{question}' --option Docs --option Tests --option Version --multi\n\
          IFS= read -r line; echo \"got $line\"\nwhile IFS= read -r -t 2 line; do echo \"got $line\"; done"
     );
-    let task = call("POST", &format!("{base}/api/tasks"), Some(&json!({"title": title, "scope": "demo", "agent": "shell", "worktree": false, "instructions": instructions})));
+    let task = call("POST", &format!("{base}/api/tasks"), Some(&json!({"title": title, "estimate_seconds": 600, "scope": "demo", "agent": "shell", "worktree": false, "instructions": instructions})));
     let id = task["task"]["id"].as_str().unwrap().to_string();
     call("POST", &format!("{base}/api/tasks/{id}/run"), Some(&json!({})));
     id
@@ -736,7 +736,7 @@ fn a_2_in_reply_to_what_the_manager_escalated_is_what_it_has_to_carry_out() {
     let _bridge = bridge(&daemon, &phone);
     let base = daemon.base_url();
     let create = |title: &str, agent: &str, instructions: &str| {
-        let task = json!({"title": title, "scope": "demo", "agent": agent, "worktree": false, "instructions": instructions});
+        let task = json!({"title": title, "estimate_seconds": 600, "scope": "demo", "agent": agent, "worktree": false, "instructions": instructions});
         let id = call("POST", &format!("{base}/api/tasks"), Some(&task))["task"]["id"].as_str().unwrap().to_string();
         call("POST", &format!("{base}/api/tasks/{id}/run"), Some(&json!({})));
         id

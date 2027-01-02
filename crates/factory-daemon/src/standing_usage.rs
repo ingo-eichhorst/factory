@@ -222,6 +222,7 @@ mod tests {
             error: None,
             choice: None,
             token: run.token.clone(),
+            estimate_seconds: None,
         };
         engine.l4_service().report(task, report).await.unwrap();
         engine.l4.store.get_run(&run.id).await.unwrap().unwrap()

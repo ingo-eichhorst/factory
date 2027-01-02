@@ -378,10 +378,8 @@ export function renderOccupancy() {
       // marker and say so, rather than inventing a width.
       const w = p.estimate_seconds ? Math.max(0.4, (p.estimate_seconds * 1000) / span * 100) : 0.5;
       const why = p.user_estimate
-        ? "user estimate"
-        : (p.samples
-          ? `median of ${p.samples} finished run${p.samples === 1 ? "" : "s"}`
-          : "no estimate and no finished run to measure");
+        ? "an estimate somebody gave"
+        : p.estimate_reason || "no estimate";
       parts.push(`<div class="blk plan${p.estimate_seconds ? "" : " noeta"}${w < 6 ? " tiny" : ""}"
         data-task="${esc(p.task_id)}"
         style="${planLane}left:${l.toFixed(3)}%;width:${Math.min(w, 100 - l).toFixed(3)}%"

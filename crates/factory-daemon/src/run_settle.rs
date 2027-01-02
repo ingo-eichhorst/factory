@@ -411,6 +411,8 @@ impl L4Service<'_> {
             ));
         }
 
+        let (agent_estimate, ask_for_estimate) = self.agents_estimate(&run, &report).await?;
+
         let artifacts = if report.artifacts.is_empty() {
             None
         } else {
@@ -441,6 +443,8 @@ impl L4Service<'_> {
 
         let mut patch = RunPatch {
             artifacts,
+            agent_estimate,
+            estimate_asked: ask_for_estimate.then_some(true),
             status: report.status,
             result: report.result,
             routed_to: report.send_to.clone(),
@@ -514,6 +518,11 @@ impl L4Service<'_> {
         };
         if review_report && report.status == Some(RunStatus::Done) {
             self.settle_review_task(&reporting_task, &updated).await?;
+        }
+        // Said as a refusal, because that is what an agent reads; what it
+        // reported is written down by now.
+        if ask_for_estimate {
+            return Err(FactoryError::BadRequest(crate::estimates::ASK_FOR_ESTIMATE.into()));
         }
         Ok(updated)
     }
@@ -684,6 +693,7 @@ impl L4Service<'_> {
             self.enqueue_capacity_release(&task.scope, &run.agent);
         }
         self.mirror_to_task(&run).await;
+        self.follow_own_runs(&run).await;
         self.settle_retry(&run).await;
         // An orchestrator's decision run that ended without deciding leaves
         // its question with the owner (`escalation.rs`).

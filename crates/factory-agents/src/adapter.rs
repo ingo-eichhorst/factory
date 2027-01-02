@@ -69,6 +69,11 @@ pub struct TaskBinding {
     /// Absent on the wire when empty, like `upstream`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_steps: Vec<factory_kernel::RequiredStep>,
+    /// What the task is estimated at, in words, and whether the agent has to
+    /// give its own (#476). `None` for a task without one, and absent on the
+    /// wire then, like `upstream`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<EstimateContext>,
     /// This workflow node's agent-selectable exits, fixed at dispatch with
     /// the current round counts. Empty outside a workflow node and then the
     /// reporting contract never mentions `--send-to`.
@@ -373,6 +378,16 @@ pub struct AgentContext {
     pub quality: Vec<QualityAttributeContext>,
 }
 
+/// A task's estimate as its agent is told it (#476).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EstimateContext {
+    /// "usually 50 min to 3 h, from 12 tasks".
+    pub words: String,
+    /// The value is only the table's: the agent has to give its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm: bool,
+}
+
 /// One H-importance quality attribute, as `AgentContext::factory_guide`
 /// names it: the attribute id and each of its scenarios in one line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -593,18 +608,41 @@ impl AgentContext {
             None => String::new(),
         };
         let learning = binding.memory.as_ref().map(|m| learning_commands(m, &bin, &id)).unwrap_or_default();
+        let (own_estimate, estimate) = match &binding.estimate {
+            Some(e) if e.confirm => (
+                " --estimate <how long it will take, such as 40m>",
+                format!(
+                    "Estimate: nobody has estimated this task. Its value, {}, is only a table's, so your first report \
+                     has to carry your own with `--estimate`: your working time for the whole run, honest rather than \
+                     safe. It is measured afterwards.\n\
+                     \n",
+                    e.words
+                ),
+            ),
+            Some(e) => (
+                "",
+                format!(
+                    "Estimate: {}. If you expect something else, add `--estimate <duration>` (such as 40m) to your first \
+                     report; both are kept and measured.\n\
+                     \n",
+                    e.words
+                ),
+            ),
+            None => ("", String::new()),
+        };
         let scope = &self.scope;
         let contract = format!(
             "Report progress by running these commands in your shell. They are how \
              this task is tracked; nothing watches your terminal to guess.\n\
              \n\
-             - Starting work:   {bin} task report {id} --status running --message \"<what you are doing>\"\n\
+             - Starting work:   {bin} task report {id} --status running{own_estimate} --message \"<what you are doing>\"\n\
              - A useful update: {bin} task report {id} --message \"<the update>\"\n\
              - Need a human:    {bin} task report {id} --status blocked --message \"<what you need>\"\n\
              - Finished:        {bin} task report {id} --status done --result \"<what you did>\"\n\
              {routing}\
              - Gave up:         {bin} task report {id} --status failed --error \"<why>\"\n\
              \n\
+             {estimate}\
              When you need a human to choose, add the answers to the blocked command, each a short line: \
              `--option \"<answer>\" --option \"<answer>\"` (2 to 4, one is picked), or with `--multi [--min <n>] [--max <n>]` \
              any of up to 12. You are answered in words or with the options that were picked.\n\
@@ -905,7 +943,8 @@ impl AgentContext {
             }
             lines.push(match grant {
                 Grant::TaskCreate => format!(
-                    "task.create -> {bin} task create \"<title>\" -i \"<instructions>\" --scope {scope} --agent <agent>; \
+                    "task.create -> {bin} task create \"<title>\" -i \"<instructions>\" --scope {scope} --agent <agent> \
+                     --estimate <how long it will take, such as 40m, or auto for what work like it took>; \
                      that creates it and nothing more -- it is not dispatched until `task run <id>` \
                      (or `task create --run`, which does both), its schedule fires, or upstream work completes when created with --after <task id>"
                 ),
@@ -1388,6 +1427,7 @@ mod tests {
 
     fn with_task(mut ctx: AgentContext) -> AgentContext {
         ctx.task = Some(TaskBinding {
+            estimate: None,
             task: task(),
             run_id: "r1".into(),
             attempt: 1,
@@ -1792,6 +1832,26 @@ mod tests {
                 && contract.contains("notify owner-telegram"),
             "{contract}"
         );
+    }
+
+    #[test]
+    fn the_contract_says_the_estimate_and_asks_for_the_agents_own_where_it_is_the_tables() {
+        let mut ctx = with_task(base(Some(worker())));
+        assert!(!ctx.reporting_contract().contains("stimate"), "a run without one is asked nothing");
+
+        let set = |ctx: &mut AgentContext, confirm| {
+            let words = "usually 50 min to 3 h".to_string();
+            ctx.task.as_mut().unwrap().estimate = Some(EstimateContext { words, confirm });
+        };
+        set(&mut ctx, false);
+        let told = ctx.reporting_contract();
+        assert!(told.contains("Estimate: usually 50 min to 3 h.") && told.contains("If you expect something else"), "{told}");
+        assert!(told.contains("--status running --message"), "{told}");
+
+        set(&mut ctx, true);
+        let asked = ctx.reporting_contract();
+        assert!(asked.contains("--status running --estimate <how long it will take, such as 40m> --message"), "{asked}");
+        assert!(asked.contains("nobody has estimated this task") && asked.contains("usually 50 min to 3 h"), "{asked}");
     }
 
     #[test]

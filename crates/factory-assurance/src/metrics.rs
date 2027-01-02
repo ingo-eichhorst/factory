@@ -441,6 +441,30 @@ fn estimate_accuracy_def() -> MetricDef {
     )
 }
 
+/// The sources `estimate_accuracy` can be split by (#476), as
+/// `factory_process::task::EstimateFrom` spells them.
+const ESTIMATE_SOURCES: [(&str, &str); 4] = [
+    ("given", "somebody gave when the task was made"),
+    ("history", "was taken from finished work like it"),
+    ("table", "was taken from the complexity table, for want of finished work"),
+    ("agent", "the agent itself gave when it took the work on"),
+];
+
+fn estimate_accuracy_by_def(source: &str, words: &str) -> MetricDef {
+    fixed(
+        &format!("estimate_accuracy.{source}"),
+        &format!("Estimate accuracy ({source})"),
+        &format!(
+            "Estimate accuracy over the estimates that {words}, in the trailing 28 days. Runs from before \
+             the source was recorded are left out."
+        ),
+        Unit::Ratio,
+        Better::Higher,
+        "each run's estimate by its source and its wall time (started_at to ended_at) over runs that ended \
+         in the trailing 28 days (usage::usage_metric over TaskStore::runs_between)",
+    )
+}
+
 /// The intake metrics' shared source (#165): decision events read off the
 /// task journal, over the trailing 28 days -- `intake::registry_metric`
 /// mirrors `operations::registry_metric` for the run-backed families.
@@ -786,6 +810,7 @@ pub fn registry() -> Vec<MetricDef> {
             .iter()
             .filter_map(|m| environment_def(m, "<env>")),
     );
+    defs.extend(ESTIMATE_SOURCES.map(|(source, words)| estimate_accuracy_by_def(source, words)));
     defs.extend(crate::owner_message_metrics::registry());
     defs.sort_by(|a, b| a.id.cmp(&b.id));
     defs
@@ -836,6 +861,10 @@ pub fn resolve(id: &MetricId) -> std::result::Result<MetricDef, MetricError> {
         ["tokens_per_run"] => tokens_per_run_def(),
         ["cost_week"] => cost_week_def(),
         ["estimate_accuracy"] => estimate_accuracy_def(),
+        ["estimate_accuracy", source] => match ESTIMATE_SOURCES.iter().find(|(name, _)| name == source) {
+            Some((name, words)) => estimate_accuracy_by_def(name, words),
+            None => return Err(MetricError::Unknown(id.clone())),
+        },
         ["ready_rate"] => ready_rate_def(),
         ["needs_info_rate"] => needs_info_rate_def(),
         ["duplicate_rate"] => duplicate_rate_def(),
@@ -1287,6 +1316,17 @@ mod tests {
             (def.unit, def.better, def.coverage),
             (Unit::Usd, Better::Lower, MetricCoverage::ScopeAware)
         );
+    }
+
+    #[test]
+    fn the_sources_of_estimate_accuracy_are_the_ones_an_estimate_can_have() {
+        let sources: Vec<&str> = ESTIMATE_SOURCES.iter().map(|(name, _)| *name).collect();
+        let known = factory_process::task::EstimateFrom::ALL.map(|s| s.as_str());
+        assert_eq!(sources, known);
+        for source in sources {
+            resolve(&MetricId::new(format!("estimate_accuracy.{source}")).unwrap()).unwrap();
+        }
+        assert!(resolve(&MetricId::new("estimate_accuracy.guess").unwrap()).is_err());
     }
 
     #[test]

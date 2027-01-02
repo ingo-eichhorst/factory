@@ -2140,6 +2140,7 @@ pub(crate) mod tests {
     pub(crate) async fn task_and_run(engine: &Engine, scope: &str, agent_name: &str, sess: SessionRef) -> (Task, String) {
         let now = Utc::now();
         let task = Task {
+            estimate_origin: None,
             after: None,
             after_condition: None,
             id: "t1".into(),
@@ -4150,6 +4151,7 @@ pub(crate) mod tests {
         );
         let now = Utc::now();
         let task = Task {
+            estimate_origin: None,
             after: None,
             after_condition: None,
             id: "legacy-task".into(),
@@ -4277,6 +4279,7 @@ pub(crate) mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,

@@ -1215,7 +1215,7 @@ fn is_operations_metric(id: &str) -> bool {
 const OPERATIONS_WINDOW_DAYS: i64 = 28;
 
 fn is_usage_metric(id: &str) -> bool {
-    id == "estimate_accuracy"
+    id == "estimate_accuracy" || id.starts_with("estimate_accuracy.")
 }
 
 fn is_hours_metric(id: &str) -> bool {

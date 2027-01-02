@@ -358,7 +358,7 @@ impl L4Service<'_> {
             labels,
             ..Default::default()
         };
-        self.create_named(new, ask.task_id.clone()).await?;
+        self.create_decision(new, Some(ask.task_id.clone())).await?;
         Ok(true)
     }
 

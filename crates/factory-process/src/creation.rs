@@ -1,7 +1,8 @@
 //! L4 owns task creation: validation, persisted rows and creation journals.
 use crate::{
+    estimates::{self, EstimateProposal, EstimateRule, Subject},
     store::TaskStore,
-    task::{NewTask, Task, TaskEntry, TaskStatus, WorkflowOrigin},
+    task::{Estimate, EstimateOrigin, NewTask, Task, TaskEntry, TaskStatus, WorkflowOrigin},
 };
 use chrono::Utc;
 use factory_agents::{roster::AgentRef, selection::Selection};
@@ -63,8 +64,13 @@ impl<P: Selection> CommandPort for Service<'_, P> {
 }
 #[async_trait::async_trait]
 impl<P: Selection> TaskCommands for Service<'_, P> {
+    /// What a level above asks for is Factory's own work: never refused for
+    /// want of an estimate.
     async fn submit(&self, new: NewTask) -> Result<TaskReceipt> {
-        self.create_extended(new, None, None, None, None, false)
+        let rule = EstimateRule::Filled {
+            complexity: estimates::ORDINARY,
+        };
+        self.create_extended(new, None, None, None, None, false, rule)
             .await
     }
 }
@@ -78,12 +84,16 @@ impl<P: Selection> Service<'_, P> {
         id: Option<String>,
         intake: Option<crate::intake::Intake>,
         review: bool,
+        rule: EstimateRule,
     ) -> Result<TaskReceipt> {
         let task = self
-            .persist(new, workflow, origin, id, intake, review)
+            .persist(new, workflow, origin, id, intake, review, rule)
             .await?;
         Ok(TaskReceipt { id: task.id })
     }
+    /// The one way a task comes to be, and so the one place that sees to it
+    /// that none is without an estimate (#476).
+    #[allow(clippy::too_many_arguments)]
     async fn persist(
         &self,
         mut new: NewTask,
@@ -92,6 +102,7 @@ impl<P: Selection> Service<'_, P> {
         id: Option<String>,
         intake: Option<crate::intake::Intake>,
         internal_review: bool,
+        rule: EstimateRule,
     ) -> Result<Task> {
         let factory = &self.inputs;
         if new.after.is_some() && new.schedule.is_some() {
@@ -130,7 +141,12 @@ impl<P: Selection> Service<'_, P> {
             estimate.validate().map_err(FactoryError::BadRequest)?;
             new.estimate_seconds = Some(estimate.time.expected);
         } else if let Some(seconds) = new.estimate_seconds {
-            new.estimate = Some(crate::task::Estimate::point(seconds));
+            new.estimate = Some(Estimate::about(seconds));
+        }
+        if new.estimate.is_some() && new.estimate_auto {
+            return Err(FactoryError::BadRequest(
+                "give an estimate or take the proposed one, not both".into(),
+            ));
         }
         // A retry policy governs what happens after a *scheduled* run fails
         // (the retry scheduler never looks at it for a task with no
@@ -149,6 +165,49 @@ impl<P: Selection> Service<'_, P> {
             check_channel(&factory.channels, channel)?;
         }
 
+        let (declared, agent, runtime) = self.resolve(&new)?;
+        let origin = self
+            .settle_estimate(&mut new, &declared.name, &agent, rule)
+            .await?;
+
+        // The scope's canonical identity, not necessarily what the caller
+        // typed -- `declared` is already resolved through the bare-name
+        // fallback above, and storing its own name keeps a freshly created
+        // task from starting life needing that fallback itself.
+        let mut task = crate::store::task_from_new(new, declared.name.clone(), agent, runtime);
+        if let Some(id) = id {
+            task.id = id;
+        }
+        task.estimate_origin = Some(origin);
+        task.workflow_origin = workflow_origin;
+        task.bench_origin = bench_origin;
+        if let Some(intake) = intake {
+            task.status = TaskStatus::Intake;
+            task.intake = Some(intake);
+        }
+        if let Some(s) = &task.schedule {
+            task.next_run_at = Some(factory_kernel::schedule_grid::next_after(s, Utc::now())?);
+        }
+
+        let task = self.store.create(&task).await?;
+        let entry = TaskEntry::new("daemon", "created", format!("created: {}", task.title));
+        if let Err(e) = self.store.append_entry(&task.id, &entry).await {
+            tracing::warn!(task = task.id, "could not record journal entry: {e}");
+        }
+        self.observer.entry(&task.id, entry);
+        if let Some(entry) = task.deliver.as_deref().map(delivery_approved) {
+            if let Err(e) = self.store.append_entry(&task.id, &entry).await {
+                tracing::warn!(task = task.id, "could not record journal entry: {e}");
+            }
+            self.observer.entry(&task.id, entry);
+        }
+        self.observer.created(task.clone());
+        Ok(task)
+    }
+
+    /// Where a task will run and as whom, by name.
+    fn resolve(&self, new: &NewTask) -> Result<(Scope, String, String)> {
+        let factory = &self.inputs;
         let scope = match new.scope.clone() {
             Some(s) => s,
             None => factory
@@ -175,40 +234,71 @@ impl<P: Selection> Service<'_, P> {
         // Refuse now, with the list of what this scope offers, rather than at
         // dispatch time when whoever asked has stopped watching.
         let agent = self.agents.port().select(&scope, &agent, &runtime)?;
-
-        // The scope's canonical identity, not necessarily what the caller
-        // typed -- `declared` is already resolved through the bare-name
-        // fallback above, and storing its own name keeps a freshly created
-        // task from starting life needing that fallback itself.
-        let mut task = crate::store::task_from_new(new, declared.name.clone(), agent, runtime);
-        if let Some(id) = id {
-            task.id = id;
-        }
-        task.workflow_origin = workflow_origin;
-        task.bench_origin = bench_origin;
-        if let Some(intake) = intake {
-            task.status = TaskStatus::Intake;
-            task.intake = Some(intake);
-        }
-        if let Some(s) = &task.schedule {
-            task.next_run_at = Some(factory_kernel::schedule_grid::next_after(s, Utc::now())?);
-        }
-
-        let task = self.store.create(&task).await?;
-        let entry = TaskEntry::new("daemon", "created", format!("created: {}", task.title));
-        if let Err(e) = self.store.append_entry(&task.id, &entry).await {
-            tracing::warn!(task = task.id, "could not record journal entry: {e}");
-        }
-        self.observer.entry(&task.id, entry);
-        if let Some(entry) = task.deliver.as_deref().map(delivery_approved) {
-            if let Err(e) = self.store.append_entry(&task.id, &entry).await {
-                tracing::warn!(task = task.id, "could not record journal entry: {e}");
-            }
-            self.observer.entry(&task.id, entry);
-        }
-        self.observer.created(task.clone());
-        Ok(task)
+        Ok((declared, agent, runtime))
     }
+
+    /// What finished work proposes for `new` (#476). Reads only.
+    pub async fn propose(&self, new: &NewTask) -> Result<EstimateProposal> {
+        let (declared, agent, _) = self.resolve(new)?;
+        let canonical = |name: &str| canonical_scope(&self.inputs.scopes, name);
+        let subject = Subject {
+            scope: &declared.name,
+            category: new.category.as_deref(),
+            agent: &agent,
+            own_runs_of: None,
+        };
+        estimates::propose(self.store, &canonical, subject, Utc::now()).await
+    }
+
+    /// Leave `new` with an estimate and say where it came from, or refuse it
+    /// with a proposal.
+    async fn settle_estimate(
+        &self,
+        new: &mut NewTask,
+        scope: &str,
+        agent: &str,
+        rule: EstimateRule,
+    ) -> Result<EstimateOrigin> {
+        if new.estimate.is_some() {
+            let by_agent = matches!(rule, EstimateRule::Required { by_agent: true });
+            return Ok(EstimateOrigin::given(by_agent));
+        }
+        let canonical = |name: &str| canonical_scope(&self.inputs.scopes, name);
+        let subject = Subject {
+            scope,
+            category: new.category.as_deref(),
+            agent,
+            own_runs_of: None,
+        };
+        let now = Utc::now();
+        let found = match rule {
+            EstimateRule::Filled { complexity } => {
+                estimates::fill(self.store, &canonical, subject, complexity, now).await
+            }
+            EstimateRule::Required { .. } => {
+                let history =
+                    estimates::from_history(self.store, &canonical, subject, now).await?;
+                match history {
+                    (Some(found), _) if new.estimate_auto => found,
+                    history => {
+                        let proposal = estimates::proposal(&canonical, subject, history);
+                        return Err(FactoryError::BadRequest(proposal.refusal()));
+                    }
+                }
+            }
+        };
+        new.estimate_seconds = Some(found.estimate.time.expected);
+        new.estimate = Some(found.estimate);
+        Ok(found.origin)
+    }
+}
+
+/// A scope's own name for whatever a row calls it; a scope that is gone keeps
+/// the name it had.
+pub fn canonical_scope(scopes: &[Scope], name: &str) -> String {
+    factory_kernel::resolve_scope(scopes, name)
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|_| name.to_string())
 }
 
 /// A task's `deliver` names a declared channel, or is refused with the list.

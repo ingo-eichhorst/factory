@@ -52,18 +52,18 @@ factory status
 factory adapters
 
 # The `shell` agent runs the instructions as a shell command. No model call.
-factory task create "say hello" -i "echo hello > hello.txt" --agent shell --run
+factory task create "say hello" -i "echo hello > hello.txt" --agent shell --estimate 5s --run
 factory task list
 factory task log <id>
 
 # A real agent, in the same shape.
 factory task create "add a test for the parser" \
   -i "Add a test covering empty input, then run the suite." \
-  --scope demo --agent claude-code --run
+  --scope demo --agent claude-code --estimate 40m --run
 
 # Recurring work. A cron schedule is UTC unless it names a timezone.
-factory task create "morning sweep" -i "..." --schedule "0 9 * * 1-5" --timezone Europe/Berlin
-factory task create "heartbeat" -i "date >> beat.txt" --agent shell --schedule "every 5m"
+factory task create "morning sweep" -i "..." --estimate 10m --schedule "0 9 * * 1-5" --timezone Europe/Berlin
+factory task create "heartbeat" -i "date >> beat.txt" --agent shell --estimate 1s --schedule "every 5m"
 
 factory watch
 ```
@@ -1353,7 +1353,7 @@ channel*, with no person in the loop:
 ```sh
 factory task create "Konferenz-Radar" --scope conferenz-radar \
   --schedule "0 9 * * 1" --timezone Europe/Berlin --no-worktree \
-  --deliver owner-telegram
+  --estimate 20m --deliver owner-telegram
 ```
 
 - Only the owner gives, moves or withdraws one: a `task.create` or
@@ -1471,6 +1471,10 @@ channels:
   beyond what the agent keeps itself. A waiting answer survives a restart:
   the task carries the message it answers, and `inbound.answered` once it
   went. An answer longer than ten Telegram messages goes as a file.
+- **It says how long it may take** (#476): `~40m` as its first or last word.
+  Without that nothing is started; the answer asks, with what finished work
+  proposes (or three lengths) as buttons, and a tap or a message such as `40m`
+  starts it. A question waits ten minutes, like the gateway's others.
 - **Files in.** A document, photo (the largest size that fits), voice note,
   audio or video from an allowed user is downloaded into the inbox --
   `<files>/<date>/<update>-<n>-<name>`, owner-only, the name reduced to
@@ -3425,6 +3429,7 @@ design §8 the same way a policy check does. `factory metrics` (or `GET
 | `tokens_per_run` | mean tokens of every type per finished run, trailing 28 days | each run's measured usage (`Run.usage`, #117) |
 | `cost_week` | known API-equivalent USD spent over runs *started* (not ended), and by standing agents, in the trailing 7 days; no value if any of them in the window is unknown, cost-unknown or partial | L4 `CostReport` fact port, the same read `factory cost`, Budget and `GET /api/costs` answer from (#164) |
 | `estimate_accuracy` | share of finished runs with an `original_estimate` whose terminal wall time fell inside its `[low, high]`, trailing 28 days | each run's `original_estimate` and wall time (`Run.original_estimate`, #168) |
+| `estimate_accuracy.<given\|history\|table\|agent>` | the same, over the estimates from one source; `agent` is what the agent itself said when it took the work on | each run's `estimate_origin` and `agent_estimate` (#476) |
 | `ready_rate` | ready decisions over every intake decision event (ready, needs-info, wontfix, split), trailing 28 days | the task journal's intake decision events (#165) |
 | `needs_info_rate` | needs-info decisions over every intake decision event, trailing 28 days -- the same shared denominator as `ready_rate` | the task journal's intake decision events (#165) |
 | `duplicate_rate` | wontfix decisions closed as a duplicate over every intake decision event, trailing 28 days -- an invalid or out-of-scope wontfix, and a split, count in the denominator only | the task journal's intake decision events (#165) |
@@ -4979,10 +4984,11 @@ read too -- so a parent shows its children's work:
   when the hold began.
 - `aging` -- every run in progress with its age against the p50/p70/p85/p95
   of the scope's finished runs, and its pace. The pace is judged against the
-  task's estimate when it has one (late past the high bound, badly late past
-  1.5 times that), else the same task's finished runs (five or more), else
-  those of the same agent in the same scope (five or more), else "not enough
-  history" and no colour at all. Never against the whole scope: one gate that
+  estimate somebody gave for it, the agent's own first (late past the high
+  bound, badly late past 1.5 times that), else the same task's finished runs
+  (five or more), else those of the same agent in the same scope (five or
+  more), else the value Factory filled in from history or the table, else "not
+  enough history" and no colour at all. Never against the whole scope: one gate that
   ends in seconds and fires all day would make every coding run look late.
 - `health` -- over the window and the one before it: throughput per day,
   cycle time p50/p85, first-pass yield, rework, scrap and fail rates,
@@ -5647,6 +5653,56 @@ nothing has started it, and the dashboard's **Due** figure counts only what
 the scheduler will actually fire -- the same number as Line's
 `flow.queue_depth` -- with manual tasks named beside it, not in it (`#124`).
 
+### No task without an estimate (#476)
+
+Whoever creates a task says how long one run will take: `--estimate 40m` on
+the CLI, `estimate_seconds` or `estimate` over HTTP, the Estimate box in the
+web form, `~40m` at the start or end of a Telegram message. Without one the
+task is refused, and the answer names the option and a value:
+
+```text
+a task needs an estimate of how long it will take: pass --estimate
+(estimate_seconds over HTTP). Work like this is usually 50 min to 3 h, from 12
+tasks. Proposed: --estimate 80m, or --estimate auto to take it as it is
+```
+
+The proposal is the reference class triage already uses (#168): finished tasks
+of the same scope, category and agent. `--estimate auto` takes it as it
+stands; the web form has it filled in with its reason, so creating the task
+confirms it. With fewer than five finished tasks there is no proposal, and
+whoever asks has to say. In Telegram a message without an estimate starts
+nothing: the answer asks how long it may take, with the proposal (or three
+lengths) as buttons. `GET /api/estimate?scope=…&agent=…&category=…` and
+`estimate.propose` on the socket answer the same.
+
+- **One number is a range.** `--estimate 40m` means 40 minutes give or take
+  half of it, because a range of one second is never met. `--estimate-low` and
+  `--estimate-high` set a range of your own; both take `40m`, `1h30m` or plain
+  seconds.
+- **What Factory creates itself is never refused**: workflow nodes, triage,
+  remediation, improvement, benchmark, promotion and recovery tasks, reviews
+  and decisions. They take the definition's estimate, otherwise the reference
+  class, otherwise the complexity table.
+- **A scheduled task follows its own finished runs**, their median between the
+  fast and the slow ones, unless a person set its value.
+- **The agent confirms.** Its first report may carry its own estimate
+  (`factory task report <id> --status running --estimate 40m`). Where the
+  task's value is only the table's it has to: the first report without one is
+  refused once, with the reason, and the next is taken either way, because a
+  run must never fail over its estimate. An agent without a model is not
+  asked. The run keeps the first value (`original_estimate`) and the agent's
+  (`agent_estimate`) beside each other.
+- **Every estimate says where it came from**: `given`, `history`, `table` or
+  `agent`, on the task and on each run. The metric
+  `estimate_accuracy.<source>` measures each on its own.
+- An estimate can be changed, and `task edit --estimate auto` goes back to the
+  proposal, but it cannot be taken away. `--no-estimate` is gone.
+
+**When you upgrade:** scripts that create tasks have to pass an estimate from
+now on, or they are refused. Open tasks without one are filled once, in the
+same order, marked as filled in, and journaled; finished tasks are not
+touched.
+
 ### A failure is Blocked; closing is a person's act (#122)
 
 A run that fails stays `failed` -- the attempt really did fail, and every
@@ -5697,7 +5753,7 @@ Everything a task carries can be set when it is created and changed afterwards
 
 ```sh
 factory task create "nightly sweep" -i "..." \
-  --scope demo --agent assistant \
+  --scope demo --agent assistant --estimate 20m \
   --schedule "0 3 * * *" --timeout 1800 --ack-timeout 120 --label area=infra
 
 factory task edit <id> --agent scratch --schedule "every 15m"
@@ -5887,9 +5943,10 @@ as an `ESTIMATE` column (`3/5 in range, 1.20x median`, or `-` when nothing in
 the group carries one); `GET /api/costs` carries the same fields on every
 `CostRow`.
 
-Tasks can carry low/expected/high time and cost estimates. The CLI accepts
-`--estimate-low`, `--estimate`, and `--estimate-high` (and the corresponding
-`--estimate-cost-*` flags); the old expected-only form remains a point range.
+Every task carries a time estimate (see "No task without an estimate"), and may
+carry a low/expected/high cost beside it. The CLI accepts `--estimate-low`,
+`--estimate`, and `--estimate-high` (and the corresponding `--estimate-cost-*`
+flags). A single number from before #476 remains a point range.
 The effective original estimate is copied onto each run, so later task edits
 do not rewrite history. At the first turn end Factory records one re-estimate
 from completed runs with the same canonical scope, agent, and task category,
@@ -7951,9 +8008,10 @@ asks first). The terminal is shown from the moment a run exists — live from th
 session while it runs, and the transcript kept at the end once it does not — so
 there is never a button to press to find out what an agent is doing.
 
-**New task** asks for a title, instructions, a scope, an agent and **When**
-(now, manually or on a schedule); worktree, knowledge hints, estimates,
-timeouts and labels are under **More options**, which opens by itself when an
+**New task** asks for a title, instructions, a scope, an agent, **When** (now,
+manually or on a schedule) and an **Estimate**, filled in from finished work
+like it with the reason under the box (#476); worktree, knowledge hints, an
+estimated range and cost, timeouts and labels are under **More options**, which opens by itself when an
 edited task uses any of them. Its one button follows **When**: *Create and run*
 for now, *Create task* otherwise. Closing any overlay puts the keyboard back
 where it was.
@@ -7993,8 +8051,8 @@ deliberately apart because they are different kinds of evidence:
 
 - a **solid block** is a run — Factory started it and the agent reported back;
 - a **dashed block** past the now line is a schedule's next firing, drawn as
-  wide as that task's explicit estimate when it has one, otherwise as the
-  median of its own finished runs, or as a marker when it has none to measure;
+  wide as that task's estimate, which follows its own finished runs unless a
+  person set it (#476);
 - a **dotted blue outline** around an active run is the task's user-authored
   estimated duration; the solid run grows past it when the estimate is exceeded;
 - a **pale band** is a standing agent's session being up at all (#331), one

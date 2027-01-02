@@ -32,6 +32,11 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
     };
     let mut ticker = tokio::time::interval(tick);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // `#476`: the tasks that were open without an estimate get one. On the
+    // side, because looking up finished work for each takes a moment; a task
+    // dispatched before its turn is given one there.
+    let filling = engine.clone();
+    tokio::spawn(async move { filling.l4_service().fill_open_estimates().await });
     // How many ticks in a row each active run's session has read `Gone`.
     let mut gone_streaks: HashMap<String, u32> = HashMap::new();
 

@@ -1865,13 +1865,16 @@ enum TaskCmd {
         /// `Europe/Berlin`. Without it they are UTC.
         #[arg(long, requires = "schedule")]
         timezone: Option<String>,
-        /// Expected seconds one run will occupy its agent (advisory only).
-        #[arg(long)]
-        estimate: Option<u64>,
-        /// Low and high seconds for a range; `--estimate` is the expected value.
-        #[arg(long)]
+        /// How long one run will take: 40m, 1h30m, or plain seconds. Every
+        /// task needs one; it never stops a run. `auto` takes the value that
+        /// finished work like this proposes, when there is enough of it.
+        #[arg(long, value_parser = parse_estimate, value_name = "DURATION|auto")]
+        estimate: Option<EstimateArg>,
+        /// Low and high for a range; `--estimate` is the expected value. With
+        /// neither, one number means give or take half of it.
+        #[arg(long, value_parser = parse_time)]
         estimate_low: Option<u64>,
-        #[arg(long)]
+        #[arg(long, value_parser = parse_time)]
         estimate_high: Option<u64>,
         /// Low, expected and high API-equivalent dollar estimate.
         #[arg(long)]
@@ -1948,12 +1951,13 @@ enum TaskCmd {
         /// Drop the schedule and go back to manual.
         #[arg(long)]
         no_schedule: bool,
-        /// Expected seconds one run will occupy its agent (advisory only).
-        #[arg(long)]
-        estimate: Option<u64>,
-        #[arg(long)]
+        /// How long one run will take: 40m, 1h30m, or plain seconds. `auto`
+        /// goes back to what finished work proposes.
+        #[arg(long, value_parser = parse_estimate, value_name = "DURATION|auto")]
+        estimate: Option<EstimateArg>,
+        #[arg(long, value_parser = parse_time)]
         estimate_low: Option<u64>,
-        #[arg(long)]
+        #[arg(long, value_parser = parse_time)]
         estimate_high: Option<u64>,
         #[arg(long)]
         estimate_cost_low: Option<f64>,
@@ -1961,9 +1965,6 @@ enum TaskCmd {
         estimate_cost: Option<f64>,
         #[arg(long)]
         estimate_cost_high: Option<f64>,
-        /// Remove the task's duration estimate.
-        #[arg(long)]
-        no_estimate: bool,
         #[arg(long)]
         ack_timeout: Option<u64>,
         #[arg(long)]
@@ -2114,6 +2115,10 @@ enum TaskCmd {
         status: Option<RunStatus>,
         #[arg(short, long)]
         message: Option<String>,
+        /// Your own estimate of the whole run, such as 40m: with your first
+        /// report. The task's value is kept beside it, and both are measured.
+        #[arg(long, value_parser = parse_time, value_name = "DURATION")]
+        estimate: Option<u64>,
         /// With `--status blocked`: answers to your question to pick from.
         #[command(flatten)]
         choice: ChoiceArgs,
@@ -7311,6 +7316,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                 .map(|text| parse_schedule(text, timezone.as_deref()))
                 .transpose()?;
             let retry = retry.as_deref().map(parse_retry).transpose()?;
+            let (estimate, estimate_auto) = EstimateArg::split(estimate);
             let estimate_range = estimate_from_args(
                 estimate_low,
                 estimate,
@@ -7344,6 +7350,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                     schedule,
                     estimate_seconds: estimate_range.as_ref().map(|value| value.time.expected),
                     estimate: estimate_range,
+                    estimate_auto,
                     ack_timeout_seconds: ack_timeout,
                     timeout_seconds: timeout,
                     blocked_timeout_seconds: blocked_timeout,
@@ -7396,7 +7403,6 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
             estimate_cost_low,
             estimate_cost,
             estimate_cost_high,
-            no_estimate,
             ack_timeout,
             timeout,
             blocked_timeout,
@@ -7415,6 +7421,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
             no_deliver,
         } => {
             let retry = retry.as_deref().map(parse_retry).transpose()?;
+            let (estimate, estimate_auto) = EstimateArg::split(estimate);
             let estimate_range = estimate_from_args(
                 estimate_low,
                 estimate,
@@ -7436,7 +7443,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                 clear_schedule: no_schedule,
                 estimate_seconds: estimate_range.as_ref().map(|value| value.time.expected),
                 estimate: estimate_range,
-                clear_estimate: no_estimate,
+                estimate_auto,
                 ack_timeout_seconds: ack_timeout,
                 timeout_seconds: timeout,
                 blocked_timeout_seconds: blocked_timeout,
@@ -7606,6 +7613,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
             id,
             status,
             message,
+            estimate,
             choice,
             result,
             send_to,
@@ -7621,9 +7629,10 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                 && send_to.is_none()
                 && result_file.is_none()
                 && error.is_none()
+                && estimate.is_none()
             {
                 return Err(anyhow!(
-                    "nothing to report; pass --status, --message, --result, --result-file, or --error"
+                    "nothing to report; pass --status, --message, --estimate, --result, --result-file, or --error"
                 ));
             }
             let result = combine_result(result, result_file.as_deref())?;
@@ -7631,6 +7640,7 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                 .send(Request::TaskReport {
                     id: need_id(id)?,
                     report: TaskReport {
+                        estimate_seconds: estimate,
                         artifacts,
                         status,
                         message,
@@ -8094,20 +8104,40 @@ fn parse_schedule(text: &str, timezone: Option<&str>) -> Result<Schedule> {
     }))
 }
 
-/// A plain number of seconds, or one suffixed `s`/`m`/`h` -- `300`, `5m`,
-/// `1h`. Shared by `parse_schedule`'s `every` form and `parse_retry`'s
-/// backoff, so the two do not drift into accepting slightly different
-/// spellings of the same thing.
+/// A plain number of seconds, or one with units -- `300`, `5m`, `1h30m`.
+/// Shared by `parse_schedule`'s `every` form, `parse_retry`'s backoff and the
+/// estimates, so they do not drift into accepting different spellings.
 fn parse_duration_seconds(text: &str) -> Result<u64> {
-    let (digits, unit): (String, String) = text.chars().partition(|c| c.is_ascii_digit());
-    let n: u64 = digits.parse().map_err(|_| anyhow!("{text:?} is not a duration"))?;
-    let unit = unit.trim().to_lowercase();
-    Ok(match unit.as_str() {
-        "" | "s" | "sec" | "secs" | "second" | "seconds" => n,
-        "m" | "min" | "mins" | "minute" | "minutes" => n * 60,
-        "h" | "hr" | "hrs" | "hour" | "hours" => n * 3600,
-        other => return Err(anyhow!("unknown unit {other:?}; use s, m, or h")),
-    })
+    factory_core::estimates::parse_duration(text).map_err(anyhow::Error::msg)
+}
+
+fn parse_time(text: &str) -> std::result::Result<u64, String> {
+    factory_core::estimates::parse_duration(text)
+}
+
+/// What `--estimate` takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EstimateArg {
+    Seconds(u64),
+    /// Whatever finished work like it proposes.
+    Auto,
+}
+
+impl EstimateArg {
+    fn split(arg: Option<Self>) -> (Option<u64>, bool) {
+        match arg {
+            Some(Self::Seconds(seconds)) => (Some(seconds), false),
+            Some(Self::Auto) => (None, true),
+            None => (None, false),
+        }
+    }
+}
+
+fn parse_estimate(text: &str) -> std::result::Result<EstimateArg, String> {
+    if text.trim().eq_ignore_ascii_case("auto") {
+        return Ok(EstimateArg::Auto);
+    }
+    parse_time(text).map(EstimateArg::Seconds)
 }
 
 /// `none`, or `<attempts>x<backoff>` as in `3x5m` -- three retries, five
@@ -8146,7 +8176,7 @@ fn estimate_from_args(
     }
     let expected = expected.ok_or_else(|| anyhow!("--estimate is required as the expected duration"))?;
     let time = match (low, high) {
-        (None, None) => factory_core::task::TimeEstimateRange::point(expected),
+        (None, None) => factory_core::task::TimeEstimateRange::about(expected),
         (Some(low), Some(high)) => factory_core::task::TimeEstimateRange { low, expected, high },
         _ => return Err(anyhow!("--estimate-low and --estimate-high must be given together")),
     };
@@ -9107,6 +9137,15 @@ fn detail(t: &Task) -> String {
         ));
         if let Some(cost) = estimate.cost {
             s.push_str(&format!("; {} / {} / {}", fmt_usd(cost.low), fmt_usd(cost.expected), fmt_usd(cost.high)));
+        }
+        if let Some(origin) = &t.estimate_origin {
+            let who = match (origin.from, origin.by_agent) {
+                (factory_core::task::EstimateFrom::Given, true) => "given by an agent",
+                (factory_core::task::EstimateFrom::Given, false) => "given",
+                _ => origin.reason.as_deref().unwrap_or(origin.from.as_str()),
+            };
+            let filled = if origin.filled { "; filled in, it had none" } else { "" };
+            s.push_str(&format!(" ({who}{filled})"));
         }
         s.push('\n');
     }
@@ -10763,11 +10802,31 @@ mod tests {
     }
 
     #[test]
+    fn an_estimate_is_a_duration_or_auto_and_cannot_be_taken_away() {
+        let estimate = |words: &[&str]| match Cli::try_parse_from(["factory", "task"].iter().chain(words)).map(|c| c.command) {
+            Ok(Command::Task(TaskCmd::Create { estimate, .. } | TaskCmd::Edit { estimate, .. })) => Ok(estimate),
+            Ok(_) => panic!("neither create nor edit"),
+            Err(e) => Err(e.to_string()),
+        };
+        assert_eq!(estimate(&["create", "t", "--estimate", "40m"]).unwrap(), Some(EstimateArg::Seconds(2400)));
+        assert_eq!(estimate(&["create", "t", "--estimate", "1h30m"]).unwrap(), Some(EstimateArg::Seconds(5400)));
+        assert_eq!(estimate(&["edit", "t", "--estimate", "900"]).unwrap(), Some(EstimateArg::Seconds(900)));
+        assert_eq!(estimate(&["create", "t", "--estimate", "auto"]).unwrap(), Some(EstimateArg::Auto));
+        assert!(estimate(&["create", "t", "--estimate", "soon"]).unwrap_err().contains("not a duration"));
+        assert!(estimate(&["edit", "t", "--no-estimate"]).is_err());
+        let report = ["factory", "task", "report", "t", "--status", "running", "--estimate", "40m"];
+        assert!(matches!(
+            Cli::try_parse_from(report).unwrap().command,
+            Command::Task(TaskCmd::Report { estimate: Some(2400), .. })
+        ));
+    }
+
+    #[test]
     fn task_estimate_shorthand_and_ranges_parse_without_ambiguity() {
-        let point = estimate_from_args(None, Some(900), None, None, None, None)
+        let about = estimate_from_args(None, Some(900), None, None, None, None)
             .unwrap()
             .unwrap();
-        assert_eq!(point.time, factory_core::task::TimeEstimateRange::point(900));
+        assert_eq!((about.time.low, about.time.expected, about.time.high), (450, 900, 1350));
         let range = estimate_from_args(
             Some(600),
             Some(900),

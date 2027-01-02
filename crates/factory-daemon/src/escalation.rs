@@ -346,10 +346,7 @@ impl L4Service<'_> {
             labels,
             ..Default::default()
         };
-        let decision = match handed {
-            Some((_, id)) => self.create_named(new, id.to_string()).await?,
-            None => self.create(new).await?,
-        };
+        let decision = self.create_decision(new, handed.map(|(_, id)| id.to_string())).await?;
         self.entry(
             &task.id,
             TaskEntry::new("daemon", ORCHESTRATOR_ASKED_KIND, format!("the orchestrator was asked to decide (task {})", decision.id))

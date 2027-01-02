@@ -709,6 +709,7 @@ mod tests {
                 scope: Some("demo".into()),
                 agent: Some("shell".into()),
                 worktree: Some(false),
+                estimate_seconds: Some(600),
                 deliver: deliver.map(str::to_string),
                 ..Default::default()
             };
