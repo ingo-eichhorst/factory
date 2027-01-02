@@ -5887,8 +5887,11 @@ the time they were read — into the scope's and the provider's row, and as
 - **A task it opened for its own work (#476) has its own part.** The session is
   read when the task is opened, every ten minutes and when it is closed. What it
   used in between is the task's and not booked here, so a sum is the same
-  whether an agent opens tasks or not. A task whose start could not be read is
-  listed as unknown, and its use stays with the agent. `factory cost` and a
+  whether an agent opens tasks or not. If the session goes on in another
+  conversation meanwhile, the task keeps what it used in the first. A task whose
+  start could not be read is listed as unknown, and its use stays with the
+  agent. One whose tokens have no price is a cost that is missing, for the
+  totals and for a budget, as with a run. `factory cost` and a
   row's `direct` say how many such tasks are in a sum and what they cost, and
   `factory cost --direct` (`direct=true` over HTTP) shows them alone.
 
