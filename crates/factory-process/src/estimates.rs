@@ -344,8 +344,11 @@ pub fn proposal(
     let reason = match &found {
         Some(found) => found.origin.reason.clone().unwrap_or_default(),
         None => format!(
-            "only {} like this in the last {} days, and a proposal needs {REFERENCE_MIN_SAMPLES}",
-            count(samples, "finished task"),
+            "{} like this in the last {} days, and a proposal needs {REFERENCE_MIN_SAMPLES}",
+            match samples {
+                0 => "no finished task".to_string(),
+                n => format!("only {}", count(n, "finished task")),
+            },
             intake::REFERENCE_WINDOW_DAYS
         ),
     };
@@ -373,7 +376,7 @@ impl EstimateProposal {
             None => {
                 let table = from_table(ORDINARY).estimate.time;
                 format!(
-                    "{asks}. There is {}. The table says {} to {} for a small extension: --estimate {} \
+                    "{asks}. There is no proposal: {}. The table says {} to {} for a small extension: --estimate {} \
                      if that is what this is, otherwise your own value",
                     self.reason,
                     words(table.low),
@@ -423,6 +426,15 @@ mod tests {
             found.estimate.validate().unwrap();
             assert_eq!(found.origin.from, EstimateFrom::Table);
         }
+    }
+
+    #[test]
+    fn a_missing_proposal_says_how_much_there_is_to_go_by() {
+        let subject = Subject { scope: "demo", category: None, agent: "builder", own_runs_of: None };
+        let none = |samples| proposal(&|scope: &str| scope.to_string(), subject, (None, samples));
+        assert!(none(0).reason.starts_with("no finished task like this in the last"), "{}", none(0).reason);
+        assert!(none(2).reason.starts_with("only 2 finished tasks like this"), "{}", none(2).reason);
+        assert!(none(0).refusal().contains("There is no proposal: no finished task like this"), "{}", none(0).refusal());
     }
 
     #[test]
