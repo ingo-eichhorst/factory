@@ -199,6 +199,11 @@ const ASSETS: &[(&str, &str, &str)] = &[
         include_str!("../../../ui/js/observation-model.js"),
     ),
     (
+        "js/agent-access-model.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../ui/js/agent-access-model.js"),
+    ),
+    (
         "js/observation.js",
         "text/javascript; charset=utf-8",
         include_str!("../../../ui/js/observation.js"),

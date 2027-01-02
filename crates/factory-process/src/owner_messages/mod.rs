@@ -136,8 +136,9 @@ pub const KIND_BACKUP: &str = "backup";
 pub const KIND_INTAKE: &str = "intake";
 pub const KIND_NOTIFY: &str = "notify";
 pub const KIND_BRIDGE: &str = "bridge";
+pub const KIND_BUDGET: &str = "budget";
 
-const OTHER_KINDS: [&str; 9] = [
+const OTHER_KINDS: [&str; 10] = [
     KIND_APPROVAL,
     KIND_DEADLINE,
     KIND_DATE,
@@ -147,6 +148,7 @@ const OTHER_KINDS: [&str; 9] = [
     KIND_INTAKE,
     KIND_NOTIFY,
     KIND_BRIDGE,
+    KIND_BUDGET,
 ];
 
 pub const SOURCE_OPERATIONS: &str = "operations";
@@ -160,8 +162,10 @@ pub const SOURCE_INTAKE: &str = "intake";
 /// asked whether it still holds.
 pub const SOURCE_NOTIFY: &str = "notify";
 pub const SOURCE_BRIDGE: &str = "bridge";
+/// The budgets that reached a step (`#471`).
+pub const SOURCE_BUDGET: &str = "budget";
 
-pub const SOURCES: [&str; 9] = [
+pub const SOURCES: [&str; 10] = [
     SOURCE_OPERATIONS,
     SOURCE_CLOCK,
     SOURCE_DATES,
@@ -171,6 +175,7 @@ pub const SOURCES: [&str; 9] = [
     SOURCE_INTAKE,
     SOURCE_NOTIFY,
     SOURCE_BRIDGE,
+    SOURCE_BUDGET,
 ];
 
 /// Every kind an item can have, which is what a rule may name.

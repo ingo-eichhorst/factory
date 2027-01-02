@@ -3,10 +3,10 @@
 //! and behavior. Provide defines live ports; Below enforces reader direction.
 
 use crate::fact_vocabulary::*;
-use crate::{ArtifactProvenance, CostReport, ProductionFact, ProcessMetricFact, BenchResolutionFact, MetricValuesFact, CheckEvaluationFact, CheckComparisonFact, CompiledPlanFact, WorkflowBlueprintFact, SandboxServiceEvidenceFact, ChannelDeliveriesFact, OwnerMessagesFact};
+use crate::{ArtifactProvenance, BudgetHoldsFact, CostReport, ProductionFact, ProcessMetricFact, BenchResolutionFact, MetricValuesFact, CheckEvaluationFact, CheckComparisonFact, CompiledPlanFact, WorkflowBlueprintFact, SandboxServiceEvidenceFact, ChannelDeliveriesFact, OwnerMessagesFact};
 use crate::{WorkflowPreviewFact, WorkflowTargetsFact};
 use crate::ScopeMemory;
-use crate::{AccountStandingsFact, ObservedSessionsFact, SessionAccessFact, SessionUsageFact, StandingAgentUsageFact};
+use crate::{AccountStandingsFact, GrantUseFact, ObservedSessionsFact, SessionAccessFact, SessionUsageFact, StandingAgentUsageFact};
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -74,6 +74,10 @@ impl Fact for ArtifactProvenance {
 }
 
 impl Fact for CostReport {
+    type Producer = L4;
+}
+
+impl Fact for BudgetHoldsFact {
     type Producer = L4;
 }
 
@@ -218,6 +222,7 @@ impl Fact for ScopeMemory { type Producer = L3; }
 /// What a session observer answered (#467); the schemas are in `session_observation.rs`.
 impl Fact for SessionUsageFact { type Producer = L2; }
 impl Fact for StandingAgentUsageFact { type Producer = L3; }
+impl Fact for GrantUseFact { type Producer = L3; }
 impl Fact for ObservedSessionsFact { type Producer = L2; }
 impl Fact for AccountStandingsFact { type Producer = L2; }
 impl Fact for SessionAccessFact { type Producer = L2; }
@@ -1077,6 +1082,10 @@ pub const FACT_CATALOGUE: &[FactCatalogueEntry] = &[
         note: "what standing agents were asked to do and by whom, in order, from a cursor; bounded; L4 journals it, L3 tells nobody",
     },
     FactCatalogueEntry {
+        fact: "GrantUseFact", producer: "L3", readers: &["People (Agent observation, Access)"],
+        lives_in_kernel: true, note: "how often each agent's role let it through and refused it, per grant (#469); counts and times, never a request's content",
+    },
+    FactCatalogueEntry {
         fact: "StandingAgentUsageFact", producer: "L3", readers: &["L4 costs (what permanent agents used, booked beside the runs)"],
         lives_in_kernel: true,
         note: "what each standing agent's session has used, asked now and right before L3 ends one; the last readings are kept in order, from a cursor; bounded",
@@ -1176,6 +1185,13 @@ pub const FACT_CATALOGUE: &[FactCatalogueEntry] = &[
         readers: &["L6 Budget, policy, Scenarios and cost metrics", "People router"],
         lives_in_kernel: true,
         note: "single live spend read with explicit unknown/partial counts (#164)",
+    },
+    FactCatalogueEntry {
+        fact: "BudgetHoldsFact",
+        producer: "L4",
+        readers: &["L6 Budget"],
+        lives_in_kernel: true,
+        note: "what L4 does about a budget that holds: who waits, since a person released it or not (#471)",
     },
     FactCatalogueEntry {
         fact: "ArtifactProvenance",

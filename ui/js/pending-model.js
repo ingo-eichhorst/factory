@@ -3,8 +3,9 @@
 //! ever starts a scheduled slot that has come due (or a queued retry), and
 //! an unscheduled task sits in `pending` until someone runs it. The
 //! exception is a task holding a `slot_wait` (`#179`): a declared
-//! `max_sessions` limit is already spent, and the daemon itself is holding
-//! it for a slot rather than waiting on a schedule or a person. So the one
+//! `max_sessions` limit is already spent, or a budget that holds is (`#471`),
+//! and the daemon itself is holding
+//! it rather than waiting on a schedule or a person. So the one
 //! pile the dashboard used to call "Queued" is four different things, and
 //! this splits them. Pure: no DOM, no state, the clock passed in.
 
@@ -67,6 +68,10 @@ export function notStartedNote(t, tasks) {
   if (!t || t.status !== "pending") return null;
   if (t.after != null) {
     return `${waitingLabel(t, tasks)}. Starts automatically when released. Running early requires \`factory task run ${t.id} --override-wait --reason "…"\`, recorded in the journal.`;
+  }
+  const budget = t.slot_wait?.budget;
+  if (budget) {
+    return `Held by the budget of ${budget.scope} since ${formatTime(t.slot_wait.since)}. It starts by itself on ${formatTime(budget.until)}, or as soon as the limit is raised or a person releases the task or the budget.`;
   }
   if (t.slot_wait?.stuck) {
     return `Waiting for a slot since ${formatTime(t.slot_wait.since)}, and this will not clear by itself: ${t.slot_wait.stuck}.`;

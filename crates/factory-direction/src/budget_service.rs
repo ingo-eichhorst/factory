@@ -1,11 +1,13 @@
 //! L6 owns the complete live monthly budget view. The host supplies only
-//! current plain scope identities, root and the actual L4 spend fact capability.
+//! current plain scope identities, root and the actual L4 fact capabilities:
+//! spend, and what L4 does about a budget that holds (#471).
 //! No precomputed spend or budget assessment, facade or callback enters here.
 use crate::budget;
 use chrono::{DateTime, Utc};
 use factory_kernel::{
-    resolve_scope, scope_ancestors, CostGroupBy, CostReport, CostRow, FactoryError, Facts, Provide,
-    Result, ScopeIdentity, SpendQuery, L6,
+    resolve_scope, scope_ancestors, BudgetHold, BudgetHoldsFact, BudgetHoldsQuery, CostGroupBy,
+    CostReport, CostRow, FactoryError, Facts, Provide, Result, ScopeIdentity, SpendPrice,
+    SpendQuery, L6,
 };
 use std::path::{Path, PathBuf};
 
@@ -24,25 +26,39 @@ impl ScopeIdentity for Scope {
         &self.path
     }
 }
-pub struct Service<'a, P> {
+pub struct Service<'a, P, H> {
     root: PathBuf,
     scopes: Vec<Scope>,
     root_scope: Option<Scope>,
     spend: &'a P,
+    holds: &'a H,
 }
-impl<'a, P> Service<'a, P> {
-    pub fn new(root: PathBuf, scopes: Vec<Scope>, root_scope: Option<Scope>, spend: &'a P) -> Self {
+impl<'a, P, H> Service<'a, P, H> {
+    pub fn new(
+        root: PathBuf,
+        scopes: Vec<Scope>,
+        root_scope: Option<Scope>,
+        spend: &'a P,
+        holds: &'a H,
+    ) -> Self {
         Self {
             root,
             scopes,
             root_scope,
             spend,
+            holds,
         }
     }
 }
-impl<P> Service<'_, P>
+impl<P, H> Service<'_, P, H>
 where
     P: Provide<CostReport, Query = SpendQuery, Value = CostReport, Error = FactoryError>,
+    H: Provide<
+        BudgetHoldsFact,
+        Query = BudgetHoldsQuery,
+        Value = BudgetHoldsFact,
+        Error = FactoryError,
+    >,
 {
     pub async fn report(
         &self,
@@ -50,11 +66,7 @@ where
         group_by: CostGroupBy,
         now: DateTime<Utc>,
     ) -> Result<budget::Report> {
-        let root = self.root.clone();
-        let catalogue = tokio::task::spawn_blocking(move || budget::load(&root))
-            .await
-            .map_err(|e| FactoryError::Other(anyhow::anyhow!("budget catalogue read: {e}")))?
-            .map_err(FactoryError::BadRequest)?;
+        let catalogue = self.catalogue().await?;
         let month = budget::Month::at(now).map_err(FactoryError::BadRequest)?;
         let asked = scope
             .map(|name| resolve_scope(&self.scopes, name))
@@ -86,18 +98,32 @@ where
         }
         scopes.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.id.cmp(&b.id)));
         let spend = self
-            .month_spend(asked.map(|s| s.name.clone()), group_by, &month)
+            .month_spend(
+                asked.map(|s| s.name.clone()),
+                group_by,
+                SpendPrice::ApiPrice,
+                &month,
+            )
             .await?;
+        let exempt: Vec<String> = catalogue.exempt_tasks.iter().cloned().collect();
+        let held = self.holds_on(&catalogue, &scopes, exempt, now).await?;
+        let holds = held.holds;
         let mut budgets = Vec::new();
         for target in scopes {
-            let scoped =
-                if spend.scope.as_deref() == Some(&target.name) && group_by == CostGroupBy::Scope {
-                    spend.clone()
-                } else {
-                    self.month_spend(Some(target.name.clone()), CostGroupBy::Scope, &month)
-                        .await?
-                };
-            let limit = catalogue.scopes.get(&target.id).map(|b| b.monthly_usd);
+            let authored = catalogue.scopes.get(&target.id);
+            let counts = authored.map(|b| b.counts).unwrap_or_default();
+            let is_selected = spend.scope.as_deref() == Some(&target.name);
+            let scoped = if is_selected && group_by == CostGroupBy::Scope && counts.is_api() {
+                spend.clone()
+            } else {
+                self.month_spend(
+                    Some(target.name.clone()),
+                    CostGroupBy::Scope,
+                    counts,
+                    &month,
+                )
+                .await?
+            };
             let relation = match asked {
                 Some(asked) if target.path == asked.path => "selected",
                 Some(asked)
@@ -110,22 +136,15 @@ where
                 Some(_) => "descendant",
                 None => "instance",
             };
-            budgets.push(budget::ScopeBudget {
-                id: target.id.clone(),
-                scope: target.name.clone(),
-                path: target.path.display().to_string(),
-                relation: relation.into(),
-                monthly_usd: limit,
-                assessment: budget::assess(limit, &scoped.total, scoped.unattributed_runs, &month),
-                spent: scoped.total,
-                unattributed_runs: scoped.unattributed_runs,
-                daily: scoped.daily,
-            });
+            budgets.push(card(target, relation, authored, scoped, &month, &holds));
         }
-        let findings = catalogue.scopes.keys().filter(|id| !self.scopes.iter().any(|s| &s.id == *id)
+        let mut findings: Vec<String> = catalogue.scopes.keys().filter(|id| !self.scopes.iter().any(|s| &s.id == *id)
             && !self.root_scope.as_ref().is_some_and(|s| &s.id == *id)
             && !asked.is_some_and(|s| &s.id == *id))
             .map(|id| format!("Budget scope id {id:?} is not a configured scope; authored intent was preserved")).collect();
+        findings.extend(held.unknown_tasks.iter().map(|id| {
+            format!("exempt_tasks names {id:?}, and no task has that id, so it exempts nothing; `factory task show` prints a task's full id")
+        }));
         Ok(budget::Report {
             catalogue: budget::catalogue_path(&self.root).display().to_string(),
             month,
@@ -136,12 +155,101 @@ where
         })
     }
 
+    /// The budgets whose owner is to hear that they reached a step: one it
+    /// names, or the limit of one that holds. Nothing else is read for them,
+    /// so an instance with no such budget pays for reading one file.
+    pub async fn reached(&self, now: DateTime<Utc>) -> Result<Vec<budget::Reached>> {
+        let catalogue = self.catalogue().await?;
+        let month = budget::Month::at(now).map_err(FactoryError::BadRequest)?;
+        let root = self
+            .root_scope
+            .iter()
+            .filter(|root| !self.scopes.iter().any(|s| s.id == root.id));
+        let asks = |s: &&Scope| {
+            catalogue
+                .scopes
+                .get(&s.id)
+                .is_some_and(budget::MonthlyLimit::has_steps)
+        };
+        let scopes: Vec<&Scope> = self.scopes.iter().chain(root).filter(asks).collect();
+        let holds = self
+            .holds_on(&catalogue, &scopes, Vec::new(), now)
+            .await?
+            .holds;
+        let mut reached = Vec::new();
+        for target in scopes {
+            let authored = &catalogue.scopes[&target.id];
+            let spent = self
+                .month_spend(
+                    Some(target.name.clone()),
+                    CostGroupBy::Scope,
+                    authored.counts,
+                    &month,
+                )
+                .await?;
+            let budget = card(target, "instance", Some(authored), spent, &month, &holds);
+            if let Some(step) = budget.step {
+                reached.push(budget::Reached {
+                    step,
+                    named: authored.warn_at.contains(&step),
+                    month: month.name(),
+                    budget,
+                });
+            }
+        }
+        Ok(reached)
+    }
+
+    async fn catalogue(&self) -> Result<budget::Catalogue> {
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || budget::load(&root))
+            .await
+            .map_err(|e| FactoryError::Other(anyhow::anyhow!("budget catalogue read: {e}")))?
+            .map_err(FactoryError::BadRequest)
+    }
+
+    /// What L4 does about those of `scopes` whose budget holds, and which of
+    /// the `exempt` ids it has no task for. Most budgets do not hold, and then
+    /// nobody is asked.
+    async fn holds_on(
+        &self,
+        catalogue: &budget::Catalogue,
+        scopes: &[&Scope],
+        exempt: Vec<String>,
+        now: DateTime<Utc>,
+    ) -> Result<BudgetHoldsFact> {
+        let limits: Vec<_> = scopes
+            .iter()
+            .filter_map(|s| {
+                Some(
+                    catalogue
+                        .scopes
+                        .get(&s.id)?
+                        .as_input(s.id.clone(), s.name.clone()),
+                )
+            })
+            .filter(|limit| limit.holds)
+            .collect();
+        if limits.is_empty() && exempt.is_empty() {
+            return Ok(BudgetHoldsFact::default());
+        }
+        let query = BudgetHoldsQuery {
+            limits,
+            exempt_tasks: exempt,
+            now: Some(now),
+        };
+        Facts::<L6>::new()
+            .get::<BudgetHoldsFact, _>(self.holds, &query)
+            .await
+    }
+
     /// At the exact first instant of a month the logical window is empty.
     /// This is known empty spend, not a failed/missing observation.
     pub async fn month_spend(
         &self,
         scope: Option<String>,
         group_by: CostGroupBy,
+        counts: SpendPrice,
         month: &budget::Month,
     ) -> Result<CostReport> {
         if month.from == month.as_of {
@@ -166,10 +274,38 @@ where
                     from: Some(month.from),
                     to: Some(month.as_of),
                     group_by,
+                    counts,
                     ..Default::default()
                 },
             )
             .await
+    }
+}
+
+fn card(
+    target: &Scope,
+    relation: &str,
+    authored: Option<&budget::MonthlyLimit>,
+    scoped: CostReport,
+    month: &budget::Month,
+    holds: &[BudgetHold],
+) -> budget::ScopeBudget {
+    let limit = authored.map(|b| b.monthly_usd);
+    budget::ScopeBudget {
+        id: target.id.clone(),
+        scope: target.name.clone(),
+        path: target.path.display().to_string(),
+        relation: relation.into(),
+        monthly_usd: limit,
+        assessment: budget::assess(limit, &scoped.total, scoped.unattributed_runs, month),
+        counts: authored.map(|b| b.counts).unwrap_or_default(),
+        on_exceeded: authored.map(|b| b.on_exceeded).unwrap_or_default(),
+        run_usd: authored.and_then(|b| b.run_usd),
+        step: authored.and_then(|b| b.step(scoped.total.cost_usd)),
+        hold: holds.iter().find(|hold| hold.id == target.id).cloned(),
+        spent: scoped.total,
+        unattributed_runs: scoped.unattributed_runs,
+        daily: scoped.daily,
     }
 }
 
@@ -220,6 +356,33 @@ mod tests {
             })
         }
     }
+    /// Answers what it was given of the budgets it is asked about.
+    #[derive(Default)]
+    struct Holds {
+        asked: Mutex<Vec<BudgetHoldsQuery>>,
+        holds: Vec<factory_kernel::BudgetHold>,
+    }
+    impl FactProvider for Holds {
+        type Level = L4;
+    }
+    #[async_trait::async_trait]
+    impl Provide<BudgetHoldsFact> for Holds {
+        type Query = BudgetHoldsQuery;
+        type Value = BudgetHoldsFact;
+        type Error = FactoryError;
+        async fn get(&self, query: &BudgetHoldsQuery) -> Result<BudgetHoldsFact> {
+            self.asked.lock().unwrap().push(query.clone());
+            Ok(BudgetHoldsFact {
+                holds: self.holds.clone(),
+                unknown_tasks: query
+                    .exempt_tasks
+                    .iter()
+                    .filter(|id| *id != "known")
+                    .cloned()
+                    .collect(),
+            })
+        }
+    }
     struct Root(PathBuf);
     impl Root {
         fn new() -> Self {
@@ -255,13 +418,135 @@ mod tests {
     fn now() -> DateTime<Utc> {
         "2026-10-16T12:00:00Z".parse().unwrap()
     }
-    fn service<'a>(root: &Root, spend: &'a Spend) -> Service<'a, Spend> {
+    fn service<'a>(root: &Root, spend: &'a Spend) -> Service<'a, Spend, Holds> {
+        static NONE: Holds = Holds {
+            asked: Mutex::new(Vec::new()),
+            holds: Vec::new(),
+        };
+        holding(root, spend, &NONE)
+    }
+    fn holding<'a>(root: &Root, spend: &'a Spend, holds: &'a Holds) -> Service<'a, Spend, Holds> {
         Service::new(
             root.0.clone(),
             scopes(),
             Some(scope("root", "company", ".")),
             spend,
+            holds,
         )
+    }
+
+    #[tokio::test]
+    async fn each_budget_says_what_it_counts_and_only_one_that_holds_is_asked_about() {
+        let root = Root::new();
+        let spend = Spend::default();
+        spend.value.store(10, Ordering::SeqCst);
+        let hold = factory_kernel::BudgetHold {
+            id: "work".into(),
+            waiting: 2,
+            until: "2026-11-01T00:00:00Z".parse().unwrap(),
+            released: None,
+        };
+        let holds = Holds {
+            holds: vec![hold.clone()],
+            ..Default::default()
+        };
+        root.limits(
+            "version: 1\nscopes:\n  root: {monthly_usd: 50}\n  work: {monthly_usd: 10, on_exceeded: hold, counts: plan_price}\n  \
+             child: {monthly_usd: 20, warn_at: [50], run_usd: 3}\n",
+        );
+        let report = holding(&root, &spend, &holds)
+            .report(Some("work"), CostGroupBy::Scope, now())
+            .await
+            .unwrap();
+        let card = |id: &str| report.budgets.iter().find(|b| b.id == id).unwrap();
+        assert_eq!(
+            (
+                card("work").counts,
+                card("work").step,
+                card("work").hold.as_ref()
+            ),
+            (SpendPrice::PlanPrice, Some(100), Some(&hold))
+        );
+        assert_eq!(
+            (
+                card("child").counts,
+                card("child").step,
+                card("child").run_usd
+            ),
+            (SpendPrice::ApiPrice, Some(50), Some(3.0))
+        );
+        assert_eq!(
+            (card("root").step, card("root").hold.is_none()),
+            (None, true)
+        );
+        let reached = holding(&root, &spend, &holds).reached(now()).await.unwrap();
+        let steps: Vec<_> = reached
+            .iter()
+            .map(|r| (r.budget.id.as_str(), r.step, r.named, r.month.as_str()))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("work", 100, false, "2026-10"),
+                ("child", 50, true, "2026-10")
+            ],
+            "the root's asks for none"
+        );
+        assert_eq!(reached[0].budget.hold, Some(hold.clone()));
+        assert_eq!(
+            spend.calls.lock().unwrap().split_off(4).len(),
+            2,
+            "and is not even read"
+        );
+        let asked = holds.asked.lock().unwrap();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(
+            (
+                asked[0].limits.len(),
+                asked[0].limits[0].id.as_str(),
+                asked[0].now
+            ),
+            (1, "work", Some(now()))
+        );
+        // What is shown beside the budgets is at list price, and a budget
+        // that counts something else has a read of its own.
+        let calls = spend.calls.lock().unwrap();
+        let seen: Vec<_> = calls
+            .iter()
+            .map(|q| (q.scope.as_deref().unwrap(), q.counts))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("work", SpendPrice::ApiPrice),
+                ("company", SpendPrice::ApiPrice),
+                ("work", SpendPrice::PlanPrice),
+                ("child", SpendPrice::ApiPrice)
+            ]
+        );
+    }
+
+    /// Somebody who writes half an id down is not to find out from a backup
+    /// that did not run.
+    #[tokio::test]
+    async fn an_exempted_id_no_task_has_is_a_finding_even_while_nothing_holds() {
+        let root = Root::new();
+        let (spend, holds) = (Spend::default(), Holds::default());
+        root.limits("version: 1\nscopes: {work: {monthly_usd: 10}}\nexempt_tasks: [known, 4f2a]\n");
+        let owner = holding(&root, &spend, &holds);
+        let report = owner
+            .report(None, CostGroupBy::Scope, now())
+            .await
+            .unwrap();
+        assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
+        assert!(
+            report.findings[0].contains("\"4f2a\"") && report.findings[0].contains("exempts nothing"),
+            "{}",
+            report.findings[0]
+        );
+        // The owner's messages say nothing of it, and so nobody is asked.
+        assert!(owner.reached(now()).await.unwrap().is_empty());
+        assert_eq!(holds.asked.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -389,6 +674,7 @@ mod tests {
                 .await,
             Err(FactoryError::NoSuchScope(_))
         ));
+        let holds = Holds::default();
         let owner = Service::new(
             root.0.clone(),
             vec![
@@ -397,6 +683,7 @@ mod tests {
             ],
             None,
             &spend,
+            &holds,
         );
         assert!(owner
             .report(Some("work"), CostGroupBy::Scope, now())
@@ -412,11 +699,13 @@ mod tests {
         let root = Root::new();
         let spend = Spend::default();
         root.limits("version: 1\nscopes: {root-only: {monthly_usd: 50}}\n");
+        let holds = Holds::default();
         let owner = Service::new(
             root.0.clone(),
             vec![scope("work", "work", "projects/work")],
             Some(scope("root-only", "company", ".")),
             &spend,
+            &holds,
         );
         let all = owner.report(None, CostGroupBy::Agent, now()).await.unwrap();
         assert_eq!(all.spend.scope, None);

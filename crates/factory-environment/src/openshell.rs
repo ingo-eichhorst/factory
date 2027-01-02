@@ -182,6 +182,23 @@ impl Transfer {
     }
 }
 
+/// What a sandbox made from an `openshell:` block lets a run reach (#469), as
+/// counts: a page that shows it needs no name of a host, a folder or a
+/// credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SandboxLimits {
+    /// How many hosts and host patterns the policy names. Factory's own
+    /// callback and what a provider brings for itself come on top.
+    pub host_entries: usize,
+    /// The run's working folder is copied in.
+    pub uploads: bool,
+    /// Folders inside the sandbox it may write to, and only read. `None` when
+    /// the policy leaves that to OpenShell.
+    pub folders: Option<(usize, usize)>,
+    /// Credentials that stay with OpenShell, which hands out a placeholder.
+    pub credentials: usize,
+}
+
 impl OpenshellConfig {
     /// Everything wrong with this block, as phrases that finish "an
     /// openshell: block that ...". Empty means a sandbox can be made from it.
@@ -200,6 +217,18 @@ impl OpenshellConfig {
             "a git worktree (its .git is a pointer into another repository), which an OpenShell sandbox \
              cannot carry -- it has no bind mounts, and the repository the pointer names is not uploaded",
         )
+    }
+
+    pub fn limits(&self) -> SandboxLimits {
+        let policy = |key: &str| self.policy.get(key);
+        let listed = |value: Option<&serde_yaml_ng::Value>| value.and_then(|v| v.as_sequence()).map_or(0, |v| v.len());
+        let rules = policy("network_policies").and_then(|rules| rules.as_mapping());
+        SandboxLimits {
+            host_entries: rules.into_iter().flat_map(|rules| rules.values()).map(|rule| listed(rule.get("endpoints"))).sum(),
+            uploads: self.upload == Transfer::Workdir,
+            folders: policy("filesystem_policy").map(|files| (listed(files.get("read_write")), listed(files.get("read_only")))),
+            credentials: self.providers.len(),
+        }
     }
 
     pub fn problems(&self) -> Vec<String> {
@@ -1651,6 +1680,17 @@ policy:
         assert!(c.fast_forward);
         assert_eq!(c.factory_bin, DEFAULT_FACTORY_BIN);
         assert!(c.problems().is_empty(), "{:?}", c.problems());
+    }
+
+    #[test]
+    fn its_limits_are_counts_of_what_the_block_says() {
+        let limits = config().limits();
+        assert_eq!(limits, SandboxLimits { host_entries: 1, uploads: true, folders: None, credentials: 2 });
+        let closed: OpenshellConfig = serde_yaml_ng::from_str(
+            "upload: none\npolicy:\n  filesystem_policy:\n    read_only: [/usr, /etc]\n    read_write: [/sandbox]\n",
+        )
+        .unwrap();
+        assert_eq!(closed.limits(), SandboxLimits { host_entries: 0, uploads: false, folders: Some((1, 2)), credentials: 0 });
     }
 
     #[test]

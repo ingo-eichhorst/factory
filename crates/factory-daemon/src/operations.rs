@@ -595,6 +595,9 @@ impl L4Service<'_> {
                 self.type_answer(&run, &answer, asked).await?;
                 return Ok(Answered::Typed { attempt: run.attempt, picked: answer.picked });
             }
+            // A new attempt is a new run: say so while the question is still
+            // open, rather than lose the answer to a wait (`#471`).
+            self.budget_gate(&task).await?;
             composed = Some(answer);
             self.fail_run(
                 &run.id,
@@ -615,7 +618,10 @@ impl L4Service<'_> {
         }
         let answer = match composed {
             Some(answer) => answer,
-            None => self.compose(&prev.id, &answer).await?,
+            None => {
+                self.budget_gate(&task).await?;
+                self.compose(&prev.id, &answer).await?
+            }
         };
         let from = match asked.source {
             "owner" => "the owner".to_string(),

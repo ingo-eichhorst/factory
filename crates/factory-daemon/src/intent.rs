@@ -95,6 +95,23 @@ impl Intent {
         self.budgets.quality_budgets(&plan.quality_budget_ids()).await
     }
 
+    /// The budgets that can hold or stop one task, as authored: no spend and no verdict (#471).
+    pub(crate) async fn budget_limits(
+        &self,
+        task: &str,
+        scope: &str,
+    ) -> factory_core::error::Result<Vec<factory_kernel::BudgetLimit>> {
+        self.budgets.budget_limits(task, scope).await
+    }
+
+    /// The budget written for exactly this scope, as authored.
+    pub(crate) async fn budget_of(
+        &self,
+        scope: &str,
+    ) -> factory_core::error::Result<Option<factory_kernel::BudgetLimit>> {
+        self.budgets.budget_of(scope).await
+    }
+
     /// The goal context a task's `goal` label resolves to in the authored catalogue; `None` for no label or one
     /// that names nothing.
     pub(crate) async fn goal_context(&self, label: Option<String>) -> Option<GoalContext> {

@@ -137,6 +137,11 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
         // release reaches its waiting task immediately through that channel
         // on its own.
         engine.l4_service().enqueue_capacity_sweep();
+
+        // -- runs that may only cost so much (#471) ----------------------------
+        // Rate-limited and backgrounded inside, like the recheck above.
+        engine.l4_spawner().spawn_run_cost_check();
+
         engine.l4_service().sweep_workspaces().await;
 
         // -- standing agents ---------------------------------------------

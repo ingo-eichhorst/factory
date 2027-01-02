@@ -52,6 +52,12 @@ impl L4Spawner {
         });
     }
 
+    /// Look at what the running runs cost, on a task of its own (`budget_hold`).
+    pub(crate) fn spawn_run_cost_check(&self) {
+        let engine = self.engine.clone();
+        tokio::spawn(async move { engine.l4_service().check_run_costs().await });
+    }
+
     /// Book what standing agents used (`standing_usage`).
     pub(crate) async fn book_standing_usage(&self, ask_live: bool) {
         self.engine.l4_service().book_standing_usage(ask_live).await;

@@ -396,14 +396,24 @@ async fn some_things_are_the_owners_alone() {
     rig.notify(None, "the radar is ready", Some(Class::Question), None).await.unwrap();
     let mut bridge = item("bridge", Class::Question, &clock("09:00"));
     bridge.source = om::SOURCE_BRIDGE.into();
+    let mut budget = item("budget", Class::Question, &clock("09:00"));
+    budget.source = om::SOURCE_BUDGET.into();
     let mut decider_failed = item("failed_exhausted:x", Class::Question, &clock("09:00"));
     let label = |key: &str| std::collections::BTreeMap::from([(key.to_string(), "x".to_string())]);
     decider_failed.task_id = Some(rig.task("top", "An old one", |n| n.labels = label(DECIDES_ITEMS)).await.id);
     let attempt = NewTask { title: "bench".into(), scope: Some("demo".into()), agent: Some("shell".into()), worktree: Some(false), ..Default::default() };
     let origin = factory_core::bench::BenchOrigin { bench_run_id: "b".into(), case_id: "c".into(), agent: "shell".into(), attempt: 1, ..Default::default() };
     let mut benched = item("failed_exhausted:y", Class::Question, &clock("09:00"));
-    benched.task_id = Some(rig.engine.l4_service().create_bench_task(attempt, origin, uuid::Uuid::new_v4().to_string()).await.unwrap().id);
-    rig.pass(&[bridge, decider_failed, benched], &clock("09:00")).await;
+    benched.task_id = Some(
+        rig.engine
+            .l4_service()
+            .create_bench_task(attempt, origin, uuid::Uuid::new_v4().to_string())
+            .await
+            .unwrap()
+            .id,
+    );
+    rig.pass(&[bridge, budget, decider_failed, benched], &clock("09:00"))
+        .await;
     assert!(rig.deciders().await.is_empty());
 
     let chat = rig.task("demo", "A chat", |n| n.labels = label(factory_environment::channels::LABEL_CHANNEL)).await;

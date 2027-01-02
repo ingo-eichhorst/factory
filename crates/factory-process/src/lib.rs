@@ -8,6 +8,7 @@
 //! use factory_core::task::Task;
 //! ```
 pub mod assignment;
+pub mod budget_hold;
 pub mod choice;
 pub mod control_plan;
 pub mod creation;
@@ -25,6 +26,7 @@ pub mod operations;
 pub mod origin;
 pub mod owner_messages;
 pub mod pages;
+pub mod plan_price;
 pub mod production;
 mod process_metrics;
 pub mod ready;

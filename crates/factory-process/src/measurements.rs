@@ -3,6 +3,7 @@
 use crate::{
     control_plan::{self, RequiredStep},
     evidence_store::RunEvidenceStore,
+    plan_price::{self, Accounts},
     run::{Run, RunStatus},
     standing_usage::{add_standing, store::StandingUsageStore, StandingUsage},
     store::TaskStore,
@@ -48,6 +49,7 @@ pub struct MeasurementProvider<'a> {
     /// The standing agents, by scope and name, that are to open tasks for their
     /// own work (#476), as they are declared now.
     pub(crate) tracked: std::collections::BTreeSet<(String, String)>,
+    accounts: Accounts,
 }
 impl<'a> MeasurementProvider<'a> {
     pub fn new(
@@ -64,11 +66,18 @@ impl<'a> MeasurementProvider<'a> {
             standing,
             scopes,
             tracked: Default::default(),
+            accounts: Accounts::new(),
         }
     }
 
     pub fn tracking(self, tracked: std::collections::BTreeSet<(String, String)>) -> Self {
         Self { tracked, ..self }
+    }
+
+    /// How each account is paid for. Only spend at the plan's price asks.
+    pub fn with_accounts(mut self, accounts: Accounts) -> Self {
+        self.accounts = accounts;
+        self
     }
 }
 impl factory_kernel::FactProvider for MeasurementProvider<'_> {
@@ -167,7 +176,14 @@ impl MeasurementProvider<'_> {
             factory_kernel::SpendBasis::Started => self.standing.between(from, to).await?,
             factory_kernel::SpendBasis::Finished => Vec::new(),
         };
-        let standing = if q.direct_only { Vec::new() } else { standing };
+        let standing: Vec<StandingUsage> = match (q.direct_only, q.counts.is_api()) {
+            (true, _) => Vec::new(),
+            (false, true) => standing,
+            (false, false) => standing
+                .iter()
+                .map(|used| plan_price::standing(used, q.counts, &self.accounts).into_owned())
+                .collect(),
+        };
         let scope_gone = |row: &&StandingUsage| snapshot.scope(&row.scope).is_err();
         let agents_in_gone_scopes = |rows: &mut dyn Iterator<Item = &StandingUsage>| {
             rows.filter(scope_gone).map(|row| row.agent.as_str()).collect::<BTreeSet<_>>().len() as u32
@@ -225,12 +241,23 @@ impl MeasurementProvider<'_> {
                 |s| snapshot.canonical_scope_name(s),
                 &workflow_names,
             );
+            // Direct work has no share of a plan, as the standing agent it
+            // belongs to has none: at the plan's price its cost is unknown.
+            let usage = run.usage.as_ref().map(|usage| {
+                plan_price::run(
+                    usage,
+                    run.provider_account.as_deref(),
+                    q.counts,
+                    &self.accounts,
+                )
+            });
+            let usage = usage.as_deref();
             if run.is_direct() {
                 rows.entry(key.clone())
                     .or_insert_with(|| CostRow::new(key, label))
-                    .add_direct(run.usage.as_ref());
-                total.add_direct(run.usage.as_ref());
-                daily_row.spent.add_direct(run.usage.as_ref());
+                    .add_direct(usage);
+                total.add_direct(usage);
+                daily_row.spent.add_direct(usage);
                 continue;
             }
             if q.basis == factory_kernel::SpendBasis::Finished {
@@ -251,11 +278,11 @@ impl MeasurementProvider<'_> {
             let row = rows
                 .entry(key.clone())
                 .or_insert_with(|| CostRow::new(key, label));
-            row.add(run.usage.as_ref());
+            row.add(usage);
             row.add_estimate(run.original_estimate.as_ref(), terminal_wall);
-            total.add(run.usage.as_ref());
+            total.add(usage);
             total.add_estimate(run.original_estimate.as_ref(), terminal_wall);
-            daily_row.spent.add(run.usage.as_ref());
+            daily_row.spent.add(usage);
         }
         let mut by_key: BTreeMap<String, Vec<&StandingUsage>> = BTreeMap::new();
         let mut by_day: BTreeMap<chrono::NaiveDate, Vec<&StandingUsage>> = BTreeMap::new();

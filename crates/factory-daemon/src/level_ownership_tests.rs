@@ -75,6 +75,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("agent_rows.rs", L3),
     ("dispatch_port.rs", L3),
     ("l3_service.rs", L3),
+    ("grant_use.rs", L3), // what agents did with the grants their role gives them (#469)
     ("agents.rs", L3),
     ("agent_chat.rs", L3), // a standing agent's conversation, read and spoken into
     ("roles.rs", L3),
@@ -96,6 +97,8 @@ const OWNERS: &[(&str, Owner)] = &[
     ("operations_report.rs", Wiring), // the Operations tab: L4 tasks and runs composed with L2/L3 attention
     ("operations.rs", L4),
     ("costs.rs", L4),
+    ("budget_hold.rs", L4), // what a budget holds back, what was released, and the limit for one run (#471)
+    ("budget_hold_tests.rs", L4),
     ("standing_usage.rs", L4), // what permanent agents used, booked beside the runs (#467)
     ("workspace_lifecycle.rs", L4),
     ("worktree.rs", L4),
@@ -112,7 +115,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("outbox_report_tests.rs", L4),
     ("daily_report.rs", Wiring), // what the daily report is made of: L4's runs, tasks and decisions, the dates, the L6 policies, goals and limits
     ("owner_reply.rs", L4), // what the owner answers on a channel (#463): L4Service over the outbox's tables and the run's own handlers
-    ("owner_items.rs", Wiring), // what the outbox says: L4 attention and intake with L1 environments and backup, L3 skills, the dates and the L6 clock
+    ("owner_items.rs", Wiring), // what the outbox says: L4 attention and intake with L1 environments and backup, L3 skills, the dates, the L6 clock and budgets
     ("pages.rs", L4), // `#343`: page publish, rollback and content -- L4Service over its own page store
     ("production.rs", Wiring), // the People-side production endpoint: reads L4's fact as a page
     ("recovery_journal.rs", L4),
@@ -156,6 +159,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("router/l6.rs", L6),
     ("router/mod.rs", Wiring), // request routing: the entry point
     ("router/own.rs", Wiring), // routing for requests no level owns
+    ("access_page.rs", Wiring), // L2's and L3's limits with L3's counts and L2's sandbox logs, and the count of each answer (#469)
     ("observation_page.rs", Wiring), // L2's sessions with L3's standing agents and L4's open runs (#468)
     ("scope_views.rs", Wiring), // scope read views over L3 agents and L4 tasks
     ("runtime_events.rs", Wiring), // L2 runtime push events fanned to L3 agents and L4 runs
@@ -215,6 +219,9 @@ const ARC_ENGINE_BASELINE: &[(&str, usize)] = &[
 const PAGE_BASELINE: &[(&str, &str, usize)] = &[
     ("access.rs", "reach", 21),
     ("access.rs", "services", 6),
+    ("access_page.rs", "people", 1),
+    ("access_page.rs", "reach", 1),
+    ("access_page.rs", "services", 1),
     ("commands.rs", "people", 1),
     ("commands.rs", "providers", 2),
     ("commands.rs", "reach", 2),

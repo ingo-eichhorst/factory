@@ -57,6 +57,8 @@ impl std::str::FromStr for RunStatus {
 pub enum FailKind {
     AckTimeout,
     RunTimeout,
+    /// It cost more than its budget lets one run cost (#471).
+    CostLimit,
     BlockedTimeout,
     SessionGone,
     DispatchFailed,
@@ -75,6 +77,7 @@ impl FailKind {
         match self {
             Self::AckTimeout => "ack_timeout",
             Self::RunTimeout => "run_timeout",
+            Self::CostLimit => "cost_limit",
             Self::BlockedTimeout => "blocked_timeout",
             Self::SessionGone => "session_gone",
             Self::DispatchFailed => "dispatch_failed",

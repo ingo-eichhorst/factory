@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use factory_core::adapter::KnowledgeHints;
 use factory_core::direct::TrackWork;
 use factory_core::error::{FactoryError, Result};
-use factory_core::harness::{HealthProbe, ModelSource};
+use factory_core::harness::{HealthProbe, ModelSource, OwnLimit, OwnLimits};
 use factory_core::openshell::SANDBOX_USAGE_FILE;
 
 /// An interactive coding agent the runtime can start by name.
@@ -202,6 +202,16 @@ impl Agent for HarnessAgent {
             "pi" => listed(&["--list-models"], pi_models),
             "opencode" => listed(&["models"], opencode_models),
             _ => ModelSource::Unknown,
+        }
+    }
+
+    fn own_limits(&self, declared: &[String]) -> OwnLimits {
+        let args: Vec<&str> = self.args.iter().chain(declared).map(String::as_str).collect();
+        match self.harness.as_str() {
+            "claude" => claude_limits(&args),
+            "codex" => codex_limits(&args),
+            "pi" => pi_limits(&args),
+            _ => OwnLimits::default(),
         }
     }
 
@@ -555,6 +565,91 @@ fn knowledge_section(hints: &KnowledgeHints) -> String {
     out
 }
 
+/// The last value `args` give one of `flags`, written `--flag value` or
+/// `--flag=value`. The last one is the one a harness takes.
+fn last_value<'a>(args: &[&'a str], flags: &[&str]) -> Option<&'a str> {
+    let mut found = None;
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        if flags.contains(&arg) {
+            found = args.next();
+        } else if let Some((flag, value)) = arg.split_once('=') {
+            if flags.contains(&flag) {
+                found = Some(value);
+            }
+        }
+    }
+    found
+}
+
+/// The program's own word for what it was given, so that nothing else an
+/// argument says gets any further.
+fn word(value: &str, words: &[&'static str]) -> OwnLimit {
+    words.iter().find(|word| **word == value).map(|word| OwnLimit::Mode(*word)).unwrap_or_default()
+}
+
+/// Whether any of `flags` stands in `args`, with a value or without.
+fn given(args: &[&str], flags: &[&str]) -> bool {
+    args.iter().any(|arg| flags.contains(&arg.split('=').next().unwrap_or(arg)))
+}
+
+const TOOL_LIST: OwnLimit = OwnLimit::Mode("tool list");
+
+/// Claude Code's permission mode is over its tools, and its file tools are
+/// some of them. So is a list of the tools it gets, which holds without a mode
+/// too; what that leaves of the files depends on the list.
+fn claude_limits(args: &[&str]) -> OwnLimits {
+    let mode = last_value(args, &["--permission-mode"]);
+    let listed = given(args, &["--disallowedTools", "--disallowed-tools"])
+        || last_value(args, &["--tools"]).is_some_and(|tools| tools != "default");
+    if args.contains(&"--dangerously-skip-permissions") || mode == Some("bypassPermissions") {
+        return match listed {
+            true => OwnLimits { files: OwnLimit::NotSaid, tools: TOOL_LIST },
+            false => OwnLimits { files: OwnLimit::Off, tools: OwnLimit::Off },
+        };
+    }
+    let limit = mode.map(|mode| word(mode, &["acceptEdits", "auto", "default", "dontAsk", "manual", "plan"])).unwrap_or_default();
+    OwnLimits { files: limit, tools: if listed && limit == OwnLimit::NotSaid { TOOL_LIST } else { limit } }
+}
+
+/// codex has two: a sandbox its commands run in, and whether it asks before
+/// one. Without the question the sandbox is what limits a command.
+fn codex_limits(args: &[&str]) -> OwnLimits {
+    if ["--dangerously-bypass-approvals-and-sandbox", "--yolo"].iter().any(|flag| args.contains(flag)) {
+        return OwnLimits { files: OwnLimit::Off, tools: OwnLimit::Off };
+    }
+    // `-c key=value` sets the same two.
+    let set = |key: &str| {
+        args.windows(2)
+            .filter(|pair| ["-c", "--config"].contains(&pair[0]))
+            .filter_map(|pair| pair[1].split_once('='))
+            .filter(|(name, _)| name.trim() == key)
+            .map(|(_, value)| value.trim().trim_matches('"'))
+            .last()
+    };
+    let files = match last_value(args, &["-s", "--sandbox"]).or_else(|| set("sandbox_mode")) {
+        Some("danger-full-access") => OwnLimit::Off,
+        Some(mode) => word(mode, &["read-only", "workspace-write"]),
+        None if ["--approve-for-me", "--full-auto"].iter().any(|flag| args.contains(flag)) => OwnLimit::Mode("workspace-write"),
+        None => OwnLimit::NotSaid,
+    };
+    let tools = match last_value(args, &["-a", "--ask-for-approval"]).or_else(|| set("approval_policy")) {
+        Some("never") => files,
+        Some(policy) => word(policy, &["on-request", "on-failure", "untrusted"]),
+        None => OwnLimit::NotSaid,
+    };
+    OwnLimits { files, tools }
+}
+
+/// pi asks nobody. All it can be given is a list of its tools, and one of
+/// `+names` only adds to them.
+fn pi_limits(args: &[&str]) -> OwnLimits {
+    let fewer = given(args, &["--exclude-tools", "-xt", "--no-tools", "-nt", "--no-builtin-tools", "-nbt"])
+        || last_value(args, &["--tools", "-t"]).is_some_and(|tools| tools.split(',').any(|tool| !tool.trim().starts_with('+')));
+    let tools = if fewer { TOOL_LIST } else { OwnLimit::Off };
+    OwnLimits { files: if fewer { OwnLimit::NotSaid } else { OwnLimit::Off }, tools }
+}
+
 /// Not an AI agent at all: runs the task's instructions as a shell command and
 /// reports the outcome itself. It exists so the dispatch path -- scope, launch,
 /// prompt, callback, event -- can be exercised end to end without spending a
@@ -573,6 +668,11 @@ impl Agent for ShellAgent {
 
     fn uses_model(&self) -> bool {
         false
+    }
+
+    /// A command is run as it stands.
+    fn own_limits(&self, _: &[String]) -> OwnLimits {
+        OwnLimits { files: OwnLimit::Off, tools: OwnLimit::Off }
     }
 
     async fn launch_spec(&self, ctx: &AgentContext) -> Result<LaunchSpec> {
@@ -859,6 +959,53 @@ mod tests {
     use factory_core::adapter::agent::{OwnWork, TaskBinding};
     use factory_core::task::{Task, TaskStatus};
     use std::path::PathBuf;
+
+    /// What `agent` limits by itself, with `args` declared for it.
+    fn own_limits(agent: HarnessAgent, args: &str) -> (OwnLimit, OwnLimit) {
+        let args: Vec<String> = args.split_whitespace().map(String::from).collect();
+        let limits = agent.own_limits(&args);
+        (limits.files, limits.tools)
+    }
+
+    #[test]
+    fn own_limits_are_the_programs_words_for_the_mode_its_arguments_name() {
+        use OwnLimit::{Mode, NotSaid, Off};
+        let claude = |args| own_limits(HarnessAgent::claude_code(), args);
+        assert_eq!(claude("--model opus"), (NotSaid, NotSaid), "its own settings decide");
+        assert_eq!(claude("--permission-mode plan --model opus"), (Mode("plan"), Mode("plan")));
+        assert_eq!(claude("--permission-mode=plan --permission-mode auto"), (Mode("auto"), Mode("auto")), "the last one holds");
+        assert_eq!(claude("--permission-mode bypassPermissions"), (Off, Off));
+        assert_eq!(claude("--permission-mode auto --dangerously-skip-permissions"), (Off, Off));
+        assert_eq!(claude("--dangerously-skip-permissions --tools Read"), (NotSaid, Mode("tool list")));
+        assert_eq!(claude("--dangerously-skip-permissions --disallowed-tools=Bash"), (NotSaid, Mode("tool list")));
+        assert_eq!(claude("--dangerously-skip-permissions --tools default"), (Off, Off), "the default set is every tool");
+        assert_eq!(claude("--tools Read --permission-mode plan"), (Mode("plan"), Mode("plan")));
+
+        let codex = |args| own_limits(HarnessAgent::codex(), args);
+        assert_eq!(codex("--model x"), (NotSaid, NotSaid));
+        assert_eq!(codex("-s workspace-write -a on-request"), (Mode("workspace-write"), Mode("on-request")));
+        assert_eq!(codex("--sandbox read-only -a never"), (Mode("read-only"), Mode("read-only")), "nobody is asked, and the sandbox still holds");
+        assert_eq!(codex("--sandbox=danger-full-access --ask-for-approval never"), (Off, Off));
+        assert_eq!(codex("-c sandbox_mode=\"read-only\" -c approval_policy=never"), (Mode("read-only"), Mode("read-only")));
+        assert_eq!(codex("--yolo -s read-only"), (Off, Off));
+        assert_eq!(codex("-a never"), (NotSaid, NotSaid), "which sandbox is not said");
+
+        let pi = |args| own_limits(HarnessAgent::pi(), args);
+        assert_eq!(pi("--model x"), (Off, Off));
+        assert_eq!(pi("--tools read,grep"), (NotSaid, Mode("tool list")));
+        assert_eq!(pi("--tools +codemode"), (Off, Off), "one more than it has anyway");
+        assert_eq!(pi("-xt bash"), (NotSaid, Mode("tool list")));
+        assert_eq!(own_limits(HarnessAgent::opencode(), ""), (NotSaid, NotSaid));
+        assert_eq!(own_limits(HarnessAgent::claude_code().with_args(vec!["--permission-mode".into(), "plan".into()]), ""), (Mode("plan"), Mode("plan")));
+    }
+
+    #[test]
+    fn own_limits_never_hand_on_a_word_the_program_does_not_have() {
+        for args in ["--permission-mode hunter2", "--permission-mode", "--permission-mode="] {
+            assert_eq!(own_limits(HarnessAgent::claude_code(), args), (OwnLimit::NotSaid, OwnLimit::NotSaid), "{args}");
+        }
+        assert_eq!(own_limits(HarnessAgent::codex(), "-s hunter2 -a hunter2"), (OwnLimit::NotSaid, OwnLimit::NotSaid));
+    }
 
     #[test]
     fn each_harness_listing_is_read_as_what_its_model_flag_takes() {

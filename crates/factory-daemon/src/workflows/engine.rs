@@ -4667,7 +4667,7 @@ impl L4Service<'_> {
                 {
                     let caller = self.caller_for_actor(&run.started_by).await;
                     let template = &run.definition.nodes.iter().find(|node| node.id == node_id).expect("snapshot node").task;
-                    if let Err(denial) = self.authorize_workflow_spawn(&caller, template).await {
+                    if let Err(denial) = self.recheck_workflow_spawn(&caller, template).await {
                         let node = run.nodes.iter_mut().find(|node| node.node_id == node_id).expect("snapshot node");
                         node.status = WorkflowNodeStatus::Failed;
                         node.error = Some(denial.to_string());
@@ -4684,7 +4684,7 @@ impl L4Service<'_> {
                     let caller = self.caller_for_actor(&run.started_by).await;
                     let template = &run.definition.nodes.iter().find(|node| node.id == node_id)
                         .expect("snapshot node").task;
-                    if let Err(denial) = self.authorize_workflow_spawn(&caller, template).await {
+                    if let Err(denial) = self.recheck_workflow_spawn(&caller, template).await {
                         let node = run.nodes.iter_mut().find(|node| node.node_id == node_id)
                             .expect("snapshot node");
                         node.status = WorkflowNodeStatus::Failed;
@@ -4728,7 +4728,7 @@ impl L4Service<'_> {
             // long afterward, and the owner's authority never needs this at
             // all. See `WorkflowActor` and `authorize_workflow_spawn`.
             let caller = self.caller_for_actor(&run.started_by).await;
-            if let Err(denial) = self.authorize_workflow_spawn(&caller, &template).await {
+            if let Err(denial) = self.recheck_workflow_spawn(&caller, &template).await {
                 let node = run
                     .nodes
                     .iter_mut()

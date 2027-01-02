@@ -51,3 +51,8 @@ pub(super) fn measurement_provider(
 ) -> factory_process::measurements::MeasurementProvider<'_> {
     crate::costs::measurement_provider(&engine.l4, &engine.factory_snapshot())
 }
+
+/// What L4 does about the budgets that hold (#471).
+pub(super) fn budget_holds_provider(engine: &Engine) -> factory_process::budget_hold::Provider<'_> {
+    engine.budget_holds()
+}

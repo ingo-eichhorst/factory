@@ -30,6 +30,7 @@ const FAIL_KINDS = {
   ack_timeout: "never acknowledged",
   run_timeout: "ran past its timeout",
   blocked_timeout: "sat blocked with nobody answering",
+  cost_limit: "cost more than one run may",
   dispatch_failed: "dispatch failed",
   no_result_reported: "no result was reported",
 };
@@ -178,15 +179,18 @@ export function relationLabel(t, tasks) {
 /// active run as before; Close is for a task with none (a failure waits for
 /// exactly this) that is not closed already and not still in intake;
 /// Reopen is for a closed one, except intake's `wontfix`, which intake
-/// decides again. Direct work is only ever cancelled: that ends the task and
+/// decides again. A task a budget holds (`#471`) is released, not run: a run
+/// would be refused. Direct work is only ever cancelled: that ends the task and
 /// leaves the conversation alone.
 export function taskActions(t, activeRun) {
   const active = !!activeRun;
   const intakeWontfix = t?.intake?.stage === "wontfix";
   // Factory cannot start direct work (#476), so it offers neither.
   const starts = !isDirect(t);
+  const held = !active && starts && !!t?.slot_wait?.budget;
   return {
-    run: !active && starts && t?.after == null,
+    run: !active && starts && !held && t?.after == null,
+    release: held,
     cancel: active,
     close: !active && !!t && !isClosed(t) && t.status !== "intake",
     reopen: !active && starts && isClosed(t) && !intakeWontfix,

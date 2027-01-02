@@ -7,7 +7,8 @@ use crate::engine::Engine;
 use crate::facts::Facts;
 use chrono::{DateTime, Utc};
 use factory_core::{budget, config::Scope, error::Result};
-use factory_kernel::{CostGroupBy, CostReport};
+use factory_kernel::{BudgetHoldsFact, CostGroupBy, CostReport};
+use factory_process::{budget_hold, measurements::MeasurementProvider};
 #[cfg(test)]
 use factory_kernel::{SpendQuery, L6};
 
@@ -33,16 +34,33 @@ impl L6Service<'_> {
         group_by: CostGroupBy,
         now: DateTime<Utc>,
     ) -> Result<budget::Report> {
+        let (spend, holds) = self.budget_ports();
+        self.budget_service(&spend, &holds).report(scope, group_by, now).await
+    }
+
+    /// The budgets whose owner is to hear that they reached a step (#471).
+    pub(crate) async fn budgets_reached(&self, now: DateTime<Utc>) -> Result<Vec<budget::Reached>> {
+        let (spend, holds) = self.budget_ports();
+        self.budget_service(&spend, &holds).reached(now).await
+    }
+
+    fn budget_ports(&self) -> (MeasurementProvider<'_>, budget_hold::Provider<'_>) {
+        (self.wiring.provider::<CostReport>(), self.wiring.provider::<BudgetHoldsFact>())
+    }
+
+    fn budget_service<'p>(
+        &self,
+        spend: &'p MeasurementProvider<'p>,
+        holds: &'p budget_hold::Provider<'p>,
+    ) -> factory_direction::budget_service::Service<'p, MeasurementProvider<'p>, budget_hold::Provider<'p>> {
         let snapshot = self.wiring.snapshot();
-        let provider = self.wiring.provider::<CostReport>();
         factory_direction::budget_service::Service::new(
             snapshot.root.clone(),
             snapshot.config.scopes.iter().map(budget_scope).collect(),
             snapshot.config.scope.as_ref().map(budget_scope),
-            &provider,
+            spend,
+            holds,
         )
-        .report(scope, group_by, now)
-        .await
     }
 }
 fn budget_scope(scope: &Scope) -> factory_direction::budget_service::Scope {
