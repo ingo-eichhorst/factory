@@ -45,9 +45,11 @@ pub(crate) async fn run(l4: L4Spawner, mut shutdown: tokio::sync::watch::Receive
     let mut timer = tokio::time::interval(COLLECT_EVERY);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let passes = async {
-        for pass in 0u32.. {
+        let mut pass = 0;
+        loop {
             timer.tick().await;
-            l4.book_standing_usage(pass % ASK_LIVE_EVERY == 0).await;
+            l4.book_standing_usage(pass == 0).await;
+            pass = (pass + 1) % ASK_LIVE_EVERY;
         }
     };
     tokio::select! {
