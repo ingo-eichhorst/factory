@@ -6610,7 +6610,8 @@ edges: [{id: next, from: implement, to: review}]
 
             // The new run's own token still works.
             let fresh_report = TaskReport {
-                estimate_seconds: None,
+                // Its estimate came from the table, so its first report brings one.
+                estimate_seconds: Some(600),
                 artifacts: Vec::new(),
                 status: Some(RunStatus::Running),
                 message: Some("continuing".into()),

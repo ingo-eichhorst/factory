@@ -82,8 +82,10 @@ async fn a_task_somebody_asks_for_is_refused_without_an_estimate_and_the_answer_
 
     // Five finished tasks like it are enough for a proposal.
     for i in 0..5 {
-        let done = stored(&engine, &format!("done {i}"), |t| t.status = TaskStatus::Done).await;
+        let done = stored(&engine, &format!("done {i}"), |_| {}).await;
         finished_run(&engine, &done, 1).await;
+        let over = TaskPatch { status: Some(TaskStatus::Done), ..Default::default() };
+        engine.l4.store.update(&done.id, &over).await.unwrap();
     }
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
     let refused = ask(&engine, Request::TaskCreate(new("no estimate"))).await.unwrap_err();
@@ -197,7 +199,18 @@ fn every_call_that_creates_a_task_is_known() {
     assert_eq!(stores, ["factory-process/creation.rs"], "only the creation function writes a new task to the store");
 }
 
-const EXPECTED_CALLS: [(&str, usize); 0] = [];
+const EXPECTED_CALLS: [(&str, usize); 10] = [
+    ("factory-assurance/remediation.rs", 1),
+    ("factory-daemon/escalation.rs", 1),
+    ("factory-daemon/intake.rs", 3),
+    ("factory-daemon/l4_port.rs", 1),
+    ("factory-daemon/l5_spawner.rs", 1),
+    ("factory-daemon/outbox_manager.rs", 2),
+    ("factory-daemon/router/l4.rs", 1), // the one a person or an agent asks through
+    ("factory-daemon/verification.rs", 1),
+    ("factory-daemon/waiting.rs", 2),
+    ("factory-daemon/workflows/engine.rs", 1),
+];
 
 #[tokio::test]
 async fn open_tasks_without_an_estimate_are_filled_once_and_finished_ones_are_left_alone() {

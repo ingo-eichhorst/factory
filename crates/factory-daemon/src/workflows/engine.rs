@@ -2524,7 +2524,8 @@ mod tests {
         assert!(!implement.worktree, "no git repository, so no worktree for any copy");
         let review = task_of(&children, "a-review");
         assert_eq!(review.title, "Review Part A");
-        assert_eq!(review.estimate_seconds, None);
+        let origin = review.estimate_origin.as_ref().expect("a copied node without an estimate gets one too (#476)");
+        assert_eq!(origin.from, factory_core::task::EstimateFrom::Table);
         assert_eq!(review.decomposition_part.as_deref(), Some("a"));
         assert_eq!(review.depends_on, vec![implement.id.clone()]);
         let dependant = task_of(&children, "c-implement");

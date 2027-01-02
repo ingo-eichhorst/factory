@@ -1814,6 +1814,26 @@ mod tests {
     }
 
     #[test]
+    fn the_contract_says_the_estimate_and_asks_for_the_agents_own_where_it_is_the_tables() {
+        let mut ctx = with_task(base(Some(worker())));
+        assert!(!ctx.reporting_contract().contains("stimate"), "a run without one is asked nothing");
+
+        let set = |ctx: &mut AgentContext, confirm| {
+            let words = "usually 50 min to 3 h".to_string();
+            ctx.task.as_mut().unwrap().estimate = Some(EstimateContext { words, confirm });
+        };
+        set(&mut ctx, false);
+        let told = ctx.reporting_contract();
+        assert!(told.contains("Estimate: usually 50 min to 3 h.") && told.contains("If you expect something else"), "{told}");
+        assert!(told.contains("--status running --message"), "{told}");
+
+        set(&mut ctx, true);
+        let asked = ctx.reporting_contract();
+        assert!(asked.contains("--status running --estimate <how long it will take, such as 40m> --message"), "{asked}");
+        assert!(asked.contains("nobody has estimated this task") && asked.contains("usually 50 min to 3 h"), "{asked}");
+    }
+
+    #[test]
     fn a_result_for_the_outbox_is_told_its_classes_and_nothing_of_files() {
         let mut ctx = with_task(base(Some(worker())));
         let binding = ctx.task.as_mut().unwrap();

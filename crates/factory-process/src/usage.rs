@@ -2167,6 +2167,34 @@ mod tests {
     }
 
     #[test]
+    fn estimate_accuracy_can_be_split_by_where_the_estimate_came_from() {
+        use crate::run::RunStatus::Done;
+        use crate::task::{Estimate, EstimateOrigin};
+        // 600 s of wall time each.
+        let from = |id: &str, source: EstimateFrom, low: u64, high: u64| {
+            let mut run = estimated(finished_run(id, Done, 0, None), low, high);
+            run.estimate_origin = Some(EstimateOrigin { from: source, ..EstimateOrigin::given(false) });
+            run
+        };
+        let mut corrected = from("b", EstimateFrom::Table, 0, 100); // the table was wrong
+        corrected.agent_estimate = Some(Estimate::about(600)); // the agent was not
+        let runs = vec![
+            from("a", EstimateFrom::Given, 0, 700),
+            corrected,
+            estimated(finished_run("old", Done, 0, None), 0, 700), // from before the source was kept
+        ];
+        let value = |id: &str| usage_metric(id, &runs, at(10), 28).unwrap().value;
+        assert_eq!(value("estimate_accuracy"), Some(2.0 / 3.0), "the first estimate of every run, as ever");
+        assert_eq!(value("estimate_accuracy.given"), Some(1.0));
+        assert_eq!(value("estimate_accuracy.table"), Some(0.0));
+        assert_eq!(value("estimate_accuracy.agent"), Some(1.0));
+        let none = usage_metric("estimate_accuracy.history", &runs, at(10), 28).unwrap();
+        assert_eq!(none.value, None);
+        assert!(none.reason.unwrap().contains("history"));
+        assert!(usage_metric("estimate_accuracy.guess", &runs, at(10), 28).is_none());
+    }
+
+    #[test]
     fn estimate_accuracy_with_no_estimated_runs_is_unavailable_not_zero() {
         let runs = vec![finished_run("a", crate::run::RunStatus::Done, 0, None)];
         let figure = usage_metric("estimate_accuracy", &runs, at(10), 28).unwrap();

@@ -1311,6 +1311,17 @@ mod tests {
     }
 
     #[test]
+    fn the_sources_of_estimate_accuracy_are_the_ones_an_estimate_can_have() {
+        let sources: Vec<&str> = ESTIMATE_SOURCES.iter().map(|(name, _)| *name).collect();
+        let known = factory_process::task::EstimateFrom::ALL.map(|s| s.as_str());
+        assert_eq!(sources, known);
+        for source in sources {
+            resolve(&MetricId::new(format!("estimate_accuracy.{source}")).unwrap()).unwrap();
+        }
+        assert!(resolve(&MetricId::new("estimate_accuracy.guess").unwrap()).is_err());
+    }
+
+    #[test]
     fn estimate_accuracy_is_a_scope_aware_ratio_where_higher_is_better() {
         let def = resolve(&MetricId::new("estimate_accuracy").unwrap()).unwrap();
         assert!(def.available);

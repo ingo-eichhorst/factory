@@ -2046,6 +2046,32 @@ mod tests {
     }
 
     #[test]
+    fn a_value_the_daemon_filled_in_gives_way_to_finished_runs_and_the_agents_own_wins_over_both() {
+        let filled = |from| {
+            let mut task = estimated(task("t", "demo"), 1800, 3600, 7200);
+            task.estimate_origin = Some(factory_process::task::EstimateOrigin { from, ..factory_process::task::EstimateOrigin::given(false) });
+            vec![task]
+        };
+        let now = run("live", "t", 6, RunStatus::Running, 30, None);
+        let mut runs = history("t", 5, &[1]);
+        runs.push(now.clone());
+        for from in [EstimateFrom::Table, EstimateFrom::History] {
+            let tasks = filled(from);
+            assert_eq!(live(&report(&input(&tasks, &runs))).basis, PaceBasis::Task, "five finished runs say more");
+            let alone = vec![now.clone()];
+            assert_eq!(live(&report(&input(&tasks, &alone))).basis, PaceBasis::Estimate, "better than nothing");
+        }
+        let given = filled(EstimateFrom::Given);
+        assert_eq!(live(&report(&input(&given, &runs))).basis, PaceBasis::Estimate);
+
+        // What the agent said for this run, over a task with no estimate and five runs of a minute.
+        runs.last_mut().unwrap().agent_estimate = Some(Estimate::about(7200));
+        let tasks = vec![task("t", "demo")];
+        let said = report(&input(&tasks, &runs));
+        assert_eq!((live(&said).basis, live(&said).pace), (PaceBasis::Estimate, Some(Pace::BelowP50)));
+    }
+
+    #[test]
     fn a_run_past_its_estimate_is_aging_and_far_past_it_is_severe() {
         // High bound 5h: late from there, badly late from 7.5h.
         let tasks = vec![estimated(task("t", "demo"), 9000, 13_500, 18_000)];
