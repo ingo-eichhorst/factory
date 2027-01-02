@@ -11,10 +11,10 @@
 //! says why.
 
 import {
-  ROAD, DRIVE, greenery, levelOf, VIEWS, frameCamera, siteCamera, layoutLabels,
+  ROAD, DRIVE, greenery, levelOf, VIEWS, frameCamera, siteCamera, layoutLabels, placeNote,
 } from "./site-model.js";
 import { Batch, building } from "./site-kinds.js";
-import { floorPlan, poses } from "./site-work.js";
+import { DOING, floorPlan, poses } from "./site-work.js";
 import { floorGroup, vanGroup, frameGroup, sizeFrame, plants } from "./site-inside.js";
 
 const STILL = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -49,7 +49,7 @@ function readPalette(T) {
   return pal;
 }
 
-export async function createScene({ canvas, labels, onSelect, onLabel = onSelect, onVan, onAgent }) {
+export async function createScene({ canvas, labels, onSelect, onLabel = onSelect, onVan, onAgent, onCrowd }) {
   let T, renderer;
   try {
     T = await loadThree();
@@ -245,26 +245,47 @@ export async function createScene({ canvas, labels, onSelect, onLabel = onSelect
 
   const unpick = (floor) => floor?.picks?.forEach((mesh) => { mesh.geometry.dispose(); mesh.material.dispose(); mesh.parent?.remove(mesh); });
 
-  /// The note on a floor: its words, and each agent it names as a button.
-  function noteElement(note, scope) {
+  /// The note on a floor: its words, and each instance it names as a button.
+  /// Who is there is said at three lengths, of which the longest that fits is
+  /// shown: everybody, the first and how many more, or only how many.
+  function noteElement(note, key, scope) {
     const el = document.createElement("span");
     el.className = `site-note ${note.type}`;
-    if (!note.agents) {
+    if (note.type !== "who") {
       el.textContent = note.text;
       el.setAttribute("aria-hidden", "true");
     } else {
-      note.agents.forEach((name, i) => {
-        if (i) el.append(", ");
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = name;
-        button.setAttribute("aria-label", `${name}, agent in ${scope}`);
-        button.addEventListener("click", () => onAgent?.(scope, name));
-        el.appendChild(button);
+      const button = (text, label, press, tone) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = text;
+        b.className = tone || "";
+        b.setAttribute("aria-label", label);
+        b.addEventListener("click", press);
+        return b;
+      };
+      const tone = { waiting: "warn", failed: "fault", lost: "fault" };
+      const person = (p) => button(p.name, `${p.name}, ${DOING[p.doing]}, in ${scope}`, () => onAgent?.(p.id), tone[p.doing]);
+      const more = (text) => button(text, `All ${note.count} agents here, in ${scope}`, () => onCrowd?.(key));
+      const form = (name, ...parts) => {
+        const span = document.createElement("span");
+        span.className = `form ${name}`;
+        span.append(...parts);
+        el.appendChild(span);
+      };
+      const all = [];
+      note.parts.forEach(({ say, people }, i) => {
+        if (i) all.push(" · ");
+        if (say) all.push(`${say}: `);
+        people.forEach((p, j) => all.push(...(j ? [", "] : []), person(p)));
       });
-      // What follows the names, as "free" does.
-      const rest = note.text.slice(note.agents.join(", ").length);
-      if (rest) el.append(rest);
+      if (note.more) all.push(" ", more(`+${note.more}`));
+      form("all", ...all);
+      if (note.count > 1) {
+        form("first", person(note.first), " ", more(`+${note.count - 1}`));
+        form("count", more(String(note.count)));
+      }
+      el.dataset.form = "all";
     }
     el.hidden = true;
     labels.appendChild(el);
@@ -364,7 +385,7 @@ export async function createScene({ canvas, labels, onSelect, onLabel = onSelect
       const b = buildings.get(id);
       const inner = type === "b" ? b.parts.inner : { x0: -box.w / 2 + 0.3, x1: box.w / 2 - 0.3, z0: -box.h / 2 + 0.3, z1: box.h / 2 - 0.2 };
       const plan = floorPlan({ ...input, inner });
-      const sig = JSON.stringify(plan, (k, v) => (k === "run" ? v.run_id : v));
+      const sig = JSON.stringify(plan);
       let floor = floors.get(key);
       if (fresh || !floor || floor.sig !== sig) {
         if (floor) drop(floor.group);
@@ -373,12 +394,11 @@ export async function createScene({ canvas, labels, onSelect, onLabel = onSelect
         const group = floorGroup(T, plan, pal, materials, look(data.hues.get(id)));
         group.position.set(box.x + box.w / 2, place.y + (type === "y" ? 0 : 0.02), box.y + box.h / 2);
         world.add(group);
-        const notes = plan.notes.map((note) => ({ ...note, el: noteElement(note, id) }));
-        // Each figure can be pressed: it is the agent standing there.
+        const notes = plan.notes.map((note) => ({ ...note, el: noteElement(note, key, id) }));
+        // Each figure can be pressed: it is the instance standing there.
         const figures = [];
         for (const f of plan.figures) {
-          const agent = f.agent ?? f.run?.agent;
-          pickBox(`f:${JSON.stringify([id, agent])}`, group.position.x + f.x, group.position.y, group.position.z + f.z, 0.5, 0.9, 0.5, 3, figures);
+          pickBox(`f:${f.id}`, group.position.x + f.x, group.position.y, group.position.z + f.z, 0.5, 0.9, 0.5, 3, figures);
         }
         floor = { group, sig, notes, key, picks: figures };
       }
@@ -495,14 +515,11 @@ export async function createScene({ canvas, labels, onSelect, onLabel = onSelect
   }
 
   /// Room names, who is where and what waits, for floors that are big enough
-  /// on screen to be read and can be seen into. Agents are placed first, then
-  /// the room names, then the counts. In the open place every agent and every
-  /// room is named: a name that is in the way takes another corner.
+  /// on screen to be read and can be seen into. Who is there is placed first,
+  /// then the room names, then the counts, and none over another: what finds
+  /// no room is shorter, or left to the figures and the drawer.
   function layNotes() {
     const taken = [...pinned];
-    const overlap = (box) => taken.reduce((n, t) => n +
-      Math.max(0, Math.min(box.right, t.right) - Math.max(box.left, t.left)) *
-      Math.max(0, Math.min(box.bottom, t.bottom) - Math.max(box.top, t.top)), 0);
     const order = [...floors].sort(([a], [b]) => (b === selected ? 1 : 0) - (a === selected ? 1 : 0));
     for (const [key, floor] of order) {
       const place = placeOf(key);
@@ -521,36 +538,49 @@ export async function createScene({ canvas, labels, onSelect, onLabel = onSelect
         note.el.hidden = !show;
         if (!show) continue;
         if (note.type === "room") note.el.style.maxWidth = `${Math.max(34, Math.round(room - 4))}px`;
-        const w = note.el.offsetWidth, h = note.el.offsetHeight;
-        const spot = (left, top) => ({ left, top, right: left + w, bottom: top + h });
-        let spots;
-        if (note.type === "room") {
-          // Centred on the bare strip along the back wall, from one end of it
-          // or the middle: the wall runs slantwise from the side. The front
-          // corners are the doorway's.
-          const x0 = note.x - 0.06, x1 = note.x + note.w - 0.14, back = note.z + 0.04, front = note.z + note.d - 0.4;
-          const unit = Math.max(1, at(x0 + 1, back).x - at(x0, back).x);
-          const inset = Math.min((w / 2 + 2) / unit, (x1 - x0) / 2);
-          spots = [[x0 + inset, back], [x1 - inset, back], [(x0 + x1) / 2, back], [x0 + inset, front], [x1 - inset, front]]
-            .map(([x, z]) => at(x, z)).map((p) => spot(p.x - w / 2, p.y - h / 2));
-        } else {
-          const p = at(note.x, note.z + (note.type === "who" ? 0.35 : 0));
-          spots = [1, h + 3, -h - 8, 2 * h + 5, -2 * h - 10].map((dy) => spot(p.x - w / 2, p.y + dy));
-        }
-        let best = spots.find((s) => !overlap(s));
-        if (!best) {
-          // Nothing free: an agent and a room of the open place are named all
-          // the same, where they cover the least.
-          if (!open || note.type === "goods") {
-            note.el.hidden = true;
-            continue;
+        const spotsOf = (form) => {
+          const { w, h } = sizeOf(note, form);
+          const spot = (left, top) => ({ left, top, right: left + w, bottom: top + h });
+          if (note.type === "room") {
+            // Centred on the bare strip along the back wall, from one end of it
+            // or the middle: the wall runs slantwise from the side. The front
+            // corners are the doorway's.
+            const x0 = note.x - 0.06, x1 = note.x + note.w - 0.14, back = note.z + 0.04, front = note.z + note.d - 0.4;
+            const unit = Math.max(1, at(x0 + 1, back).x - at(x0, back).x);
+            const inset = Math.min((w / 2 + 2) / unit, (x1 - x0) / 2);
+            return [[x0 + inset, back], [x1 - inset, back], [(x0 + x1) / 2, back], [x0 + inset, front], [x1 - inset, front]]
+              .map(([x, z]) => at(x, z)).map((p) => spot(p.x - w / 2, p.y - h / 2));
           }
-          best = spots.reduce((a, b) => (overlap(b) < overlap(a) ? b : a));
+          const p = at(note.x, note.z + (note.type === "who" ? 0.35 : 0));
+          const lifts = [1, h + 3, -h - 8, 2 * h + 5, -2 * h - 10];
+          const asides = note.type === "who" ? [0, -w / 3, w / 3] : [0];
+          return lifts.flatMap((dy) => asides.map((dx) => spot(p.x - w / 2 + dx, p.y + dy)));
+        };
+        // Everybody's name only where it is about as wide as the room they are
+        // in: a longer one seems to belong to the next.
+        const widest = Math.max((note.w / box.w) * big * (open ? 1.5 : 1.15), open ? 190 : 120);
+        const all = note.type === "who" && (note.count < 2 || sizeOf(note, "all").w <= widest);
+        const forms = note.type !== "who" ? [""] : [...(all ? ["all"] : []), ...(note.count > 1 ? ["first", "count"] : [])];
+        const best = placeNote(forms, spotsOf, taken);
+        if (!best) {
+          note.el.hidden = true;
+          continue;
         }
-        taken.push(best);
+        if (best.form && note.el.dataset.form !== best.form) note.el.dataset.form = best.form;
         note.el.style.transform = `translate(${Math.round(best.left)}px, ${Math.round(best.top)}px)`;
       }
     }
+  }
+
+  /// How large a note is in one of its forms. Asked once: it lays the page
+  /// out anew, and this is every frame. A room's name is cut to its room.
+  function sizeOf(note, form) {
+    const known = note.sizes?.[form];
+    if (known) return known;
+    if (form) note.el.dataset.form = form;
+    const size = { w: note.el.offsetWidth, h: note.el.offsetHeight };
+    if (note.type !== "room") note.sizes = { ...note.sizes, [form]: size };
+    return size;
   }
 
   /// What a selection key (`b:` building, `y:` yard, `a:` area) stands on.
@@ -944,7 +974,7 @@ export async function createScene({ canvas, labels, onSelect, onLabel = onSelect
     if (e.type === "pointerup" && travelled < 4) {
       const here = local(e);
       const key = pickAt(here.x, here.y);
-      if (key?.startsWith("f:")) onAgent?.(...JSON.parse(key.slice(2)));
+      if (key?.startsWith("f:")) onAgent?.(key.slice(2));
       else onSelect(key);
     }
   };
@@ -980,7 +1010,11 @@ export async function createScene({ canvas, labels, onSelect, onLabel = onSelect
     request();
   }
   new ResizeObserver(resize).observe(canvas);
-  document.fonts?.ready.then(() => { tags.forEach((tag) => { tag.size = tag.bare = null; }); request(); });
+  document.fonts?.ready.then(() => {
+    tags.forEach((tag) => { tag.size = tag.bare = null; });
+    floors.forEach((floor) => floor.notes.forEach((note) => { note.sizes = null; }));
+    request();
+  });
 
   // ----------------------------------------------------------------------- api
 

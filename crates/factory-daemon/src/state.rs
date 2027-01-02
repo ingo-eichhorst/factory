@@ -142,11 +142,9 @@ pub struct L3State {
 /// L4 Process: tasks, runs, workflows, dispatch admission and scheduling.
 pub struct L4State {
     pub(crate) store: Arc<dyn TaskStore>,
-    /// What each open run's worktree had changed when last asked, for the
-    /// site plan -- see `worksite`. Forgotten as soon as the run ends.
-    pub(crate) changes: std::sync::Mutex<
-        std::collections::HashMap<String, (Instant, Option<factory_core::protocol::RunChanges>)>,
-    >,
+    /// Where everybody works, for the site plan -- see `workplaces`. Lost on
+    /// restart, and then a place is not known until it is seen again.
+    pub(crate) workplaces: crate::workplaces::WorkplacesState,
     /// How far into L3's standing-agent observations the occupancy record has read.
     pub(crate) standing_cursor: tokio::sync::Mutex<u64>,
     /// How far into what L3 was asked to do to its standing agents the `factory:agents` journal has read (`#330`).

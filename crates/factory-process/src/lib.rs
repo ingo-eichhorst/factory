@@ -38,3 +38,4 @@ pub mod window;
 pub mod workflow;
 pub mod workflow_blueprints;
 pub mod workflow_store;
+pub mod workplaces;

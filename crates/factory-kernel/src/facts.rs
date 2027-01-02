@@ -1097,7 +1097,7 @@ pub const FACT_CATALOGUE: &[FactCatalogueEntry] = &[
         note: "what the session observer, or a sandboxed session's own account, says one session used so far; unknown with a reason, never an error",
     },
     FactCatalogueEntry {
-        fact: "ObservedSessionsFact", producer: "L2", readers: &["People Agent observation (#468)"],
+        fact: "ObservedSessionsFact", producer: "L2", readers: &["People Agent observation (#468)", "L4 workplaces (where each instance works, #493)"],
         lives_in_kernel: true,
         note: "the agent sessions on this host with their owner labels; a label is a hint and never authorises or bills",
     },

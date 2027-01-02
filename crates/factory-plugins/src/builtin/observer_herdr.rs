@@ -27,9 +27,11 @@ use factory_core::adapter::observer::{
 use factory_core::error::{FactoryError, Result};
 use factory_core::task::SessionRef;
 use factory_core::usage::SessionUsage;
+use factory_environment::process_folders;
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
@@ -42,10 +44,16 @@ const USAGE_ACTION: &str = "usage";
 /// How far back `plugin.log.list` is read for the invocation's own entry.
 /// Concurrent reads from other runs interleave there; this is generous.
 const USAGE_LOG_WINDOW: u32 = 200;
+/// How long finding the programs of all sessions may take. Without them the
+/// sessions are still worth telling.
+const PROGRAMS_WITHIN: Duration = Duration::from_secs(1);
 
 pub struct HerdrObserver {
     api: Arc<HerdrApi>,
     events: Arc<HerdrEvents>,
+    /// The process each pane was opened with. It stays the same for as long
+    /// as the pane is there, so each is asked for once.
+    shells: Mutex<BTreeMap<String, u32>>,
 }
 
 impl HerdrObserver {
@@ -64,7 +72,7 @@ impl HerdrObserver {
     }
 
     fn on(events: Arc<HerdrEvents>) -> Self {
-        Self { api: events.api().clone(), events }
+        Self { api: events.api().clone(), events, shells: Mutex::default() }
     }
 
     /// Talk to this API socket rather than the one `herdr status` names.
@@ -108,6 +116,28 @@ impl HerdrObserver {
                 ),
             )),
         }
+    }
+
+    /// The folders of the programs each of `panes` has started, newest first.
+    async fn programs(&self, panes: &[&str]) -> BTreeMap<String, Vec<PathBuf>> {
+        let mut shells = self.shells.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        shells.retain(|pane, _| panes.contains(&pane.as_str()));
+        for pane in panes {
+            if shells.contains_key(*pane) {
+                continue;
+            }
+            let Ok(told) = self.api.call("pane.process_info", json!({ "pane_id": pane })).await else { continue };
+            let pid = told.pointer("/process_info/shell_pid").and_then(Value::as_u64);
+            if let Some(pid) = pid.and_then(|pid| u32::try_from(pid).ok()) {
+                shells.insert(pane.to_string(), pid);
+            }
+        }
+        let pids: Vec<u32> = shells.values().copied().collect();
+        let found = tokio::task::spawn_blocking(move || process_folders::below(&pids)).await.unwrap_or_default();
+        // One that is not running any more is asked for again the next time.
+        shells.retain(|_, pid| found.contains_key(pid));
+        *self.shells.lock().unwrap_or_else(|p| p.into_inner()) = shells.clone();
+        shells.into_iter().filter_map(|(pane, pid)| Some((pane, found.get(&pid)?.clone()))).collect()
     }
 
     /// Invoke `usage` for one pane and wait for what it printed.
@@ -205,6 +235,7 @@ fn observed(pane: &Value) -> Option<ObservedSession> {
         },
         since: None,
         cwd: text("/foreground_cwd").or_else(|| text("/cwd")),
+        programs_in: Vec::new(),
         owner,
         hints: hints(pane),
     })
@@ -285,7 +316,21 @@ impl Observer for HerdrObserver {
     }
 
     async fn sessions(&self) -> Result<Option<Vec<ObservedSession>>> {
-        Ok(Some(self.api.panes().await?.iter().filter_map(observed).collect()))
+        let mut sessions: Vec<ObservedSession> = self.api.panes().await?.iter().filter_map(observed).collect();
+        let panes: Vec<&str> = sessions.iter().map(|session| session.handle.as_str()).collect();
+        let programs = tokio::time::timeout(PROGRAMS_WITHIN, self.programs(&panes)).await.unwrap_or_default();
+        for session in &mut sessions {
+            let mut seen: BTreeSet<&PathBuf> = BTreeSet::new();
+            let own = session.cwd.as_ref().map(PathBuf::from);
+            session.programs_in = programs
+                .get(&session.handle)
+                .into_iter()
+                .flatten()
+                .filter(|folder| Some(*folder) != own.as_ref() && seen.insert(folder))
+                .map(|folder| folder.to_string_lossy().into_owned())
+                .collect();
+        }
+        Ok(Some(sessions))
     }
 
     fn sees(&self) -> Option<&str> {
@@ -496,6 +541,9 @@ mod tests {
     #[tokio::test]
     async fn sessions_are_the_panes_with_an_agent_or_an_owner_and_carry_no_title() {
         let fake = fake_herdr(|method, _| {
+            if method == "pane.process_info" {
+                return ok(json!({ "type": "pane_process_info", "process_info": { "pane_id": "w1:p1" } }));
+            }
             assert_eq!(method, "pane.list");
             ok(json!({ "type": "pane_list", "panes": [
                 { "pane_id": "w1:p1", "agent": "claude", "agent_status": "working", "cwd": "/a", "foreground_cwd": "/a/b",
@@ -517,6 +565,55 @@ mod tests {
         assert_eq!(seen[1].owner, None);
         let kept = serde_json::to_string(&seen).unwrap();
         assert!(!kept.contains("about") && !kept.contains("same") && !kept.contains("free text"), "{kept}");
+    }
+
+    /// A session that stays where it was started, with a program in a folder
+    /// of its own. Its pane is asked for its process once, and again only when
+    /// that process is gone.
+    #[tokio::test]
+    async fn a_session_says_which_folders_its_programs_are_in() {
+        let folder = std::env::temp_dir().join(format!("factory-pane-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.canonicalize().unwrap();
+        let mut shell = std::process::Command::new("sh")
+            .args(["-c", "(cd \"$1\" && exec sleep 30) & wait", "sh"])
+            .arg(&folder)
+            .current_dir("/")
+            .spawn()
+            .unwrap();
+        let pid = shell.id();
+        let fake = fake_herdr(move |method, _| match method {
+            "pane.list" => ok(json!({ "type": "pane_list", "panes": [
+                { "pane_id": "w1:p1", "agent": "claude", "agent_status": "working", "cwd": "/" },
+            ] })),
+            "pane.process_info" => ok(json!({ "type": "pane_process_info", "process_info": {
+                "pane_id": "w1:p1", "shell_pid": pid,
+                "foreground_processes": [{ "pid": pid, "name": "sh", "cmdline": "sh -c something private" }],
+            } })),
+            _ => panic!("{method}"),
+        });
+        let observer = observer_on(&fake);
+        let wanted = folder.to_string_lossy().into_owned();
+        let mut seen = Vec::new();
+        for _ in 0..500 {
+            seen = observer.sessions().await.unwrap().unwrap();
+            if seen[0].programs_in == [wanted.clone()] {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _ = std::process::Command::new("pkill").args(["-P", &pid.to_string()]).status();
+        let _ = shell.kill();
+        let _ = shell.wait();
+        std::fs::remove_dir_all(&folder).ok();
+        assert_eq!(seen[0].programs_in, [wanted], "the folder, and not the session's own");
+        assert!(!serde_json::to_string(&seen).unwrap().contains("private"));
+        let asked = || fake.seen.lock().unwrap().iter().filter(|r| r["method"] == "pane.process_info").count();
+        assert_eq!(asked(), 1);
+        for _ in 0..2 {
+            assert!(observer.sessions().await.unwrap().unwrap()[0].programs_in.is_empty());
+        }
+        assert!(asked() > 1, "its process is gone, so the pane may have another by now");
     }
 
     #[test]

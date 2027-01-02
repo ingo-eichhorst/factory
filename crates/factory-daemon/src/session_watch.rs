@@ -86,12 +86,17 @@ impl L2Service<'_> {
         else {
             return;
         };
-        if told.value != *before && self.state.sessions.is_looked_at(Utc::now()) {
+        // Programs come and go all the time, and the list does not show them.
+        let seen = told.value.map(|mut sessions| {
+            sessions.iter_mut().for_each(|session| session.programs_in.clear());
+            sessions
+        });
+        if seen != *before && self.state.sessions.is_looked_at(Utc::now()) {
             self.wiring
                 .bus()
                 .publish(Event::SessionsObserved { at: Utc::now() });
         }
-        *before = told.value;
+        *before = seen;
     }
 }
 

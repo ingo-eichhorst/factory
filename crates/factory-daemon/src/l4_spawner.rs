@@ -63,6 +63,11 @@ impl L4Spawner {
         self.engine.l4_service().book_standing_usage(ask_live).await;
     }
 
+    /// Keep looking where everybody works (`workplaces`).
+    pub(crate) async fn follow_workplaces(&self) {
+        self.engine.l4_service().follow_workplaces().await;
+    }
+
     /// Take a usage reading of `run` at `point` on a task of its own, off whatever request is waiting (a harness's
     /// turn-end hook, for instance).
     pub(crate) fn spawn_snapshot(&self, run: Run, point: factory_core::usage::SnapshotPoint) {

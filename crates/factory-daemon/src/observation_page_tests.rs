@@ -28,6 +28,7 @@ fn seen(handle: &str, owner: Option<(&str, &str)>) -> ObservedSession {
         state: ObservedState::Working,
         since: None,
         cwd: None,
+        programs_in: Vec::new(),
         owner,
         hints: None,
     }

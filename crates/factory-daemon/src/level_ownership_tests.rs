@@ -131,7 +131,8 @@ const OWNERS: &[(&str, Owner)] = &[
     ("assignments.rs", L4),
     ("resume.rs", L4),
     ("site.rs", Wiring), // the site page: composes the roster and runs with a repository walk
-    ("worksite.rs", L4), // the site plan's L4 reads: open runs, who asked, what their worktrees changed (#413)
+    ("worksite.rs", L4), // the site plan's L4 reads: open runs, who asked, what a checkout has changed (#413)
+    ("workplaces.rs", L4), // where everybody works (#493): L2's sessions fact over L4's runs and instances, on a timer
     // L5 Improvement
     ("bench/", L5),
     ("l5_service.rs", L5),

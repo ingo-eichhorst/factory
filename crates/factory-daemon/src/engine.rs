@@ -294,7 +294,7 @@ impl Engine {
             },
             l4: crate::state::L4State {
                 store,
-                changes: Default::default(),
+                workplaces: Default::default(),
                 standing_cursor: Default::default(),
                 actions_cursor: Default::default(),
                 standing_usage_cursor: Default::default(),

@@ -492,6 +492,8 @@ select.rolepick:disabled { opacity: .38; cursor: default; }
 .scaler .btn { min-width: 26px; padding: 3px 6px; }
 .instances { margin: var(--sp-2) 0; }
 .instance .line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-3); min-height: 32px; }
+/* The one that was asked for, of several. */
+.instance.on { box-shadow: -3px 0 0 var(--signal); }
 .instance .line .ag-doing { flex: 1 1 120px; min-width: 0; }
 /* One instance's Connect panel and the page's own word before stopping one
    that somebody would lose something by (#330). */
@@ -1391,6 +1393,11 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .site-strip a.chip { text-decoration: none; }
 .site-note button { border: 0; background: none; padding: 0; color: inherit; font: inherit; pointer-events: auto; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .site-note button:hover { color: var(--signal); }
+.site-note button.warn { color: var(--st-blocked); }
+.site-note button.fault { color: var(--st-failed); }
+/* Who is there, at the length that fits (`layNotes`). */
+.site-note .form { display: none; }
+.site-note[data-form="all"] .all, .site-note[data-form="first"] .first, .site-note[data-form="count"] .count { display: inline; }
 .site-text { min-width: 0; }
 /* The drawer lies over the drawing's right edge, which stays usable beside
    it. */
@@ -1420,7 +1427,7 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .sd-body .hands { list-style: none; margin: 0; padding: 0; }
 .sd-body .hands li { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: var(--sp-3); padding: 5px 0; border-bottom: 1px solid var(--line-soft); }
 .sd-body .hands .down { color: var(--st-failed); }
-.sd-body .hands .err { flex: 1 1 100%; }
+.sd-body .hands .err, .sd-body .hands div.sub { flex: 1 1 100%; }
 .sd-body .about .sub { margin-bottom: var(--sp-1); }
 /* A phone: a sheet from below. */
 @media (max-width: 600px) {

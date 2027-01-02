@@ -194,6 +194,7 @@ mod tests {
             state,
             since: None,
             cwd: None,
+            programs_in: Vec::new(),
             owner: None,
             hints: None,
         }

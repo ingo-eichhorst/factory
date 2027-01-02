@@ -18,6 +18,7 @@ fn session(handle: &str) -> ObservedSession {
             at_least: true,
         }),
         cwd: Some("/acme/projects/demo".into()),
+        programs_in: Vec::new(),
         owner: None,
         hints: None,
     }

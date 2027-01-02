@@ -4,7 +4,7 @@
 //! for all of it.
 //!
 //! Every answer comes from a fact the daemon served. Where there is none --
-//! no worktree, no folder sizes, no attention list -- it says so and nothing
+//! no place, no folder sizes, no attention list -- it says so and nothing
 //! stands in for it.
 
 import { nodeOf, route, lanePath, ROAD, SETBACK } from "./site-model.js";
@@ -88,10 +88,14 @@ export function quietWaiting({ later, manual }) {
 
 export const MAX_ROOMS = 8;
 const MIN_SHARE = 0.07;
+/// Where those are whose place is not known (#493): inside, and no folder. It
+/// is there whenever a scope has agents, so that no room moves when one comes
+/// in. A folder may have the same name, so it is found by `common`.
+export const COMMON = { name: "common room", common: true, bytes: 0, share: 0.14 };
 
 /// The rooms of one floor: the eight largest folders and the rest together.
-/// A folder a run changed that the walk does not know -- it exists only in the
-/// run's worktree -- gets a small room of its own, or counts into "other".
+/// A folder somebody works in that the walk does not know -- it exists only in
+/// their worktree -- gets a small room of its own, or counts into "other".
 export function roomList(areas, changed = []) {
   const sorted = (areas || []).slice().sort((a, b) => b.size_bytes - a.size_bytes || (a.name < b.name ? -1 : 1));
   const top = sorted.slice(0, MAX_ROOMS).map((a) => ({ name: a.name, bytes: a.size_bytes }));
@@ -104,9 +108,10 @@ export function roomList(areas, changed = []) {
   return top;
 }
 
-/// Which room a changed folder is in.
+/// Which room a folder is in.
 export function roomFor(rooms, folder) {
-  return rooms.find((r) => r.name === folder) || rooms.find((r) => r.name === "other") || null;
+  const named = (name) => rooms.find((r) => r.name === name && !r.common);
+  return named(folder) || named("other") || null;
 }
 
 /// Cut `rect` into one piece per room, by size but never below a readable
@@ -115,7 +120,7 @@ export function roomFor(rooms, folder) {
 export function cutRooms(rooms, rect) {
   const total = rooms.reduce((n, r) => n + r.bytes, 0);
   const weighed = rooms
-    .map((r) => ({ ...r, weight: total ? Math.max(r.bytes / total, MIN_SHARE) : 1 }))
+    .map((r) => ({ ...r, weight: total ? Math.max(r.bytes / total, r.share || MIN_SHARE) : 1 }))
     .sort((a, b) => b.weight - a.weight || (a.name < b.name ? -1 : 1));
   const out = [];
   const cut = (list, { x, z, w, d }) => {
@@ -144,54 +149,74 @@ export function furnitureFor(name) {
   return "desk";
 }
 
-// ------------------------------------------------------------------ occupants
+// ------------------------------------------------------------------ everybody
 
-const AT_WORK = new Set(["running", "blocked", "verifying"]);
-const BUSY = new Set(["running", "verifying"]);
+/// What an instance is doing, in words. `/api/site` says it once for everybody
+/// (#493), and the figures, the labels, the sentence and the panel all read it
+/// there, so that they cannot contradict each other.
+export const DOING = {
+  starting: "starting", working: "working", checking: "being checked", waiting: "waits for you", resting: "free",
+  up: "up", failed: "does not start", lost: "lost its session", down: "not running",
+};
+const BUSY = new Set(["working", "checking"]);
+const NOT_UP = new Set(["failed", "lost"]);
+/// Who is named and drawn first where not everybody fits.
+const ORDER = ["failed", "lost", "waiting", "starting", "working", "checking", "up", "resting", "down"];
+const orderOf = (one) => ORDER.indexOf(one.doing);
 
-/// The one answer to "who is working" on this page, from `/api/site`'s runs:
-/// the labels, the sentence, the figures and the list of agents all ask here,
-/// so that they cannot contradict each other while another source catches up.
-export function workingAt(runs, scope) {
-  return new Set(runs.filter((r) => r.scope === scope && !r.ended_at && BUSY.has(r.status)).map((r) => r.agent));
+/// The one answer to "who is working" on this page.
+export const workingAt = (instances, scope) => instances.filter((one) => one.scope === scope && BUSY.has(one.doing));
+
+/// Everybody by id with what they are called: the agent's name, and where its
+/// scope has more than one of them, which one it is.
+export function namesOf(instances) {
+  const groups = new Map();
+  for (const one of instances) {
+    const key = JSON.stringify([one.scope, one.agent]);
+    groups.set(key, [...(groups.get(key) || []), one]);
+  }
+  const names = new Map();
+  for (const group of groups.values()) {
+    const runs = group.filter((one) => one.instance == null)
+      .sort((a, b) => Date.parse(a.since?.at) - Date.parse(b.since?.at) || (a.id < b.id ? -1 : 1));
+    for (const one of group) {
+      const of = one.instance != null ? (one.instance > 1 ? ` #${one.instance}` : "")
+        : group.length === 1 ? "" : ` · run${runs.length > 1 ? ` ${runs.indexOf(one) + 1}` : ""}`;
+      names.set(one.id, `${one.agent}${of}`);
+    }
+  }
+  return names;
 }
 
-/// What one declared (or running) agent is doing: working, waiting for a
-/// person, not starting, up and free, or started when there is work.
-export function agentState(agent, scope, runs) {
-  if (workingAt(runs, scope).has(agent.name)) return "working";
-  if (runs.some((r) => r.scope === scope && r.agent === agent.name && !r.ended_at && r.status === "blocked")) return "waits for you";
-  if (agent.error || agent.state === "failed") return "does not start";
-  return agent.lifetime !== "task" && agent.state === "ready" ? "free" : "starts when needed";
+const NO_PLACE = {
+  nothing_changed: "nothing changed yet",
+  none_seen: "no change of its own seen yet",
+  shared: "others work in the same folder, so whose change it was is not known",
+  not_observed: "where it works is not known",
+};
+
+/// Where one instance is, and that in words: at the front desk until it has
+/// taken up its work, at the inspection gate while that is checked, else in
+/// the room of the folder it works in. Without one it is in the common room.
+export function whereOf(one, rooms, now = Date.now()) {
+  if (one.doing === "starting" && !one.place) return { place: "desk", room: null, note: "at the front desk" };
+  if (one.doing === "checking") return { place: "gate", room: null, note: "at the inspection gate" };
+  const at = one.place;
+  const room = at ? roomFor(rooms, at.folder) : null;
+  const note = !at ? NO_PLACE[one.no_place] || ""
+    : !at.last ? `in ${at.folder}`
+      : `last in ${at.folder}${at.at ? `, ${ageText((now - Date.parse(at.at)) / 1000)} ago` : ""}`;
+  return { place: room ? "room" : "common", room: room?.name ?? null, note };
 }
 
-/// Where each open run of a scope is: in the room of the folder it changed
-/// last, at the inspection gate while it is verified, at the front desk when
-/// the place is not recorded or nothing is changed yet.
-export function occupants(runs, rooms) {
-  return runs
-    .filter((r) => !r.ended_at && AT_WORK.has(r.status))
-    .sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at) || (a.run_id < b.run_id ? -1 : 1))
-    .map((r) => {
-      const folders = r.changes?.folders;
-      const latest = folders?.[0]?.name;
-      const room = latest ? roomFor(rooms, latest) : null;
-      let place, note;
-      if (r.status === "verifying") [place, note] = ["gate", "being checked"];
-      else if (!r.changes) [place, note] = ["desk", "place not recorded"];
-      else if (!latest) [place, note] = ["desk", "no changes yet"];
-      else if (room) [place, note] = ["room", `in ${latest}`];
-      else [place, note] = ["desk", `in ${latest}, which has no room`];
-      return {
-        run: r, place, note, room: place === "room" ? room.name : null,
-        touched: (folders || []).slice(1, 4).map((f) => roomFor(rooms, f.name)?.name).filter((n) => n && n !== room?.name),
-      };
-    });
-}
+/// Every folder somebody works in or has changed.
+export const foldersOf = (instances) => instances.flatMap((one) => [...(one.place ? [one.place.folder] : []), ...(one.touched || [])]);
 
-/// Standing agents that are up and have nothing to do.
-export function readyAgents(scope, runs) {
-  return (scope?.agents || []).filter((a) => a.declared && agentState(a, scope.name, runs) === "free");
+/// The words of a note over those who share a place: `{say, people}` parts,
+/// and how many are not named.
+export function peopleText(note) {
+  const parts = note.parts.map(({ say, people }) => `${say ? `${say}: ` : ""}${people.map((p) => p.name).join(", ")}`);
+  return `${parts.join(" · ")}${note.more ? ` +${note.more}` : ""}`;
 }
 
 // ------------------------------------------------------------------ the floor
@@ -199,83 +224,72 @@ export function readyAgents(scope, runs) {
 const CRATES = 6;
 /// The strip along a room's back wall that stays bare, for its name.
 export const NAME_STRIP = 0.7;
+/// How close two figures stand, and how many one place shows at most.
+const APART = 0.55;
+const SHOWN = 5;
 
 /// Everything inside one building or yard, in its own coordinates (`x` east,
 /// `z` south, origin at its centre). Work goes left to right: goods in, the
-/// rooms, goods out; the front desk, the ready area and the inspection gate
-/// run along the door wall.
-export function floorPlan({ inner, yard = false, areas, areasKnown = true, runs, scope, waiting, done, failed }) {
+/// rooms, goods out; the front desk and the inspection gate run along the door
+/// wall. `people` is every instance here, `staffed` whether any agent is
+/// declared. A yard has the same places as a building, without walls.
+export function floorPlan({ inner, yard = false, areas, areasKnown = true, people = [], staffed = false, waiting, done, failed }) {
   const { x0, x1, z0, z1 } = inner;
   const w = x1 - x0, d = z1 - z0;
   // Narrow lanes: goods in, goods out, and the front desk along the door.
   const side = Math.min(0.95, w * 0.12), front = Math.min(1.0, d * 0.17);
   const rect = { x: x0 + side, z: z0, w: w - side * 2, d: d - front };
-  const changed = runs.flatMap((r) => (r.changes?.folders || []).map((f) => f.name));
-  const rooms = yard || !areasKnown ? [] : cutRooms(roomList(areas, changed), rect);
-  const standing = scope?.agents.filter((a) => a.declared) || [];
-  const at = occupants(runs, rooms);
+  const here = people.filter((one) => one.doing !== "down");
+  const rooms = cutRooms([
+    ...(areasKnown ? roomList(areas, foldersOf(here)) : []),
+    ...(staffed || here.length ? [COMMON] : []),
+  ], rect);
   const frontZ = z1 - front / 2;
   const plan = {
-    yard, rooms, figures: [], links: [], desks: [], notes: [],
-    crates: [], parcels: [], failed: [],
+    yard, rooms, figures: [], links: [], notes: [], crates: [], parcels: [], failed: [],
     gate: { x: x1 - side - 0.35, z: frontZ },
     front: { x: (x0 + x1) / 2, z: frontZ },
   };
 
-  if (yard) {
-    // An area's own work in the open: a desk each, no rooms.
-    const n = standing.length, cols = Math.max(1, Math.ceil(Math.sqrt(n * 1.6))), rows = Math.ceil(n / cols);
-    standing.forEach((agent, i) => {
-      plan.desks.push({
-        agent: agent.name,
-        x: rect.x + ((i % cols) + 0.5) * (rect.w / cols),
-        z: rect.z + (Math.floor(i / cols) + 0.5) * (rect.d / Math.max(1, rows)),
-      });
+  // Everybody by the place they share.
+  const names = namesOf(people);
+  const places = new Map();
+  for (const one of here) {
+    const { place, room } = whereOf(one, rooms);
+    const key = place === "room" ? `room:${room}` : place;
+    places.set(key, [...(places.get(key) || []), one]);
+  }
+  for (const [key, all] of places) {
+    const room = key === "common" ? rooms.find((r) => r.common) : key.startsWith("room:") ? rooms.find((r) => !r.common && `room:${r.name}` === key) : null;
+    const base = key === "gate" ? plan.gate : !room ? plan.front
+      // Far enough from the back wall that a desk leaves the name's strip free.
+      : { x: room.x + room.w / 2, z: Math.min(room.z + room.d - 0.3, Math.max(room.z + room.d / 2, room.z + NAME_STRIP + 0.68)) };
+    // As many as stand side by side there, those first who need a look.
+    const wide = key === "gate" ? 1.2 : room ? room.w : rect.w - 2.4;
+    const fits = Math.max(1, Math.min(SHOWN, Math.floor((wide - 0.1) / APART)));
+    const sorted = all.slice().sort((a, b) => orderOf(a) - orderOf(b) || (a.id < b.id ? -1 : 1));
+    const shown = sorted.slice(0, fits);
+    shown.forEach((one, i) => {
+      const figure = {
+        id: one.id, key, doing: one.doing,
+        tone: NOT_UP.has(one.doing) ? "fault" : one.doing === "waiting" ? "warn" : null,
+        idle: one.doing === "resting" || one.doing === "up",
+        x: base.x + (i - (shown.length - 1) / 2) * APART, z: base.z,
+      };
+      plan.figures.push(figure);
+      const touched = new Set((one.touched || []).slice(0, 3).map((name) => roomFor(rooms, name)).filter((r) => r && r !== room));
+      for (const other of touched) plan.links.push({ from: [figure.x, figure.z], to: [other.x + other.w / 2, other.z + other.d / 2] });
     });
+    // Named together: who is at it, then who is free, then who is not up.
+    const person = (one) => ({ id: one.id, name: names.get(one.id), doing: one.doing });
+    const part = (say, list) => (list.length ? [{ say, people: list.map(person) }] : []);
+    const idle = shown.filter((one) => one.doing === "resting"), off = shown.filter((one) => NOT_UP.has(one.doing));
+    const note = {
+      type: "who", key, x: base.x, z: base.z, w: room?.w ?? 2, count: all.length, more: all.length - shown.length, first: person(shown[0]),
+      parts: [...part("", shown.filter((one) => !idle.includes(one) && !off.includes(one))), ...part("free", idle), ...part("not up", off)],
+    };
+    plan.notes.push({ ...note, text: peopleText(note) });
   }
-
-  const inPlace = new Map();
-  for (const one of at) {
-    const desk = yard && plan.desks.find((s) => s.agent === one.run.agent);
-    const room = one.room && rooms.find((r) => r.name === one.room);
-    const key = one.place === "gate" ? "gate" : desk ? `desk:${desk.agent}` : room ? `room:${room.name}` : "front";
-    const base = one.place === "gate" ? plan.gate : desk ? { x: desk.x, z: desk.z + 0.3 }
-      // Far enough from the back wall that its desk leaves the name's strip free.
-      : room ? { x: room.x + room.w / 2, z: Math.min(room.z + room.d - 0.3, Math.max(room.z + room.d / 2, room.z + NAME_STRIP + 0.68)) } : plan.front;
-    const list = inPlace.get(key) || [];
-    list.push(one);
-    inPlace.set(key, list);
-    plan.figures.push({ ...one, key, base, slot: list.length - 1, tone: one.run.status === "blocked" ? "warn" : null });
-  }
-  // Those who share a spot stand side by side, and are named together.
-  for (const figure of plan.figures) {
-    const count = inPlace.get(figure.key).length;
-    figure.x = figure.base.x + (figure.slot - (count - 1) / 2) * Math.min(0.42, 1.6 / count);
-    figure.z = figure.base.z;
-    delete figure.base;
-    for (const name of figure.touched) {
-      const room = rooms.find((r) => r.name === name);
-      if (room) plan.links.push({ from: [figure.x, figure.z], to: [room.x + room.w / 2, room.z + room.d / 2] });
-    }
-  }
-  for (const [key, list] of inPlace) {
-    const figures = plan.figures.filter((f) => f.key === key);
-    plan.notes.push({
-      type: "who",
-      x: figures.reduce((n, f) => n + f.x, 0) / figures.length,
-      z: figures[0].z,
-      text: list.map((o) => o.run.agent).join(", "),
-      agents: list.map((o) => o.run.agent),
-    });
-  }
-
-  // Up and free: at its desk in a yard, else in the ready area by the door.
-  readyAgents(scope, runs).forEach((agent, i) => {
-    const desk = plan.desks.find((s) => s.agent === agent.name);
-    const at = desk ? { x: desk.x, z: desk.z + 0.3 } : { x: x0 + side + 0.3 + i * 0.4, z: frontZ };
-    plan.figures.push({ ready: true, agent: agent.name, ...at });
-    if (!desk) plan.notes.push({ type: "goods", x: at.x, z: at.z + 0.2, text: `${agent.name}, free`, agents: [agent.name] });
-  });
 
   for (let i = 0; i < Math.min(CRATES, waiting.crates.length); i++) {
     plan.crates.push({ x: x0 + side / 2 + (i % 2 ? 0.24 : -0.24) * Math.min(1, side), z: z0 + 0.4 + Math.floor(i / 2) * 0.54 });
@@ -286,8 +300,8 @@ export function floorPlan({ inner, yard = false, areas, areasKnown = true, runs,
   // The red bay sits at the front of goods out.
   for (let i = 0; i < Math.min(3, failed); i++) plan.failed.push({ x: x1 - side / 2, z: z1 - 0.35 - i * 0.45 });
 
-  for (const room of rooms) plan.notes.push({ type: "room", x: room.x + 0.1, z: room.z + 0.1, w: room.w, d: room.d, text: room.name });
-  if (!yard && !areasKnown) plan.notes.push({ type: "room", x: rect.x + 0.1, z: rect.z + 0.1, w: rect.w, d: rect.d, text: "folders not read" });
+  for (const room of rooms) plan.notes.push({ type: "room", x: room.x + 0.1, z: room.z + 0.1, w: room.w, d: room.d, text: areasKnown || !room.common ? room.name : "folders not read" });
+  if (!areasKnown && !rooms.length) plan.notes.push({ type: "room", x: rect.x + 0.1, z: rect.z + 0.1, w: rect.w, d: rect.d, text: "folders not read" });
   const under = (pile) => Math.max(...pile.map((p) => p.z)) + 0.3;
   if (waiting.crates.length) plan.notes.push({ type: "goods", x: x0 + side / 2, z: under(plan.crates), text: `${waiting.crates.length} to start` });
   if (done) plan.notes.push({ type: "goods", x: x1 - side / 2, z: under(plan.parcels), text: `${done} done` });
@@ -438,8 +452,8 @@ export function vanText(van, sinceText) {
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 /// The whole site, or one place, in a sentence or two.
-export function sentence(runs, rows, known = true) {
-  const working = [...new Set(runs.map((r) => r.scope))].reduce((n, scope) => n + workingAt(runs, scope).size, 0);
+export function sentence(instances, rows, known = true) {
+  const working = instances.filter((one) => BUSY.has(one.doing)).length;
   const first = working ? `${count(working, "agent is", "agents are")} working.` : "Nobody is working.";
   if (!known) return `${first} What is stuck could not be read.`;
   const waits = rows.filter((r) => r.kind === "blocked").length;

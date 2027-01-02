@@ -123,9 +123,9 @@ export function findDeclared(scope, name) {
 }
 
 /// An agent that no longer exists is plain text.
-export function agentLink(scope, name, { label, ...options } = {}) {
+export function agentLink(scope, name, { label, tab, instance, ...options } = {}) {
   const text = label ?? name;
-  return findDeclared(scope, name) ? layerLink(agentLayer(scope, name), text, options) : esc(text);
+  return findDeclared(scope, name) ? layerLink(agentLayer(scope, name, tab, instance), text, options) : esc(text);
 }
 
 /// `task` is the task or its id. A deleted task is plain text once the list

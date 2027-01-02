@@ -17,6 +17,29 @@ function figure(batch, x, z, color, pal) {
   batch.dome(x, FLOOR_Y + 0.5 * BIG, z, 0.15 * BIG, color);
 }
 
+/// One that should be up and is not: no person, only the place it left.
+function missing(batch, x, z, color, pal) {
+  batch.cylinder(x, FLOOR_Y, z, 0.2 * BIG, 0.1, color, { segments: 14 });
+  batch.cylinder(x, FLOOR_Y + 0.1, z, 0.1 * BIG, 0.02, pal.paper, { segments: 14, edges: false });
+}
+
+/// A place in a yard: a low kerb around it.
+function marked(batch, r, pal) {
+  const t = 0.05, edge = (x, z, w, d) => batch.box(x, FLOOR_Y - 0.01, z, w, 0.04, d, pal.stone, { edges: false });
+  edge(r.x + r.w / 2, r.z + 0.06, r.w - 0.12, t);
+  edge(r.x + r.w / 2, r.z + r.d - 0.06, r.w - 0.12, t);
+  edge(r.x + 0.06, r.z + r.d / 2, t, r.d - 0.12);
+  edge(r.x + r.w - 0.06, r.z + r.d / 2, t, r.d - 0.12);
+}
+
+/// Where nobody works at anything: a round table and two seats.
+function table(batch, room, pal) {
+  const x = room.x + Math.min(room.w - 0.5, 0.55), z = room.z + NAME_STRIP + 0.2;
+  if (room.w < 1.6 || room.d < 1.5) return;
+  batch.cylinder(x, FLOOR_Y, z, 0.24, 0.26, pal.timber, { segments: 14 });
+  for (const off of [-0.38, 0.38]) batch.cylinder(x + off, FLOOR_Y, z, 0.1, 0.16, pal.stone, { segments: 10, edges: false });
+}
+
 function desk(batch, x, z, pal, lit) {
   batch.box(x, FLOOR_Y, z, 0.62 * BIG, 0.2 * BIG, 0.3 * BIG, pal.stone);
   batch.box(x, FLOOR_Y + 0.2 * BIG, z, 0.66 * BIG, 0.05, 0.34 * BIG, lit ? pal.lit : pal.paper, { glass: lit, edges: false });
@@ -38,7 +61,8 @@ function piece(batch, kind, x, z, pal) {
 
 /// Two or three pieces a room, by its size, clear of the strip along its back
 /// wall where the name lies; in a second row where the room is deep and narrow.
-function furniture(batch, room, pal) {
+function furniture(batch, room, pal, figures) {
+  if (room.common) return table(batch, room, pal);
   const kind = furnitureFor(room.name);
   const across = Math.floor((room.w - 0.25) / 0.95);
   // A desk reaches 0.22 behind its middle and its chair 0.47 in front.
@@ -49,7 +73,10 @@ function furniture(batch, room, pal) {
   const cols = Math.min(want, across);
   for (let i = 0; i < Math.min(want, across * deep); i++) {
     const row = Math.floor(i / cols);
-    piece(batch, kind, room.x + 0.12 + (((i % cols) + 0.5) * (room.w - 0.24)) / cols, room.z + first + row * 0.85, pal);
+    const x = room.x + 0.12 + (((i % cols) + 0.5) * (room.w - 0.24)) / cols, z = room.z + first + row * 0.85;
+    // Nobody stands in a shelf, nor a desk of theirs (0.46 behind) in another.
+    if (figures.some((f) => Math.abs(f.x - x) < 0.8 && Math.abs(f.z - 0.2 - z) < 0.6)) continue;
+    piece(batch, kind, x, z, pal);
   }
 }
 
@@ -58,6 +85,13 @@ function furniture(batch, room, pal) {
 export function floorGroup(T, plan, pal, materials, look) {
   const batch = new Batch(T);
   for (const r of plan.rooms) {
+    if (plan.yard) {
+      // The same places in the open: a kerb around each, and nothing to hide
+      // behind.
+      marked(batch, r, pal);
+      furniture(batch, r, pal, plan.figures);
+      continue;
+    }
     const t = 0.05;
     const wall = (x, z, w, d) => batch.box(x, FLOOR_Y - 0.01, z, w, LOW, d, pal.wall, { edges: false });
     wall(r.x + r.w / 2, r.z + t / 2, r.w, t);
@@ -67,18 +101,23 @@ export function floorGroup(T, plan, pal, materials, look) {
     const door = Math.min(0.6, r.w * 0.5), half = (r.w - door) / 2;
     wall(r.x + half / 2, r.z + r.d - t / 2, half, t);
     wall(r.x + r.w - half / 2, r.z + r.d - t / 2, half, t);
-    furniture(batch, r, pal);
+    furniture(batch, r, pal, plan.figures);
   }
-  for (const s of plan.desks) desk(batch, s.x, s.z, pal, plan.figures.some((f) => f.key === `desk:${s.agent}`));
   for (const f of plan.figures) {
-    if (f.ready) {
+    // Up and at rest: no desk, no light, and grey.
+    if (f.idle) {
       figure(batch, f.x, f.z, pal.zinc, pal);
       continue;
     }
-    if (!plan.yard || f.place === "gate") desk(batch, f.x, f.z - 0.46, pal, true);
-    // A lit disc under whoever is at work, so it is found at a glance.
-    batch.cylinder(f.x, FLOOR_Y - 0.01, f.z, 0.56, 0.02, f.tone ? look.warn : pal.lit, { glass: true, edges: false });
-    figure(batch, f.x, f.z, f.tone ? look.warn : look.accent, pal);
+    const color = f.tone ? look[f.tone] : look.accent;
+    // A lit disc under whoever is at work or in trouble, so it is found at a
+    // glance.
+    batch.cylinder(f.x, FLOOR_Y - 0.01, f.z, f.tone === "fault" ? 0.36 : 0.56, 0.02, f.tone ? color : pal.lit, { glass: true, edges: false });
+    if (f.tone === "fault") missing(batch, f.x, f.z, color, pal);
+    else {
+      desk(batch, f.x, f.z - 0.46, pal, true);
+      figure(batch, f.x, f.z, color, pal);
+    }
   }
   for (const { from, to } of plan.links) {
     const length = Math.hypot(to[0] - from[0], to[1] - from[1]);
@@ -89,7 +128,7 @@ export function floorGroup(T, plan, pal, materials, look) {
     batch.cylinder(to[0], FLOOR_Y + LOW - 0.02, to[1], 0.09, 0.04, look.accent, { glass: true, edges: false });
   }
   // The inspection gate: two posts and a beam.
-  if (plan.figures.some((f) => f.place === "gate")) {
+  if (plan.figures.some((f) => f.key === "gate")) {
     const { x, z } = plan.gate;
     for (const side of [-0.42, 0.42]) batch.box(x + side, FLOOR_Y, z, 0.08, 0.8, 0.08, pal.door);
     batch.box(x, FLOOR_Y + 0.8, z, 0.94, 0.09, 0.1, look.accent);

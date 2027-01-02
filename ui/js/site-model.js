@@ -652,6 +652,23 @@ export function layoutLabels({ site, labels, place, at, side, width, height, sel
   return placed;
 }
 
+const covers = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+/// Where one note on a floor goes: the first spot that covers nothing of
+/// `taken`, in the longest of its `forms` that has one. `spotsOf(form)` gives
+/// the boxes a form could take, best first. `null` when none is free: a name
+/// that covers another reads as neither (#493).
+export function placeNote(forms, spotsOf, taken) {
+  for (const form of forms) {
+    const spot = spotsOf(form).find((box) => !taken.some((other) => covers(box, other)));
+    if (spot) {
+      taken.push(spot);
+      return { form, ...spot };
+    }
+  }
+  return null;
+}
+
 /// Which labels can be shown together. Each item is `{key, x, y, w, h, rank}`
 /// with `(x, y)` the point it names, in screen pixels; the label sits centred
 /// just above it, or failing that a step higher or lower. `rank` is compared

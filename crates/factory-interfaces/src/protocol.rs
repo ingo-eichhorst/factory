@@ -3927,28 +3927,65 @@ pub struct SiteRun {
     /// on record -- all of which come in through the main gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_by: Option<String>,
-    /// What the run's worktree has changed since it was cut. `None` is "not
-    /// recorded" -- no worktree, or git could not say -- never "nothing".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub changes: Option<RunChanges>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunChanges {
-    /// Top-level folders of the scope with changed files, most recently
-    /// changed first. `(files)` is the files lying loose in its root.
-    pub folders: Vec<ChangedFolder>,
+/// One instance of an agent, as the site plan shows it (`#493`): an open run,
+/// or a standing instance, or both in one when the run is carried out in the
+/// standing instance's own session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SiteInstance {
+    /// The standing instance's id (`shop/keeper#2`), else the run's.
+    pub id: String,
+    pub scope: String,
+    pub agent: String,
+    /// Which standing instance it is, counted from 1. Absent for a run in a
+    /// session of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<u32>,
+    /// The run it is carrying out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    pub doing: InstanceDoing,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<factory_kernel::session_observation::StateSince>,
+    /// Why it is not up, when it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The folder of its scope it works in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<Workplace>,
+    /// Why that is not known, for one that is up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_place: Option<NoPlace>,
+    /// The other folders it has changed, the newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub touched: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangedFolder {
-    pub name: String,
-    pub files: u64,
-    /// The newest modification time among them; absent when every one of them
-    /// was deleted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub changed_at: Option<chrono::DateTime<chrono::Utc>>,
+/// What an instance is doing. For a run, what the run says; for a standing
+/// instance, what its session was last seen doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceDoing {
+    Starting,
+    Working,
+    /// Waiting for an answer.
+    Waiting,
+    /// A run being checked.
+    Checking,
+    /// Up, and waiting for its next message.
+    Resting,
+    /// Up, and nobody says what it is doing.
+    Up,
+    /// It should be up, and its start went wrong.
+    Failed,
+    /// It should be up, and its session is gone.
+    Lost,
+    /// Not running, and nothing is wrong with that.
+    Down,
 }
+
+pub use factory_process::workplaces::{NoPlace, Workplace};
 
 /// One top-level entry of a scope's root, as the floor treemap draws it. A
 /// directory keeps its own name; every file lying loose in the root -- a
@@ -3967,6 +4004,9 @@ pub struct SiteFootprint {
     /// Runs that are open, then runs that ended in the last few minutes.
     #[serde(default)]
     pub runs: Vec<SiteRun>,
+    /// Everybody: each open run and each standing instance, once (`#493`).
+    #[serde(default)]
+    pub instances: Vec<SiteInstance>,
 }
 
 pub use factory_kernel::{ProductionBin, ProductionBucket, ProductionFact as Production};

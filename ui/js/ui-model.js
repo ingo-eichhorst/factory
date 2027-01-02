@@ -176,7 +176,7 @@ export function readAgentLayer([scope, name, tab, instance] = []) {
 }
 
 export function agentLayer(scope, name, tab, instance) {
-  const at = tab && tab !== "now" ? [tab, ...(instance ? [String(instance)] : [])] : [];
+  const at = tab && (tab !== "now" || instance) ? [tab, ...(instance ? [String(instance)] : [])] : [];
   return ["agent", scope, name, ...at];
 }
 

@@ -2393,6 +2393,8 @@ pub(crate) mod tests {
         pub(crate) label_failing: std::sync::atomic::AtomicBool,
         /// What `sessions` answers, and the changes it tells of.
         pub(crate) observed: std::sync::Mutex<Vec<factory_core::adapter::observer::ObservedSession>>,
+        /// `sessions` cannot say which there are.
+        pub(crate) sessions_hidden: std::sync::atomic::AtomicBool,
         pub(crate) changes: std::sync::Mutex<Option<mpsc::Sender<factory_core::adapter::observer::ObservedChange>>>,
         /// How often `usage` was asked.
         pub(crate) usage_asked: std::sync::atomic::AtomicUsize,
@@ -2419,6 +2421,7 @@ pub(crate) mod tests {
                 label_writes: Default::default(),
                 label_failing: Default::default(),
                 observed: Default::default(),
+                sessions_hidden: Default::default(),
                 changes: Default::default(),
                 usage_asked: Default::default(),
             }
@@ -2613,7 +2616,8 @@ pub(crate) mod tests {
             Ok(usages.get(&session.handle).or_else(|| usages.get("")).cloned())
         }
         async fn sessions(&self) -> Result<Option<Vec<factory_core::adapter::observer::ObservedSession>>> {
-            Ok(Some(self.observed.lock().unwrap().clone()))
+            let hidden = self.sessions_hidden.load(std::sync::atomic::Ordering::SeqCst);
+            Ok((!hidden).then(|| self.observed.lock().unwrap().clone()))
         }
         async fn watch(&self) -> Result<Option<factory_core::adapter::observer::ObservedChanges>> {
             let (tx, rx) = mpsc::channel(16);

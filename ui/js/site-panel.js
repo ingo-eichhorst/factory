@@ -10,7 +10,7 @@ import { esc, statusBadge } from "./core.js";
 import { agentLink, fold, num, paged, scopeLink, taskLink, timeText } from "./ui.js";
 import { layerHref as layerHrefOf } from "./scopes.js";
 import { agentLayer, taskLayer } from "./ui-model.js";
-import { toneOf, wordsOf, quietWaiting, ageText, agentState } from "./site-work.js";
+import { DOING, toneOf, wordsOf, quietWaiting, ageText } from "./site-work.js";
 
 /// The layer a problem is about: the task that is stuck, or the agent when it
 /// is about an agent. `null` when it names neither.
@@ -51,19 +51,32 @@ function problemTitle(r) {
   return esc(r.title || wordsOf(r));
 }
 
+/// An instance by what it is called: a standing one on its agent's page.
+const personLink = (one, called) => agentLink(one.scope, one.agent, { label: called, tab: "now", instance: one.instance });
+
+/// For how long it has been doing what it does.
+function sinceText(one) {
+  if (!one.since) return "";
+  return `for ${one.since.at_least ? "at least " : ""}${ageText((Date.now() - Date.parse(one.since.at)) / 1000)}`;
+}
+
 const taskRow = (t, keyFor, sub) => row(keyFor(t.scope), taskLink(t.id ?? t.task_id, t.run_id, { label: t.title ?? t.task_title, scope: t.scope }), sub);
 
 /// One tab of the drawer, for one place or the whole site. `name` is the
 /// place's scope, `null` for the site.
-export function drawerHtml(tab, { name, runs, rows, at, waiting, done, agents, open, keyFor, about }) {
+export function drawerHtml(tab, { name, rows, at, waiting, done, agents, keyFor, about }) {
   const here = (other) => (other === name ? "" : `${scopeLink(other)} · `);
   if (tab === "work") {
     const trouble = rows.map((r) => `${row(keyFor(r.scope), problemTitle(r), `${r.scope && r.scope !== name ? `${scopeLink(r.scope)} · ` : ""}${esc(wordsOf(r))} · ${ageText(r.age)}`, toneOf(r))}${
       // The reason folds on its own, outside the row's link.
       r.reason ? `<div class="why ${toneOf(r)}">${fold(r.reason, 3, `why:${r.key}`, { scope: r.scope })}</div>` : ""}`).join("");
-    const working = at.map(({ run, note }) => row(keyFor(run.scope),
-      taskLink(run.task_id, run.run_id, { label: run.task_title, scope: run.scope }),
-      `${statusBadge(run.status)} ${agentLink(run.scope, run.agent)} · ${here(run.scope)}${esc(note)} · ${ageText((Date.now() - Date.parse(run.started_at)) / 1000)}`)).join("");
+    const working = at.map(({ one, run, name: called, note }) => {
+      const who = personLink(one, called);
+      const rest = `${here(one.scope)}${[note && esc(note), sinceText(one)].filter(Boolean).join(" · ")}`;
+      return run
+        ? row(keyFor(one.scope), taskLink(run.task_id, run.run_id, { label: run.task_title, scope: run.scope }), `${statusBadge(run.status)} ${who} · ${rest}`)
+        : row(keyFor(one.scope), who, `${DOING[one.doing]}, without a task · ${rest}`);
+    }).join("");
     return section("Needs attention", trouble) + (section("Working now", working) || (trouble ? "" : none("Nothing is running here.")));
   }
   if (tab === "waiting") {
@@ -79,24 +92,31 @@ export function drawerHtml(tab, { name, runs, rows, at, waiting, done, agents, o
   }
   if (tab === "agents") {
     const list = paged(`site:agents:${name}`, agents);
-    const items = list.rows.map(({ agent, scope }) => {
-      const does = agentState(agent, scope, open);
-      return `<li><span>${agentLink(scope, agent.name)} <span class="sub">${scope === name ? "" : scopeLink(scope)}</span></span><span class="sub${does === "does not start" ? " down" : ""}">${does}</span>${agent.error ? `<div class="err">${fold(agent.error)}</div>` : ""}</li>`;
+    const items = list.rows.map(({ one, run, scope, name: called, note }) => {
+      const does = one ? DOING[one.doing] : "starts when needed";
+      const off = one && ["failed", "lost"].includes(one.doing);
+      const where = one && [note && esc(note), one.doing !== "down" && sinceText(one)].filter(Boolean).join(" · ");
+      return `<li><span>${one ? personLink(one, called) : agentLink(scope, called)} <span class="sub">${scope === name ? "" : scopeLink(scope)}</span></span><span class="sub${off ? " down" : ""}">${does}</span>${
+        run ? `<div class="sub">${taskLink(run.task_id, run.run_id, { label: run.task_title, scope })}</div>` : ""}${
+        where ? `<div class="sub">${where}</div>` : ""}${one?.error ? `<div class="err">${fold(one.error)}</div>` : ""}</li>`;
     }).join("");
     return items ? `<ul class="hands">${items}</ul>${list.more}` : none("No agents are declared here.");
   }
   return about;
 }
 
-/// The order agents are listed in: what needs a look, then who is at work.
-export function agentsHere(scopes, open, within) {
-  const rank = { "does not start": 0, "waits for you": 1, working: 2, free: 3, "starts when needed": 4 };
-  return scopes.filter((s) => !within || within.has(s.name))
-    // The bare default harness is shown only while it is actually working.
-    .flatMap((s) => s.agents
-      .filter((a) => a.declared || open.some((r) => r.scope === s.name && r.agent === a.name && !r.ended_at))
-      .map((agent) => ({ agent, scope: s.name })))
-    .sort((a, b) => rank[agentState(a.agent, a.scope, open)] - rank[agentState(b.agent, b.scope, open)]);
+/// Every instance, and every agent that has none and starts when there is work
+/// for it: what needs a look first, then who is at work (#493). `named` is the
+/// instances here with what they are called.
+export function agentsHere(scopes, named, within) {
+  const rank = ["failed", "lost", "waiting", "working", "checking", "starting", "up", "resting"];
+  const order = ({ one }) => (!one ? rank.length : one.doing === "down" ? rank.length + 1 : rank.indexOf(one.doing));
+  const there = new Set(named.map(({ one }) => JSON.stringify([one.scope, one.agent])));
+  // The bare default harness is shown only while it is actually working.
+  const spare = scopes.filter((s) => !within || within.has(s.name)).flatMap((s) => s.agents
+    .filter((a) => a.declared && !there.has(JSON.stringify([s.name, a.name])))
+    .map((a) => ({ one: null, scope: s.name, name: a.name })));
+  return [...named.map((each) => ({ ...each, scope: each.one.scope })), ...spare].sort((a, b) => order(a) - order(b));
 }
 
 const count = (n, one) => `${num(n)} ${n === 1 ? one : `${one}s`}`;
