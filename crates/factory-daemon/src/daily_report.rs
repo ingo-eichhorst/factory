@@ -58,6 +58,7 @@ impl Engine {
             needs: Some(job.needs.clone()),
             with_manager: job.with_manager,
             titles: job.titles.clone(),
+            dealt_with: job.dealt_with.clone(),
             noted: job.noted.clone(),
             noted_later: job.noted_later,
             pulls: pulls.collect(),

@@ -19,6 +19,7 @@
 use super::config::{DailyReport, Notifications, SendTiming};
 use super::route::{Clock, RETRY_MINUTES};
 use super::{Class, Outcome, OwnerMessage, State as MessageState};
+use crate::operations::ExceptionKind;
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use factory_kernel::{ChannelDelivery, DeliveryState};
 use serde::{Deserialize, Serialize};
@@ -286,6 +287,23 @@ pub fn needs_the_owner(message: &OwnerMessage) -> bool {
         && (matches!(message.class, Class::Urgent | Class::Question) || is_left_to_them)
 }
 
+/// Who said what is to become of a run that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DealtWith {
+    ByManager,
+    ByOwner,
+}
+
+/// The run whose failure `message` reports, when somebody has dealt with it.
+/// That it failed stays true, so its source goes on reporting it.
+pub fn failure_dealt_with(message: &OwnerMessage) -> Option<(String, DealtWith)> {
+    if message.item.kind != ExceptionKind::FailedExhausted.as_str() || !message.is_dealt_with() {
+        return None;
+    }
+    let by = if message.state == MessageState::Answered { DealtWith::ByOwner } else { DealtWith::ByManager };
+    Some((message.item.run_id.clone()?, by))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testing::{at, item};
@@ -514,6 +532,25 @@ mod tests {
         // A rule made it a matter for the report after it was settled.
         assert_eq!(whose(&OwnerMessage { class: report, ..after(urgent, settled()) }), (false, false));
         assert_eq!(whose(&OwnerMessage { state: MessageState::Answered, ..after(question, escalated()) }), (false, false));
+    }
+
+    #[test]
+    fn a_failure_is_dealt_with_by_whoever_said_what_becomes_of_it() {
+        let now = at("2026-11-02T09:00:00Z");
+        let mut failed = OwnerMessage::new(item("failed_exhausted:r1", Class::Question), Class::Question, now);
+        (failed.item.kind, failed.item.run_id) = ("failed_exhausted".into(), Some("r1".into()));
+        assert_eq!(failure_dealt_with(&failed), None);
+        let mut settled = failed.clone();
+        settled.give_to_manager(now);
+        assert_eq!(failure_dealt_with(&settled), None, "it has not said anything");
+        settled.end_turn(Outcome::Settled { at: now, reason: "the service was away".into() }, now);
+        assert_eq!(failure_dealt_with(&settled), Some(("r1".into(), DealtWith::ByManager)));
+        let answered = OwnerMessage { state: MessageState::Answered, ..failed.clone() };
+        assert_eq!(failure_dealt_with(&answered), Some(("r1".into(), DealtWith::ByOwner)));
+        // What the run asked before it failed says nothing about its failure.
+        let mut asked = answered;
+        asked.item.kind = "blocked".into();
+        assert_eq!(failure_dealt_with(&asked), None);
     }
 
     #[test]

@@ -15,6 +15,8 @@ pub enum Block {
     /// What the entries after it share.
     Head(String),
     Entry(Entry),
+    /// A sentence about the whole section, apart from its entries.
+    Note(String),
     /// What did not fit.
     More(String, Option<String>),
 }
@@ -66,10 +68,10 @@ pub fn text(intro: &[String], sections: &[Section]) -> String {
         let mut apart = false;
         for (n, block) in section.blocks.iter().enumerate() {
             let long = matches!(block, Block::Entry(entry) if !entry.lines.is_empty());
-            let starts = matches!(block, Block::Head(_));
+            let starts = matches!(block, Block::Head(_) | Block::Note(_));
             out.push_str(if n > 0 && (long || starts || apart) { "\n\n" } else { "\n" });
             match block {
-                Block::Line(said) | Block::Head(said) => out.push_str(said),
+                Block::Line(said) | Block::Head(said) | Block::Note(said) => out.push_str(said),
                 Block::Entry(entry) => {
                     out.push_str(&format!("• {}", entry.title));
                     for line in entry.lines.iter().chain(&entry.link) {
@@ -133,6 +135,7 @@ pub fn html(language: &str, title: &str, intro: &[String], sections: &[Section])
         for block in &section.blocks {
             out.push_str(&match block {
                 Block::Line(said) => format!("<p style=\"margin:0 0 8px\">{}</p>\n", escaped(said)),
+                Block::Note(said) => format!("<p style=\"margin:14px 0 8px\">{}</p>\n", escaped(said)),
                 Block::Head(said) => format!("<h3 style=\"font-size:15px;margin:16px 0 6px;opacity:.75\">{}</h3>\n", escaped(said)),
                 Block::Entry(entry) => {
                     let lines: String = entry.lines.iter().map(|l| format!("<br><span style=\"font-size:15px;opacity:.8\">{}</span>", escaped(l))).collect();
@@ -163,11 +166,12 @@ mod tests {
                 Block::Entry(Entry { title: nasty.into(), link: Some("https://x.test/\"onclick=\"y".into()), lines: vec![nasty.into()] }),
                 Block::Line(nasty.into()),
                 Block::Head(nasty.into()),
+                Block::Note(nasty.into()),
                 Block::More(nasty.into(), None),
             ],
         }];
         let page = html("en", nasty, &[nasty.into()], &sections);
         assert!(!page.contains("<script") && !page.contains("\"onclick") && !page.contains("alert('"), "{page}");
-        assert_eq!(page.matches("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; &quot;y&quot;").count(), 8);
+        assert_eq!(page.matches("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; &quot;y&quot;").count(), 9);
     }
 }

@@ -75,6 +75,8 @@ pub(crate) struct Job {
     pub(crate) with_manager: usize,
     /// The titles of the open messages, by id.
     pub(crate) titles: BTreeMap<String, String>,
+    /// The failed runs that the owner or the manager has dealt with.
+    pub(crate) dealt_with: BTreeMap<String, report::DealtWith>,
     /// What waits for this report, and how much more for the next. What of
     /// it the manager left to the owner is in `needs` as well.
     pub(crate) noted: Vec<OwnerMessage>,
@@ -180,6 +182,7 @@ impl L4Service<'_> {
         let titles = open.iter().map(|m| (m.id.clone(), m.item.title.clone())).collect();
         // Settled by it, a thing is open for as long as its source reports it.
         let with_manager = open.iter().filter(|m| m.state == State::WithManager && m.awaits_manager()).count();
+        let dealt_with = open.iter().filter_map(report::failure_dealt_with).collect();
         let needs = open.iter().filter(|m| report::needs_the_owner(m) && !under_way(m)).cloned().collect();
         open.retain(|m| report::waits_for_it(m, &setup.config) && !under_way(m));
         // What needs the owner is told of with that, and takes no room here.
@@ -216,6 +219,7 @@ impl L4Service<'_> {
             needs,
             with_manager,
             titles,
+            dealt_with,
             noted,
             noted_later,
             limit,

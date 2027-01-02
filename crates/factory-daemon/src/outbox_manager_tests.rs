@@ -997,6 +997,39 @@ async fn what_the_owner_answered_and_the_manager_carried_out_is_in_the_report_on
     assert_eq!((under(&report, NEEDS), under(&report, DECIDED)), ("Nothing.", "Nothing."));
 }
 
+/// A run that failed stays failed. Where somebody has said what becomes of
+/// it, the report does not call it an open thing.
+#[tokio::test]
+async fn a_failure_the_manager_or_the_owner_dealt_with_is_not_open_in_the_report() {
+    let rig = reporting("phone").await;
+    let now = Utc::now();
+    let mut runs = Vec::new();
+    for title in ["Import", "Translate", "Shrink"] {
+        let task = rig.task("demo", title, |_| {}).await;
+        let run = rig.run(&task, title, RunPatch { status: Some(RunStatus::Running), ..Default::default() }).await;
+        rig.engine.l4_service().fail_run(&run.id, factory_core::run::FailKind::AgentFailed, "exit 1").await;
+        runs.push(format!("failed_exhausted:{}", run.id));
+    }
+    rig.look(now).await;
+    for (decider, decision) in [(0, settle(None, "The service was away.")), (1, escalate("It costs money."))] {
+        let id = rig.message(&runs[decider]).await.id;
+        let decider = rig.deciders().await.into_iter().find(|t| t.labels[DECIDES_ITEMS] == id).unwrap();
+        rig.decides(&decider, decision).await.unwrap();
+    }
+    rig.says(&rig.message(&runs[1]).await.id, "use the other one", &[], false).await.unwrap();
+    rig.look(now + Duration::minutes(1)).await;
+
+    let report = rig.report_in(0).await;
+    let stands = |title: &str| {
+        let (_, entry) = under(&report, "WHAT FAILED").split_once(&format!("• {title} (demo)\n")).unwrap();
+        entry.lines().nth(1).unwrap().trim().to_string()
+    };
+    assert_eq!(stands("Shrink"), "Not fixed, and no further run is planned.");
+    assert_eq!(stands("Import"), "The manager has dealt with it.");
+    assert_eq!(stands("Translate"), "You have decided what is to be done.");
+    assert_eq!(under(&report, NEEDS), "Nothing.\n\n1 thing is with the manager. What is not settled there comes to you.");
+}
+
 /// The owner was quicker, and the decision task failed on top of it.
 #[tokio::test]
 async fn a_decision_that_came_too_late_is_none_and_the_managers_own_failure_is_a_line() {
@@ -1007,7 +1040,7 @@ async fn a_decision_that_came_too_late_is_none_and_the_managers_own_failure_is_a
     assert!(rig.decides(&decider, settle(None, "I restarted it.")).await.unwrap().contains("dropped"));
     rig.ends(&decider, RunStatus::Failed).await;
     let report = rig.report_in(0).await;
-    assert_eq!(under(&report, DECIDED), "Nothing.\n1 run of the manager failed. What was left undecided came to you.");
+    assert_eq!(under(&report, DECIDED), "Nothing.\n\n1 run of the manager failed. What was left undecided came to you.");
     assert_eq!(under(&report, "WHAT FAILED"), "Nothing.");
     assert!(!report.contains("I restarted it.") && !report.contains("Decide:"), "{report}");
 }

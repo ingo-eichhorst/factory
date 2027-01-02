@@ -29,7 +29,7 @@ use factory_direction::goals::{Band, CycleReport};
 use factory_direction::policy_report::PolicyReport;
 use factory_kernel::{CostReport, DateSource, ImportantDateEntry, StatusKind};
 use factory_process::owner_messages::config::Language;
-use factory_process::owner_messages::report::{self, Before, Letter};
+use factory_process::owner_messages::report::{self, Before, DealtWith, Letter};
 use factory_process::owner_messages::{self as om, encode_segment, inbox_href, task_href, Class, OwnerMessage, SOURCE_NOTIFY};
 use factory_process::run::{Run, RunStatus};
 use factory_process::task::{Task, TaskEntry};
@@ -90,6 +90,9 @@ pub struct Records {
     /// open for as long as its source reports it, and the journal keeps none
     /// of its words.
     pub titles: BTreeMap<String, String>,
+    /// The failed runs that somebody has dealt with, by id, though no later
+    /// run went through.
+    pub dealt_with: BTreeMap<String, DealtWith>,
     /// The messages that waited for this report. All of them are in it.
     pub noted: Vec<OwnerMessage>,
     /// How many more wait for the next one.
@@ -220,6 +223,7 @@ struct Failure<'a> {
     task: Option<&'a Task>,
     times: usize,
     fixed: Option<DateTime<Utc>>,
+    dealt_with: Option<DealtWith>,
 }
 
 #[derive(Default)]
@@ -510,7 +514,7 @@ impl<'a> Writer<'a> {
         let n = self.day.records.with_manager;
         let has = self.count(n, ("thing is with the manager", "things are with the manager"), ("Sache liegt beim Manager", "Dinge liegen beim Manager"));
         let then = self.pick("What is not settled there comes to you.", "Was dort nicht geklärt wird, kommt zu dir.");
-        (n > 0).then(|| Block::Line(format!("{has}. {then}")))
+        (n > 0).then(|| Block::Note(format!("{has}. {then}")))
     }
 
     // ------------------------------------------- 2. what was decided
@@ -608,7 +612,7 @@ impl<'a> Writer<'a> {
         let n = self.day.records.runs.iter().flatten().filter(failed).count();
         let said = self.count(n, ("run of the manager failed", "runs of the manager failed"), ("Lauf des Managers schlug fehl", "Läufe des Managers schlugen fehl"));
         let then = self.pick("What was left undecided came to you.", "Was dabei offen blieb, kam zu dir.");
-        (n > 0).then(|| Block::Line(format!("{said}. {then}")))
+        (n > 0).then(|| Block::Note(format!("{said}. {then}")))
     }
 
     // ------------------------------------------------- 3. what failed
@@ -646,11 +650,12 @@ impl<'a> Writer<'a> {
             .map(|(times, run, at)| {
                 let later = |r: &&Run| r.task_id == run.task_id && self.ended(r, RunStatus::Done).is_some_and(|done| done > at);
                 let fixed = runs.iter().filter(later).filter_map(|r| r.ended_at).max();
-                (at, Failure { run, task: self.tasks.get(run.task_id.as_str()).copied(), times, fixed })
+                let dealt_with = self.day.records.dealt_with.get(&run.id).copied();
+                (at, Failure { run, task: self.tasks.get(run.task_id.as_str()).copied(), times, fixed, dealt_with })
             })
             .collect();
         // What is still broken first.
-        failures.sort_by_key(|(at, f)| (f.fixed.is_some(), std::cmp::Reverse(*at)));
+        failures.sort_by_key(|(at, f)| (f.fixed.is_some(), f.dealt_with.is_some(), std::cmp::Reverse(*at)));
         Some(failures.into_iter().map(|(_, f)| f).collect())
     }
 
@@ -664,10 +669,15 @@ impl<'a> Writer<'a> {
         if task.status.is_terminal() {
             return self.pick("No later run succeeded; the task is closed.", "Kein späterer Lauf gelang; die Aufgabe ist geschlossen.").into();
         }
-        match task.next_run_at.filter(|at| !task.schedule_paused && *at > self.day.now) {
-            Some(at) => format!("{} {}.", self.pick("Not fixed yet. The next run is due", "Noch nicht behoben. Der nächste Lauf ist geplant für"), self.moment(at)),
-            None => self.pick("Not fixed, and no further run is planned.", "Nicht behoben, und kein weiterer Lauf ist geplant.").into(),
-        }
+        let next = task.next_run_at.filter(|at| !task.schedule_paused && *at > self.day.now);
+        let stands = match f.dealt_with {
+            Some(DealtWith::ByManager) => self.pick("The manager has dealt with it.", "Vom Manager erledigt."),
+            Some(DealtWith::ByOwner) => self.pick("You have decided what is to be done.", "Du hast entschieden, was zu tun ist."),
+            None if next.is_none() => self.pick("Not fixed, and no further run is planned.", "Nicht behoben, und kein weiterer Lauf ist geplant."),
+            None => self.pick("Not fixed yet.", "Noch nicht behoben."),
+        };
+        let due = next.map(|at| format!(" {} {}.", self.pick("The next run is due", "Der nächste Lauf ist geplant für"), self.moment(at)));
+        format!("{stands}{}", due.unwrap_or_default())
     }
 
     fn failed(&self, failures: Option<&[Failure<'_>]>) -> Section {

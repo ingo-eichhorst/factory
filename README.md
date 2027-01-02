@@ -1934,9 +1934,10 @@ Where [the manager goes first](#the-manager-goes-first), what it settled is
 in 2. with its reason, once. What it escalated is in 1. until it is dealt
 with, whatever its class. What the owner answered is no need of theirs any
 more; the task that carries it out is under what was finished, or what
-failed. A decision that came too late is in none of them. The manager's own
-decision tasks are not in 3. and 4.: when some of them failed, a line in 2.
-says how many.
+failed. A failed run that either of them dealt with is still in 3., which
+says so instead of "not fixed". A decision that came too late is in none of
+them. The manager's own decision tasks are not in 3. and 4.: when some of
+them failed, a line in 2. says how many.
 
 The `report` messages are at the end, and a text from `factory notify` is settled
 with that; one of the Inbox stays there until its cause is gone, and is not

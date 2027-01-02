@@ -555,7 +555,7 @@ fn what_the_manager_has_is_counted_in_one_line_and_is_no_need_of_the_owners() {
     };
     let (subject, said) = needs(2, Vec::new(), Language::En);
     assert!(subject.ends_with("nothing needs you"), "{subject}");
-    assert_eq!(said, "Nothing.\n2 things are with the manager. What is not settled there comes to you.");
+    assert_eq!(said, "Nothing.\n\n2 things are with the manager. What is not settled there comes to you.");
     let asks = || vec![message("a", Class::Question, "site", "Which region?")];
     let (subject, said) = needs(1, asks(), Language::De);
     assert!(subject.ends_with("1 Sache braucht dich"), "{subject}");
@@ -577,9 +577,33 @@ fn a_decision_task_that_failed_is_one_line_and_no_failure_of_the_owners() {
     assert!(letter.text.contains("nothing was finished and nothing failed."), "{}", letter.text);
     assert!(!letter.text.contains("Decide:") && !letter.text.contains("the model is away"), "{}", letter.text);
     let said = "2 runs of the manager failed. What was left undecided came to you.";
-    assert_eq!(section(&letter, "What the manager decided for you"), format!("Nothing.\n{said}"));
+    assert_eq!(section(&letter, "What the manager decided for you"), format!("Nothing.\n\n{said}"));
     records.decisions = Some(vec![journal("t1", KINDS.decided, json!({ "decision_task": "d1", "answer": "EU", "reason": "the docs say so" }))]);
     assert!(section(&written(&records, None, &frame()), "What the manager decided for you").ends_with(&format!("\n\n{said}")));
+}
+
+/// Nobody has fixed it, and yet it is nobody's open matter.
+#[test]
+fn a_failure_somebody_dealt_with_is_not_told_as_an_open_thing() {
+    let mut nightly = daily("t3", "app", "Rates");
+    nightly.next_run_at = Some(at("2026-11-04T05:00:00Z"));
+    let stands = |id: &str, title: &str| Task { status: TaskStatus::Blocked, ..task(id, "site", title) };
+    let failed = |id: &str, task: &str, ended| because(run(id, task, RunStatus::Failed, ended), "exit 1");
+    let records = Records {
+        tasks: Some(vec![stands("t1", "Translate"), stands("t2", "Import"), nightly, stands("t4", "Shrink")]),
+        runs: Some(vec![failed("r1", "t1", 10), failed("r2", "t2", 20), failed("r3", "t3", 30), failed("r4", "t4", 40)]),
+        dealt_with: BTreeMap::from([("r1".to_string(), DealtWith::ByOwner), ("r2".to_string(), DealtWith::ByManager), ("r3".to_string(), DealtWith::ByManager)]),
+        ..quiet()
+    };
+    let told = |language, title: &str| section(&written(&records, None, &Frame { language, ..frame() }), title);
+    let said = told(Language::En, "What failed");
+    let order: Vec<&str> = said.lines().filter(|l| l.starts_with('•')).collect();
+    assert_eq!(order, ["• Shrink (site)", "• Translate (site)", "• Import (site)", "• Rates (app)"], "what is open first");
+    assert_eq!(said.matches("Not fixed").count(), 1, "{said}");
+    assert!(said.contains("\n  You have decided what is to be done.\n") && said.contains("\n  The manager has dealt with it.\n"), "{said}");
+    assert!(said.contains("\n  The manager has dealt with it. The next run is due "), "{said}");
+    let said = told(Language::De, "Was fehlgeschlagen ist");
+    assert!(said.contains("Du hast entschieden, was zu tun ist.\n") && said.contains("Vom Manager erledigt. Der nächste Lauf ist geplant für "), "{said}");
 }
 
 /// Of class `report`, and the manager says that only the owner can decide it.
