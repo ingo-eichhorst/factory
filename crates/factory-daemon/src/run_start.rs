@@ -751,6 +751,8 @@ impl L4Service<'_> {
                 required_steps: run.required_steps.clone(),
                 agent_exits,
                 deliver: task.deliver.clone(),
+                outbox: factory.config.notifications.is_some()
+                    && task.deliver.as_deref() == Some(factory_process::owner_messages::OWNER),
                 // `#338`: a message the owner sent through a channel, which
                 // the task is approved to answer there.
                 reply: task

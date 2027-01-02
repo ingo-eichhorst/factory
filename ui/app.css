@@ -1503,6 +1503,13 @@ button.rail-row:hover { background: var(--panel); color: var(--ink); }
 .item-group > .item { margin-left: 19px; padding: var(--sp-2) 0; }
 .item-group > .item > .it-dot { display: none; }
 .show-all { margin-top: var(--sp-2); margin-bottom: var(--sp-2); }
+/* A question's options to tick (#463), under what it asks. */
+.picks { margin: var(--sp-2) 0 0; padding: 0; border: 0; min-width: 0; }
+.picks legend { padding: 0; color: var(--muted); font: 400 var(--fs-2)/1.4 var(--sans); }
+.picks .checkrow { margin: 0; padding: 5px 0; cursor: pointer; overflow-wrap: anywhere; }
+.picks .checkrow span { min-width: 0; font-size: var(--fs-2); color: var(--ink); }
+.pick-send { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); margin-top: var(--sp-2); }
+.pick-send .btn { padding: 4px 10px; font-size: var(--fs-2); }
 @media (max-width: 520px) { .it-acts { flex-basis: 100%; justify-content: flex-start; padding-left: 19px; } }
 /* One line per entry on the Line page's list: the title, its age and the menu;
    the rest is in what the line opens (#415). */

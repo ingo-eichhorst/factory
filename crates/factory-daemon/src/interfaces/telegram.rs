@@ -27,6 +27,10 @@
 //!
 //! What is pending a confirmation lives only in memory, for ten minutes: a
 //! restart forgets it, and a button pressed after that says it expired.
+//!
+//! What is ticked under a question with several answers (`#463`) lives in
+//! memory too, but a restart loses nothing a person saw: every button also
+//! carries the ticks it was drawn with, and those count then (`tick`).
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -111,7 +115,13 @@ struct State {
     proposals: Vec<Proposal>,
     /// Tasks a message became, by id, and the message each answers.
     awaiting: HashMap<String, Awaiting>,
+    /// What is ticked under a question, by its message, oldest first.
+    ticks: Vec<(i64, Vec<usize>)>,
 }
+
+/// How many questions' ticks are remembered. One beyond them falls back on
+/// what its buttons say, as after a restart.
+const TICKS_KEPT: usize = 50;
 
 struct Awaiting {
     message: i64,
@@ -612,6 +622,7 @@ impl Gateway {
                     "ok" => self.decide(id, true, message).await,
                     "no" => self.decide(id, false, message).await,
                     crate::escalation::ANSWER_BUTTON => self.choose(id, message).await,
+                    crate::escalation::TICK_BUTTON => self.tick(id, message).await,
                     _ => self.say(message, self.words.expired(), Vec::new()).await,
                 }
             }
@@ -732,8 +743,8 @@ impl Gateway {
         }
         self.record(InboundKind::Proposed, format!("asked the owner to confirm: {question}"), what).await;
         let buttons = vec![
-            Button { text: self.words.yes(), data: format!("ok:{id}") },
-            Button { text: self.words.no(), data: format!("no:{id}") },
+            Button { text: self.words.yes(), data: format!("ok:{id}"), row: false },
+            Button { text: self.words.no(), data: format!("no:{id}"), row: false },
         ];
         let text = if preface.trim().is_empty() { question } else { format!("{preface}\n\n{question}") };
         self.say(Some(message), text, buttons).await;
@@ -889,12 +900,27 @@ impl Gateway {
     }
 
     /// Answer the question `to` carried with `text`; whether it carried one.
-    /// What the daemon did, or why it would not, goes back as a reply.
+    /// What the daemon did, or why it would not, goes back as a reply. What
+    /// the outbox sent (`#463`) is answered the one way a reply on any
+    /// channel is; a question this channel's own conversation asked, as
+    /// before.
     async fn answer_reply(&self, to: i64, text: &str, message: i64) -> bool {
+        use crate::owner_reply::{OwnerReply, Written};
+        let to_id = to.to_string();
+        let written = Written { text, in_reply_to: Some(&to_id), at: Utc::now(), after: None };
+        let line = match Box::pin(self.engine.owner_reply(&self.channel, written)).await {
+            Ok(OwnerReply::Done { line, .. } | OwnerReply::Taken { line, .. } | OwnerReply::AskBack { line, .. }) => Some(line),
+            Ok(OwnerReply::NotAnAnswer) => None,
+            Err(e) => Some(self.words.failed(&e.to_string())),
+        };
+        if let Some(line) = line {
+            self.say(Some(message), line, Vec::new()).await;
+            return true;
+        }
         let request = Request::EscalationReply { channel: self.channel.clone(), message: to, text: text.to_string() };
         let said = match self.ask(request).await {
             Ok(Payload::Text { text }) => format!("✓ {text}"),
-            Err((code, _)) if code == "not_found" => return false,
+            Err((code, _)) if code == "task_not_found" => return false,
             Err((_, why)) => why,
             Ok(other) => format!("{other:?}"),
         };
@@ -902,18 +928,99 @@ impl Gateway {
         true
     }
 
-    /// A question's button: `<run id>:<option>`.
+    /// What was done with a press under a message no run had asked about
+    /// (`#463`): what its numbers do in a reply. `None` for a run's question.
+    async fn pressed(&self, about: &str, message: i64, picked: &[usize]) -> Option<String> {
+        use crate::owner_reply::OwnerReply;
+        match Box::pin(self.engine.owner_press(&self.channel, about, message, picked)).await {
+            Ok(None) => None,
+            Ok(Some(OwnerReply::Done { line, .. } | OwnerReply::Taken { line, .. } | OwnerReply::AskBack { line, .. })) => Some(line),
+            Ok(Some(OwnerReply::NotAnAnswer)) => Some(self.words.expired()),
+            Err(e) => Some(self.words.failed(&e.to_string())),
+        }
+    }
+
+    /// A question's button: `<run id>:<option>`, or `<owner message>:<option>`.
     async fn choose(&self, pressed: &str, message: Option<i64>) {
         let Some((run, option)) = pressed.rsplit_once(':').and_then(|(run, n)| Some((run, n.parse().ok()?))) else {
             return self.say(message, self.words.expired(), Vec::new()).await;
         };
-        let request = Request::EscalationChoose { channel: self.channel.clone(), run: run.to_string(), option };
+        if let Some(under) = message {
+            if let Some(line) = self.pressed(run, under, &[option]).await {
+                return self.say(message, line, Vec::new()).await;
+            }
+        }
+        let request = Request::EscalationChoose { channel: self.channel.clone(), run: run.to_string(), option, message };
         let said = match self.ask(request).await {
             Ok(Payload::Text { text }) => format!("✓ {text}"),
             Err((_, why)) => why,
             Ok(other) => format!("{other:?}"),
         };
         self.say(message, said, Vec::new()).await;
+    }
+
+    /// A press under a question that takes several answers: tick or untick
+    /// an option and draw the buttons again, or send what is ticked.
+    ///
+    /// The ticks remembered here win over the ones the button was drawn
+    /// with: of two quick presses the second comes from a keyboard that does
+    /// not show the first yet, and would undo it. A restart forgets them,
+    /// and then the button's own count, which is what the person is looking
+    /// at; that also makes a press Telegram delivers twice across a restart
+    /// the same tick, not two. A redraw that failed forgets them as well:
+    /// whether it arrived is not known, and the keyboard will say.
+    async fn tick(&self, pressed: &str, message: Option<i64>) {
+        let (Some(press), Some(message)) = (crate::escalation::Tick::read(pressed), message) else {
+            return self.say(message, self.words.expired(), Vec::new()).await;
+        };
+        let remembered = self.state.lock().unwrap().ticks.iter().find(|(m, _)| *m == message).map(|(_, ticked)| ticked.clone());
+        let before = remembered.unwrap_or(press.ticked);
+        let mut picked = before.clone();
+        if let Some(option) = press.option {
+            match picked.iter().position(|i| *i == option) {
+                Some(at) => drop(picked.remove(at)),
+                None => picked.push(option),
+            }
+            picked.sort_unstable();
+        } else if let Some(line) = self.pressed(&press.run, message, &picked).await {
+            self.state.lock().unwrap().ticks.retain(|(m, _)| *m != message);
+            return self.say(Some(message), line, Vec::new()).await;
+        }
+        let request = Request::EscalationPick {
+            channel: self.channel.clone(),
+            run: press.run,
+            message,
+            picked: picked.clone(),
+            send: press.option.is_none(),
+        };
+        let (keep, said) = match self.ask(request).await {
+            Ok(Payload::Ok) => (Some(picked), None),
+            Ok(Payload::Text { text }) => (None, Some(format!("✓ {text}"))),
+            // Refused: one too many, or Send with too few. Nothing changed
+            // on the screen, so nothing changes here.
+            Err((code, why)) if code == "bad_request" => (Some(before), Some(why)),
+            Err((_, why)) => (None, Some(self.words.failed(&why))),
+            Ok(other) => (None, Some(format!("{other:?}"))),
+        };
+        {
+            let mut state = self.state.lock().unwrap();
+            state.ticks.retain(|(m, _)| *m != message);
+            if let Some(ticked) = keep {
+                state.ticks.push((message, ticked));
+            }
+            let over = state.ticks.len().saturating_sub(TICKS_KEPT);
+            state.ticks.drain(..over);
+        }
+        if let Some(said) = said {
+            self.say(Some(message), said, Vec::new()).await;
+        }
+    }
+
+    /// The daemon says by itself that a run is blocked: on this channel, or
+    /// through the outbox (`#463`). Asked each time, because `notifications:`
+    /// is changed while the daemon runs.
+    fn told_by_the_daemon(&self) -> bool {
+        self.escalates || self.engine.factory_snapshot().config.notifications.is_some()
     }
 
     /// Look at every waiting answer once.
@@ -923,7 +1030,7 @@ impl Gateway {
         for (id, message, told_blocked) in waiting {
             let task = match self.ask(Request::TaskGet { id: id.clone() }).await {
                 Ok(Payload::Task { task }) => task,
-                Err((code, _)) if code == "not_found" => {
+                Err((code, _)) if code == "task_not_found" => {
                     self.state.lock().unwrap().awaiting.remove(&id);
                     continue;
                 }
@@ -931,7 +1038,7 @@ impl Gateway {
             };
             match task.status {
                 // The daemon sent the question itself, as a reply here.
-                TaskStatus::Blocked if self.escalates => {}
+                TaskStatus::Blocked if self.told_by_the_daemon() => {}
                 TaskStatus::Blocked => {
                     let (at, why) = self.blocked_reason(&task.id).await;
                     if told_blocked.is_some() && told_blocked >= at {
@@ -1011,7 +1118,7 @@ impl Drop for Staged {
 
 #[cfg(test)]
 #[path = "telegram_tests.rs"]
-mod engine_tests;
+pub(crate) mod engine_tests;
 
 #[cfg(test)]
 mod tests {

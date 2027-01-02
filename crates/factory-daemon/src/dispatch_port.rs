@@ -8,7 +8,7 @@ use crate::l2_service::L2Service;
 use crate::l3_service::L3Service;
 use factory_agents::adapter::AgentContext;
 use factory_agents::dispatch::{Assignments, Channels, Environments, HarnessCommands, Roster, SessionStart, Supervision};
-use factory_environment::channels::{ChannelSends, Outgoing, Receipt};
+use factory_environment::channels::{Button, ChannelSends, Outgoing, Receipt};
 use factory_infrastructure::host_commands::HostCommands;
 use factory_environment::provision::{Note, Notes, PrepareRequest, Prepared, Provision, Reconcile, Refresh, Resolved, RunLedger};
 use factory_agents::harness::HeldTask;
@@ -217,6 +217,12 @@ impl ChannelSends for L2Port<'_> {
     async fn deliver(&self, outgoing: Outgoing) -> Result<Receipt> {
         Box::pin(self.0.deliver(outgoing)).await
     }
+    async fn redraw_buttons(&self, channel: &str, message: i64, buttons: Vec<Button>) -> Result<()> {
+        self.0.redraw_buttons(channel, message, &buttons).await
+    }
+    async fn withdraw(&self, channel: &str, id: &str) -> Result<bool> {
+        self.0.withdraw(channel, id, chrono::Utc::now()).await
+    }
 }
 
 /// L1's command port, as the daemon serves it: what a `Commands<L2, _>` wraps.
@@ -301,5 +307,11 @@ impl Environments for L3Port<'_> {
 impl Channels for L3Port<'_> {
     async fn deliver(&self, outgoing: Outgoing) -> Result<Receipt> {
         self.0.wiring.provision().port().deliver(outgoing).await
+    }
+    async fn redraw_buttons(&self, channel: &str, message: i64, buttons: Vec<Button>) -> Result<()> {
+        self.0.wiring.provision().port().redraw_buttons(channel, message, buttons).await
+    }
+    async fn withdraw(&self, channel: &str, id: &str) -> Result<bool> {
+        self.0.wiring.provision().port().withdraw(channel, id).await
     }
 }

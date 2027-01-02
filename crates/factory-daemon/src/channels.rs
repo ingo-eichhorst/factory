@@ -23,6 +23,9 @@
 //! from anyone else is handed up with no content, and its files are never
 //! fetched. Files from an allowed user are downloaded with a size cap into
 //! the inbound directory, owner-only.
+//!
+//! A channel with a bridge (`#463`, `channel_bridge.rs`) is not sent to from
+//! here: `deliver` puts its message into the channel's queue.
 
 use crate::l2_service::L2Service;
 use chrono::{DateTime, Utc};
@@ -53,11 +56,14 @@ pub(crate) struct ChannelState {
     pub(crate) sending: tokio::sync::Mutex<()>,
     /// The one consumer of each bot token (`#338`), by the token's digest.
     consumers: std::sync::Mutex<HashMap<String, Consumer>>,
+    /// The channels whose messages a bridge fetches (`#463`).
+    pub(crate) bridged: crate::channel_bridge::Bridged,
 }
 
 impl ChannelState {
     pub(crate) fn new(ledger: ChannelLedger) -> Self {
-        Self { ledger, sending: tokio::sync::Mutex::new(()), consumers: std::sync::Mutex::new(HashMap::new()) }
+        let bridged = crate::channel_bridge::Bridged::in_memory();
+        Self { ledger, sending: tokio::sync::Mutex::new(()), consumers: std::sync::Mutex::new(HashMap::new()), bridged }
     }
 }
 
@@ -95,7 +101,7 @@ impl crate::engine::Engine {
     }
 }
 
-fn refused(message: impl Into<String>) -> FactoryError {
+pub(crate) fn refused(message: impl Into<String>) -> FactoryError {
     FactoryError::BadRequest(message.into())
 }
 
@@ -112,6 +118,9 @@ impl L2Service<'_> {
                 ))
             })?
             .clone();
+        if channel.kind.has_bridge() {
+            return self.queue_for_bridge(&channel, outgoing, Utc::now()).await;
+        }
         let parts = ch::split_text(&outgoing.text).map_err(refused)?;
         if outgoing.files.len() > ch::MAX_FILES {
             return Err(refused(format!("at most {} files go in one send", ch::MAX_FILES)));
@@ -136,8 +145,8 @@ impl L2Service<'_> {
             return Ok(Receipt::Repeat { id: previous.id, sent_at: previous.sent_at });
         }
 
-        let token = read(&channel, &channel.token, "token", &factory.config.secrets).await?;
-        let chat = read(&channel, &channel.chat, "chat", &factory.config.secrets).await?;
+        let token = read(&channel, channel.token.as_ref(), "token", &factory.config.secrets).await?;
+        let chat = read(&channel, channel.chat.as_ref(), "chat", &factory.config.secrets).await?;
         let secrets = [token.as_str(), chat.as_str()];
         let failed = |sent: &str, why: String| {
             FactoryError::adapter(
@@ -200,6 +209,29 @@ impl L2Service<'_> {
         Ok(Receipt::Sent { id: record.id, messages, documents })
     }
 
+    /// Put `buttons` under `message` in place of its own (`#463`): one
+    /// `editMessageReplyMarkup`, in the channel's one chat. Nothing is sent,
+    /// so the repeat ledger has no part in it, and buttons that are there
+    /// already are no failure.
+    pub(crate) async fn redraw_buttons(&self, name: &str, message: i64, buttons: &[ch::Button]) -> Result<()> {
+        let factory = self.wiring.snapshot();
+        let channel = ch::find(&factory.config.channels, name)
+            .ok_or_else(|| refused(format!("no channel {name:?} is declared in the instance root's channels:")))?
+            .clone();
+        let keyboard = ch::inline_keyboard(buttons).map_err(refused)?;
+        let token = read(&channel, channel.token.as_ref(), "token", &factory.config.secrets).await?;
+        let chat = read(&channel, channel.chat.as_ref(), "chat", &factory.config.secrets).await?;
+        let fields =
+            [Field::Text("chat_id", chat.clone()), Field::Text("message_id", message.to_string()), Field::Text("reply_markup", keyboard)];
+        let why = match call_value(channel.api_base(), &token, "editMessageReplyMarkup", &fields, CALL_TIMEOUT).await {
+            Ok(_) => return Ok(()),
+            Err(Failed::Refused(refusal)) if refusal.said.contains("message is not modified") => return Ok(()),
+            Err(Failed::Refused(refusal)) => refusal.to_string(),
+            Err(Failed::Unreachable(why)) => why,
+        };
+        Err(FactoryError::adapter(format!("channel {}", channel.name), ch::redact(&why, &[token.as_str(), chat.as_str()])))
+    }
+
     /// `Request::ChannelPoll` (`#338`): one `getUpdates` for `channel`'s bot
     /// token on behalf of `consumer`, which must be the token's one
     /// consumer. `offset` is the first update the caller has not handled;
@@ -226,8 +258,8 @@ impl L2Service<'_> {
         }
         let wait = wait.unwrap_or(ch::POLL_WAIT_SECONDS).min(ch::POLL_WAIT_MAX_SECONDS);
         let catalogue = &factory.config.secrets;
-        let token = read(&channel, &channel.token, "token", catalogue).await?;
-        let chat_value = read(&channel, &channel.chat, "chat", catalogue).await?;
+        let token = read(&channel, channel.token.as_ref(), "token", catalogue).await?;
+        let chat_value = read(&channel, channel.chat.as_ref(), "chat", catalogue).await?;
         let chat: i64 = chat_value.trim().parse().map_err(|_| {
             refused(format!(
                 "the channel {}'s chat is not a numeric chat id; taking messages in needs the chat's own id, not a @name",
@@ -237,7 +269,7 @@ impl L2Service<'_> {
         let users = match &inbound.users {
             Allowlist::Ids(ids) => ids.clone(),
             Allowlist::From(credential) => {
-                let value = read(&channel, credential, "inbound users", catalogue).await?;
+                let value = read(&channel, Some(credential), "inbound users", catalogue).await?;
                 ch::parse_user_ids(&value).map_err(|why| {
                     FactoryError::adapter(format!("channel {}", channel.name), format!("its inbound users could not be read: {why}"))
                 })?
@@ -488,13 +520,16 @@ async fn fetch(
     Ok(ch::ReceivedFile { path: path.display().to_string(), kind: file.kind.to_string(), bytes: written, mime: file.mime.clone() })
 }
 
-/// A channel's token or chat, from its source. Value-free on failure.
-async fn read(
+/// A channel's token, chat or recipient, from its source. Value-free on
+/// failure.
+pub(crate) async fn read(
     channel: &ChannelDecl,
-    credential: &ProviderCredential,
+    credential: Option<&ProviderCredential>,
     what: &str,
     catalogue: &[factory_core::secrets::SecretDecl],
 ) -> Result<String> {
+    let credential =
+        credential.ok_or_else(|| refused(format!("the channel {} is of kind {} and has no {what}", channel.name, channel.kind.as_str())))?;
     let source = credential.source(catalogue).ok_or_else(|| {
         refused(format!(
             "the channel {}'s {what} names a secret the instance root's secrets: does not declare",

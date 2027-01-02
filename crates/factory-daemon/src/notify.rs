@@ -12,9 +12,14 @@
 //! passes to L2, the channel's owner); the receipt is ids only. Every send,
 //! skip, refusal and failure is journaled with the channel, the sizes and the
 //! SHA-256 hashes -- never the text, never a file, never the recipient.
+//!
+//! With a `notifications:` block (`#463`) `owner` is a name to send to as
+//! well: the outbox, which sends the text where and when the owner wants a
+//! message of its class. The approval is the same one.
 
 use crate::access::Caller;
 use crate::l4_service::L4Service;
+use chrono::{DateTime, Utc};
 use factory_agents::dispatch::Channels;
 use factory_core::error::{FactoryError, Result};
 use factory_core::protocol::{InboundKind, InboundRecord, Notified, NotifyOutcome};
@@ -22,6 +27,7 @@ use factory_core::run::Run;
 use crate::operations::Asked;
 use factory_core::task::{Task, TaskEntry, TaskPatch};
 use factory_environment::channels::{self as ch, Button, Outgoing, OutgoingFile, Receipt};
+use factory_process::owner_messages::{self as om, Class, OwnerItem, OWNER};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -134,8 +140,7 @@ impl L4Service<'_> {
         }
         let current = self.require(id).await?;
         if let Some(channel) = &patch.deliver {
-            let declared: Vec<String> = self.wiring.snapshot().config.channels.iter().map(|c| c.name.clone()).collect();
-            factory_process::creation::check_channel(&declared, channel)?;
+            factory_process::creation::check_channel(&self.wiring.snapshot().config.delivery_names(), channel)?;
             // A new approval replaces the old one; it is not also withdrawn.
             patch.clear_deliver = false;
         }
@@ -207,27 +212,10 @@ impl L4Service<'_> {
         Ok(())
     }
 
-    /// `Request::Notify`: check the approval, read the files, hand the send
-    /// down, and journal what became of it.
-    pub(crate) async fn notify(
-        &self,
-        caller: &Caller,
-        channel: &str,
-        text: String,
-        files: Vec<String>,
-        reply_to: Option<i64>,
-        buttons: Vec<Button>,
-    ) -> Result<Notified> {
-        let snapshot = self.wiring.snapshot();
-        // `#338`: answering a particular message and putting buttons under
-        // one are the inbound gateway's -- the owner's. A run sends its
-        // result, and a reply_to would only let it dodge the repeat check.
-        if !matches!(caller, Caller::Owner) && (reply_to.is_some() || !buttons.is_empty()) {
-            return Err(FactoryError::Denied(format!(
-                "{} may not send a reply or buttons through {channel}; those are the owner's inbound gateway's",
-                caller.describe()
-            )));
-        }
+    /// Who sends to `channel`, and on whose word: the owner's own, or the
+    /// standing approval of the task whose run asks. Anything else is
+    /// refused, and the refusal journaled.
+    async fn sender(&self, caller: &Caller, channel: &str) -> Result<(Sender, &'static str)> {
         let sender = match caller {
             Caller::Owner => Sender::Owner,
             Caller::Agent { run_id: Some(run_id), .. } => {
@@ -263,6 +251,116 @@ impl L4Service<'_> {
                 )));
             }
         };
+        Ok((sender, approval))
+    }
+
+    /// `Request::NotifyOwner` (`#463`): a message for the owner, by way of
+    /// the outbox. A run says what it is about, not how urgent it is for the
+    /// owner: `urgent` breaks the quiet hours, and a model reading untrusted
+    /// text must not decide on that.
+    pub(crate) async fn notify_owner(
+        &self,
+        caller: &Caller,
+        text: String,
+        class: Option<Class>,
+        key: Option<String>,
+        now: DateTime<Utc>,
+    ) -> Result<Notified> {
+        let config = self.wiring.snapshot().config;
+        if config.notifications.is_none() {
+            return Err(refused(
+                "there is no outbox to put a message for the owner in: the instance root's .factory/config.yaml has no notifications: block",
+            ));
+        }
+        let (sender, approval) = self.sender(caller, OWNER).await?;
+        let class = class.unwrap_or(Class::Update);
+        if class == Class::Urgent && matches!(sender, Sender::Run { .. }) {
+            let why = "a run may not send as urgent; say question, update or report";
+            let data = serde_json::json!({ "channel": OWNER, "class": class });
+            self.entry(sender.journal(), sender.entry("notify_refused", format!("refused a message to the owner: {why}"), data)).await;
+            return Err(FactoryError::Denied(format!("{} was refused: {why}", caller.describe())));
+        }
+        let text = text.trim().to_string();
+        let units = text.encode_utf16().count();
+        if units == 0 {
+            return Err(refused("a message for the owner says something"));
+        }
+        if units > om::NOTIFY_LIMIT {
+            return Err(refused(format!("the text is {units} characters long; a message for the owner takes {}", om::NOTIFY_LIMIT)));
+        }
+        if let Some(key) = &key {
+            let fits = |c: char| c.is_ascii_alphanumeric() || "._:/-".contains(c);
+            if key.is_empty() || key.len() > 80 || !key.chars().all(fits) {
+                return Err(refused("a key is 1 to 80 letters, digits and . _ : / - ; it is written into the journal, so it names the subject and says nothing of it"));
+            }
+        }
+
+        let item = item_for(&sender, text, class, key, now);
+        let data = serde_json::json!({
+            "channel": OWNER,
+            "approval": approval,
+            "key": item.key,
+            "text": { "chars": item.text.chars().count(), "bytes": item.text.len(), "sha256": ch::sha256_hex(item.text.as_bytes()) },
+        });
+        let with = |id: &str, class: Class| {
+            let mut data = data.clone();
+            data["owner_message"] = id.into();
+            data["class"] = class.as_str().into();
+            data
+        };
+        let notified = |id: &str, class: Class, outcome: NotifyOutcome| Notified {
+            channel: OWNER.to_string(),
+            outcome,
+            delivery: id.to_string(),
+            messages: 0,
+            documents: 0,
+            sent_at: None,
+            message_ids: Vec::new(),
+            class: Some(class),
+            due_at: None,
+        };
+        match self.queue(item, now).await? {
+            Ok(message) => {
+                let said = format!("a message to the owner is in the outbox, as {}", message.class);
+                self.entry(sender.journal(), sender.entry("notify_queued", said, with(&message.id, message.class))).await;
+                Ok(Notified { due_at: message.due_at, ..notified(&message.id, message.class, NotifyOutcome::Queued) })
+            }
+            Err((before, sent_at)) => {
+                let said = format!("not sent to the owner: the same message went at {}, within {}h", sent_at.to_rfc3339(), ch::REPEAT_WINDOW_HOURS);
+                self.entry(sender.journal(), sender.entry("notify_skipped", said, with(&before.id, before.class))).await;
+                Ok(Notified { sent_at: Some(sent_at), ..notified(&before.id, before.class, NotifyOutcome::Skipped) })
+            }
+        }
+    }
+
+    /// `Request::Notify`: check the approval, read the files, hand the send
+    /// down, and journal what became of it.
+    pub(crate) async fn notify(
+        &self,
+        caller: &Caller,
+        channel: &str,
+        text: String,
+        files: Vec<String>,
+        reply_to: Option<i64>,
+        buttons: Vec<Button>,
+    ) -> Result<Notified> {
+        let snapshot = self.wiring.snapshot();
+        // `#338`: answering a particular message and putting buttons under
+        // one are the inbound gateway's -- the owner's. A run sends its
+        // result, and a reply_to would only let it dodge the repeat check.
+        if !matches!(caller, Caller::Owner) && (reply_to.is_some() || !buttons.is_empty()) {
+            return Err(FactoryError::Denied(format!(
+                "{} may not send a reply or buttons through {channel}; those are the owner's inbound gateway's",
+                caller.describe()
+            )));
+        }
+        if channel == OWNER && snapshot.config.notifications.is_some() {
+            if !files.is_empty() || reply_to.is_some() || !buttons.is_empty() {
+                return Err(refused("`factory notify owner` takes a text and nothing else: no file, no reply and no buttons"));
+            }
+            return self.notify_owner(caller, text, None, None, Utc::now()).await;
+        }
+        let (sender, approval) = self.sender(caller, channel).await?;
 
         if ch::find(&snapshot.config.channels, channel).is_none() {
             let why = format!(
@@ -320,6 +418,7 @@ impl L4Service<'_> {
             task,
             reply_to,
             buttons,
+            nonce: None,
         };
 
         let with = |mut data: serde_json::Value, extra: serde_json::Value| {
@@ -345,6 +444,8 @@ impl L4Service<'_> {
                     documents: documents.len(),
                     sent_at: None,
                     message_ids: messages,
+                    class: None,
+                    due_at: None,
                 })
             }
             Ok(Receipt::Repeat { id, sent_at }) => {
@@ -363,6 +464,25 @@ impl L4Service<'_> {
                     documents: 0,
                     sent_at: Some(sent_at),
                     message_ids: Vec::new(),
+                    class: None,
+                    due_at: None,
+                })
+            }
+            // `#463`: in the queue of the channel's bridge. It is approved and
+            // on its way, and what becomes of it is the bridge's to say.
+            Ok(Receipt::Queued { id }) => {
+                let message = format!("queued for the bridge of {channel}: {bytes} bytes");
+                self.entry(sender.journal(), sender.entry("notify_queued", message, with(data, serde_json::json!({ "delivery": id })))).await;
+                Ok(Notified {
+                    channel: channel.to_string(),
+                    outcome: NotifyOutcome::Queued,
+                    delivery: id,
+                    messages: 0,
+                    documents: 0,
+                    sent_at: None,
+                    message_ids: Vec::new(),
+                    class: None,
+                    due_at: None,
                 })
             }
             Err(e) => {
@@ -372,6 +492,63 @@ impl L4Service<'_> {
             }
         }
     }
+}
+
+/// What `factory notify owner` puts into the outbox. A run's message is
+/// named after its task, and a key only replaces a message of its own scope.
+fn item_for(sender: &Sender, text: String, class: Class, key: Option<String>, now: DateTime<Utc>) -> OwnerItem {
+    let (about, scope, task_id, run_id, agent) = match sender {
+        Sender::Owner => (None, None, None, None, None),
+        Sender::Run { run, task } => {
+            (Some(task.title.clone()), Some(task.scope.clone()), Some(task.id.clone()), Some(run.id.clone()), Some(run.agent.clone()))
+        }
+    };
+    let (title, text) = match about {
+        Some(title) => (title, text),
+        None => headline(&text),
+    };
+    let key = key.unwrap_or_else(|| {
+        om::sha256_hex(format!("{}\u{0}{title}\u{0}{text}", task_id.as_deref().unwrap_or_default()).as_bytes())[..16].to_string()
+    });
+    OwnerItem {
+        key: match &scope {
+            Some(scope) => format!("notify:{scope}/{key}"),
+            None => format!("notify:{key}"),
+        },
+        kind: om::KIND_NOTIFY.into(),
+        source: om::SOURCE_NOTIFY.into(),
+        class,
+        severity: None,
+        // Without a task there is no page that shows it.
+        href: task_id.as_deref().map(|id| om::task_href(scope.as_deref(), id)).unwrap_or_default(),
+        scope,
+        task_id,
+        run_id,
+        agent,
+        title,
+        text,
+        since: now,
+        asked: None,
+        choice: None,
+        actions: Vec::new(),
+        recommendation: None,
+        tried: None,
+        why_owner: None,
+        also_of: Vec::new(),
+    }
+}
+
+/// A text without a title of its own: its first line, and the rest. One that
+/// is too long to be a title is shortened for it, and the text stays whole.
+fn headline(text: &str) -> (String, String) {
+    const LONGEST: usize = 120;
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let first = first.trim();
+    if first.chars().count() <= LONGEST {
+        return (first.to_string(), rest.trim().to_string());
+    }
+    let cut: String = first.chars().take(LONGEST - 1).collect();
+    (format!("{}…", cut.trim_end()), text.to_string())
 }
 
 #[cfg(test)]

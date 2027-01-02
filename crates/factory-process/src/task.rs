@@ -845,6 +845,10 @@ pub struct TaskReport {
     pub send_to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The answers the question offers to pick from (`#463`). Valid only
+    /// together with `status: blocked`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<crate::choice::Choice>,
     /// Presented by the agent, checked against `Task::token`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,

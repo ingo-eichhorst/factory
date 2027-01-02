@@ -1,6 +1,7 @@
 //! Outbound channels (`#337`): the instance root's `channels:` block, and
 //! what one send through a channel is. A channel is somewhere Factory can
-//! hand the owner a message -- today a Telegram bot writing to one chat.
+//! hand the owner a message: a Telegram bot writing to one chat, or the
+//! Messages app of the Mac the owner is logged in to (`#463`).
 //!
 //! ```yaml
 //! channels:
@@ -27,6 +28,18 @@
 //!       users: { secret: telegram-owner-ids }   # or [123456789]
 //!       scope: assistant
 //!       agent: assistant
+//! ```
+//!
+//! `kind: imessage` has no API the daemon could call: macOS lets only a
+//! program from the owner's own session use Messages. What is sent there
+//! waits in the channel's queue (`channel_queue`) until that program,
+//! `factory bridge imessage`, takes it, and is heard of again when it says
+//! what became of it.
+//!
+//! ```yaml
+//!   - name: owner-imessage
+//!     kind: imessage
+//!     to: { secret: owner-phone }
 //! ```
 //!
 //! Everything in this module is pure: the declaration and its checks, how a
@@ -81,14 +94,36 @@ pub const ALLOWED_UPDATES: &str = r#"["message","callback_query"]"#;
 #[serde(rename_all = "kebab-case")]
 pub enum ChannelKind {
     Telegram,
+    Imessage,
 }
 
 impl ChannelKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Telegram => "telegram",
+            Self::Imessage => "imessage",
         }
     }
+
+    /// Its messages wait in a queue for a bridge, which says later what
+    /// became of them, and which hands over what the owner writes back.
+    pub fn has_bridge(self) -> bool {
+        match self {
+            Self::Telegram => false,
+            Self::Imessage => true,
+        }
+    }
+}
+
+/// What a channel may carry of a scope the owner marked sensitive
+/// (`notifications.sensitive`, `#463`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sensitive {
+    /// Everything, like any other scope's.
+    Full,
+    /// Only that something is waiting in that scope, and the link to it.
+    Reduced,
 }
 
 /// One `channels:` entry. Strict: a misspelt key is refused by name.
@@ -100,11 +135,19 @@ pub struct ChannelDecl {
     pub name: String,
     pub kind: ChannelKind,
     /// The bot token: `{ secret: <name> }`, an entry of `secrets:`. Never
-    /// written inline.
-    pub token: ProviderCredential,
+    /// written inline. `telegram` only, and required there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<ProviderCredential>,
     /// The one chat this channel writes to: `{ secret: <name> }` or a
-    /// source written inline (`{ from: env, name: ... }`).
-    pub chat: ProviderCredential,
+    /// source written inline (`{ from: env, name: ... }`). `telegram` only,
+    /// and required there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<ProviderCredential>,
+    /// The one address this channel writes to, where that is not a chat of a
+    /// bot: for `imessage` a phone number or an Apple account's address.
+    /// Read like `chat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<ProviderCredential>,
     /// The Bot API's base URL. Absent is Telegram's own; a self-hosted
     /// `telegram-bot-api` server (or a test's fake one) otherwise. `https`,
     /// or `http` to a loopback address only: the token travels in the path.
@@ -116,9 +159,28 @@ pub struct ChannelDecl {
     /// nothing ever polls its token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbound: Option<InboundDecl>,
+    /// Absent, the kind's own default: see [`ChannelDecl::sensitive`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitive: Option<Sensitive>,
 }
 
 impl ChannelDecl {
+    /// What this channel carries of a sensitive scope. A chat with a
+    /// Telegram bot is not end-to-end encrypted, so unless the owner says
+    /// otherwise only the reduced form goes through it.
+    pub fn sensitive(&self) -> Sensitive {
+        self.sensitive.unwrap_or(match self.kind {
+            ChannelKind::Telegram => Sensitive::Reduced,
+            // Encrypted from one end to the other.
+            ChannelKind::Imessage => Sensitive::Full,
+        })
+    }
+
+    /// What the owner writes back on this channel reaches Factory.
+    pub fn takes_replies(&self) -> bool {
+        self.inbound.is_some() || self.kind.has_bridge()
+    }
+
     /// The Bot API base, without a trailing slash.
     pub fn api_base(&self) -> &str {
         self.api.as_deref().unwrap_or(TELEGRAM_API).trim_end_matches('/')
@@ -251,34 +313,57 @@ pub fn validate(channels: &[ChannelDecl], secrets: &[SecretDecl]) -> Result<()> 
         if !seen.insert(channel.name.as_str()) {
             return refuse(format!("declares {:?} twice", channel.name));
         }
+        let given = [
+            ("token", channel.token.is_some()),
+            ("chat", channel.chat.is_some()),
+            ("to", channel.to.is_some()),
+            ("api", channel.api.is_some()),
+            ("inbound", channel.inbound.is_some()),
+        ];
+        let (needed, possible): (&[&str], &[&str]) = match channel.kind {
+            ChannelKind::Telegram => (&["token", "chat"], &["api", "inbound"]),
+            ChannelKind::Imessage => (&["to"], &[]),
+        };
+        let kind = channel.kind.as_str();
+        for (key, there) in given {
+            if needed.contains(&key) && !there {
+                return refuse(format!("{:?} has no {key}:, which a channel of kind {kind} needs", channel.name));
+            }
+            if there && !needed.contains(&key) && !possible.contains(&key) {
+                return refuse(format!("{:?} has {key}:, which means nothing on a channel of kind {kind}", channel.name));
+            }
+        }
         match &channel.token {
-            ProviderCredential::Secret(name) if crate::secrets::find(secrets, name).is_some() => {}
-            ProviderCredential::Secret(name) => {
+            None => {}
+            Some(ProviderCredential::Secret(name)) if crate::secrets::find(secrets, name).is_some() => {}
+            Some(ProviderCredential::Secret(name)) => {
                 return refuse(format!(
                     "{:?} names the token {{ secret: {name} }}, which the instance root's secrets: does not declare (it declares: {})",
                     channel.name,
                     declared()
                 ))
             }
-            ProviderCredential::Source(_) => {
+            Some(ProviderCredential::Source(_)) => {
                 return refuse(format!(
                     "{:?} writes its token inline; a bot token is {{ secret: <name> }}, an entry of the instance root's secrets:",
                     channel.name
                 ))
             }
         }
-        match &channel.chat {
-            ProviderCredential::Secret(name) if crate::secrets::find(secrets, name).is_none() => {
-                return refuse(format!(
-                    "{:?} names the chat {{ secret: {name} }}, which the instance root's secrets: does not declare (it declares: {})",
-                    channel.name,
-                    declared()
-                ))
-            }
-            ProviderCredential::Secret(_) => {}
-            ProviderCredential::Source(source) => {
-                if let Some(problem) = source.problems(&format!("the channel {:?}'s chat", channel.name)).into_iter().next() {
-                    return refuse(problem);
+        for (what, recipient) in [("chat", &channel.chat), ("to", &channel.to)] {
+            match recipient {
+                Some(ProviderCredential::Secret(name)) if crate::secrets::find(secrets, name).is_none() => {
+                    return refuse(format!(
+                        "{:?} names the {what} {{ secret: {name} }}, which the instance root's secrets: does not declare (it declares: {})",
+                        channel.name,
+                        declared()
+                    ))
+                }
+                None | Some(ProviderCredential::Secret(_)) => {}
+                Some(ProviderCredential::Source(source)) => {
+                    if let Some(problem) = source.problems(&format!("the channel {:?}'s {what}", channel.name)).into_iter().next() {
+                        return refuse(problem);
+                    }
                 }
             }
         }
@@ -299,7 +384,7 @@ pub fn validate(channels: &[ChannelDecl], secrets: &[SecretDecl]) -> Result<()> 
     // one token would each lose messages to the other.
     let mut polled: Vec<(&str, &str)> = Vec::new();
     for channel in channels.iter().filter(|c| c.inbound.is_some()) {
-        let Some(token) = channel.token.secret() else { continue };
+        let Some(token) = channel.token.as_ref().and_then(ProviderCredential::secret) else { continue };
         if let Some((other, _)) = polled.iter().find(|(_, t)| *t == token) {
             return Err(FactoryError::BadRequest(format!(
                 "channels: {other:?} and {:?} both take messages in through the bot token {{ secret: {token} }}; \
@@ -565,10 +650,14 @@ impl std::fmt::Debug for OutgoingFile {
 
 /// A button under a message (`#338`): what it says, and what its press
 /// hands back through the inbound poll. Telegram allows 64 bytes of data.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Button {
     pub text: String,
     pub data: String,
+    /// It begins a row of its own, below the buttons before it: a list to
+    /// tick (`#463`), rather than a few short answers side by side.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub row: bool,
 }
 
 /// One send through a channel: the command L4 gives, through L3, to L2.
@@ -587,6 +676,9 @@ pub struct Outgoing {
     pub reply_to: Option<i64>,
     /// Buttons under the last message of the text (`#338`).
     pub buttons: Vec<Button>,
+    /// Which send this is (`#463`): a reminder that reads like the message
+    /// it reminds of is not its repeat, and the same send tried again is.
+    pub nonce: Option<String>,
 }
 
 impl std::fmt::Debug for Outgoing {
@@ -612,6 +704,7 @@ impl Outgoing {
             parts.push(format!("reply:{id}"));
         }
         parts.extend(self.buttons.iter().map(|b| format!("button:{}\u{0}{}", b.text, b.data)));
+        parts.extend(self.nonce.iter().map(|n| format!("nonce:{n}")));
         message_digest(&self.channel, &self.text, &parts)
     }
 }
@@ -622,19 +715,30 @@ pub fn reply_parameters(id: i64) -> String {
     serde_json::json!({ "message_id": id, "allow_sending_without_reply": true }).to_string()
 }
 
-/// `reply_markup` for one row of buttons, or why it cannot be sent.
+/// `reply_markup` for the buttons under a message -- side by side, a new row
+/// wherever one begins it -- or why it cannot be sent.
 pub fn inline_keyboard(buttons: &[Button]) -> std::result::Result<String, String> {
-    if buttons.len() > 8 {
-        return Err("at most 8 buttons go under one message".into());
-    }
+    let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
     for button in buttons {
         if button.text.trim().is_empty() || button.data.is_empty() || button.data.len() > 64 {
             return Err("a button needs a label and 1 to 64 bytes of data".into());
         }
+        if button.row || rows.is_empty() {
+            rows.push(Vec::new());
+        }
+        if let Some(row) = rows.last_mut() {
+            row.push(serde_json::json!({ "text": button.text, "callback_data": button.data }));
+        }
     }
-    let row: Vec<_> = buttons.iter().map(|b| serde_json::json!({ "text": b.text, "callback_data": b.data })).collect();
-    Ok(serde_json::json!({ "inline_keyboard": [row] }).to_string())
+    if rows.len() > MAX_BUTTON_ROWS || rows.iter().any(|row| row.len() > 8) {
+        return Err(format!("at most 8 buttons go in a row, and {MAX_BUTTON_ROWS} rows under one message"));
+    }
+    Ok(serde_json::json!({ "inline_keyboard": rows }).to_string())
 }
+
+/// The rows of buttons under one message: twelve options to tick and Send,
+/// with room to spare.
+const MAX_BUTTON_ROWS: usize = 16;
 
 // ------------------------------------------------------------------ inbound
 
@@ -971,6 +1075,9 @@ pub enum Receipt {
     /// Skipped: the same message went to this channel at `sent_at`, within
     /// `REPEAT_WINDOW_HOURS`.
     Repeat { id: String, sent_at: DateTime<Utc> },
+    /// Not gone yet: it waits for the channel's bridge (`#463`). `id` is the
+    /// queue's, and `ChannelDeliveriesFact` says what becomes of it.
+    Queued { id: String },
 }
 
 /// L2's channel command (`Commands<L3, L2Port>`): send one message through a
@@ -978,6 +1085,13 @@ pub enum Receipt {
 #[async_trait::async_trait]
 pub trait ChannelSends: CommandPort<Level = L2> + Send + Sync {
     async fn deliver(&self, outgoing: Outgoing) -> Result<Receipt>;
+    /// Put `buttons` under a `message` sent before, in place of its own
+    /// (`#463`).
+    async fn redraw_buttons(&self, channel: &str, message: i64, buttons: Vec<Button>) -> Result<()>;
+    /// Take back what `deliver` queued as `id` (`#463`): `true` when it will
+    /// not go any more, `false` when the bridge has it in its hands or it
+    /// went already.
+    async fn withdraw(&self, channel: &str, id: &str) -> Result<bool>;
 }
 
 #[cfg(test)]
@@ -1010,10 +1124,10 @@ mod tests {
         );
         validate(&channels, &secrets()).unwrap();
         assert_eq!(channels[0].kind, ChannelKind::Telegram);
-        assert_eq!(channels[0].token, ProviderCredential::Secret("telegram-bot-token".into()));
+        assert_eq!(channels[0].token, Some(ProviderCredential::Secret("telegram-bot-token".into())));
         assert_eq!(
             channels[0].chat,
-            ProviderCredential::Source(CredentialSource::Env { name: "FACTORY_OWNER_TELEGRAM_CHAT".into() })
+            Some(ProviderCredential::Source(CredentialSource::Env { name: "FACTORY_OWNER_TELEGRAM_CHAT".into() }))
         );
         assert_eq!(channels[0].api_base(), TELEGRAM_API);
         let again: Vec<ChannelDecl> = serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&channels).unwrap()).unwrap();
@@ -1040,7 +1154,7 @@ mod tests {
         }
         for (bad, expected) in [
             ("- { name: a, kind: email, token: { secret: t }, chat: { secret: c } }", "email"),
-            ("- { name: a, kind: telegram, token: { secret: t }, chat: { secret: c }, to: 42 }", "to"),
+            ("- { name: a, kind: telegram, token: { secret: t }, chat: { secret: c }, recipient: 42 }", "recipient"),
             ("- { name: a, kind: telegram, token: { secret: t, from: env }, chat: { secret: c } }", "not both"),
         ] {
             let e = serde_yaml_ng::from_str::<Vec<ChannelDecl>>(bad).unwrap_err().to_string();
@@ -1051,6 +1165,30 @@ mod tests {
             validate(&parse(&yaml), &secrets()).unwrap_or_else(|e| panic!("{api}: {e}"));
         }
         assert_eq!(parse(&format!("[{{ name: a, kind: telegram, {ok}, api: 'https://x.test/' }}]"))[0].api_base(), "https://x.test");
+    }
+
+    #[test]
+    fn an_imessage_channel_has_one_recipient_and_nothing_of_a_bot() {
+        let channels = parse("- { name: phone, kind: imessage, to: { secret: owner-chat } }\n- { name: mail, kind: imessage, to: { from: env, name: OWNER }, sensitive: reduced }");
+        validate(&channels, &secrets()).unwrap();
+        assert_eq!((channels[0].sensitive(), channels[1].sensitive()), (Sensitive::Full, Sensitive::Reduced));
+        assert!(channels[0].takes_replies() && channels[0].kind.has_bridge());
+        let again: Vec<ChannelDecl> = serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&channels).unwrap()).unwrap();
+        assert_eq!(again, channels);
+
+        for (channel, expected) in [
+            ("kind: imessage", "has no to:"),
+            ("kind: imessage, to: { secret: nope }", "names the to { secret: nope }"),
+            ("kind: imessage, to: { from: file, path: rel }", "absolute"),
+            ("kind: imessage, to: { secret: owner-chat }, token: { secret: telegram-bot-token }", "has token:, which means nothing"),
+            ("kind: imessage, to: { secret: owner-chat }, inbound: { users: [1], scope: s, agent: a }", "has inbound:"),
+            ("kind: telegram, chat: { secret: owner-chat }", "has no token:"),
+            ("kind: telegram, token: { secret: telegram-bot-token }", "has no chat:"),
+            ("kind: telegram, token: { secret: telegram-bot-token }, chat: { secret: owner-chat }, to: { secret: owner-chat }", "has to:"),
+        ] {
+            let e = validate(&parse(&format!("[{{ name: a, {channel} }}]")), &secrets()).unwrap_err().to_string();
+            assert!(e.contains(expected), "{channel}: {e}");
+        }
     }
 
     const OK: &str = "token: { secret: telegram-bot-token }, chat: { secret: owner-chat }";
@@ -1197,6 +1335,16 @@ mod tests {
     }
 
     #[test]
+    fn a_telegram_channel_carries_a_sensitive_scope_only_reduced_unless_told_otherwise() {
+        let channel = |extra: &str| -> ChannelDecl {
+            serde_yaml_ng::from_str(&format!("{{ name: c, kind: telegram, token: {{ secret: t }}, chat: {{ from: env, name: C }}{extra} }}")).unwrap()
+        };
+        assert_eq!(channel("").sensitive(), Sensitive::Reduced);
+        assert_eq!(channel(", sensitive: full").sensitive(), Sensitive::Full);
+        assert!(!serde_yaml_ng::to_string(&channel("")).unwrap().contains("sensitive"), "a declaration without it is written back without it");
+    }
+
+    #[test]
     fn a_reply_and_its_buttons_make_it_a_different_message() {
         let base = Outgoing {
             channel: "c".into(),
@@ -1206,6 +1354,7 @@ mod tests {
             task: None,
             reply_to: None,
             buttons: Vec::new(),
+            nonce: None,
         };
         let plain = base.digest(&[]);
         assert_eq!(plain, message_digest("c", "ok", &[]), "without a reply it is the #337 digest");
@@ -1213,20 +1362,33 @@ mod tests {
         let to_two = Outgoing { reply_to: Some(2), ..base.clone() };
         assert_ne!(to_one.digest(&[]), plain);
         assert_ne!(to_one.digest(&[]), to_two.digest(&[]));
-        let asked = Outgoing { buttons: vec![Button { text: "Ja".into(), data: "ok:1".into() }], ..base.clone() };
+        let asked = Outgoing { buttons: vec![Button { text: "Ja".into(), data: "ok:1".into(), row: false }], ..base.clone() };
         assert_ne!(asked.digest(&[]), plain);
+        // A reminder reads like what it reminds of, and has to arrive.
+        let (first, again) = (Outgoing { nonce: Some("s1".into()), ..base.clone() }, Outgoing { nonce: Some("s2".into()), ..base.clone() });
+        assert_ne!(first.digest(&[]), again.digest(&[]));
+        assert_eq!(first.digest(&[]), first.clone().digest(&[]));
 
         // Compared as JSON, not as text: the daemon builds serde_json with
         // `preserve_order`, so a workspace build keeps the keys as written and
         // a build of this crate alone sorts them. Telegram reads either.
         let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
         assert_eq!(json(&reply_parameters(42)), serde_json::json!({ "message_id": 42, "allow_sending_without_reply": true }));
-        let keyboard = inline_keyboard(&[Button { text: "Ja".into(), data: "ok:1".into() }, Button { text: "Nein".into(), data: "no:1".into() }]).unwrap();
+        let button = |text: &str, data: &str| Button { text: text.into(), data: data.into(), row: false };
+        let keyboard = inline_keyboard(&[button("Ja", "ok:1"), button("Nein", "no:1")]).unwrap();
         assert_eq!(
             json(&keyboard),
             serde_json::json!({ "inline_keyboard": [[{ "text": "Ja", "callback_data": "ok:1" }, { "text": "Nein", "callback_data": "no:1" }]] })
         );
-        assert!(inline_keyboard(&[Button { text: "x".into(), data: "y".repeat(65) }]).is_err());
+        assert!(inline_keyboard(&[button("x", &"y".repeat(65))]).is_err());
+        assert!(inline_keyboard(&vec![button("x", "y"); 9]).is_err());
+
+        // A list to tick: a row each.
+        let ticks: Vec<Button> = ["a", "b", "Send"].iter().map(|t| Button { row: true, ..button(t, "d") }).collect();
+        let rows: serde_json::Value = serde_json::from_str(&inline_keyboard(&ticks).unwrap()).unwrap();
+        assert_eq!(rows["inline_keyboard"].as_array().unwrap().iter().map(|r| r.as_array().unwrap().len()).collect::<Vec<_>>(), [1, 1, 1]);
+        assert!(inline_keyboard(&vec![Button { row: true, ..button("x", "y") }; 13]).is_ok(), "twelve options and Send");
+        assert!(inline_keyboard(&vec![Button { row: true, ..button("x", "y") }; 17]).is_err());
     }
 
     #[test]

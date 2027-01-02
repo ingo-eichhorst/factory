@@ -78,7 +78,8 @@
 import { $, esc, api, state } from "./core.js";
 import { inScope, routeHref, scopeLabel } from "./scopes.js";
 import { ACTION_LABELS, actionRequest, capGroups, fmtAge, groupByReason, inboxItems } from "./operations-model.js";
-import { openActionDialog, itemRow, groupedRows, hint } from "./operations.js";
+import { ANSWERED, openActionDialog, itemRow, groupedRows, hint, pickRows } from "./operations.js";
+import { choiceOf, pickHint, pickKey, pickProblem, sendLabel, withPick } from "./choice-model.js";
 import { inboxClockRows } from "./clock-model.js";
 import { signpostObservations } from "./signposts-model.js";
 import { fetchDates } from "./dates.js";
@@ -1225,6 +1226,20 @@ export async function loadInbox() {
 /// opens its confirmation there too, as it spends a model call.
 const INBOX_ACTIONS = ["answer", "run_again", "approve", "reject", "accept_rework"];
 
+/// What is ticked under each question with several answers (#463), by the run
+/// and the question: a live update redraws the list, and must not untick
+/// what somebody is still choosing. Kept until it is sent or the page goes.
+const picks = new Map();
+
+/// The options of a question that takes several answers, to tick, and the
+/// button that sends them. One answer is a button each, as an act.
+function pickForm(it, choice) {
+  const picked = picks.get(pickKey(it)) || [];
+  return `<fieldset class="picks" data-pick="${esc(pickKey(it))}"><legend>${esc(pickHint(choice))}</legend>${pickRows(choice, picked, `pick-${it.run_id}`)}
+    <div class="pick-send"><button type="button" class="btn inbox-action" data-action="pick"${pickProblem(choice, picked) ? " disabled" : ""}>${esc(sendLabel(choice, picked))}</button>
+      <span class="sub" role="status">${esc(picked.length ? pickProblem(choice, picked) : "")}</span></div></fieldset>`;
+}
+
 /// One attention item's row -- shared by the Inbox nav view (`renderInbox`,
 /// the whole list) and the dashboard's own `inbox` tile (`inboxTile`, top
 /// few), and the same row the Line tab draws (`itemRow`), so there is one
@@ -1238,11 +1253,12 @@ function inboxItemRow(it, grouped) {
   const agent = it.kind === "liveness_lost" && it.agent && it.scope ? it.agent : "";
   const fallbackHref = it.href || (it.kind === "liveness_lost" ? routeHref(null, "roster") : "");
   const href = it.task_id ? "" : fallbackHref;
-  // Its acts, one as the button and the rest in the menu (#415): an
-  // escalated question's options, then what the daemon offers.
+  // Its acts, one as the button and the rest in the menu (#415): a
+  // question's options, then what the daemon offers.
   const labels = { ...ACTION_LABELS, ...SKILL_ACTION_LABELS };
+  const choice = choiceOf(it);
   const acts = [
-    ...(it.options || []).map((o, i) => ({ label: o, action: "option", data: { option: i }, title: "Answer with this" })),
+    ...(choice && !choice.multi ? choice.options : []).map((o, i) => ({ label: o, action: "option", data: { option: i }, title: "Answer with this" })),
     ...(it.actions || []).filter((a) => INBOX_ACTIONS.includes(a) || isSkillAction(a))
       .map((a) => ({ label: labels[a] || a, action: a, danger: a === "reject" || a === "reject_skill" })),
   ];
@@ -1261,12 +1277,13 @@ function inboxItemRow(it, grouped) {
     tone: it.tone,
     titleHtml: title,
     label: grouped ? "" : it.label,
-    flag: it.suspicion ? ` <span class="ops-suspect">suspicion</span>` : "",
+    flag: it.suspicion ? ` <span class="ops-suspect">suspicion</span>` : it.answered_at ? ` ${ANSWERED}` : "",
     scope: it.scope,
     scopeHtml: it.scope ? scopeLink(it.scope) : "",
     reason: grouped ? "" : it.reason,
     reasonLines: 1,
     foldKey: `inbox:${it.run_id || it.task_id || it.title}`,
+    extra: choice?.multi ? pickForm(it, choice) : "",
     // An observation has no age; a dash would claim one is missing.
     age: it.observation ? "" : fmtAge(it.age),
     acts: button + menu(rest, { label: `More for ${who}` }),
@@ -1283,12 +1300,17 @@ async function inboxAct(row, action, option, button) {
   };
   let req;
   if (action === "option") {
-    // One of the options an orchestrator escalated a question with: the
-    // owner's answer, in one press.
+    // One of a question's options: the answer, in one press.
     const item = items().find(it => it.run_id === row?.dataset.run);
-    const text = item?.options?.[Number(option)];
-    if (!item || !text) return false;
-    req = actionRequest("answer", item, { text });
+    if (!item?.options?.[Number(option)]) return false;
+    req = actionRequest("answer", item, { picked: [Number(option)] });
+  } else if (action === "pick") {
+    // What is ticked. Under the question it was ticked under, or not at all.
+    const key = row?.querySelector("[data-pick]")?.dataset.pick;
+    const item = items().find(it => pickKey(it) === key);
+    const picked = picks.get(key) || [];
+    if (!item || pickProblem(choiceOf(item), picked)) return false;
+    req = actionRequest("answer", item, { picked });
   } else if (isSkillAction(action)) {
     // A skill change (`#339`) is named by its proposal, not a run.
     if (!row?.dataset.proposal) return false;
@@ -1301,7 +1323,8 @@ async function inboxAct(row, action, option, button) {
     const item = items().find(it => it.run_id === row?.dataset.run);
     if (!item) return false;
     if (action === "answer" || action === "run_again") {
-      openActionDialog(action, item, reload);
+      // With what is ticked in the row: the dialog is where a note goes with it.
+      openActionDialog(action, item, reload, picks.get(pickKey(item)));
       return false;
     }
     const reason = ["approve", "reject"].includes(action)
@@ -1317,6 +1340,7 @@ async function inboxAct(row, action, option, button) {
   if (button) button.disabled = true;
   try {
     await api(req.path, { method: req.method, body: JSON.stringify(req.body) });
+    if (action === "pick") picks.delete(row.querySelector("[data-pick]").dataset.pick);
     await reload();
     return true;
   } catch (error) {
@@ -1334,8 +1358,22 @@ function wireInboxRows(host) {
       if (row.dataset.task) openTask(row.dataset.task, row.dataset.run);
       else if (row.dataset.href) location.hash = row.dataset.href;
     };
-    row.onclick = (e) => { if (!e?.target?.closest?.("button, a, summary, .menu")) go(); };
+    row.onclick = (e) => { if (!e?.target?.closest?.("button, a, summary, .menu, .picks")) go(); };
     row.onkeydown = (e) => { if (e.key === "Enter" && e.target === row) go(); };
+  }
+  for (const form of host.querySelectorAll("[data-pick]")) {
+    form.onchange = (e) => {
+      const item = inboxItems(inboxReport).find((it) => pickKey(it) === form.dataset.pick);
+      if (!item) return;
+      const choice = choiceOf(item);
+      const picked = withPick(picks.get(form.dataset.pick), Number(e.target.value), e.target.checked);
+      picks.set(form.dataset.pick, picked);
+      const send = form.querySelector("button");
+      const problem = pickProblem(choice, picked);
+      send.textContent = sendLabel(choice, picked);
+      send.disabled = !!problem;
+      form.querySelector(".pick-send .sub").textContent = picked.length ? problem : "";
+    };
   }
   for (const button of host.querySelectorAll(".inbox-action")) {
     button.onclick = (event) => {
@@ -1403,7 +1441,7 @@ export function renderInbox() {
     const empty = missing
       ? `<div class="err">Some attention sources are unavailable; the list may be incomplete.</div>`
       : `<div class="empty">${total ? "Nothing here. Other tabs have items waiting." : "Nothing waiting on a person right now."}</div>`;
-    setHtml(host, (items.length ? groupedRows(capGroups(groupByReason(items), rows.length), inboxItemRow) + more : empty) + missing);
+    setHtml(host, (items.length ? groupedRows(capGroups(groupByReason(items), rows.length), inboxItemRow) + more : empty) + missing, { force: !!globalThis.document?.activeElement?.matches?.(".picks input") });
     wireInboxRows(host);
   }
   skillDetail.render();

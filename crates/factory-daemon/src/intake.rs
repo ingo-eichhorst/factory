@@ -1851,6 +1851,7 @@ mod tests {
                     result: Some("fixed".into()),
                     send_to: None,
                     error: None,
+                    choice: None,
                     token: run.token.clone(),
                 },
             )

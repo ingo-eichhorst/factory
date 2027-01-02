@@ -8,7 +8,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     crates/factory-infrastructure L1: backup, running environments, renewal behaviour and their SQLite stores
     crates/factory-environment    L2: sandbox planning, secrets, dependencies and credential expiry store
     crates/factory-agents         L3: standing agents, roles, harness health, agent/runtime seams, dispatch context, session usage, scope memory and skills
-    crates/factory-process        L4: tasks, runs, workflows, intake/ready, generic gates, usage, occupancy, TaskStore, run evidence/provenance store and the scope page store (#343)
+    crates/factory-process        L4: tasks, runs, workflows, intake/ready, generic gates, usage, occupancy, TaskStore, run evidence/provenance store, the scope page store (#343) and owner messages (#463)
     crates/factory-assurance      L5: plan/check/Quality, metrics, benchmarks/datasets, benchmark store/timer and knowledge/provider seam 
     crates/factory-direction      L6: authored policy, goals/scenarios/budgets, reporting clock, policy export/report data, GoalsStore and policy receipt store
     crates/factory-composition    outside stack: instance config/scope loading and dashboard/site/Line page projections
@@ -16,7 +16,13 @@ A daemon that gives tasks to coding agents and watches what happens.
     crates/factory-core      compatibility re-export paths
     crates/factory-plugins   built-in adapters, the plugin host, the registry
     crates/factory-daemon    engine, scheduler, interfaces, the binary
+    crates/factory-daemon/src/outbox.rs       L4: every message to the owner (#463); the rules, times and words are pure in factory-process/src/owner_messages/
+    crates/factory-daemon/src/outbox_manager.rs L4: the orchestrator's turn before the owner's (`manager_first:`), its decisions, the owner's answers and the standing rules; pure half in owner_messages/{manager,rules}.rs
+    crates/factory-daemon/src/owner_items.rs  the page that gathers what the outbox reports, and its timer; a new source of messages is added here
+    crates/factory-daemon/src/owner_reply.rs  L4: what the owner writes back on a channel (#463), from the bridge and from Telegram; the reading is pure in factory-process/src/owner_messages/replies.rs
+    crates/factory-daemon/src/channel_bridge.rs  L2: the queue of a channel with a bridge, its claims and its reports
     crates/factory-cli       the `factory` binary
+    crates/factory-cli/src/bridge/  `factory bridge imessage` (#463): Messages and its database, read-only; the state file other programs read is taken.rs
     ui/                      the web UI, compiled into the daemon
     ui/index.html              the page skeleton and the two view containers
     ui/app.css                 every style
@@ -31,6 +37,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/js/app.js               the wiring: which page shows, what an event means
     ui/js/refresh.js           the guard between events and refetches: one read per interval, never two at once, none unseen
     ui/js/{tasks,task-form,agents,occupancy,terminal,modal}.js   one per view (modal: the overlay box itself)
+    ui/js/choice-model.js       answers to pick from (#463): what a question offers, what is picked, what was; pure
     ui/js/{chat,chat-model}.js  a standing agent as a chat, for a phone: its conversation, one box, the keys a question takes; the pure half
     ui/js/agents-model.js      the roster's standing-instance count, − / + and Start/Stop rules (#329) and Rename (#351), pure
     ui/js/schedule.js          a task's schedule between the wire and the form, pure
@@ -280,6 +287,12 @@ something impossible.
   or regenerates, and that is worth backing up like a scope's own files,
   even though it sits under the instance root's `.factory/` alongside
   everything the daemon does own.
+- A channel with a bridge (#463) answers a send with `Receipt::Queued`: nothing
+  went yet. What became of it is `ChannelDeliveriesFact`, which L4's outbox reads
+  in its own pass; L2 never tells it. Never develop or test the bridge against
+  Messages or its database: `--send-command`, `--messages-db` and a fixture with
+  invented people are what the tests use. Its console, the journal and every error
+  carry ids and states, never a word of a message or who it is to.
 - A plugin that fails must never take the daemon down with it.
 - Roles bound what an agent does by accident, not what it could do. Every agent
   runs as the owner and can reach the socket; one that omits its token is the

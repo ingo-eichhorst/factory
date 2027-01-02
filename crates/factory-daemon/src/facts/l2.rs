@@ -73,3 +73,6 @@ pub(super) fn expiry_provider(
         providers: provider_declarations(&snapshot),
     }
 }
+pub(super) fn deliveries_provider(engine: &Engine) -> factory_environment::channel_queue::Provider {
+    engine.l2_service().deliveries_provider()
+}

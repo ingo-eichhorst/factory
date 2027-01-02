@@ -9,7 +9,7 @@ import { state } from "../js/core.js";
 // imported, the same requirement `scenarios.test.js` documents.
 const bare = { addEventListener() {}, getElementById: () => null };
 globalThis.document = bare;
-const { loadOperations, showOperations, hideOperations, openActionDialog } = await import("../js/operations.js");
+const { loadOperations, loadRules, showOperations, hideOperations, openActionDialog } = await import("../js/operations.js");
 const { loadInbox } = await import("../js/dashboard.js");
 
 const page = readFileSync(new URL("../index.html", import.meta.url), "utf8");
@@ -230,6 +230,55 @@ test("an escalated question's options answer it in one press", async () => {
   assert.match(el.inbox.innerHTML, /data-option="1"[^>]*>Suppress, then merge/);
 });
 
+/// A question with several answers (#463), as the Inbox gets it.
+const PICKING = {
+  ...REPORT,
+  attention: [{ ...REPORT.attention[0], actions: ["answer", "cancel"], options: ["Docs", "Tests", "Version"], multi: true, min: 1, max: 2, asked: "0a1b2c3d" }],
+};
+
+test("a question with several answers is ticked and sent in its row, within its bounds", async () => {
+  const el = stubPage(["inbox"]);
+  // The form the row draws, as the browser would hand it to the wiring.
+  const part = () => ({ textContent: "", disabled: true });
+  const send = { ...part(), dataset: { action: "pick" }, closest: () => row };
+  const said = part();
+  const form = { dataset: { pick: `${PICKING.attention[0].run_id}|0a1b2c3d` }, querySelector: (sel) => (sel === "button" ? send : said) };
+  const row = { dataset: { run: PICKING.attention[0].run_id }, querySelector: () => form };
+  el.inbox.querySelectorAll = (sel) => (sel === "[data-pick]" ? [form] : sel === ".inbox-action" ? [send] : []);
+  const requested = [];
+  const answers = answering(PICKING, []);
+  globalThis.fetch = async (path, options) => { if (options?.method === "POST") requested.push([path, JSON.parse(options.body)]); return answers(path); };
+  await loadInbox();
+  const html = el.inbox.innerHTML;
+  assert.equal((html.match(/type="checkbox"/g) || []).length, 3);
+  assert.match(html, /Pick 1 to 2\./);
+  assert.match(html, /data-action="pick" disabled>Send</, "one has to be ticked");
+  assert.doesNotMatch(html, /data-option=/, "no one-press answer for a question that takes several");
+
+  const tick = (value, checked) => form.onchange({ target: { value: String(value), checked } });
+  tick(2, true);
+  tick(0, true);
+  assert.deepEqual([send.textContent, send.disabled], ["Send (2)", false]);
+  tick(1, true);
+  assert.deepEqual([send.disabled, said.textContent], [true, "Pick at most 2."]);
+  await send.onclick({ stopPropagation() {} });
+  assert.deepEqual(requested, [], "past the most, nothing is sent");
+  tick(1, false);
+
+  await loadInbox();
+  assert.equal((el.inbox.innerHTML.match(/ checked>/g) || []).length, 2, "a live update keeps the ticks");
+  await send.onclick({ stopPropagation() {} });
+  assert.deepEqual(requested, [[`/api/tasks/${PICKING.attention[0].task_id}/answer`, { text: "", picked: [0, 2], asked: "0a1b2c3d" }]]);
+  assert.equal((el.inbox.innerHTML.match(/ checked>/g) || []).length, 0, "sent, the ticks are gone");
+});
+
+test("a question answered and not yet taken up says whose turn it is", async () => {
+  const el = stubPage(["inbox"]);
+  globalThis.fetch = answering({ ...REPORT, attention: [{ ...REPORT.attention[0], answered_at: "2026-09-01T10:00:00Z" }] }, []);
+  await loadInbox();
+  assert.match(el.inbox.innerHTML, /answered, waiting for the agent/);
+});
+
 test("the Inbox says when there is nothing, and when it could not ask", async () => {
   const el = stubPage(["inbox"]);
   globalThis.fetch = answering({ ...REPORT, attention: [] }, []);
@@ -368,4 +417,60 @@ test("an answer cannot be sent twice while the first is still on its way", async
   await first;
   assert.equal(el["oa-err"].textContent, "run r1 has no session to answer into", "the daemon's refusal, in the dialog");
   assert.equal(go.disabled, false, "a refusal gives the button back");
+});
+
+test("always is a checkbox beside an answer, and only where a rule can be made (#463)", async () => {
+  const row = { task_id: "t", run_id: "r1", scope: "demo", title: "needs a key", reason: "which key?", actions: ["answer"] };
+  const drawn = async (rules, action = "answer", over = {}) => {
+    const el = stubDialogPage();
+    let html = "";
+    globalThis.document.createElement = () => ({ set innerHTML(text) { html += text; }, onclick: null });
+    const requested = [];
+    globalThis.fetch = async (path, options) => {
+      if (path === "/api/rules") return { status: 200, json: async () => rules };
+      requested.push(JSON.parse(options.body));
+      throw new Error("refused");
+    };
+    await loadRules();
+    openActionDialog(action, { ...row, ...over });
+    return { el, html, requested };
+  };
+  const rules = { status: "ok", data: { kind: "rules", rules: { policy: "/srv/policy.md", kept_out: ["private"], rules: [] } } };
+  const { el, html, requested } = await drawn(rules);
+  assert.match(html, /id="oa-always"><span>Always do it this way/);
+  el["oa-text"].value = "the staging key";
+  el["oa-text"].oninput();
+  await el["oa-confirm"].onclick();
+  el["oa-always"].checked = true;
+  await el["oa-confirm"].onclick();
+  assert.deepEqual(requested, [{ text: "the staging key" }, { text: "the staging key", always: true }], "only when it is ticked");
+
+  assert.doesNotMatch((await drawn(rules, "answer", { scope: "private" })).html, /oa-always/);
+  assert.doesNotMatch((await drawn(rules, "run_again")).html, /oa-always/);
+  assert.doesNotMatch((await drawn({ status: "ok", data: { kind: "rules", rules: { kept_out: [], rules: [] } } })).html, /oa-always/);
+  assert.doesNotMatch((await drawn({ status: "error", message: "unknown route" })).html, /oa-always/, "a daemon that has no rules");
+  state.rules = null;
+});
+
+test("the dialog starts from what the row had ticked, and sends it with a note (#463)", async () => {
+  const el = stubDialogPage();
+  let html = "";
+  globalThis.document.createElement = () => ({ set innerHTML(drawn) { html += drawn; }, onclick: null });
+  let checked = [];
+  el["oa-picks"] = { querySelector: () => ({ focus() {} }), querySelectorAll: () => checked.map((value) => ({ value: String(value) })) };
+  const requested = [];
+  globalThis.fetch = async (path, options) => { requested.push([path, JSON.parse(options.body)]); throw new Error("the question is not waiting any more"); };
+  openActionDialog("answer", PICKING.attention[0], () => {}, [0, 2]);
+  assert.deepEqual([...html.matchAll(/value="(\d)" checked>/g)].map((m) => m[1]), ["0", "2"]);
+
+  checked = [0, 1, 2];
+  el["oa-picks"].onchange();
+  assert.deepEqual([el["oa-confirm"].disabled, el["oa-err"].textContent], [true, "Pick at most 2."]);
+  checked = [0, 2];
+  el["oa-picks"].onchange();
+  el["oa-text"].value = "the docs first";
+  el["oa-text"].oninput();
+  await el["oa-confirm"].onclick();
+  assert.deepEqual(requested, [[`/api/tasks/${PICKING.attention[0].task_id}/answer`, { text: "the docs first", picked: [0, 2], asked: "0a1b2c3d" }]]);
+  assert.equal(el["oa-err"].textContent, "the question is not waiting any more");
 });

@@ -1552,6 +1552,7 @@ mod tests {
                     result: Some("built it".into()),
                     send_to: None,
                     error: None,
+                    choice: None,
                     token: run.token,
                 },
             )
@@ -1856,6 +1857,7 @@ mod tests {
                     result: Some("independently checked".into()),
                     send_to: None,
                     error: None,
+                    choice: None,
                     token: review_run.token,
                 },
             )
@@ -1897,6 +1899,7 @@ mod tests {
                     result: Some("the public API lacks a denial test".into()),
                     send_to: Some("rework".into()),
                     error: None,
+                    choice: None,
                     token: review_run.token,
                 },
             )
@@ -1951,6 +1954,7 @@ mod tests {
                 result: Some("retry reviewed the same digest".into()),
                 send_to: None,
                 error: None,
+                choice: None,
                 token: retry.token,
             },
         ).await.unwrap();
@@ -1977,6 +1981,7 @@ mod tests {
                 result: Some("reviewed the old state".into()),
                 send_to: None,
                 error: None,
+                choice: None,
                 token: first_run.token,
             },
         ).await.unwrap_err();
@@ -1994,6 +1999,7 @@ mod tests {
                 result: Some("reviewed the new state".into()),
                 send_to: None,
                 error: None,
+                choice: None,
                 token: second_run.token,
             },
         ).await.unwrap();
@@ -2149,6 +2155,7 @@ mod tests {
                     result: None,
                     send_to: None,
                     error: None,
+                    choice: None,
                     token: engine.l4_service().require_run(&run.id).await.unwrap().token,
                 },
             )
@@ -2576,6 +2583,7 @@ mod tests {
                     result: Some("built release".into()),
                     send_to: None,
                     error: None,
+                    choice: None,
                     token: run.token,
                 },
             )
@@ -2796,6 +2804,7 @@ mod tests {
                 TaskReport {
                     artifacts: vec!["release.bin".into()],
                     status: Some(RunStatus::Running),
+                    choice: None,
                     token: active.token.clone(),
                     message: None,
                     result: None,
@@ -2814,6 +2823,7 @@ mod tests {
                 TaskReport {
                     artifacts: vec!["release.bin".into()],
                     status: Some(RunStatus::Done),
+                    choice: None,
                     token: Some("wrong".into()),
                     message: None,
                     result: None,

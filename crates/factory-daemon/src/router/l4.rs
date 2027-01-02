@@ -1,6 +1,8 @@
 //! Requests served by L4 Process. The arms are moved verbatim from the single
 //! `dispatch_request` match; `Request::level` decides which file a request lands in.
+use crate::access::Caller;
 use crate::engine::*;
+use crate::operations::Answer;
 use super::misrouted;
 
 impl Engine {
@@ -43,47 +45,105 @@ impl Engine {
                 self.l4_service().answer_run(&id, &text, &asked).await?;
                 Ok(Payload::Ok)
             }
-            Request::TaskAnswer { id, text, reason } => {
-                let asked = crate::operations::Asked::new(caller, reason);
-                Ok(Payload::Text { text: self.answer_task(id, &text, &asked).await? })
+            Request::TaskAnswer { id, text, picked, asked, reason, always } => {
+                let by = crate::operations::Asked::new(caller, reason);
+                // What would refuse the rule refuses the answer with it: half
+                // of what was asked for is not what was asked for.
+                let rule = match always {
+                    true => Some(self.l4_service().rule_of_task(&id, &text, &picked, Utc::now()).await?),
+                    false => None,
+                };
+                let answer = Answer { text: &text, picked: &picked, asked: asked.as_deref() };
+                let said = self.answer_task(id, answer, &by).await?;
+                Ok(Payload::Text { text: self.with_rule(said, rule, &by.by).await })
             }
             // A reply on the owner's channel, or a press of one of a
             // question's buttons (`escalation.rs`): the same answer, once
             // the message is known to carry a question still waiting.
             Request::EscalationReply { channel, message, text } => {
-                let (task, run) = self.l4_service().escalation_for_reply(&channel, message).await?;
-                self.l4_service().still_asking(&task, &run).await?;
-                let asked = crate::operations::Asked::new(caller, Some(format!("replied on {channel}")));
-                Ok(Payload::Text { text: self.answer_task(task, &text, &asked).await? })
+                let sent = self.l4_service().escalated_question(&channel, Some(message), None).await?;
+                let (text, picked) = sent.read(&text)?;
+                self.answer_escalated(sent, &text, &picked, caller, format!("replied on {channel}")).await
             }
             // The orchestrator's decision (`escalation.rs`): an answer is
             // carried out as the orchestrator's `task.answer`.
             Request::DecisionResolve { id, decision } => {
                 let reason = match &decision {
                     factory_core::protocol::Decision::Answer { reason, .. } => Some(format!("the orchestrator decided: {reason}")),
-                    factory_core::protocol::Decision::Escalate { .. } => None,
+                    factory_core::protocol::Decision::Escalate { .. } | factory_core::protocol::Decision::Settle { .. } => None,
                 };
                 let text = match self.l4_service().resolve_decision(&id, decision).await? {
-                    crate::escalation::Decided::Answer { task, text } => {
-                        let asked = crate::operations::Asked::new(caller, reason);
-                        self.answer_task(task, &text, &asked).await?
+                    crate::escalation::Decided::Answer { task, text, picked, asked } => {
+                        let by = crate::operations::Asked::new(caller, reason);
+                        self.answer_task(task, Answer { text: &text, picked: &picked, asked: Some(&asked) }, &by).await?
                     }
                     crate::escalation::Decided::Escalated => "escalated to the owner".to_string(),
+                    crate::escalation::Decided::Settled => "settled; the owner is not told of it".to_string(),
                     crate::escalation::Decided::Stale => {
-                        "the question was answered in the meantime; your decision was recorded and dropped".to_string()
+                        "it was answered, or went to the owner, in the meantime; your decision was recorded and dropped".to_string()
                     }
                 };
                 Ok(Payload::Text { text })
             }
-            Request::EscalationChoose { channel, run, option } => {
-                let (task, text) = self.l4_service().escalation_option(&channel, &run, option).await?;
-                self.l4_service().still_asking(&task, &run).await?;
-                let asked = crate::operations::Asked::new(caller, Some(format!("chose on {channel}")));
-                Ok(Payload::Text { text: self.answer_task(task, &text, &asked).await? })
+            Request::EscalationChoose { channel, run, option, message } => {
+                let sent = self.l4_service().escalated_question(&channel, message, Some(&run)).await?;
+                self.answer_escalated(sent, "", &[option], caller, format!("chose on {channel}")).await
+            }
+            Request::EscalationPick { channel, run, message, picked, send } => {
+                if !send && self.l4_service().tick_item(&channel, &run, message, &picked).await? {
+                    return Ok(Payload::Ok);
+                }
+                let sent = self.l4_service().escalated_question(&channel, Some(message), Some(&run)).await?;
+                if send {
+                    return self.answer_escalated(sent, "", &picked, caller, format!("chose on {channel}")).await;
+                }
+                self.l4_service().redraw_ticks(&channel, &sent.run, sent.waiting.choice.as_ref(), message, &picked).await?;
+                Ok(Payload::Ok)
             }
 
             Request::Notify { channel, text, files, reply_to, buttons } => Ok(Payload::Notified {
                 notified: Box::pin(self.l4_service().notify(caller, &channel, text, files, reply_to, buttons)).await?,
+            }),
+            Request::NotifyOwner { text, class, key } => Ok(Payload::Notified {
+                notified: self.l4_service().notify_owner(caller, text, class, key, Utc::now()).await?,
+            }),
+            Request::Notifications => Ok(Payload::Notifications { notifications: self.l4_service().notifications() }),
+            Request::NotificationsSet { notifications } => {
+                self.write_notifications(notifications)?;
+                self.l4_service().notifications_changed(&caller.describe(), Utc::now()).await?;
+                Ok(Payload::Notifications { notifications: self.l4_service().notifications() })
+            }
+            Request::NotificationsPreview => Ok(Payload::NotificationsPreview {
+                preview: self.l4_service().notifications_preview(Utc::now()).await?,
+            }),
+            Request::NotificationsTest { class } => Ok(Payload::NotificationsTest {
+                test: self.l4_service().notifications_test(class).await?,
+            }),
+            Request::OwnerMessages { open_only, limit } => Ok(Payload::OwnerMessages {
+                messages: self.l4_service().owner_messages(open_only, limit).await?,
+            }),
+            Request::OwnerMessageAnswer { id, text, picked, always } => {
+                let by = crate::operations::Asked::new(caller, None);
+                let rule = match always {
+                    true => Some(self.l4_service().rule_of_message(&id, &text, &picked, Utc::now()).await?),
+                    false => None,
+                };
+                let said = self.answer_item(&id, &text, &picked, &by).await?;
+                Ok(Payload::Text { text: self.with_rule(said, rule, &by.by).await })
+            }
+            Request::Rules => Ok(Payload::Rules { rules: self.l4_service().standing_rules()? }),
+            Request::RuleWithdraw { id } => Ok(Payload::Rules { rules: self.l4_service().withdraw_rule(&id, &caller.describe()).await? }),
+            // `#463`: what the owner wrote where a bridge reads along.
+            Request::ChannelReply { channel, text, in_reply_to, channel_id, at, after } => Ok(Payload::ChannelReplied {
+                outcome: {
+                    let written = crate::owner_reply::Written {
+                        text: &text,
+                        in_reply_to: in_reply_to.as_deref(),
+                        at: at.unwrap_or_else(chrono::Utc::now),
+                        after: after.as_deref(),
+                    };
+                    Box::pin(self.channel_reply(&channel, &channel_id, written)).await?
+                },
             }),
             Request::ChannelRecord { channel, record } => {
                 self.l4_service().record_inbound(&channel, record).await?;
@@ -601,18 +661,66 @@ impl Engine {
     /// into the session while it is open, otherwise the new attempt that
     /// resumes the conversation is started here, off the request's path --
     /// dispatch can take a minute, as for `task.run`. The line says which.
-    async fn answer_task(self: &Arc<Self>, id: String, text: &str, asked: &crate::operations::Asked) -> Result<String> {
-        Ok(match self.l4_service().answer_task(&id, text, asked).await? {
-            crate::operations::Answered::Typed { attempt } => format!("typed into attempt {attempt}'s session"),
-            crate::operations::Answered::Resume { prev, note } => {
+    /// One that picked options says which first: "1 and 3 taken".
+    pub(crate) async fn answer_task(self: &Arc<Self>, id: String, answer: Answer<'_>, asked: &crate::operations::Asked) -> Result<String> {
+        let taken = |picked: Option<crate::operations::Picked>| {
+            picked.map(|p| format!("{}: ", factory_core::choice::taken(&p.options))).unwrap_or_default()
+        };
+        Ok(match self.l4_service().answer_task(&id, answer, asked).await? {
+            crate::operations::Answered::Typed { attempt, picked } => format!("{}typed into attempt {attempt}'s session", taken(picked)),
+            crate::operations::Answered::Resume { prev, note, picked } => {
                 let attempt = prev.attempt;
                 let engine = self.clone();
                 let due = Due::now();
                 tokio::spawn(async move {
                     engine.l4_service().start_run_due_answered(&id, due, *prev, note).await;
                 });
-                format!("attempt {attempt}'s session is gone; a new attempt resumes its conversation with the answer")
+                format!("{}attempt {attempt}'s session is gone; a new attempt resumes its conversation with the answer", taken(picked))
             }
         })
+    }
+
+    /// The owner's word on the owner message `id` (`#463`), however it came:
+    /// `picked` from what it offers, from 0, or `text`, or both. A run's
+    /// question is answered as `task.answer` does; anything else becomes one
+    /// task for the orchestrator. `via` says who answered and, as its reason,
+    /// how -- "replied on <channel>", as an answer to a question has it. The
+    /// line says what was done.
+    pub(crate) async fn answer_item(self: &Arc<Self>, id: &str, text: &str, picked: &[usize], via: &crate::operations::Asked) -> Result<String> {
+        use crate::outbox_manager::Answering;
+        match self.l4_service().answer_owner_message(id, text, picked, via, Utc::now()).await? {
+            Answering::Question { task, asked } => self.answer_task(task, Answer { text, picked, asked: asked.as_deref() }, via).await,
+            Answering::CarryOut { task } => {
+                self.l4_spawner().spawn_start_run_due(task.clone(), Trigger::Manual, Due::now());
+                let taken = if picked.is_empty() { String::new() } else { format!("{}: ", factory_core::choice::taken(picked)) };
+                Ok(format!("{taken}the orchestrator carries it out (task {task})"))
+            }
+        }
+    }
+
+    /// `said`, and what became of the standing rule that was asked for with
+    /// it. The answer is given by now, so a rule that could not be written is
+    /// said and is no error.
+    async fn with_rule(&self, said: String, rule: Option<factory_process::owner_messages::rules::StandingRule>, by: &str) -> String {
+        let Some(rule) = rule else { return said };
+        match self.l4_service().write_rule(&rule, by).await {
+            Ok(()) => format!("{said}; always so from now on (rule {})", rule.id),
+            Err(e) => format!("{said}; but the standing rule could not be written: {e}"),
+        }
+    }
+
+    /// A question on the owner's channel (`escalation.*`), answered there.
+    async fn answer_escalated(
+        self: &Arc<Self>,
+        sent: crate::escalation::Sent,
+        text: &str,
+        picked: &[usize],
+        caller: &Caller,
+        how: String,
+    ) -> Result<Payload> {
+        let asked = sent.waiting.key();
+        let answer = Answer { text, picked, asked: Some(&asked) };
+        let by = crate::operations::Asked::new(caller, Some(how));
+        Ok(Payload::Text { text: self.answer_task(sent.task, answer, &by).await? })
     }
 }

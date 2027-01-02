@@ -147,6 +147,15 @@ pub(super) fn router(engine: Arc<Engine>) -> Router {
         // The L1 Mac tab (`#260`): read the power mode, or set it.
         .route("/api/host/power-mode", get(host_power_mode).post(host_power_mode_set))
         .route("/api/important-dates", get(important_dates))
+        // The outbox (`#463`): where a message to the owner goes, and what
+        // is in it.
+        .route("/api/notifications", get(notifications).put(notifications_set))
+        .route("/api/notifications/preview", get(notifications_preview))
+        .route("/api/notifications/test", post(notifications_test))
+        .route("/api/owner-messages", get(owner_messages))
+        .route("/api/owner-messages/{id}/answer", post(owner_message_answer))
+        .route("/api/rules", get(rules))
+        .route("/api/rules/{id}", delete(rule_withdraw))
         .route("/api/infrastructure", get(infrastructure))
         .route("/api/environments", get(environments))
         .route("/api/web-analysis", get(web_analysis))
@@ -659,6 +668,75 @@ async fn doctor(State(engine): State<Arc<Engine>>) -> AxumResponse {
 
 async fn important_dates(State(engine): State<Arc<Engine>>, Query(q): Query<PolicyQuery>) -> AxumResponse {
     run(&engine, Request::ImportantDates { scope: q.scope.filter(|scope| !scope.trim().is_empty()) }).await
+}
+
+async fn notifications(State(engine): State<Arc<Engine>>) -> AxumResponse {
+    run(&engine, Request::Notifications).await
+}
+
+/// `PUT /api/notifications`'s body: `{"notifications": {...}}`, the whole
+/// block, or `null` to take it out.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotificationsBody {
+    #[serde(deserialize_with = "factory_core::protocol::said")]
+    notifications: Option<factory_process::owner_messages::config::Notifications>,
+}
+
+async fn notifications_set(State(engine): State<Arc<Engine>>, Json(body): Json<NotificationsBody>) -> AxumResponse {
+    run(&engine, Request::NotificationsSet { notifications: body.notifications }).await
+}
+
+async fn notifications_preview(State(engine): State<Arc<Engine>>) -> AxumResponse {
+    run(&engine, Request::NotificationsPreview).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotificationsTestBody {
+    class: factory_process::owner_messages::Class,
+}
+
+async fn notifications_test(State(engine): State<Arc<Engine>>, Json(body): Json<NotificationsTestBody>) -> AxumResponse {
+    run(&engine, Request::NotificationsTest { class: body.class }).await
+}
+
+#[derive(serde::Deserialize)]
+struct OwnerMessagesQuery {
+    /// `open=true` leaves the settled ones out.
+    #[serde(default)]
+    open: bool,
+    limit: Option<u32>,
+}
+
+async fn owner_messages(State(engine): State<Arc<Engine>>, Query(q): Query<OwnerMessagesQuery>) -> AxumResponse {
+    run(&engine, Request::OwnerMessages { open_only: q.open, limit: q.limit }).await
+}
+
+/// `POST /api/owner-messages/{id}/answer`'s body: `{"text": "..."}` or
+/// `{"picked": [0, 2]}` with any text as a note, and `"always": true` to make
+/// it a standing rule.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerMessageAnswerBody {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    picked: Vec<usize>,
+    #[serde(default)]
+    always: bool,
+}
+
+async fn owner_message_answer(State(engine): State<Arc<Engine>>, Path(id): Path<String>, Json(body): Json<OwnerMessageAnswerBody>) -> AxumResponse {
+    run(&engine, Request::OwnerMessageAnswer { id, text: body.text, picked: body.picked, always: body.always }).await
+}
+
+async fn rules(State(engine): State<Arc<Engine>>) -> AxumResponse {
+    run(&engine, Request::Rules).await
+}
+
+async fn rule_withdraw(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> AxumResponse {
+    run(&engine, Request::RuleWithdraw { id }).await
 }
 
 async fn host_power_mode(State(engine): State<Arc<Engine>>) -> AxumResponse {
@@ -2935,12 +3013,21 @@ async fn run_answer(
 }
 
 /// `POST /api/tasks/{id}/answer`'s body: `{"text": "...", "reason": "..."}`,
-/// the reason optional.
+/// the reason optional -- or `{"picked": [0, 2], "asked": "..."}`, options of
+/// the question named `asked`, with any text as a note.
 #[derive(serde::Deserialize)]
 struct TaskAnswerBody {
+    #[serde(default)]
     text: String,
     #[serde(default)]
+    picked: Vec<usize>,
+    #[serde(default)]
+    asked: Option<String>,
+    #[serde(default)]
     reason: Option<String>,
+    /// Make it a standing rule as well (`#463`).
+    #[serde(default)]
+    always: bool,
 }
 
 /// `POST /api/tasks/{id}/answer` -- answer the question a task is waiting
@@ -2951,7 +3038,8 @@ async fn answer_task(
     Path(id): Path<String>,
     Json(body): Json<TaskAnswerBody>,
 ) -> AxumResponse {
-    run(&engine, Request::TaskAnswer { id, text: body.text, reason: body.reason }).await
+    let TaskAnswerBody { text, picked, asked, reason, always } = body;
+    run(&engine, Request::TaskAnswer { id, text, picked, asked, reason, always }).await
 }
 
 /// Why a socket was closed: its login ended. The page shows the login rather
@@ -3559,6 +3647,37 @@ mod tests {
 
         let (status, _) = request(engine, "GET", "/api/tasks/nope/usage", None).await;
         assert_eq!(status, 404);
+    }
+
+    /// `#463`: the routes of the outbox are there, and a body that says
+    /// nothing of the block does not take it out.
+    #[tokio::test]
+    async fn the_notification_routes_answer_and_a_body_without_the_block_changes_nothing() {
+        let engine = engine_with_quality();
+        let (status, json) = request(engine.clone(), "GET", "/api/notifications", None).await;
+        assert_eq!(status, 200, "{json}");
+        assert!(json["data"]["notifications"]["notifications"].is_null(), "there is none: {json}");
+        let (status, json) = request(engine.clone(), "GET", "/api/owner-messages?open=true&limit=5", None).await;
+        assert!(status == 200 && json["data"]["messages"] == serde_json::json!([]), "{json}");
+
+        for (method, path, body, why) in [
+            ("GET", "/api/notifications/preview", None, "no notifications: block"),
+            ("POST", "/api/notifications/test", Some(r#"{"class":"urgent"}"#), "no notifications: block"),
+            (
+                "PUT",
+                "/api/notifications",
+                Some(r#"{"notifications":{"routes":{"question":{"channel":"phone"}}}}"#),
+                "\"phone\", which channels: does not declare",
+            ),
+        ] {
+            let (status, json) = request(engine.clone(), method, path, body).await;
+            assert_eq!(status, 400, "{path}: {json}");
+            assert!(json["message"].as_str().unwrap().contains(why), "{path}: {json}");
+        }
+        let (status, _, body) = raw(engine.clone(), "PUT", "/api/notifications", Some("{}")).await;
+        assert!(status >= 400, "{body}");
+        let (status, _, _) = raw(engine, "POST", "/api/notifications/test", Some(r#"{"class":"loud"}"#)).await;
+        assert!(status >= 400);
     }
 
     /// `#260`: anything but one of the three names is a 400 that runs

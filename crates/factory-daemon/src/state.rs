@@ -151,6 +151,8 @@ pub struct L4State {
     /// `#343`: published scope pages, content-addressed under the instance's
     /// `.factory/pages/` -- see `factory_process::pages`.
     pub(crate) pages: factory_process::pages::PageStore,
+    /// Every message to the owner (`#463`) -- see `outbox`.
+    pub(crate) outbox: crate::outbox::Outbox,
     /// Serializes a run's usage read-modify-write -- append a snapshot, read
     /// them all back, write the derived `usage` -- so two snapshots landing
     /// together never leave the older sum on the run (`costs.rs`).

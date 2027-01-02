@@ -1272,9 +1272,11 @@ whether a file is there. No value is opened, held, logged, or returned --
 
 A run can hand the owner its result -- a message and files -- through a
 **channel** (`#337`): one Factory-owned send path, the same for every
-harness, through the callback binary and its `FACTORY_TOKEN`. Today the one
-kind is a Telegram bot writing to one chat. Channels are declared in the
-instance root's `.factory/config.yaml`, beside the secrets their tokens name:
+harness, through the callback binary and its `FACTORY_TOKEN`. There are two
+kinds: a Telegram bot writing to one chat, described here, and Messages on
+this Mac, which needs [a bridge](#imessage-through-a-bridge-463). Channels are
+declared in the instance root's `.factory/config.yaml`, beside the secrets
+their tokens name:
 
 ```yaml
 secrets:
@@ -1286,7 +1288,7 @@ secrets:
 
 channels:
   - name: owner-telegram
-    kind: telegram                   # the only kind today
+    kind: telegram                   # or imessage
     token: { secret: telegram-bot-token }
     chat: { from: env, name: FACTORY_OWNER_TELEGRAM_CHAT }
     # api: https://api.telegram.org  # optional: a self-hosted Bot API server
@@ -1489,11 +1491,11 @@ Inbox. The message names the task, its scope, the question, and which task
 and attempt asked. **A Telegram reply to it answers it**, the same way the
 Inbox's Answer does (`task.answer`): typed into the session while it is
 open, or resumed into a new attempt once the session is gone. A question
-sent with options -- what an escalation from the orchestrator carries --
-has one button per option, and pressing one answers with that option's
-text. The gateway confirms what happened ("typed into attempt 1's
-session") or says why not; a reply to a question already answered, from
-anywhere, is told so.
+that offers answers to pick from ([below](#answers-to-pick-from)) lists
+them with their numbers and has buttons for them. The gateway confirms what
+happened ("1 and 3 taken: typed into attempt 1's session") or says why not;
+a reply to a question already answered, from anywhere, is told so, and so is
+one under an earlier question of a run that has asked another since.
 
 - **Sent once per question.** An agent repeating its block sends nothing
   new, a different question is sent.
@@ -1503,9 +1505,62 @@ anywhere, is told so.
 - **Chat tasks:** a question from a task that came in on the same channel
   goes into that message's thread, and the gateway's own "Waiting for you"
   notice steps aside.
-- **The owner's alone:** `escalation.reply` and `escalation.choose` are
-  requests only the owner's gateway makes. A reply that answers nothing is
-  an ordinary message, as before.
+- **The owner's alone:** `escalation.reply`, `escalation.choose` and
+  `escalation.pick` are requests only the owner's gateway makes. A reply that
+  answers nothing is an ordinary message, as before.
+
+### Answers to pick from
+
+A question can carry the answers it expects, and then it is answered with a
+tap or a number instead of a sentence:
+
+```sh
+# one of 2 to 4
+factory task report "$FACTORY_TASK_ID" --status blocked \
+  --message "Merge while CodeScene is red?" --option "Merge as-is" --option "Wait"
+# any of up to 12; --min and --max are optional, without --min "none of them" is an answer too
+factory task report "$FACTORY_TASK_ID" --status blocked \
+  --message "Which of these first?" --multi --max 2 \
+  --option "Update the docs" --option "Add a test" --option "Bump the version"
+```
+
+Agents learn the flags from their reporting contract. An option is one line
+of at most 120 characters, no two are the same, and none reads as a number.
+A report that breaks a rule is refused with the reason, in front of the agent
+that can still change it. `factory decision escalate` takes the same flags.
+
+| Where | One answer | Several |
+| --- | --- | --- |
+| Inbox | one press: the first option is the button, the others (on a phone all) are in the `…` menu | tick them, Send |
+| Telegram button | a button per option | each press ticks or unticks one in place, Send answers |
+| Telegram reply | `2` | `1 3`, `1,3`, `1 und 3`, `all`/`alle`, `none`/`keine`/`nichts` |
+| CLI | `factory task answer <id> --pick 2` | `--pick 1,3`, `--pick none` |
+| Orchestrator | `factory decision answer --pick 2 --reason ...` | `--pick 1,3` |
+
+Your own words always answer too, and on the CLI and in the Inbox's Answer
+dialog they go with a pick as a note.
+
+- **A reply is read by fixed rules, without a model.** A number that is not in
+  the list, two numbers for a question with one answer, or too few or too many
+  are refused with the reason and the question stays open. Anything with other
+  words in it is an answer in words.
+- **A pick counts for the question waiting when it arrives.** It is refused
+  when that question was answered meanwhile, and when the agent has asked
+  another one since the Inbox or the message was drawn.
+- **The agent reads** the option's text for one answer, and for several a line
+  that names them: `Picked 2 of the 3 options: 1. "Update the docs"; 3. "Bump
+  the version"`, then `-- note: ...` if there was one.
+- **The journal keeps** what was offered (`choice` on the `blocked` and
+  `orchestrator_escalated` entries) and which were picked (`picked`, counted
+  from 0, and `offered_at`, the time of the entry that lists them, on the
+  `answer` entry). What somebody typed is still never recorded. The task's page
+  shows both.
+- **Ticks in Telegram** are remembered by the gateway, so two quick presses
+  both count. Each button also carries the ticks it was drawn with, and those
+  count after a daemon restart: nothing you see ticked is lost. A tick that
+  could not be drawn is not counted.
+- **Until the agent goes on** the run is still `blocked`, and the Inbox says
+  "answered, waiting for the agent" in place of the options.
 
 ### An orchestrator decides first
 
@@ -1534,21 +1589,25 @@ The orchestrator then does exactly one of:
 
 ```sh
 factory decision answer "<the answer>" --reason "<why, with evidence>"
+factory decision answer --pick 1,3 --reason "<why, with evidence>"   # from the options the agent offered
 factory decision escalate --reason "<why the owner must decide>" --option "<choice>" --option "<choice>"
 ```
+
+The prompt lists the options the agent offered, and how many may be picked.
 
 - **An answer** goes to the blocked agent through `task.answer`: typed into
   its session, or resumed into a new attempt. It is recorded as
   `orchestrator_decided`, with the text *and* the reason. A person's answer
   text is never recorded; a decision made on the owner's behalf is.
 - **An escalation** is recorded as `orchestrator_escalated` and becomes the
-  owner's question: in the Inbox with the orchestrator's reason and its
-  options as one-press answers, and on the escalation channel with the
-  options as buttons.
+  owner's question, in the Inbox and on the escalation channel, with the
+  orchestrator's reason and its options to pick from
+  ([above](#answers-to-pick-from)). Without options of its own, the agent's
+  still stand.
 - **A decision run that ends without deciding** (failed, timed out, done
   with neither) leaves the question with the owner (`orchestrator_silent`).
-  A decision that arrives after the question was answered some other way is
-  dropped (`decision_stale`).
+  A decision that arrives after the question was answered some other way, or
+  after the agent asked another one, is dropped (`decision_stale`).
 
 **What never reaches it:**
 
@@ -1569,6 +1628,342 @@ It does not stop an agent that ignores its instructions.
 `decision.resolve` takes the decision task's id (`FACTORY_TASK_ID` in its
 session) and needs `task.report`, with the same reach as a report: the
 orchestrator answers only the question its own task was made for.
+
+With `notifications.manager_first` the orchestrator goes first for everything
+that waits for the owner, has a limit on its time, and must say more when it
+passes something on: [the manager goes first](#the-manager-goes-first).
+
+### Messages to the owner: the outbox (#463)
+
+Without more configuration, an agent's question reaches the owner's phone
+(`daemon.escalation`) and everything else waits in the Inbox until someone
+looks. With a `notifications:` block in the instance root's config, all of
+it goes through one **outbox**: what the Inbox shows, what a deadline, a
+server or a backup needs, and what a run is approved to tell the owner. Each
+is one message with a class, and the class says where it goes and when.
+**Without the block nothing changes**: no outbox, and every path above works
+as it did.
+
+```yaml
+notifications:
+  language: de                               # the outbox's own words; en by default
+  timezone: Europe/Berlin                    # every time of day below; UTC by default
+  quiet_hours: { from: "21:00", until: "08:00" }
+  link_base: https://factory.example.net     # in front of every link; without it no link is written
+  # sensitive: [finance]                     # default: daemon.orchestrator.exclude
+  # burst: 3                                 # more than this many at once become one list
+  routes:
+    urgent:   { channel: owner-telegram, fallback: second-telegram, repeat: { every: 1h, max: 3 } }
+    question: { channel: owner-telegram, repeat: { every: 24h, max: 3 } }
+    update:   { channel: owner-telegram, send: { at: ["12:00", "18:00"] } }
+  rules:
+    - match: { kind: failed_exhausted, scope: shop }
+      class: urgent
+```
+
+| Class | For what | Goes by default |
+|---|---|---|
+| `urgent` | a CRA deadline that is near or past, a production server that is down | at once, at night too, again every hour up to three times |
+| `question` | an agent's question, an approval, a run that failed for good, a harness or sandbox that does not work, a credential about to expire, a date in its last day, a backup that failed or is overdue, a possible security report | at once, or when the quiet hours end |
+| `update` | a schedule that was late or missed, an agent that went silent, a date further off, a server outside production, a proposed skill change, new intake | bundled at 12:00 and 18:00 |
+| `report` | what only has to be on record, such as a run that is getting old | with the daily report |
+
+- **Routes.** `question` is the one route that must be there. A class without
+  a route of its own goes out on `question`'s channel, and whatever a route
+  leaves out is the default in the table. `send:` is `now`, `daily_report`,
+  `{ at: ["12:00"] }` or `{ every: 4h }`; `quiet_hours:` is `respect` or
+  `ignore`; `repeat: { every: 1h, max: 0 }` switches reminders off;
+  `fallback_after:` is how long a channel with a bridge has to send a message
+  before the `fallback` does, 10 minutes unless said otherwise.
+  `urgent` and `question` cannot wait for the daily report.
+- **Rules** are the owner's exceptions: the first whose `kind`, `scope` (with
+  the scopes nested below it) and `source` all match decides the class, up or
+  down. A `kind` is one of the Inbox's (`blocked`, `failed_exhausted`,
+  `schedule_missed`, ...) or `approval`, `deadline`, `date`, `server`,
+  `skill_proposal`, `backup`, `intake`, `notify`, `bridge`; a `source` is
+  `operations`, `clock`, `dates`, `environments`, `skills`, `backup`, `intake`,
+  `notify` or `bridge`.
+  A word it does not know is refused with the list.
+- **One thing is one message.** The outbox looks every 15 seconds (servers,
+  dates, deadlines, backups and skill changes every minute) and recognises
+  what it has seen.
+  What has settled before its bundle goes is not in it; settling also stops
+  the reminders. A source that cannot be read settles nothing.
+- **When a send fails**, the `fallback` channel is tried in the same moment;
+  with none left it is tried again after 1, 5 and 15 minutes and then kept as
+  `failed`, with the reason in `factory notifications list`. A changed route
+  gives it a new chance.
+- **Sent, delivered, read.** A channel with a bridge says later what became
+  of a message, and the list shows it. One that was read is not reminded of.
+  One that was not sent within `fallback_after:` is taken out of the bridge's
+  queue and goes to the fallback, once; so does one that Messages could not
+  deliver.
+- **Answers.** The owner replies to the message, on a channel with `inbound:`
+  or with a bridge. A question takes words or the numbers of its options, or
+  the buttons where the channel has any. An approval takes `1` to approve and
+  `2` to reject, a failed gate's rework `1` to accept it, and nothing else:
+  `yes, but tomorrow` approves nothing. Fixed rules read it, no model, and
+  what it does is what the same button in the Inbox does, journaled with the
+  reason `replied on <channel>`. One line comes back: what was taken, that it
+  is settled already, or what would fit. An approval whose message says
+  something else by now is not given by a reply to the old one. What has no
+  question in it, such as a failed run, cannot be answered on a channel yet,
+  and the line has the link. An answered question is never reminded of, even
+  while its agent has not gone on yet. A task that came in on a channel still
+  asks in its own conversation.
+- **What a channel may carry.** A channel has `sensitive: full` or `reduced`;
+  `reduced` is the default for Telegram. Of a scope named in `sensitive:` (and
+  those nested below it) a reduced channel carries only that something waits in it,
+  and the link: no title, no text, no options. A reply to such a message, or to a
+  list, is answered with the link; its words go to no agent.
+- **Kept and not kept.** Messages are in the instance database; a settled one
+  loses its words at once, and its row goes after 90 days. The journal
+  (`factory task log factory:outbox`) has ids, keys, classes, channels, sizes
+  and digests. A title, a text, an option, an answer or a recipient is in
+  neither the journal nor the log.
+- `daemon.escalation` beside the block is refused at load: `routes.question`
+  says the same. `renewals_notify` keeps working, and is no longer needed:
+  the outbox reports the same dates.
+
+**From a run or a script:** `factory notify owner "<text>"` puts a text into
+the outbox instead of sending it. A run needs its task's approval,
+`--deliver owner`, like for any channel, and its reporting contract tells it
+the command.
+
+```sh
+factory notify owner "Radar: 2 new calls for papers" --class update --key radar
+```
+
+`--class` is `update` unless said otherwise; `urgent` is the owner's alone.
+A second text with the same `--key` replaces one that has not gone yet. At
+most 3000 characters and no file: a file goes through a channel by its name.
+The name `owner` is the outbox's while the block is there, so no channel may
+have it then.
+
+#### The manager goes first
+
+```yaml
+notifications:
+  manager_first: { max_wait: 2h, batch: 15m }   # batch is 15m by default
+```
+
+The manager is the agent `daemon.orchestrator` names. With `manager_first:`
+every new message is its first, and reaches the owner only when it says so or
+does not decide in time. A message of class `urgent` goes to both at once.
+
+- **How it is asked.** A question, a failed run or anything else of class
+  `question` is one decision task at once. Updates and reports are collected
+  and handed over together, one decision task per `batch`, and never two of
+  them open at the same time. The task's label `decides.items` has the ids of
+  the messages; its prompt says of each what it is, since when, in which
+  scope, its facts, its link, and the commands that could help.
+- **What it can do**, for each of them, once. An id may be shortened, and is
+  not needed when the task holds one thing.
+
+  ```sh
+  factory decision settle <id> --reason "<what you did, or why nothing needs doing>"
+  factory decision answer "<the answer>" --reason "<why>"      # a blocked run's question only
+  factory decision escalate <id> --tried "<what you did or looked up>" --why money \
+    --recommend "<what you would do>" --reason "<why the owner must decide>" --option "<choice>" --option "<choice>"
+  ```
+
+  `--why` is `money`, `people` (it reaches people outside), `legal`, `secret`,
+  `irreversible`, `sensitive` or `preference` (reasonable owners would choose
+  differently). Without `--tried`, `--why` and `--recommend` an escalation is
+  refused, and the refusal says what is missing. The owner's message shows all
+  of it, and never stands in a list with others. Something to approve takes no
+  `--option`: the owner approves and rejects it with 1 and 2.
+- **What it settles** never reaches a channel, even while its source goes on
+  reporting it: no message, no reminder. It stays in the Inbox as long as it
+  is true. What waits for a word, a question or an approval, cannot be
+  settled; it is answered or escalated.
+- **After `max_wait`** the owner gets it, with one line that the manager did
+  not decide: a question now, an update with its next bundle. The same happens at once when the decision task ends without a
+  word about it. What the manager decides later is recorded and dropped.
+  Without an orchestrator, or with it switched off, what waited for it goes
+  to the owner on the next look.
+- **Never the manager's:** a scope under `orchestrator.exclude`, here with the
+  scopes nested below it; what somebody sent with `factory notify owner`; a
+  chat's question; benchmarks; its own decision tasks, and every question its
+  own agent asks in any task. Not a word of an excluded scope gets into a
+  decision task, which is stored and read by its model.
+- **Nothing is asked twice.** An agent that puts its question in other words
+  while nobody has answered gets it to the owner, and not to the manager
+  again. A new attempt that asks the same as the one before goes on under the
+  same message, within 7 days: a reply to it answers the attempt that waits
+  now. A run that fails while its question is open is still that question.
+
+Every decision is a `decision` entry in the decision task's journal:
+`{ "decision": "answer" | "settle" | "escalate", "reason": "...", "items":
+[{ "id", "key", "kind", "scope", "task_id" }] }`, with `"stale": true` when it
+came too late.
+
+#### Answering any message
+
+```sh
+factory notifications answer <id> "<what you decide>"       # or --pick 1,3
+factory notifications answer <id> "<what you decide>" --always
+```
+
+A run's question is answered as `factory task answer` does. Anything else
+becomes one task for the orchestrator, "the owner has decided: carry it out";
+the message is answered, and nothing more is sent about it. It needs an
+orchestrator and a scope that is not kept from it. An approval is not
+answered this way: `factory run approve`, `reject` and `rework` are. Nor is
+what `factory notify owner` sent, and that a bridge is silent: only a person
+starts one.
+
+**On the phone** it is the same. The message says so, "Reply to this message
+with what is to be done, and the manager carries it out", and the line that
+comes back says what was done:
+
+    > 2
+    ✓ Nightly import: 2 taken; the manager carries it out.
+
+- A **reply to the message**, on iMessage and on Telegram, is the owner's
+  decision: a number picks one of its options, words are words. It does not
+  matter whether the manager is still at it or has settled it.
+- A **number** counts for the options that this very message showed. When the
+  manager offers others afterwards, the line says so, and nothing is done.
+- A number **without a reply** needs the same care as an approval (see
+  [iMessage](#imessage-through-a-bridge-463)): a task that runs may not be
+  undone. Words without a reply are never a decision.
+- On Telegram the options are **buttons** too, with ticks and Send where
+  several may be picked.
+- Where nobody would carry it out, the message promises nothing, and a reply
+  gets the link to where it can be done. So does a reply to a list, for it
+  could mean anything in it.
+
+**Standing rules.** With `--always` (also on `factory task answer`, and as a
+checkbox in the Inbox's answer dialog) the answer is also written into the
+orchestrator's policy file, for cases like it. Rules stand between
+`<!-- factory:standing-rules -->` and `<!-- /factory:standing-rules -->`, with
+an id, the date, the scope, what was asked and what was answered. Factory
+writes only between the two lines. The same question in the same scope
+replaces its earlier rule. A scope that is excluded or under `sensitive:`
+makes no rule, and then the answer is refused with it, because a model reads
+the file.
+
+```sh
+factory rule list
+factory rule withdraw <id>
+```
+
+Over HTTP: `POST /api/owner-messages/{id}/answer` (`{"text": "...",
+"picked": [0], "always": true}`), `GET /api/rules` and `DELETE
+/api/rules/{id}`. All of it is the owner's alone.
+
+#### Changing the routes
+
+A change takes effect with the next send, without a restart:
+
+```sh
+factory notifications                       # the routes, with every default filled in
+factory notifications set --file new.yaml   # replaces the block; --off removes it
+factory notifications list [--all]          # what waits, what was sent, what failed
+factory notifications preview               # the next bundles, as they would read
+factory notifications test --class urgent   # a marked test, now
+```
+
+`set` checks the whole instance first and writes only this block; the rest of
+the file stays as it is. Over HTTP: `GET` and `PUT /api/notifications` (`{"notifications":
+{...}}`, or `null` to remove it), `GET /api/owner-messages?open=true&limit=`,
+`GET /api/notifications/preview` and `POST /api/notifications/test`
+(`{"class": "urgent"}`). All of it is the owner's alone.
+
+**Not built yet** (#463 lists the steps): the daily report, so a `report`
+message is kept and listed but goes nowhere. The key is read and checked, and
+`factory notifications` says that nothing acts on it.
+
+### iMessage, through a bridge (#463)
+
+macOS lets only a program of the owner's own session use Messages, and only
+one with Full Disk Access read its database. The daemon, started by launchd,
+is neither. So a message on such a channel waits in a queue, and a small
+program in a terminal of that session, the **bridge**, fetches it, sends it,
+and brings back what became of it and what the owner answered:
+
+```yaml
+channels:
+  - name: owner-imessage
+    kind: imessage
+    to: { secret: owner-address }     # the phone number or address of the one recipient; or an inline source
+    # sensitive: full                 # the default here: Messages encrypts from end to end
+```
+
+```sh
+factory bridge imessage --channel owner-imessage
+```
+
+- **Once, by hand.** Give the terminal Full Disk Access (System Settings,
+  Privacy & Security), and say yes when macOS asks whether it may control
+  Messages. Then the bridge runs until it is stopped. It asks the daemon every
+  two seconds, over the same socket as every command, and waits for one that
+  is away. Each channel has one bridge; a second one is refused, and waits.
+- **What it carries** is text, at most 8000 characters a message: no files, no
+  buttons. `factory notify owner-imessage "<text>"` says `queued` and is
+  journaled as `notify_queued`. What nobody fetched for a day is given up.
+- **What the owner writes back** counts when it is a reply to one of the
+  messages (press and hold, then Reply), or on its own a number, several, or
+  `all` and `none`, while a question that offers them is open there. With
+  several open, one line asks which, by letter, and `B 1 3` answers it.
+  An approval, a rework, or a decision the manager is to carry out takes a
+  number on its own only when the message right before it was Factory's and
+  asked about that one thing; in every other case, such as when an assistant
+  wrote in between, Factory asks back by letter, and a letter counts only right
+  after Factory's own words.
+  Everything else in that conversation is left alone, and so are groups, other
+  people and tapbacks. `1 3`, `1 und 3`, `alle` and `keine` are read as in the
+  [answers to pick from](#answers-to-pick-from).
+- **What is over by then is not sent.** What the manager settled, the owner
+  answered elsewhere, or its source no longer reports is taken out of the
+  queue.
+- **Nothing is sent twice.** The daemon hands a message to the bridge for two
+  minutes at a time. If the bridge ends before it has said that the message
+  went, the next one looks for it in the database before it sends it again,
+  and does not send it while it cannot look.
+- **When it does not work** there is an urgent message to the owner (`bridge:<channel>`),
+  on the fallback: no bridge for 5 minutes while something waits, or for 15
+  minutes at all; the database cannot be read; or Messages takes nothing. Only
+  a channel that a route names needs its bridge.
+- **What it shows** on its console is ids and states, never a word of a
+  message or the recipient. The queue drops a text once it was sent or given
+  up, and its rows after 30 days.
+
+| Option | For what |
+|---|---|
+| `--send-command <command>` | sends with this instead of Messages: it gets the recipient as the first line of its input and the text after it, and exits 0 when it went |
+| `--messages-db <file>` | the database; `~/Library/Messages/chat.db` unless said otherwise |
+| `--taken-file <file>` | what the bridge keeps; `~/.local/state/factory/bridge-<channel>.json` unless said otherwise |
+
+Without `--send-command` the bridge runs `osascript` with the recipient and
+the text as arguments, so while a message is being sent the other programs of
+this Mac can see them in the process list.
+
+**For whoever else answers in that conversation,** such as an assistant, the
+file says which of the owner's messages Factory took:
+
+```json
+{
+  "version": 1,
+  "channel": "owner-imessage",
+  "bridge": "5f0c...",
+  "looked_until": 48211,
+  "looked_at": "2026-11-02T09:00:04Z",
+  "taken": [{ "rowid": 48209, "guid": "6E1A...", "at": "2026-11-02T09:00:02Z" }]
+}
+```
+
+`rowid` and `guid` are the ones of the table `message`. Every message of the
+owner's up to `looked_until` has been looked at: one that is not in `taken` is
+not Factory's. While the bridge runs, `looked_at` is at most a minute old. An
+older one means that nobody decides, and a reader should not wait for it. The
+file holds the last 500, no text and no address, is replaced as a whole, and
+only its owner may read it. `unnamed`, when it is there, is the bridge's own.
+
+The bridge speaks three requests, all of them the owner's alone: `channel.claim`
+(it is there, and what is next), `channel.report` (what became of a message)
+and `channel.reply` (what the owner wrote).
 
 ## Dependencies
 
@@ -4256,6 +4651,9 @@ failed/unknown delivery is not retried automatically or called delivered.
 The Inbox remains the visible warning. Hook configuration uses the daemon's
 normal startup configuration lifecycle.
 
+With the outbox (`notifications:`, see "Messages to the owner"), the hook is
+not needed: every milestone is a message there.
+
 Discovery is bounded and refreshes about every five minutes, or after a
 configuration change; page/API reads use the current metadata cache and never
 wait on probes. Failed or incomplete discovery retains last-known dates,
@@ -4373,6 +4771,7 @@ factory task close <id> --reason not_planned --note "..."   # task.close; journa
 factory task edit <id> --pause-schedule --reason "stop the line"
 factory task skip-next <id> --reason "..."    # task.skip_next; journals slot_skipped
 factory task answer <id> "text" [--reason "..."]   # task.answer: typed, or resumed
+factory task answer <id> --pick 1,3 ["a note"]     # from the options the question offers
 factory run answer <run-id> "text" --reason "..."   # run.answer
 ```
 
@@ -4423,7 +4822,7 @@ and the typing gets the answer in whatever it is doing next. Over HTTP: `POST /a
 `.../skip-next` take an optional `{"reason": ...}` body (skip-next also
 `slot`), `PATCH
 /api/tasks/{id}` a `reason` beside the patch's fields, `POST
-/api/tasks/{id}/answer` `{text, reason?}`, and `POST /api/runs/{id}/answer`
+/api/tasks/{id}/answer` `{text, reason?}` or `{picked: [0, 2], asked?, text?, reason?}`, and `POST /api/runs/{id}/answer`
 `{text, reason}`. Skipping is `task.edit`, like pausing; answering, either
 way, is `run.input`, with the same reach -- no new grants.
 
@@ -6948,6 +7347,10 @@ above), `POST /api/agents/harness` (`{id, harness, model, force}`, or `{id}`
 alone for the config's), `GET /api/harness-models?harness=`,
 `GET /api/agent-runtime`, `GET /api/environment`, `GET /api/infrastructure`,
 `GET /api/backup`, `POST /api/backup/run`, `POST /api/backup/verify?snapshot=`,
+`GET`/`PUT /api/notifications`, `GET /api/owner-messages?open=&limit=`,
+`POST /api/owner-messages/{id}/answer`, `GET /api/rules`, `DELETE /api/rules/{id}`,
+`GET /api/notifications/preview` and `POST /api/notifications/test` (see
+"Messages to the owner" above),
 `GET /api/knowledge?scope=&own=`,
 `GET /api/knowledge/search?q=&tags=&scope=&limit=`,
 `PUT /api/knowledge/files?path=&scope=&overwrite=` (raw bytes, its own 50 MiB body

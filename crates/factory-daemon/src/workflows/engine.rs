@@ -478,6 +478,7 @@ mod tests {
                     result: None,
                     send_to: None,
                     error: (status == RunStatus::Failed).then(|| "boom".into()),
+                    choice: None,
                     token: run.token,
                 },
             )
@@ -506,6 +507,7 @@ mod tests {
                     result: Some(result.into()),
                     send_to: None,
                     error: None,
+                    choice: None,
                     token: run.token,
                 },
             )
@@ -1279,6 +1281,7 @@ mod tests {
                     result: None,
                     send_to: None,
                     error: None,
+                    choice: None,
                     token: active.token.clone(),
                 },
             )
@@ -1524,6 +1527,7 @@ mod tests {
                     result: Some(findings.into()),
                     send_to: Some("implement".into()),
                     error: None,
+                    choice: None,
                     token: run.token,
                 },
             )
@@ -1550,7 +1554,7 @@ mod tests {
         let refused = engine.l4_service().report(&review.id, TaskReport {
             artifacts: Vec::new(),
             status: Some(RunStatus::Done), message: None, result: Some("findings".into()),
-            send_to: Some("nowhere".into()), error: None, token: active.token,
+            send_to: Some("nowhere".into()), error: None, choice: None, token: active.token,
         }).await.unwrap_err().to_string();
         assert!(refused.contains("implement (concrete findings the implementer can fix alone)"), "{refused}");
         review_fails(&engine, &review.id, "the parser test is missing").await;
@@ -1657,6 +1661,7 @@ mod tests {
                     result: Some("still wrong, twice".into()),
                     send_to: Some("implement".into()),
                     error: None,
+                    choice: None,
                     token: active.token,
                 },
             )
@@ -1918,6 +1923,7 @@ mod tests {
                     result: None,
                     send_to: Some("b".into()),
                     error: Some("broke".into()),
+                    choice: None,
                     token: active.token.clone(),
                 },
             )
@@ -1939,6 +1945,7 @@ mod tests {
                     result: None,
                     send_to: Some("nowhere".into()),
                     error: None,
+                    choice: None,
                     token: active.token,
                 },
             )
@@ -2090,6 +2097,7 @@ mod tests {
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     result: Some("foundation complete".into()),
+                    choice: None,
                     token: foundation_run.token,
                     message: None,
                     send_to: None,
@@ -2117,6 +2125,7 @@ mod tests {
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     result: Some("surface complete".into()),
+                    choice: None,
                     token: surface_run.token,
                     message: None,
                     send_to: None,
@@ -2148,6 +2157,7 @@ mod tests {
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     result: Some("combined check fixed".into()),
+                    choice: None,
                     token: rework_run.token,
                     message: None,
                     send_to: None,
@@ -2405,6 +2415,7 @@ mod tests {
                     result: Some(result.into()),
                     send_to: send_to.map(str::to_string),
                     error: None,
+                    choice: None,
                     token: run.token,
                 },
             )
@@ -2904,6 +2915,7 @@ mod tests {
                     result: Some(result.into()),
                     send_to: send_to.map(str::to_string),
                     error: None,
+                    choice: None,
                     token: run.token,
                 },
             )

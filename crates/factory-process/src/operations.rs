@@ -403,3 +403,119 @@ pub fn recorded_since(runs: &[Run]) -> Option<DateTime<Utc>> {
         .map(|r| r.started_at)
         .min()
 }
+
+// ========================================================= what needs someone
+//
+// The words of the attention queue. The queue itself is composed outside the
+// levels (`factory_composition::operations`, which re-exports these); they are
+// L4's because the outbox (`owner_messages`) gives every kind a class.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExceptionKind {
+    /// The run is `Blocked`, asserted by its agent or a lifecycle hook.
+    Blocked,
+    /// The runtime's screen-read thinks the run may be waiting, or it has
+    /// said nothing for longer than its p95 -- a suspicion, never a status.
+    SuspectedStuck,
+    /// The newest run failed and no retry is left. It stays until a newer
+    /// run replaces it, so how far back a failure can surface here is the
+    /// history the daemon chooses to hand over.
+    FailedExhausted,
+    /// Running past the p85 (medium) or p95 (high) of its pace basis --
+    /// with an estimate, past its high bound or [`ESTIMATE_OVERRUN`] times
+    /// that.
+    Aging,
+    /// A slot passed and the task was not dispatched.
+    ScheduleLate,
+    /// Slots passed over without firing -- `schedule_skipped`.
+    ScheduleMissed,
+    /// A permanent agent's session is gone.
+    LivenessLost,
+    /// A scenario signpost triggered -- an observation, not a fault.
+    TriggeredSignpost,
+    /// A harness binary does not start (`#131`): one per binary, however
+    /// many tasks are held on it, naming the repair command.
+    HarnessUnhealthy,
+    /// A `sandbox: openshell` agent with scheduled work needs something
+    /// before its next run can start (`#234`): one per agent, raised as
+    /// soon as it is known rather than at the due time, naming the one
+    /// missing thing and the command that supplies it.
+    SandboxNotReady,
+    /// The current sandbox image failed to build; an older image is selected.
+    SandboxImageStale,
+    /// A managed provider's declared credential expires within
+    /// `openshell::EXPIRY_WARNING_DAYS`, or already has. Only a credential
+    /// written inline with its own `expires:` (`#234`): a declared secret's
+    /// date is an Important dates entry instead (`#244`, `#236`).
+    CredentialExpiring,
+}
+
+impl ExceptionKind {
+    /// Every kind there is. `owner_messages::class` has to name a class for
+    /// each, and its test walks this list.
+    pub const ALL: [Self; 12] = [
+        Self::Blocked,
+        Self::SuspectedStuck,
+        Self::FailedExhausted,
+        Self::Aging,
+        Self::ScheduleLate,
+        Self::ScheduleMissed,
+        Self::LivenessLost,
+        Self::TriggeredSignpost,
+        Self::HarnessUnhealthy,
+        Self::SandboxNotReady,
+        Self::SandboxImageStale,
+        Self::CredentialExpiring,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Blocked => "blocked",
+            Self::SuspectedStuck => "suspected_stuck",
+            Self::FailedExhausted => "failed_exhausted",
+            Self::Aging => "aging",
+            Self::ScheduleLate => "schedule_late",
+            Self::ScheduleMissed => "schedule_missed",
+            Self::LivenessLost => "liveness_lost",
+            Self::TriggeredSignpost => "triggered_signpost",
+            Self::HarnessUnhealthy => "harness_unhealthy",
+            Self::SandboxNotReady => "sandbox_not_ready",
+            Self::SandboxImageStale => "sandbox_image_stale",
+            Self::CredentialExpiring => "credential_expiring",
+        }
+    }
+}
+
+/// What a person may do about an exception from where it is shown. Each
+/// maps onto a request (`task.run`, `task.cancel`, `run.answer`,
+/// `task.skip_next`, or `task.update`'s `schedule_paused`); none of them is
+/// taken here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    /// `task.run`, trigger `manual`. Spends a model call.
+    RunAgain,
+    /// `task.cancel`. Counts as scrap.
+    Cancel,
+    /// `task.answer`: typed into the run's own session while it is open,
+    /// otherwise a new attempt resumes the conversation with it.
+    Answer,
+    /// `task.run` for a scheduled task, ahead of its slot.
+    RunNow,
+    /// `task.skip_next`: pass over the schedule's next slot.
+    SkipNext,
+    PauseSchedule,
+    ResumeSchedule,
+    Approve,
+    Reject,
+    AcceptRework,
+}

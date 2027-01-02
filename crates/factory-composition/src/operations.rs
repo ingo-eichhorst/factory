@@ -108,6 +108,7 @@
 use chrono::{DateTime, Duration, Utc};
 use factory_agents::agent::{AgentSession, AgentState, Lifetime};
 use factory_assurance::metrics::MetricId;
+use factory_process::choice::{self, Choice};
 use factory_process::run::{FailKind, Run, RunStatus, Trigger};
 use factory_process::task::{Schedule, Task, TaskEntry, TaskStatus};
 use serde::{Deserialize, Serialize};
@@ -197,9 +198,14 @@ pub struct OperationsInput<'a> {
     /// ended (`pending_question`), by run id -- its task can be answered,
     /// which resumes the conversation, rather than only run again.
     pub questions: BTreeMap<String, String>,
-    /// A question the orchestrator escalated to the owner, by run id: why,
-    /// and the options it offers.
-    pub escalated: BTreeMap<String, (String, Vec<String>)>,
+    /// A question the orchestrator escalated to the owner, by run id: why.
+    pub escalated: BTreeMap<String, String>,
+    /// What the question a run is waiting on offers to pick from, by run id,
+    /// with the question's short name (`choice::Waiting::key`).
+    pub choices: BTreeMap<String, (String, Choice)>,
+    /// A blocked run whose question was answered and whose agent has not said
+    /// anything since, by run id: when it was answered.
+    pub answered: BTreeMap<String, DateTime<Utc>>,
     /// When each open run last said anything, by run id: its newest
     /// journal entry. Silence past the p95 of its pace basis is a suspicion.
     pub last_progress: BTreeMap<String, DateTime<Utc>>,
@@ -280,99 +286,6 @@ pub struct OperationsReport {
     pub recorded_since: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Severity {
-    Low,
-    Medium,
-    High,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExceptionKind {
-    /// The run is `Blocked`, asserted by its agent or a lifecycle hook.
-    Blocked,
-    /// The runtime's screen-read thinks the run may be waiting, or it has
-    /// said nothing for longer than its p95 -- a suspicion, never a status.
-    SuspectedStuck,
-    /// The newest run failed and no retry is left. It stays until a newer
-    /// run replaces it, so how far back a failure can surface here is the
-    /// history the daemon chooses to hand over.
-    FailedExhausted,
-    /// Running past the p85 (medium) or p95 (high) of its pace basis --
-    /// with an estimate, past its high bound or [`ESTIMATE_OVERRUN`] times
-    /// that.
-    Aging,
-    /// A slot passed and the task was not dispatched.
-    ScheduleLate,
-    /// Slots passed over without firing -- `schedule_skipped`.
-    ScheduleMissed,
-    /// A permanent agent's session is gone.
-    LivenessLost,
-    /// A scenario signpost triggered -- an observation, not a fault.
-    TriggeredSignpost,
-    /// A harness binary does not start (`#131`): one per binary, however
-    /// many tasks are held on it, naming the repair command.
-    HarnessUnhealthy,
-    /// A `sandbox: openshell` agent with scheduled work needs something
-    /// before its next run can start (`#234`): one per agent, raised as
-    /// soon as it is known rather than at the due time, naming the one
-    /// missing thing and the command that supplies it.
-    SandboxNotReady,
-    /// The current sandbox image failed to build; an older image is selected.
-    SandboxImageStale,
-    /// A managed provider's declared credential expires within
-    /// `openshell::EXPIRY_WARNING_DAYS`, or already has. Only a credential
-    /// written inline with its own `expires:` (`#234`): a declared secret's
-    /// date is an Important dates entry instead (`#244`, `#236`).
-    CredentialExpiring,
-}
-
-impl ExceptionKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Blocked => "blocked",
-            Self::SuspectedStuck => "suspected_stuck",
-            Self::FailedExhausted => "failed_exhausted",
-            Self::Aging => "aging",
-            Self::ScheduleLate => "schedule_late",
-            Self::ScheduleMissed => "schedule_missed",
-            Self::LivenessLost => "liveness_lost",
-            Self::TriggeredSignpost => "triggered_signpost",
-            Self::HarnessUnhealthy => "harness_unhealthy",
-            Self::SandboxNotReady => "sandbox_not_ready",
-            Self::SandboxImageStale => "sandbox_image_stale",
-            Self::CredentialExpiring => "credential_expiring",
-        }
-    }
-}
-
-/// What a person may do about an exception from where it is shown. Each
-/// maps onto a request (`task.run`, `task.cancel`, `run.answer`,
-/// `task.skip_next`, or `task.update`'s `schedule_paused`); none of them is
-/// taken here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Action {
-    /// `task.run`, trigger `manual`. Spends a model call.
-    RunAgain,
-    /// `task.cancel`. Counts as scrap.
-    Cancel,
-    /// `task.answer`: typed into the run's own session while it is open,
-    /// otherwise a new attempt resumes the conversation with it.
-    Answer,
-    /// `task.run` for a scheduled task, ahead of its slot.
-    RunNow,
-    /// `task.skip_next`: pass over the schedule's next slot.
-    SkipNext,
-    PauseSchedule,
-    ResumeSchedule,
-    Approve,
-    Reject,
-    AcceptRework,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Exception {
     pub kind: ExceptionKind,
@@ -390,6 +303,10 @@ pub struct Exception {
     /// The standing agent, for `liveness_lost`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The schedule's slot it is about: the late one, or the first of those
+    /// passed over. What tells two misses of one task apart (`#463`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<DateTime<Utc>>,
     /// When the condition began; `age_s` is `now` minus this.
     pub since: DateTime<Utc>,
     pub age_s: f64,
@@ -405,10 +322,40 @@ pub struct Exception {
     /// Other kinds the same run also matched -- a run appears once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<ExceptionKind>,
-    /// The answers an escalated question offers the owner, each a
-    /// one-press answer (`task.answer` with that text).
+    /// The answers the question offers, to pick one from with one press or,
+    /// with `multi`, `min` to `max` of (`task.answer` with `picked`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multi: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<u32>,
+    /// Which question those options are under, to send back with a pick
+    /// (`task.answer`'s `asked`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
+    /// The question was answered then, and its agent has not said that it
+    /// went on: still blocked, but waiting for nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_at: Option<DateTime<Utc>>,
+}
+
+impl Exception {
+    /// What the question offers to pick from, if anything.
+    pub fn choice(&self) -> Option<Choice> {
+        (!self.options.is_empty()).then(|| Choice { options: self.options.clone(), multi: self.multi, min: self.min, max: self.max })
+    }
+
+    fn offering(mut self, offered: Option<&(String, Choice)>) -> Self {
+        if let Some((asked, choice)) = offered {
+            self.options = choice.options.clone();
+            (self.multi, self.min, self.max) = (choice.multi, choice.min, choice.max);
+            self.asked = Some(asked.clone());
+        }
+        self
+    }
 }
 
 /// Work in flight by state, for one scope.
@@ -612,27 +559,15 @@ fn is_zero(n: &u32) -> bool {
 /// the agent's own came after it. A note does not take a question back.
 /// `entries` oldest first, the way the store returns a run's journal.
 pub fn pending_question(entries: &[TaskEntry]) -> Option<&str> {
-    for entry in entries.iter().rev() {
-        if entry.kind == "answer" {
-            return None;
-        }
-        if entry.source == "agent" {
-            match entry.kind.as_str() {
-                "blocked" => return Some(entry.message.as_str()),
-                "note" | "routed_to" => continue,
-                _ => return None,
-            }
-        }
-    }
-    None
+    choice::open_question(entries).map(|entry| entry.message.as_str())
 }
 
 /// A question's reason with the orchestrator's word on why it is the
-/// owner's, and the options it offered -- when it escalated one.
-fn with_escalation(reason: String, escalated: Option<&(String, Vec<String>)>) -> (String, Vec<String>) {
+/// owner's, when it escalated one.
+fn with_escalation(reason: String, escalated: Option<&String>) -> String {
     match escalated {
-        Some((why, options)) => (format!("{reason} -- the orchestrator escalated it: {why}"), options.clone()),
-        None => (reason, Vec::new()),
+        Some(why) => format!("{reason} -- the orchestrator escalated it: {why}"),
+        None => reason,
     }
 }
 
@@ -783,6 +718,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 title: Some(title.clone()),
                 run_id: Some(run.id.clone()),
                 agent: None,
+                slot: None,
                 since,
                 age_s: seconds(now - since),
                 reason,
@@ -791,6 +727,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 observation: false,
                 also: Vec::new(),
                 options: Vec::new(),
+                multi: false, min: None, max: None, asked: None, answered_at: None,
             }
         };
         if run.status == RunStatus::Blocked {
@@ -816,9 +753,9 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 }
                 _ => vec![Action::Answer, Action::Cancel],
             };
-            let (reason, options) = with_escalation(reason, input.escalated.get(&run.id));
-            let mut blocked = base(ExceptionKind::Blocked, Severity::High, since, reason, actions);
-            blocked.options = options;
+            let reason = with_escalation(reason, input.escalated.get(&run.id));
+            let mut blocked = base(ExceptionKind::Blocked, Severity::High, since, reason, actions).offering(input.choices.get(&run.id));
+            blocked.answered_at = input.answered.get(&run.id).copied();
             found.push(blocked);
         } else {
             if let Some(since) = run.block_suspected_since {
@@ -1000,11 +937,11 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                     }
                     None => format!("attempt {} failed: {why}", run.attempt),
                 };
-                let (reason, options) = match question {
-                    Some(_) => with_escalation(reason, input.escalated.get(&run.id)),
-                    None => (reason, Vec::new()),
+                let (reason, offered) = match question {
+                    Some(_) => (with_escalation(reason, input.escalated.get(&run.id)), input.choices.get(&run.id)),
+                    None => (reason, None),
                 };
-                attention.push(Exception {
+                let failed = Exception {
                     kind: ExceptionKind::FailedExhausted,
                     severity: Severity::High,
                     scope: Some(task.scope.clone()),
@@ -1012,6 +949,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                     title: Some(task.title.clone()),
                     run_id: Some(run.id.clone()),
                     agent: None,
+                    slot: None,
                     since,
                     age_s: seconds(now - since),
                     reason,
@@ -1019,8 +957,10 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                     suspicion: false,
                     observation: false,
                     also: Vec::new(),
-                    options,
-                });
+                    options: Vec::new(),
+                    multi: false, min: None, max: None, asked: None, answered_at: None,
+                };
+                attention.push(failed.offering(offered));
             }
         }
 
@@ -1096,6 +1036,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 title: Some(task.title.clone()),
                 run_id: None,
                 agent: None,
+                slot: Some(at),
                 since: at,
                 age_s: seconds(now - at),
                 reason,
@@ -1104,6 +1045,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 observation: false,
                 also: Vec::new(),
                 options: Vec::new(),
+                multi: false, min: None, max: None, asked: None, answered_at: None,
             });
         }
         if let Some(entries) = skipped.filter(|_| skipped_count > 0) {
@@ -1139,6 +1081,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 title: Some(task.title.clone()),
                 run_id: None,
                 agent: None,
+                slot: Some(first),
                 since: at,
                 age_s: seconds(now - at),
                 reason: format!(
@@ -1152,6 +1095,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 observation: false,
                 also: Vec::new(),
                 options: Vec::new(),
+                multi: false, min: None, max: None, asked: None, answered_at: None,
             });
         }
     }
@@ -1179,6 +1123,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             title: None,
             run_id: None,
             agent: Some(agent.name.clone()),
+            slot: None,
             since: agent.last_seen_at,
             age_s: seconds(now - agent.last_seen_at),
             reason: agent
@@ -1190,6 +1135,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             observation: false,
             also: Vec::new(),
             options: Vec::new(),
+            multi: false, min: None, max: None, asked: None, answered_at: None,
         });
     }
 
@@ -1231,6 +1177,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             title: Some(h.binary.clone()),
             run_id: None,
             agent: Some(h.harness.clone()),
+            slot: None,
             since,
             age_s: seconds(now - since),
             reason,
@@ -1239,6 +1186,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             observation: false,
             also: Vec::new(),
             options: Vec::new(),
+            multi: false, min: None, max: None, asked: None, answered_at: None,
         });
     }
 
@@ -1267,6 +1215,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 title: Some(sb.agent.clone()),
                 run_id: None,
                 agent: Some(sb.agent.clone()),
+                slot: None,
                 since: sb.readiness.since,
                 age_s: seconds(now - sb.readiness.since),
                 reason,
@@ -1275,6 +1224,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 observation: false,
                 also: Vec::new(),
                 options: Vec::new(),
+                multi: false, min: None, max: None, asked: None, answered_at: None,
             });
         }
         if let Some(failure) = &sb.readiness.image_build_failure {
@@ -1289,6 +1239,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 title: Some(sb.agent.clone()),
                 run_id: None,
                 agent: Some(sb.agent.clone()),
+                slot: None,
                 since: failure.since,
                 age_s: seconds(now - failure.since),
                 reason: format!(
@@ -1301,6 +1252,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 observation: false,
                 also: Vec::new(),
                 options: Vec::new(),
+                multi: false, min: None, max: None, asked: None, answered_at: None,
             });
         }
         for expiring in &sb.readiness.expiring {
@@ -1331,6 +1283,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 title: Some(expiring.provider.clone()),
                 run_id: None,
                 agent: Some(sb.agent.clone()),
+                slot: None,
                 since,
                 age_s: seconds(now - since),
                 reason: format!(
@@ -1343,6 +1296,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
                 observation: false,
                 also: Vec::new(),
                 options: Vec::new(),
+                multi: false, min: None, max: None, asked: None, answered_at: None,
             });
         }
     }
@@ -1357,6 +1311,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             title: Some(sp.scenario.clone()),
             run_id: None,
             agent: None,
+            slot: None,
             since: now,
             age_s: 0.0,
             reason: format!("{}: {}", sp.metric, sp.reason),
@@ -1365,6 +1320,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             observation: true,
             also: Vec::new(),
             options: Vec::new(),
+            multi: false, min: None, max: None, asked: None, answered_at: None,
         });
     }
 
@@ -2609,6 +2565,7 @@ mod tests {
             .find(|e| e.kind == ExceptionKind::ScheduleLate)
             .unwrap();
         assert!(e.reason.starts_with("the retry due at"), "{}", e.reason);
+        assert_eq!(e.slot, Some(ago(10)));
     }
 
     #[test]
@@ -2804,6 +2761,7 @@ mod tests {
         assert_eq!(r.attention.len(), 1);
         let e = &r.attention[0];
         assert_eq!(e.kind, ExceptionKind::ScheduleMissed);
+        assert_eq!(e.slot, Some(ago(300)), "the first of them, which stays the same as more are added");
         assert!(e.reason.starts_with("3 slots"), "{}", e.reason);
         // Both reasons, each with its own count -- one does not speak for all.
         assert!(
@@ -2944,6 +2902,7 @@ mod tests {
             title: None,
             run_id: None,
             agent: None,
+            slot: None,
             since: now(),
             age_s,
             reason: String::new(),
@@ -2952,6 +2911,7 @@ mod tests {
             observation: false,
             also: Vec::new(),
             options: Vec::new(),
+            multi: false, min: None, max: None, asked: None, answered_at: None,
         };
         let mut q = vec![
             mk(

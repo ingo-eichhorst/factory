@@ -259,7 +259,8 @@ export function sinceLastLooked(seen, rows, finishedRuns, windowFrom) {
 /// types it into the run's session while that is open, or resumes the
 /// conversation in a new attempt once it is gone -- either way never
 /// journaled. `skip_next` names the slot it means (`row.next_run_at`).
-export function actionRequest(action, row, { reason, text } = {}) {
+/// `always` makes the answer a standing rule as well (#463).
+export function actionRequest(action, row, { reason, text, picked, always } = {}) {
   const why = (reason || "").trim();
   const withReason = why ? { reason: why } : {};
   const task = encodeURIComponent(row.task_id || "");
@@ -280,7 +281,10 @@ export function actionRequest(action, row, { reason, text } = {}) {
     case "resume_schedule":
       return { path: `/api/tasks/${task}`, method: "PATCH", body: { schedule_paused: false, ...withReason } };
     case "answer":
-      return { path: `/api/tasks/${task}/answer`, method: "POST", body: { text: text || "", ...withReason } };
+      // A pick (#463) names the question it was made under: the daemon
+      // refuses it when the agent waits on another one by now. Any text is
+      // then a note.
+      return { path: `/api/tasks/${task}/answer`, method: "POST", body: { text: text || "", ...(picked ? { picked, ...(row.asked ? { asked: row.asked } : {}) } : {}), ...withReason, ...(always ? { always: true } : {}) } };
     case "approve":
       return { path: `/api/runs/${encodeURIComponent(row.run_id || "")}/approve`, method: "POST", body: { reason: why } };
     case "reject":
@@ -293,13 +297,21 @@ export function actionRequest(action, row, { reason, text } = {}) {
 }
 
 /// Whether the dialog's confirm button may be pressed: an answer needs its
-/// text, an approval or a rejection its reason (the daemon refuses either
-/// missing, and saying so before the round trip is kinder); everything else
-/// may go without a reason.
-export function actionReady(action, { reason, text } = {}) {
-  if (action === "answer") return !!(text && text.trim());
+/// text or a pick, an approval or a rejection its reason (the daemon refuses
+/// either missing, and saying so before the round trip is kinder); everything
+/// else may go without a reason.
+export function actionReady(action, { reason, text, picked } = {}) {
+  if (action === "answer") return !!picked || !!(text && text.trim());
   if (["approve", "reject"].includes(action)) return !!(reason && reason.trim());
   return true;
+}
+
+/// Whether an answer to `row` may become a standing rule (#463): there is an
+/// orchestrator with a policy file to keep it in, and the row's scope is not
+/// kept from the model that reads it. `rules` is `/api/rules`' answer, or
+/// null while it is not known. The daemon decides again when it is asked.
+export function canBeRule(rules, row) {
+  return !!rules?.policy && !(rules.kept_out || []).includes(row.scope);
 }
 
 /// The sentence a confirmation dialog leads with -- what the action does
