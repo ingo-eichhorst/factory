@@ -4,9 +4,9 @@
 //! geometry, and a row that never overlapped gets none of it -- it is drawn
 //! exactly as a one-lane row always was.
 //!
-//! It also places the stretches a run spent blocked (#121) on its bar. Those
-//! come from the daemon too, from the run's journal; a run that never blocked
-//! has none, and its bar is drawn exactly as before.
+//! It also reads one run as a bar (#121, #476): the stretches it waited for a
+//! person, where its estimate was used up, and what it is still expected to
+//! take. All of it is the daemon's; this only places it.
 //!
 //! And it holds the chart's window (#130), as arithmetic and nothing else: no
 //! DOM, no clock of its own, so every rule here is something a node test can
@@ -23,10 +23,10 @@
 //! Which one a zoom or a drag leaves behind is decided by `settle`: a window
 //! that still has now in it is live, one that does not is fixed.
 //!
-//! And it holds what makes a standing agent visible (#331): its sessions'
-//! lanes and uptime bands, the util column that never calls an agent that is
-//! up `idle`, the slots it holds, and which rows the "standing only" filter
-//! keeps. The daemon assembled all of it; this only shapes it for the page.
+//! And it holds what makes a standing agent visible (#331, #476): its sessions'
+//! lanes and uptime, what it does now and how much of its work belongs to a
+//! task, the slots it holds, and which rows the "standing only" filter keeps.
+//! The daemon assembled all of it; this only shapes it for the page.
 
 /// The lanes a row's runs need, as the daemon packed them. A payload from a
 /// daemon that predates lanes has none, and is one lane.
@@ -83,33 +83,98 @@ export function concurrency(row) {
   return { tag: `×${live}`, title: `${live} runs of ${row.agent} are live at once` };
 }
 
-/// The stretches a run spent blocked (#121), in epoch milliseconds, clipped to
-/// the run's own extent -- `to` or, while it is open, `now`. A segment still
-/// open runs to the same place. Nothing for a run that never blocked, or a
-/// payload from a daemon that predates segments.
-export function blockedStretches(block, now) {
-  const segments = Array.isArray(block && block.segments) ? block.segments : [];
-  const start = new Date(block && block.from).getTime();
-  const end = block && block.to ? new Date(block.to).getTime() : now;
-  const out = [];
-  for (const s of segments) {
-    if (!s || s.status !== "blocked") continue;
-    const from = Math.max(start, new Date(s.from).getTime());
-    const to = Math.min(end, s.to ? new Date(s.to).getTime() : now);
-    if (!(to > from)) continue;
-    out.push({ from, to, seconds: (to - from) / 1000 });
+/// One run as the chart draws it, in epoch milliseconds (#476): where its bar
+/// begins and ends -- `now` while it is open -- the stretches it waited for a
+/// person, where its estimate was used up (`passed`, `null` while it is not),
+/// and the `outline` of what it is still expected to take, which a run past its
+/// estimate has again once its agent gave a new one. The daemon worked the last
+/// two out: a standing agent's own work is estimated in working time, so
+/// waiting moves them; any other run's estimate is time on the clock.
+export function barOf(block, now) {
+  const at = (t) => (t ? new Date(t).getTime() : null);
+  const from = at(block.from);
+  const to = Math.max(from, at(block.to) ?? now);
+  const waits = [];
+  for (const s of Array.isArray(block.segments) ? block.segments : []) {
+    if (!s || (s.status !== "blocked" && s.status !== "waiting")) continue;
+    const begin = Math.max(from, at(s.from));
+    const end = Math.min(to, at(s.to) ?? to);
+    if (end > begin) waits.push({ from: begin, to: end, open: !s.to && !block.to });
   }
-  return out;
+  const passed = at(block.passed_at);
+  const expected = at(block.expected_end);
+  return {
+    from, to, waits,
+    passed: passed !== null && passed > from && passed < to ? passed : null,
+    outline: !block.to && expected !== null && expected > to ? { from: to, to: expected } : null,
+  };
 }
 
-/// What a run's tooltip adds about its waits, `""` when there were none:
-/// `blocked 4m waiting for a human`, or `blocked 3× for 5m …` when it waited
-/// more than once. `span` formats seconds -- the page passes `shortSpan`.
-export function blockedNote(stretches, span) {
-  if (!stretches.length) return "";
-  const total = stretches.reduce((sum, s) => sum + s.seconds, 0);
-  const times = stretches.length > 1 ? `${stretches.length}× for ` : "";
-  return `blocked ${times}${span(total)} waiting for a human`;
+/// The state a bar is coloured by: how the run ended, or what it does now.
+/// Waiting for a person is one state, whether the run is held for it
+/// (`blocked`) or the agent asked in its own conversation.
+export function stateOf(block) {
+  if (block.to) return block.status;
+  const last = Array.isArray(block.segments) ? block.segments[block.segments.length - 1] : null;
+  if (block.status === "blocked" || (last && !last.to)) return "waits";
+  return block.status === "pending" ? "pending" : "running";
+}
+
+const STATE_WORDS = {
+  waits: "waits for you", running: "working", pending: "about to start", done: "done", failed: "failed", cancelled: "closed",
+};
+
+/// Where a run came from, in a word or three.
+const FROM_WORDS = {
+  direct: "from the chat", manual: "started by hand", schedule: "on schedule", retry: "another attempt",
+  agent: "started by an agent", workflow: "part of a workflow", dependency: "after another task", bench: "a benchmark",
+};
+
+/// What the card beside a bar says. `words` turns seconds into words and `when`
+/// epoch milliseconds into a time; the page passes its own. A line with nothing
+/// to say is left out, and a time nobody measured is not made up.
+export function cardOf(block, agent, now, { words, when }) {
+  const bar = barOf(block, now);
+  const state = stateOf(block);
+  const idle = !block.to && state === "running" && block.idle_since ? new Date(block.idle_since).getTime() : null;
+  const doing = idle === null ? STATE_WORDS[state] || state : `open, and nobody has worked on it since ${when(idle)}`;
+  const rows = [];
+  // Working time where it is measured, which is a standing agent's own work;
+  // time on the clock for any other run.
+  const own = Number.isFinite(block.worked_seconds);
+  const took = words(own ? block.worked_seconds : (bar.to - bar.from) / 1000);
+  const estimate = Number.isFinite(block.estimate_seconds) ? words(block.estimate_seconds) : "";
+  const compared = [took, estimate && `estimated ${estimate}`, bar.passed !== null && "which is used up"].filter(Boolean);
+  rows.push([own ? "Worked" : block.to ? "Took" : "So far", block.to ? compared.slice(0, 2).join(", ") : compared.join(", ")]);
+  if (bar.outline) rows.push(["Expected end", own && state === "waits" ? `${when(bar.outline.to)}, if it goes on now` : when(bar.outline.to)]);
+  const waited = bar.waits.reduce((sum, wait) => sum + wait.to - wait.from, 0);
+  if (waited > 0) rows.push(["Waited for you", words(waited / 1000)]);
+  rows.push(["Time", block.to ? `${when(bar.from)} – ${when(bar.to)}` : `since ${when(bar.from)}`]);
+  if (block.attempt > 1) rows.push(["Attempt", String(block.attempt)]);
+  if (block.result) rows.push([block.status === "done" ? "Result" : "Reason", block.result]);
+  return { title: block.title, sub: [agent, FROM_WORDS[block.trigger] || block.trigger, doing].filter(Boolean).join(" · "), rows };
+}
+
+/// The card of a stretch a standing agent worked without a task.
+export function untrackedCard(stretch, agent, { words, when }) {
+  return {
+    title: "Worked without a task",
+    sub: `${agent} · from the chat`,
+    rows: [
+      ["Time", `${when(stretch.from)} – ${stretch.open ? "now" : when(stretch.to)}`],
+      ["Worked", words((stretch.to - stretch.from) / 1000)],
+    ],
+  };
+}
+
+/// The card of a run a schedule is going to start.
+export function planCard(plan, agent, { words, when }) {
+  const rows = [["Starts", when(new Date(plan.at).getTime())]];
+  if (plan.estimate_seconds) {
+    const why = plan.user_estimate ? "" : plan.estimate_reason || "";
+    rows.push(["Estimated", why ? `${words(plan.estimate_seconds)} (${why})` : words(plan.estimate_seconds)]);
+  }
+  return { title: plan.title, sub: `${agent} · on schedule`, rows };
 }
 
 /// How much of a row's busy time was spent blocked, for the util column's
@@ -281,9 +346,11 @@ export function stateClass(row) {
 /// narrow screen shows. `null` for a task agent.
 export function lifetimeBadge(row) {
   if (!isStanding(row)) return null;
+  const n = sessionsOf(row).length;
+  const times = n > 1 ? ` ×${n}` : "";
   return {
-    text: row.lifetime,
-    short: row.lifetime === "permanent" ? "perm" : "temp",
+    text: row.lifetime + times,
+    short: (row.lifetime === "permanent" ? "perm" : "temp") + times,
     title: row.lifetime === "permanent"
       ? "permanent: Factory keeps its session up and restarts it when it goes"
       : "temporary: started on demand, not kept up",
@@ -327,24 +394,83 @@ export function uptimeMarks(bands) {
   return bands.filter((b) => b.ended).map((b) => ({ at: b.to, kind: b.ended, title: ENDINGS[b.ended] || b.ended }));
 }
 
-/// The util column of a standing row: how much of the window it was up and
-/// what it is doing now -- `up 100% · ready` -- never `idle` for an agent
-/// that is up. `elapsed` is the seconds of the window the answer covers; with
-/// no uptime recorded in it the state is all there is to say (`up` is then
-/// `null`). `null` for a task agent, whose column is its busy share as before.
-export function standingUtil(row, elapsed) {
+/// What a standing agent is doing now, for the column beside its row (#476):
+/// `working`, `2 working`, `ready`, or that it waits for a person, which comes
+/// first because it is the one a person can do something about. An agent that is
+/// not up says so. `short` is for a narrow screen, `tone` for the colour. `null`
+/// for a task agent, whose column is its busy share as before.
+export function standingNow(row) {
   if (!isStanding(row)) return null;
-  const state = row.state || "unknown";
-  const seconds = Number(row.up_seconds) || 0;
-  const share = elapsed > 0 ? Math.min(100, Math.round((seconds / elapsed) * 100)) : 0;
-  const up = seconds > 0 ? `up ${share}%` : null;
-  const text = up ? `${up} · ${state}` : state;
-  const busy = Number(row.busy_seconds) || 0;
-  const runs = busy > 0 && elapsed > 0 ? Math.min(100, Math.round((busy / elapsed) * 100)) : null;
-  const title = up
-    ? `its session was up ${share}% of the window and is ${state} now`
-    : `no uptime recorded in this window; it is ${state} now`;
-  return { text, up, state, runs, title };
+  const sessions = sessionsOf(row);
+  const count = (doing) => sessions.filter((s) => s.doing === doing).length;
+  const [waits, works] = [count("waiting"), count("working")];
+  const parts = [];
+  if (waits) parts.push(`${waits} waiting for you`);
+  if (works) parts.push(`${works} working`);
+  if (row.state && row.state !== "ready") return { text: row.state, short: row.state, tone: stateClass(row), title: `${row.agent} is ${row.state}` };
+  if (!parts.length) return { text: "ready", short: "ready", tone: "ready", title: `${row.agent} is up and has nothing to do` };
+  const title = sessions.length > 1 ? `${sessions.length} sessions: ${parts.join(", ")}` : "";
+  if (waits) {
+    return { text: waits > 1 ? `${waits} wait for you` : "waits for you", short: waits > 1 ? `${waits} wait` : "waits", tone: "waits", title };
+  }
+  const text = sessions.length > 1 ? `${works} working` : "working";
+  return { text, short: sessions.length > 1 ? `${works} working` : "working", tone: "working", title };
+}
+
+/// The line under it: how much of the time the agent worked belongs to a task.
+/// Only what the daemon measured: with no work in the window there is no share,
+/// and an agent that is not tracked, or cannot be, says that instead.
+export function trackedShare(row, words) {
+  if (!isStanding(row)) return null;
+  if (row.track === "off") return { text: "not tracked", title: `What ${row.agent} does in its conversation is not kept (track_work: off).` };
+  if (row.track === "unable") {
+    return { text: "no tasks", title: `${row.adapter || "Its harness"} cannot tell Factory about its own work, so all of it shows as work without a task.` };
+  }
+  const worked = Number(row.working_seconds) || 0;
+  if (worked <= 0) return null;
+  const tracked = Math.min(worked, Number(row.tracked_seconds) || 0);
+  const pct = Math.round((tracked / worked) * 100);
+  const times = row.track === "times" ? " Only times are kept for it: no titles and no texts." : "";
+  return { pct, text: `${pct}% tracked`, title: `${words(tracked)} of the ${words(worked)} it worked in this window belong to a task.${times}` };
+}
+
+/// What its tooltip adds: how long it was up, its own runs, and the slots held.
+export function standingDetail(row, elapsed) {
+  const share = (seconds) => Math.min(100, Math.round(((Number(seconds) || 0) / elapsed) * 100));
+  const parts = [];
+  if (elapsed > 0) {
+    parts.push(Number(row.up_seconds) > 0 ? `up ${share(row.up_seconds)}% of the window` : "no uptime recorded in this window");
+    if (Number(row.busy_seconds) > 0) parts.push(`its task runs held it ${share(row.busy_seconds)}% of the window`);
+  }
+  const slots = slotsLabel(row);
+  if (slots) parts.push(slots.title);
+  return parts.join("; ");
+}
+
+/// A session's stretches of work without a task, in epoch milliseconds.
+export function untrackedStretches(session, now) {
+  const list = Array.isArray(session && session.untracked) ? session.untracked : [];
+  return list
+    .map((s) => ({ from: new Date(s.from).getTime(), to: s.to ? new Date(s.to).getTime() : now, open: !s.to }))
+    .filter((s) => s.to > s.from);
+}
+
+/// What the legend explains, in the order it does: only what was drawn.
+export const LEGEND = [
+  ["running", "working"], ["done", "done"], ["waits", "waits for you"], ["failed", "failed"], ["cancelled", "closed"],
+  ["outline", "estimate"], ["passed", "estimate passed"], ["untracked", "worked without a task"], ["plan", "scheduled"],
+  ["busy", "busy, not tracked"], ["up", "session up"],
+  ["restarted", "went away, came back"], ["gone", "gone"], ["stopped", "stopped by a person"],
+];
+
+export function legendOf(drawn) {
+  return LEGEND.filter(([kind]) => drawn.has(kind));
+}
+
+/// Whether a bar this wide, in pixels, has room for its title. A cut-off letter
+/// and dots say nothing; the card has the title then.
+export function fitsTitle(px) {
+  return px >= 46;
 }
 
 /// The slots a row holds against its `max_sessions`, as admission and
@@ -371,7 +497,7 @@ export function slotsLabel(row) {
 export function sessionLabel(row, session, index) {
   if (sessionsOf(row).length < 2) return "";
   const subject = String((session && session.subject) || "");
-  return subject || `session ${index + 1}`;
+  return subject.slice(subject.lastIndexOf("/") + 1) || `session ${index + 1}`;
 }
 
 // -- a calmer chart (#403) ------------------------------------------------------

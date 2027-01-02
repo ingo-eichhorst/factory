@@ -31,7 +31,7 @@ use crate::l4_spawner::L4Spawner;
 use crate::schedule;
 
 #[cfg(test)]
-use factory_process::occupancy_history::{block_of, blocked_segments, lay_out, window_bounds};
+use factory_process::occupancy_history::{block_of, blocked_segments, lay_out, on_the_clock, window_bounds};
 #[cfg(test)]
 use factory_process::occupancy_history::{busy_seconds, blocked_seconds, pack_lanes, MAX_MINUTES};
 /// Bound the number of planned firings drawn for one schedule.
@@ -296,25 +296,6 @@ impl L4Service<'_> {
         Ok((changes, self.state.store.status_origin().await?))
     }
 
-    /// How long this task usually takes, from its own finished runs. The median
-    /// rather than the mean: one run that sat waiting for a human all night
-    /// should not move the estimate for the rest.
-    pub(crate) async fn historical_estimate_for(&self, task_id: &str) -> (Option<u64>, u32) {
-        let runs = self.state.store.runs(task_id, 50).await.unwrap_or_default();
-        let mut lengths: Vec<i64> = runs
-            .iter()
-            .filter(|r| r.status == RunStatus::Done)
-            .filter_map(|r| r.ended_at.map(|end| (end - r.started_at).num_seconds()))
-            .filter(|s| *s > 0)
-            .collect();
-        if lengths.is_empty() {
-            return (None, 0);
-        }
-        lengths.sort_unstable();
-        let samples = lengths.len() as u32;
-        (Some(lengths[lengths.len() / 2] as u64), samples)
-    }
-
     /// What the run's session is doing and where the runtime learned it (L2's `SessionStatusFact`, a live read of the
     /// runtime: unknown, never an error).
     async fn session_status_report(&self, run: &Run) -> StatusReport {
@@ -333,18 +314,6 @@ impl L4Service<'_> {
             },
             Err(_) => unknown,
         }
-    }
-}
-
-/// The task's own estimate is the planning fact somebody deliberately wrote.
-/// History only fills the gap when they did not write one.
-pub(crate) fn plan_estimate(
-    user: Option<u64>,
-    historical: (Option<u64>, u32),
-) -> (Option<u64>, u32, bool) {
-    match user {
-        Some(estimate) => (Some(estimate), 0, true),
-        None => (historical.0, historical.1, false),
     }
 }
 
@@ -777,9 +746,7 @@ mod tests {
             attempt: 1,
             from: at(from),
             to: to.map(at),
-            estimate_seconds: None,
-            lane: 0,
-            segments: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -822,6 +789,9 @@ mod tests {
             resume_context: None,
             resumed_session: None,
             original_estimate: None,
+            estimate_origin: None,
+            agent_estimate: None,
+            estimate_asked: false,
             provider_account: None,
             re_estimate: None,
             result: None,
@@ -843,38 +813,35 @@ mod tests {
             queued_at: None,
             scheduled_for: None,
             fail_kind: None,
+            direct: None,
         }
     }
 
     #[test]
-    fn an_open_run_carries_the_tasks_estimate_but_a_finished_one_does_not() {
-        assert_eq!(
-            block_of(&run(None), Some("estimated"), Some(900), Vec::new()).estimate_seconds,
-            Some(900)
-        );
-        assert_eq!(
-            block_of(&run(Some(60)), Some("finished"), Some(900), Vec::new()).estimate_seconds,
-            None
-        );
+    fn an_estimate_says_when_to_expect_an_open_run_and_where_it_was_used_up() {
+        let placed = |to: Option<i64>, newest: Option<u64>, now: i64| {
+            let mut block = block_of(&run(to), Some("slow"), Some(60), Vec::new());
+            on_the_clock(&mut block, newest, at(now));
+            assert_eq!(block.estimate_seconds, Some(60), "the first one, whatever became of it");
+            (block.passed_at, block.expected_end)
+        };
+        assert_eq!(placed(None, None, 30), (None, Some(at(60))));
+        assert_eq!(placed(None, None, 120), (Some(at(60)), None), "it stays where it was and does not follow now");
+        assert_eq!(placed(None, Some(300), 120), (Some(at(60)), Some(at(300))), "the agent expects it later");
+        assert_eq!(placed(None, Some(u64::MAX), 30), (None, None), "no clock has that moment, and the chart goes on");
+        assert_eq!(placed(Some(50), None, 120), (None, None));
+        assert_eq!(placed(Some(90), Some(300), 120), (Some(at(60)), None), "a run that ended is expected no more");
     }
 
     #[test]
-    fn an_exceeded_estimate_stays_fixed_instead_of_following_now() {
-        let projected = block_of(&run(None), Some("slow"), Some(60), Vec::new());
-        let expected_end =
-            projected.from + Duration::seconds(projected.estimate_seconds.unwrap() as i64);
-        assert!(expected_end < at(120));
-        assert_eq!(projected.estimate_seconds, Some(60));
-    }
-
-    #[test]
-    fn a_user_estimate_wins_over_history_for_a_scheduled_plan() {
-        assert_eq!(
-            plan_estimate(Some(900), (Some(120), 4)),
-            (Some(900), 0, true)
-        );
-        assert_eq!(plan_estimate(None, (Some(120), 4)), (Some(120), 4, false));
-        assert_eq!(plan_estimate(None, (None, 0)), (None, 0, false));
+    fn a_card_has_the_beginning_of_what_a_run_ended_with() {
+        let mut ended = run(Some(60));
+        assert_eq!(block_of(&ended, None, None, Vec::new()).result, None);
+        ended.result = Some(format!("  {}", "ä".repeat(400)));
+        let result = block_of(&ended, None, None, Vec::new()).result.unwrap();
+        assert_eq!((result.chars().count(), result.ends_with('…')), (281, true));
+        ended.error = Some("it broke".into());
+        assert_eq!(block_of(&ended, None, None, Vec::new()).result.as_deref(), Some("it broke"));
     }
 
     #[test]

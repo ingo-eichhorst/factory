@@ -416,6 +416,13 @@ impl Engine {
             // list too, and the L4 fact `#157`'s clock will read -- open the
             // same way `IntakeBoard` is.
             | Request::IntakeSecurityReports { .. }
+            // What finished work proposes (`#476`): read off tasks and runs.
+            | Request::EstimatePropose { .. }
+            // What a standing agent does in its own conversation (`#476`).
+            // It needs no role beyond being that agent: `bind_direct` names
+            // the session from the token, and `L4Service::work` refuses a
+            // caller that has none.
+            | Request::Work(_)
             | Request::TaskGet { .. }
             | Request::TaskList(_)
             | Request::TaskEntries { .. }
@@ -2053,6 +2060,7 @@ mod tests {
     async fn task_in(engine: &Engine, id: &str, scope: &str, agent: &str) -> Task {
         let now = Utc::now();
         let task = Task {
+            estimate_origin: None,
             after: None,
             after_condition: None,
             id: id.into(),
@@ -2093,6 +2101,8 @@ mod tests {
             closure: None,
             slot_wait: None,
             deliver: None,
+            direct: None,
+            created_from: None,
         };
         engine.l4.store.create(&task).await.unwrap()
     }
@@ -2151,6 +2161,7 @@ mod tests {
 
     fn report() -> TaskReport {
         TaskReport {
+            estimate_seconds: None,
             artifacts: Vec::new(),
             status: Some(RunStatus::Running),
             message: Some("working".into()),

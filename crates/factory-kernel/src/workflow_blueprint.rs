@@ -53,6 +53,9 @@ pub struct BlueprintTaskSpec {
     pub estimate_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<BlueprintEstimate>,
+    /// See `NewTask::estimate_auto`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub estimate_auto: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ack_timeout_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -66,6 +66,9 @@ pub enum Trigger {
     /// Started as one attempt of a bench run. The task forwards an opaque
     /// origin reference; only the benchmark owner interprets it.
     Bench,
+    /// Opened by a standing agent for what it does in its own conversation
+    /// (#476). Nothing was dispatched, and the run has no session of its own.
+    Direct,
 }
 
 impl Trigger {
@@ -78,6 +81,7 @@ impl Trigger {
             Self::Workflow => "workflow",
             Self::Dependency => "dependency",
             Self::Bench => "bench",
+            Self::Direct => "direct",
         }
     }
 }
@@ -213,6 +217,17 @@ pub struct Run {
     /// The task estimate as it stood when this attempt was dispatched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_estimate: Option<crate::task::Estimate>,
+    /// Where that one came from (#476). Absent on a run from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_origin: Option<crate::task::EstimateOrigin>,
+    /// What the agent itself said when it took the work on, once and for the
+    /// whole run. `original_estimate` stays as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_estimate: Option<crate::task::Estimate>,
+    /// The agent was told that it has to give one. Asked once only: a run
+    /// never fails over its estimate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub estimate_asked: bool,
     /// The configured provider account selected for this attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_account: Option<String>,
@@ -334,9 +349,19 @@ pub struct Run {
     /// Never mirrored onto the task: a task's usage is a sum over its runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<crate::usage::RunUsage>,
+    /// Set for a standing agent's own work (#476), and then `session` never
+    /// is: the conversation is not this run's to end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<crate::direct::DirectRun>,
 }
 
 impl Run {
+    /// Whether it is a standing agent's own work rather than something
+    /// Factory dispatched.
+    pub fn is_direct(&self) -> bool {
+        self.direct.is_some() || self.trigger == Trigger::Direct
+    }
+
     /// The view that leaves the daemon. `token` is the field a run's own
     /// observers must not see -- it is what stops one agent closing
     /// another's. `spent_token_sha256`/`superseded_token_sha256s` grant
@@ -389,6 +414,8 @@ pub struct NewRun {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<crate::direct::DirectRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifacts: Option<Vec<factory_kernel::ArtifactSnapshot>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<RunStatus>,
@@ -396,6 +423,12 @@ pub struct RunPatch {
     pub session: Option<SessionRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_estimate: Option<crate::task::Estimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_origin: Option<crate::task::EstimateOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_estimate: Option<crate::task::Estimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_asked: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -510,7 +543,7 @@ pub struct RunPatch {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -596,7 +629,7 @@ mod tests {
         assert_ne!(a, "the-actual-secret", "a digest, never the token itself");
     }
 
-    fn minimal_finished_run() -> Run {
+    pub(crate) fn minimal_finished_run() -> Run {
         let json = r#"{
             "id": "r1", "task_id": "t1", "attempt": 1, "status": "failed",
             "trigger": "manual", "agent": "shell", "runtime": "herdr",

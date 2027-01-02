@@ -64,7 +64,11 @@ impl L4Service<'_> {
                 taken.join(", ")
             )));
         }
-        for run in self.state.store.active_runs().await? {
+        // Its own work counts like any other (`#476`): its session, and so the
+        // name the work is kept under, goes with the rename.
+        let mut active = self.state.store.active_runs().await?;
+        active.extend(self.state.store.open_direct_runs().await?);
+        for run in active {
             if run.agent != from {
                 continue;
             }
@@ -263,6 +267,7 @@ mod tests {
             scope: Some(scope.into()),
             agent: Some(agent.into()),
             runtime: Some("stub".into()),
+            estimate_seconds: Some(600),
             ..NewTask::default()
         };
         match ask(engine, Request::TaskCreate(new)).await.unwrap() {
@@ -307,6 +312,7 @@ mod tests {
                 agent: Some("pi".into()),
                 runtime: Some("stub".into()),
                 schedule: Some(factory_core::task::Schedule::Every { seconds: 3600 }),
+                estimate_seconds: Some(600),
                 ..NewTask::default()
             };
             let Payload::Task { task } = ask(&engine, Request::TaskCreate(new)).await.unwrap()

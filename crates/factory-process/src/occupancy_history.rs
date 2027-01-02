@@ -44,16 +44,43 @@ pub fn block_of(
         attempt: run.attempt,
         from: run.started_at,
         to: run.ended_at,
-        estimate_seconds: if run.ended_at.is_none() {
-            estimate_seconds
-        } else {
-            None
-        },
+        estimate_seconds,
+        result: said(run),
         // Settled once the whole row is known, by `pack_lanes`. A run's
         // segments are part of its block, so they share its lane.
         lane: 0,
         segments,
+        ..Default::default()
     }
+}
+
+/// How much of a result a card has room for, in characters.
+const CARD_TEXT: usize = 280;
+
+/// What came of a run, in the words it ended with.
+fn said(run: &Run) -> Option<String> {
+    let text = match run.fail_kind {
+        Some(crate::run::FailKind::NoResultReported) => Some("no result was reported"),
+        _ => run.error.as_deref().or(run.result.as_deref()),
+    };
+    let text = text.map(str::trim).filter(|text| !text.is_empty())?;
+    let mut short: String = text.chars().take(CARD_TEXT).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    Some(short)
+}
+
+/// Place a dispatched run's estimate on the clock: where it was used up, or
+/// when to expect the end. An agent's own word, where it gave one, is the newer
+/// of the two and says when to expect it; the first is what it is held to.
+pub fn on_the_clock(block: &mut OccupancyBlock, newest: Option<u64>, now: DateTime<Utc>) {
+    let after = |seconds: u64| crate::direct::after(block.from, seconds);
+    let end = block.to.unwrap_or(now);
+    let passed_at = block.estimate_seconds.and_then(after).filter(|at| *at < end);
+    let expected_end = newest.or(block.estimate_seconds).and_then(after).filter(|at| block.to.is_none() && *at > now);
+    block.passed_at = passed_at;
+    block.expected_end = expected_end;
 }
 
 /// The stretches a run spent blocked, from its journal entries in journal

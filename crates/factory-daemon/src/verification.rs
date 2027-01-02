@@ -1488,6 +1488,7 @@ mod tests {
                     max_sessions: None,
                     instances: None,
                     ack_timeout_seconds: None,
+                    track_work: None,
                 }],
                 runtime: Some("quiet".into()),
                 ..Default::default()
@@ -1548,6 +1549,7 @@ mod tests {
             .report(
                 task_id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,
@@ -1853,6 +1855,7 @@ mod tests {
             .report(
                 &review.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,
@@ -1895,6 +1898,7 @@ mod tests {
             .report(
                 &review.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,
@@ -1950,6 +1954,7 @@ mod tests {
         engine.l4_service().report(
             &review.id,
             TaskReport {
+                estimate_seconds: None,
                 artifacts: Vec::new(),
                 status: Some(RunStatus::Done),
                 message: None,
@@ -1977,6 +1982,7 @@ mod tests {
         let error = engine.l4_service().report(
             &first_review.id,
             TaskReport {
+                estimate_seconds: None,
                 artifacts: Vec::new(),
                 status: Some(RunStatus::Done),
                 message: None,
@@ -1995,6 +2001,7 @@ mod tests {
         engine.l4_service().report(
             &second_review.id,
             TaskReport {
+                estimate_seconds: None,
                 artifacts: Vec::new(),
                 status: Some(RunStatus::Done),
                 message: None,
@@ -2151,6 +2158,7 @@ mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,
@@ -2579,6 +2587,7 @@ mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: paths.iter().map(|s| s.to_string()).collect(),
                     status: Some(RunStatus::Done),
                     message: None,
@@ -2804,6 +2813,7 @@ mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: vec!["release.bin".into()],
                     status: Some(RunStatus::Running),
                     choice: None,
@@ -2823,6 +2833,7 @@ mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: vec!["release.bin".into()],
                     status: Some(RunStatus::Done),
                     choice: None,

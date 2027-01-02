@@ -19,6 +19,8 @@ const OPERATIONS: &[&str] = &[
     "rework_rate",
     "time_to_recover_p50",
 ];
+/// About permanent agents' own work, which no other figure here has in it.
+const DIRECT: &[&str] = &["estimate_accuracy.direct", "tracked_work_share"];
 const INTAKE: &[&str] = &[
     "ready_rate",
     "needs_info_rate",
@@ -69,7 +71,7 @@ impl Provide<ProcessMetricFact> for MeasurementProvider<'_> {
         let needs_runs = query
             .names
             .iter()
-            .any(|name| OPERATIONS.contains(&name.as_str()) || name == "estimate_accuracy");
+            .any(|name| OPERATIONS.contains(&name.as_str()) || is_accuracy(name));
         let needs_intake = query
             .names
             .iter()
@@ -114,18 +116,34 @@ impl Provide<ProcessMetricFact> for MeasurementProvider<'_> {
                     .unwrap_or(now);
                 values.insert(name.clone(), fact(name, figure.value, at, figure.reason));
             }
-            if query.names.contains("estimate_accuracy") {
-                let figure = crate::usage::usage_metric("estimate_accuracy", &runs, now, days)
+            for name in query.names.iter().filter(|name| is_accuracy(name)) {
+                let figure = crate::usage::usage_metric(name, &runs, now, days)
                     .ok_or_else(|| FactoryError::BadRequest("unknown usage metric".into()))?;
                 values.insert(
-                    "estimate_accuracy".into(),
+                    name.clone(),
                     fact(
-                        "estimate_accuracy",
+                        name,
                         figure.value,
                         figure.as_of.unwrap_or(now),
                         figure.reason,
                     ),
                 );
+            }
+        }
+        if query.names.iter().any(|name| DIRECT.contains(&name.as_str())) {
+            let who = |scope: &str, agent: &str| {
+                let scope = snapshot.canonical_scope_name(scope);
+                let asked_for = asked.is_none() || selected.contains(&scope);
+                asked_for.then(|| self.tracked.contains(&(scope, agent.to_string())))
+            };
+            let figures = crate::direct_figures::read(self.store, &who, window.from, now).await?;
+            let days = format!("the trailing {days} days");
+            for name in query.names.iter().filter(|name| DIRECT.contains(&name.as_str())) {
+                let (value, why) = match name.as_str() {
+                    "tracked_work_share" => (figures.tracked_share(), "no permanent agent was seen working on its own in"),
+                    _ => (figures.accuracy(), "no permanent agent finished a task of its own with an estimate in"),
+                };
+                values.insert(name.clone(), fact(name, value, now, value.is_none().then(|| format!("{why} {days}"))));
             }
         }
         if query.names.contains("agent_hours") || query.names.contains("blocked_hours") {
@@ -313,4 +331,9 @@ fn merge_buckets(total: &mut Vec<ProductionBucket>, next: Vec<ProductionBucket>)
         }
     }
     total.sort_by_key(|bucket| bucket.from);
+}
+
+/// `estimate_accuracy`, and the same split by where the estimate came from.
+fn is_accuracy(name: &str) -> bool {
+    (name == "estimate_accuracy" || name.starts_with("estimate_accuracy.")) && !DIRECT.contains(&name)
 }

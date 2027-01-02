@@ -1351,6 +1351,39 @@ impl EstimateBasis {
     }
 }
 
+/// Where a released item's estimate came from, in the words every task uses
+/// (#476). One without a basis predates #168: its assessor said it.
+pub fn estimate_origin(triage: &Triage) -> crate::task::EstimateOrigin {
+    use crate::task::{EstimateFrom, EstimateOrigin};
+    let Some(basis) = &triage.estimate_basis else {
+        return EstimateOrigin::given(true);
+    };
+    let (from, samples) = match basis.source {
+        EstimateSource::Assessor => return EstimateOrigin::given(true),
+        EstimateSource::ReferenceClass => (EstimateFrom::History, basis.time_samples),
+        EstimateSource::ComplexityTable => (EstimateFrom::Table, 0),
+    };
+    // The agent is told this in place of the range, so the range is in it.
+    let reason = match (from, &triage.estimate) {
+        (EstimateFrom::History, Some(range)) => {
+            let time = crate::task::TimeEstimateRange {
+                low: range.min_seconds,
+                expected: range.midpoint(),
+                high: range.max_seconds,
+            };
+            format!("{}, from {}", crate::estimates::span(&time), basis.describe())
+        }
+        _ => basis.describe(),
+    };
+    EstimateOrigin {
+        from,
+        samples,
+        reason: Some(reason),
+        by_agent: false,
+        filled: false,
+    }
+}
+
 /// [`evaluate`]'s estimate and its basis, by precedence: the assessor's own
 /// range first, then the reference class (whenever its time dimension
 /// cleared the minimum), then the complexity table. Complexity 9-10 with no
@@ -5769,6 +5802,9 @@ mod tests {
                 resume_context: None,
                 resumed_session: None,
                 original_estimate: None,
+                estimate_origin: None,
+                agent_estimate: None,
+                estimate_asked: false,
                 provider_account: None,
                 re_estimate: None,
                 result: None,
@@ -5790,6 +5826,7 @@ mod tests {
                 cost_warned_at: None,
                 required_steps: Vec::new(),
                 usage: cost.map(known_cost),
+                direct: None,
             }
         }
 
@@ -6054,10 +6091,15 @@ mod tests {
             );
             let basis = t
                 .estimate_basis
+                .as_ref()
                 .expect("a sufficient reference class carries a basis");
             assert_eq!(basis.source, EstimateSource::ReferenceClass);
             assert_eq!(basis.fallback_reason, None);
             assert_eq!(t.estimate.unwrap().expected_seconds, Some(420));
+            // What its run is told names a time and not only the sample.
+            let origin = estimate_origin(&t);
+            let said = origin.reason.unwrap();
+            assert!(said.starts_with("usually ") && said.contains(" min") && said.contains("of 12 completed bugfix tasks"), "{said}");
         }
 
         #[test]

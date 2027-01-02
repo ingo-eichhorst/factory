@@ -315,11 +315,18 @@ impl factory_kernel::Provide<factory_kernel::StandingAgentActionsFact> for Liven
 
 #[async_trait::async_trait]
 impl factory_kernel::Provide<factory_kernel::StandingAgentUsageFact> for ServiceProvider<'_> {
-    type Query = (u64, bool);
+    type Query = factory_kernel::StandingUsageQuery;
     type Value = factory_kernel::StandingAgentUsageFact;
     type Error = factory_core::error::FactoryError;
-    async fn get(&self, (cursor, ask_live): &(u64, bool)) -> factory_core::error::Result<Self::Value> {
-        let live = if *ask_live { self.0.live_usage().await } else { Vec::new() };
+    async fn get(&self, query: &factory_kernel::StandingUsageQuery) -> factory_core::error::Result<Self::Value> {
+        let (cursor, ask_live) = match query {
+            factory_kernel::StandingUsageQuery::Since { cursor, ask_live } => (cursor, *ask_live),
+            factory_kernel::StandingUsageQuery::Now(subject) => {
+                let readings = self.0.usage_now(subject).await?.into_iter().collect();
+                return Ok(factory_kernel::StandingAgentUsageFact { readings, next: 0 });
+            }
+        };
+        let live = if ask_live { self.0.live_usage().await } else { Vec::new() };
         // After the live ones, so a session ended while they were read is in here as well.
         let (mut readings, next) = self.0.state.liveness.last_usage_since(*cursor);
         readings.extend(live);

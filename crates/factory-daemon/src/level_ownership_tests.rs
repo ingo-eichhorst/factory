@@ -106,6 +106,8 @@ const OWNERS: &[(&str, Owner)] = &[
     ("artifacts.rs", L4),
     ("notify.rs", L4),
     ("escalation.rs", L4),
+    ("direct.rs", L4), // what a standing agent does in its own conversation (#476): L4Service over its own tasks, runs and liveness record
+    ("estimates.rs", L4), // no task without an estimate (#476): L4Service over its own tasks and runs
     ("outbox.rs", L4), // every message to the owner (#463): L4Service over its own two tables
     ("outbox_manager.rs", L4), // the orchestrator's turn before the owner's (#463): the outbox's rows, the decision tasks and the policy file's standing rules
     ("outbox_page.rs", L4), // what the Notifications page reads and tries out (#463): L4Service over the outbox's tables and L2's deliveries fact
@@ -320,7 +322,7 @@ fn owner_of(relative: &str) -> Option<Owner> {
         .map(|(_, owner)| *owner)
 }
 
-fn is_test_file(relative: &str) -> bool {
+pub(crate) fn is_test_file(relative: &str) -> bool {
     let name = relative.rsplit('/').next().unwrap();
     name == "tests.rs" || name.ends_with("_tests.rs")
 }
@@ -328,7 +330,7 @@ fn is_test_file(relative: &str) -> bool {
 /// Production code only: `#[cfg(test)] mod x { .. }` removed wherever it sits in
 /// the file (a few files keep their tests before the code they test), and
 /// comment lines dropped.
-fn production_code(source: &str) -> String {
+pub(crate) fn production_code(source: &str) -> String {
     let bytes = source.as_bytes();
     let mut kept = String::new();
     let mut from = 0;

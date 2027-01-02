@@ -22,7 +22,7 @@ use factory_core::adapter::TaskStore;
 use factory_core::agent::AgentSession;
 use factory_core::error::Result;
 use factory_core::occupancy::StatusChange;
-use factory_core::run::{NewRun, Run, RunPatch, RunStatus, RunTaskStatus};
+use factory_core::run::{NewRun, Run, RunPatch, RunTaskStatus};
 use factory_core::task::{Task, TaskEntry, TaskFilter, TaskPatch};
 use factory_core::usage::UsageSnapshot;
 
@@ -85,6 +85,34 @@ impl ScopedStores {
             }
         }
         Ok(None)
+    }
+}
+
+impl ScopedStores {
+    /// A run has begun: the mirror of its task, where another store holds it.
+    async fn mirror_start(&self, run: Run) -> Result<Run> {
+        // The ledger's own transaction already mirrored the task if the
+        // ledger is who holds it -- the common case, and done here. Only a
+        // task owned by some other store needs a second write, since the
+        // ledger cannot reach into a table it does not have.
+        if let Some((owner, _)) = self.locate(&run.task_id).await? {
+            if owner.name() != self.ledger.name() {
+                let patch = TaskPatch {
+                    runs: Some(run.attempt),
+                    status: Some(run.status.as_task_status()),
+                    last_run_at: Some(run.started_at),
+                    clear_failure: true,
+                    clear_closure: true,
+                    clear_routed_to: true,
+                    ..Default::default()
+                };
+                // Best effort: the run itself is already durable on the
+                // ledger, which is what active_runs() and the watchdog read.
+                // A mirror that fails leaves a list stale, not a run lost.
+                let _ = owner.update(&run.task_id, &patch).await;
+            }
+        }
+        Ok(run)
     }
 }
 
@@ -169,28 +197,12 @@ impl TaskStore for ScopedStores {
 
     async fn create_run(&self, new: &NewRun) -> Result<Run> {
         let run = self.ledger.create_run(new).await?;
-        // The ledger's own transaction already mirrored the task if the
-        // ledger is who holds it -- the common case, and done here. Only a
-        // task owned by some other store needs a second write, since the
-        // ledger cannot reach into a table it does not have.
-        if let Some((owner, _)) = self.locate(&new.task_id).await? {
-            if owner.name() != self.ledger.name() {
-                let patch = TaskPatch {
-                    runs: Some(run.attempt),
-                    status: Some(RunStatus::Dispatching.as_task_status()),
-                    last_run_at: Some(run.started_at),
-                    clear_failure: true,
-                    clear_closure: true,
-                    clear_routed_to: true,
-                    ..Default::default()
-                };
-                // Best effort: the run itself is already durable on the
-                // ledger, which is what active_runs() and the watchdog read.
-                // A mirror that fails leaves a list stale, not a run lost.
-                let _ = owner.update(&new.task_id, &patch).await;
-            }
-        }
-        Ok(run)
+        self.mirror_start(run).await
+    }
+
+    async fn create_direct_run(&self, new: &NewRun, direct: &factory_core::direct::DirectRun) -> Result<Run> {
+        let run = self.ledger.create_direct_run(new, direct).await?;
+        self.mirror_start(run).await
     }
 
     async fn due(&self, now: DateTime<Utc>) -> Result<Vec<Task>> {
@@ -229,6 +241,14 @@ impl TaskStore for ScopedStores {
 
     async fn active_runs(&self) -> Result<Vec<Run>> {
         self.ledger.active_runs().await
+    }
+
+    async fn open_direct_runs(&self) -> Result<Vec<Run>> {
+        self.ledger.open_direct_runs().await
+    }
+
+    async fn direct_runs_between(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Run>> {
+        self.ledger.direct_runs_between(from, to).await
     }
 
     async fn put_agent(&self, agent: &AgentSession) -> Result<()> {
@@ -327,6 +347,7 @@ mod tests {
     fn task(id: &str, scope: &str, created_secs: i64) -> Task {
         let at = DateTime::from_timestamp(1_700_000_000 + created_secs, 0).unwrap();
         Task {
+            estimate_origin: None,
             after: None,
             after_condition: None,
             id: id.to_string(),
@@ -367,6 +388,8 @@ mod tests {
             closure: None,
             slot_wait: None,
             deliver: None,
+            direct: None,
+            created_from: None,
         }
     }
 

@@ -380,6 +380,9 @@ mod tests {
             resume_context: None,
             resumed_session: None,
             original_estimate: None,
+            estimate_origin: None,
+            agent_estimate: None,
+            estimate_asked: false,
             provider_account: None,
             re_estimate: None,
             result: None,
@@ -403,6 +406,7 @@ mod tests {
             queued_at: None,
             scheduled_for: None,
             fail_kind: None,
+            direct: None,
         }
     }
 

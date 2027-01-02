@@ -75,10 +75,20 @@ pub struct StandingAgentUsage {
     pub usage: Observed<SessionUsage>,
 }
 
-/// What standing agents' sessions have used. Query: the sequence number to
-/// read from, and whether the sessions that are up now are to be asked as
-/// well. The last readings of ended sessions come from a bounded log, in
-/// order; `next` is where to read it from next. L3 does not know who reads.
+/// What a reader of [`StandingAgentUsageFact`] wants to know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StandingUsageQuery {
+    /// The last readings of ended sessions from this sequence number on, and
+    /// with `ask_live` what every session that is up has used by now.
+    Since { cursor: u64, ask_live: bool },
+    /// What the session of this one instance has used by now, and nothing of
+    /// the log: no reading when it is not up, or starts no model.
+    Now(String),
+}
+
+/// What standing agents' sessions have used. The last readings of ended
+/// sessions come from a bounded log, in order; `next` is where to read it from
+/// next. L3 does not know who reads.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StandingAgentUsageFact {
     pub readings: Vec<StandingAgentUsage>,

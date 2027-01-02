@@ -36,13 +36,14 @@ async function sent() {
 }
 
 test("a manual task sends the same body", async () => {
-  form({ "c-title": "  Fix it  ", "c-instructions": "line\n", "c-scope": "shop", "c-agent": "shop-shell", "c-worktree": true }, "manual");
+  form({ "c-title": "  Fix it  ", "c-instructions": "line\n", "c-scope": "shop", "c-agent": "shop-shell", "c-worktree": true,
+    "c-estimate": "40m" }, "manual");
   const [call] = await sent();
   assert.equal(call.path, "/api/tasks");
   assert.equal(call.method, "POST");
   assert.equal(call.body, JSON.stringify({
     title: "Fix it", instructions: "line\n", scope: "shop", agent: "shop-shell", schedule: null,
-    estimate_seconds: null, estimate: null, ack_timeout_seconds: null, timeout_seconds: null, labels: {},
+    estimate_seconds: 2400, estimate: null, ack_timeout_seconds: null, timeout_seconds: null, labels: {},
     knowledge_hints: false, worktree: true,
   }));
 });
@@ -63,4 +64,10 @@ test("every field filled sends the same body", async () => {
     ack_timeout_seconds: 60, timeout_seconds: 600, labels: { area: "infra", team: "a=b" },
     knowledge_hints: true, worktree: false,
   }));
+});
+
+test("without an estimate nothing is sent, and the form says what is missing (#476)", async () => {
+  const elements = form({ "c-title": "Fix it" }, "manual");
+  assert.deepEqual(await sent(), []);
+  assert.match(elements["c-err"].textContent, /how long this will take/);
 });

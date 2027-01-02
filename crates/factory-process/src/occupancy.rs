@@ -114,13 +114,24 @@ pub struct OccupancyRow {
     /// held slot that does no work counts as busy is the owner's call (#121).
     #[serde(default)]
     pub blocked_seconds: i64,
+    /// What is kept of the standing agent's own work (#476). Absent for a task
+    /// agent, which has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<Tracking>,
+    /// How long its sessions worked in the window, added up, and how much of
+    /// that belongs to a task of theirs. Its runs are in neither, and neither is
+    /// in `busy_seconds`.
+    #[serde(default)]
+    pub working_seconds: i64,
+    #[serde(default)]
+    pub tracked_seconds: i64,
 }
 
 fn one_lane() -> u32 {
     1
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OccupancyBlock {
     pub run_id: String,
     pub task_id: String,
@@ -133,10 +144,30 @@ pub struct OccupancyBlock {
     /// Absent while the run is still going.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<DateTime<Utc>>,
-    /// The task's user-authored expected duration, carried only while this run
-    /// is open. It is a projection for the chart, never a completion signal.
+    /// What the run was expected to take when it started. A projection for the
+    /// chart, never a completion signal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_seconds: Option<u64>,
+    /// When that was used up, if it was (#476). For a dispatched run it is time
+    /// on the clock, as `estimate_accuracy` measures it; for a standing agent's
+    /// own work it is working time, so waiting moves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed_at: Option<DateTime<Utc>>,
+    /// When to expect the end of an open run. Absent once the estimate is used
+    /// up, unless the agent gave a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_end: Option<DateTime<Utc>>,
+    /// The working time of a standing agent's own work. Nobody measures a
+    /// dispatched run's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worked_seconds: Option<u64>,
+    /// Since when nobody has worked on an open task of a standing agent that
+    /// does not wait either: it stopped and did not close it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_since: Option<DateTime<Utc>>,
+    /// What came of it, or why it failed: the beginning of it, for a card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
     /// Which of the row's lanes the block is drawn in, from 0 at the top. Its
     /// estimate outline is drawn in the same one.
     #[serde(default)]
@@ -149,8 +180,9 @@ pub struct OccupancyBlock {
     pub segments: Vec<OccupancySegment>,
 }
 
-/// Part of a run, by what it was doing then. Only `blocked` is recorded so far:
-/// the rest of the run is its block, in the block's own status.
+/// Part of a run, by what it was doing then: `blocked`, or `waiting` for a
+/// standing agent that waits for an answer in its own conversation (#476). The
+/// rest of the run is its block, in the block's own status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OccupancySegment {
     pub status: String,
@@ -171,12 +203,16 @@ pub struct OccupancyPlan {
     pub at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_seconds: Option<u64>,
-    /// How many finished runs the historical estimate came from. Zero for a
-    /// user estimate, or when there is no estimate at all.
+    /// How many finished runs or tasks the estimate came from. Zero for one
+    /// somebody gave, or the table's.
     pub samples: u32,
-    /// True when the task's explicit estimate won over its run history.
+    /// True for an estimate somebody gave.
     #[serde(default)]
     pub user_estimate: bool,
+    /// Where the estimate came from, in words (#476): "usually 4 min to 9 min,
+    /// from 12 runs of its own".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +235,44 @@ pub struct OccupancySession {
     /// What the runtime saw it doing while it was up. Weaker evidence than
     /// the uptime under it, which only says the session was there.
     pub spans: Vec<OccupancySpan>,
+    /// The tasks it opened for its own work (#476), in its lane. One at a time,
+    /// so they never overlap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<OccupancyBlock>,
+    /// When it worked longer than an answer takes and had no task open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub untracked: Vec<OccupancyStretch>,
+    /// What it does now. Absent when it does nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doing: Option<Doing>,
+}
+
+/// A stretch of time on the chart. Without a `to` it runs to now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OccupancyStretch {
+    pub from: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<DateTime<Utc>>,
+}
+
+/// What a standing session does now, when it does something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Doing {
+    Working,
+    /// It waits for an answer in its own conversation, by its own word.
+    Waiting,
+}
+
+/// What is kept of a standing agent's own work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tracking {
+    Full,
+    Times,
+    Off,
+    /// Its harness cannot open a task, so all of its work is without one.
+    Unable,
 }
 
 /// A stretch a standing session was up: from the first sign of it to the
@@ -460,7 +534,14 @@ mod tests {
 
     #[test]
     fn two_sessions_up_side_by_side_count_each_second_once() {
-        let session = |uptime| OccupancySession { subject: "s".into(), uptime, spans: Vec::new() };
+        let session = |uptime| OccupancySession {
+            subject: "s".into(),
+            uptime,
+            spans: Vec::new(),
+            blocks: Vec::new(),
+            untracked: Vec::new(),
+            doing: None,
+        };
         let sessions = [
             session(vec![up(0, Some(100), Some(UptimeEnd::Gone))]),
             session(vec![up(50, None, None)]),

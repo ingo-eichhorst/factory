@@ -408,6 +408,7 @@ impl L4Service<'_> {
     pub(crate) async fn reopen_task(&self, id: &str, asked: &Asked) -> Result<Task> {
         let _slot = self.state.schedule_lock.lock().await;
         let task = self.require(id).await?;
+        crate::direct::refuse_direct(&task, "reopened")?;
         let Some(was) = task.close_reason() else {
             return Err(FactoryError::BadRequest(format!(
                 "the task is {}, not closed; only a closed task is reopened",
@@ -552,6 +553,7 @@ impl L4Service<'_> {
     pub(crate) async fn answer_task(&self, task_id: &str, answer: impl Into<Answer<'_>>, asked: &Asked) -> Result<Answered> {
         let answer: Answer<'_> = answer.into();
         let task = self.require(task_id).await?;
+        crate::direct::refuse_direct(&task, "answered here")?;
         // Picking none of them is an answer only where the question says so.
         if answer.is_empty() {
             let none = match self.state.store.runs(task_id, 1).await?.first() {

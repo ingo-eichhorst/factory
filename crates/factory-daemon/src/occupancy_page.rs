@@ -5,16 +5,19 @@
 //! the turn-end handling that feed it are L4's (`occupancy.rs`). Standing sessions' uptime (#331) is L4's record of
 //! what it read from L3's `StandingAgentObservationsFact`; the slots a row holds are admission's own count.
 use crate::engine::Engine;
-use crate::occupancy::{plan_estimate, planned_firings, trim_to_window};
+use crate::occupancy::{planned_firings, trim_to_window};
 use chrono::{DateTime, Duration, Utc};
 use factory_core::agent::AgentSession;
 use factory_core::error::Result;
 use factory_core::occupancy::{
     spans_from, up_seconds, uptime_from, Occupancy, OccupancyBlock, OccupancyPlan, OccupancyRow, OccupancyScope,
-    OccupancySession, OccupancySlots, StatusChange,
+    OccupancySession, OccupancySlots, StatusChange, Tracking,
 };
+use factory_core::direct::TrackWork;
+use factory_core::run::Run;
 use factory_core::task::TaskEntry;
-use factory_process::occupancy_history::{block_of, blocked_segments, lay_out, window_bounds, TRANSITION_KINDS};
+use factory_process::occupancy_direct::own_work;
+use factory_process::occupancy_history::{block_of, blocked_segments, lay_out, on_the_clock, window_bounds, TRANSITION_KINDS};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Engine {
@@ -41,6 +44,13 @@ impl Engine {
 
         let runs = if from <= now {
             self.l4.store.runs_between(from, past_end).await?
+        } else {
+            Vec::new()
+        };
+        // What standing agents did in their own conversations (#476): bars in
+        // their sessions' lanes, and no runs of theirs.
+        let own = if from <= now {
+            l4.direct_runs(from, past_end).await?
         } else {
             Vec::new()
         };
@@ -85,35 +95,41 @@ impl Engine {
         let mut blocks: BTreeMap<(String, String), Vec<OccupancyBlock>> = BTreeMap::new();
         for run in &runs {
             let scope = scope_of.get(run.task_id.as_str()).cloned().unwrap_or_default();
-            blocks
+            let first = run.original_estimate.as_ref().map(|e| e.time.expected);
+            // One from before runs kept their own: the task's, while it is still
+            // about this run.
+            let estimate = first.or_else(|| estimates.get(run.task_id.as_str()).copied().filter(|_| run.ended_at.is_none()));
+            let mut block = block_of(
+                run,
+                titles.get(run.task_id.as_str()).copied(),
+                estimate,
+                blocked_segments(transitions.get(&run.id).map(Vec::as_slice).unwrap_or_default(), run.ended_at),
+            );
+            on_the_clock(&mut block, run.agent_estimate.as_ref().map(|e| e.time.expected), now);
+            blocks.entry((scope, run.agent.clone())).or_default().push(block);
+        }
+        let mut own_runs: BTreeMap<(String, String), BTreeMap<String, Vec<(&Run, Option<&str>)>>> = BTreeMap::new();
+        for run in &own {
+            let Some(direct) = &run.direct else { continue };
+            let scope = scope_of.get(run.task_id.as_str()).cloned().unwrap_or_default();
+            own_runs
                 .entry((scope, run.agent.clone()))
                 .or_default()
-                .push(block_of(
-                    run,
-                    titles.get(run.task_id.as_str()).copied(),
-                    estimates.get(run.task_id.as_str()).copied(),
-                    blocked_segments(
-                        transitions.get(&run.id).map(Vec::as_slice).unwrap_or_default(),
-                        run.ended_at,
-                    ),
-                ));
+                .entry(direct.subject.clone())
+                .or_default()
+                .push((run, titles.get(run.task_id.as_str()).copied()));
         }
 
-        // What a schedule says is coming, drawn as wide as the task's own
-        // history says it usually takes.
+        // What a schedule says is coming, drawn as wide as its estimate, which
+        // follows the task's own runs (#476).
         let mut planned: BTreeMap<(String, String), Vec<OccupancyPlan>> = BTreeMap::new();
         for task in &tasks {
             let firings = planned_firings(task, now, from, to);
             if firings.is_empty() {
                 continue;
             }
-            let historical = if task.estimate_seconds.is_some() {
-                (None, 0)
-            } else {
-                l4.historical_estimate_for(&task.id).await
-            };
-            let (estimate, samples, user_estimate) =
-                plan_estimate(task.estimate_seconds, historical);
+            let estimate = task.effective_estimate().map(|e| e.time.expected);
+            let origin = task.estimate_origin.as_ref();
             let scope = scope_of.get(task.id.as_str()).cloned().unwrap_or_default();
             planned
                 .entry((scope, task.agent.clone()))
@@ -123,8 +139,10 @@ impl Engine {
                     title: task.title.clone(),
                     at,
                     estimate_seconds: estimate,
-                    samples,
-                    user_estimate,
+                    samples: origin.map_or(0, |o| o.samples),
+                    user_estimate: estimate.is_some()
+                        && origin.is_none_or(|o| o.from == factory_core::task::EstimateFrom::Given),
+                    estimate_reason: origin.and_then(|o| o.reason.clone()),
                 }));
         }
 
@@ -138,7 +156,11 @@ impl Engine {
         //
         // A run's liveness is recorded too, but the run already has a block on
         // its row saying more than a screen can.
-        let (changes, liveness_since) = l4.liveness_record(from).await?;
+        //
+        // An open task of its own is measured from its start, which may be
+        // before the window.
+        let oldest = own.iter().filter(|run| run.ended_at.is_none()).map(|run| run.started_at).min();
+        let (changes, liveness_since) = l4.liveness_record(oldest.map_or(from, |at| at.min(from))).await?;
         let mut sessions: BTreeMap<(String, String), BTreeMap<String, Vec<StatusChange>>> = BTreeMap::new();
         for change in changes {
             if change.subject.starts_with("run:") {
@@ -174,11 +196,34 @@ impl Engine {
                 // agent's own session ended, and nothing about another's.
                 let stopped = agent.state == "stopped";
                 let own = agent.id.as_deref();
+                let declaration = declared.iter().find(|d| d.name() == agent.name);
+                let track = (agent.lifetime != "task").then(|| {
+                    let able = self.shared.registry.agent(&agent.adapter).is_ok_and(|adapter| adapter.tracks_own_work());
+                    match declaration.map_or(TrackWork::Off, |d| d.track_work()) {
+                        TrackWork::Off => Tracking::Off,
+                        _ if !able => Tracking::Unable,
+                        TrackWork::Times => Tracking::Times,
+                        TrackWork::Full => Tracking::Full,
+                    }
+                });
+                let (mut working_seconds, mut tracked_seconds) = (0, 0);
+                let mut own_runs = own_runs.remove(&key).unwrap_or_default();
+                let mut sessions = sessions.remove(&key).unwrap_or_default();
+                for subject in own_runs.keys() {
+                    sessions.entry(subject.clone()).or_default();
+                }
                 let sessions: Vec<OccupancySession> = sessions
-                    .remove(&key)
-                    .unwrap_or_default()
                     .into_iter()
                     .filter_map(|(subject, mut series)| {
+                        let runs = own_runs.remove(&subject).unwrap_or_default();
+                        let mut work = own_work(&series, &runs, from, past_end, now);
+                        // Nothing is kept of it, so nothing is said about it.
+                        if track == Some(Tracking::Off) {
+                            work.untracked.clear();
+                            work.working_seconds = work.tracked_seconds;
+                        }
+                        working_seconds += work.working_seconds;
+                        tracked_seconds += work.tracked_seconds;
                         trim_to_window(&mut series, from);
                         let stopped = stopped && own.is_none_or(|id| id == subject);
                         let in_window = |start: DateTime<Utc>, end: Option<DateTime<Utc>>| {
@@ -186,18 +231,19 @@ impl Engine {
                         };
                         let mut uptime = uptime_from(&series, stopped);
                         uptime.retain(|u| in_window(u.from, u.to));
-                        if uptime.is_empty() {
+                        if uptime.is_empty() && work.blocks.is_empty() {
                             return None;
                         }
                         let mut spans = spans_from(&series, now);
                         spans.retain(|s| in_window(s.from, s.to));
-                        Some(OccupancySession { subject, uptime, spans })
+                        let doing = work.doing.filter(|_| agent.state == "ready");
+                        Some(OccupancySession { subject, uptime, spans, blocks: work.blocks, untracked: work.untracked, doing })
                     })
                     .collect();
                 let up_seconds = up_seconds(&sessions, from, past_end);
                 // Admission's own count, the one `factory status` shows: a live
                 // standing agent is a slot, each run with a session another.
-                let max = declared.iter().find(|d| d.name() == agent.name).and_then(|d| d.max_sessions);
+                let max = declaration.and_then(|d| d.max_sessions);
                 let slots = if agent.lifetime != "task" || max.is_some() {
                     l4.capacity_for(&view.name, &agent.name, max)
                         .await
@@ -222,6 +268,9 @@ impl Engine {
                     blocked_seconds,
                     lanes,
                     live,
+                    track,
+                    working_seconds,
+                    tracked_seconds,
                 });
             }
             // Standing agents first, each group in declaration order: the
@@ -237,6 +286,16 @@ impl Engine {
         // A run whose agent the config no longer declares still happened. Give
         // it a row rather than dropping it: a chart that hides work because
         // somebody edited a config is worse than one with an extra line.
+        // Its own work among the others: there is no session of it left to draw,
+        // but what was seen of it still says how long it worked.
+        for (key, own) in own_runs {
+            let seen = sessions.remove(&key).unwrap_or_default();
+            let bars = own.into_iter().flat_map(|(subject, runs)| {
+                let series = seen.get(&subject).map(Vec::as_slice).unwrap_or_default();
+                own_work(series, &runs, from, past_end, now).blocks
+            });
+            blocks.entry(key).or_default().extend(bars);
+        }
         for ((scope, agent), mut blocks) in blocks {
             let (busy_seconds, blocked_seconds, lanes, live) = lay_out(&mut blocks, from, past_end);
             let row = OccupancyRow {
@@ -254,6 +313,9 @@ impl Engine {
                 blocked_seconds,
                 lanes,
                 live,
+                track: None,
+                working_seconds: 0,
+                tracked_seconds: 0,
             };
             match out.iter_mut().find(|s| s.name == scope) {
                 Some(existing) => existing.rows.push(row),

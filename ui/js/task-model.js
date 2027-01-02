@@ -32,6 +32,7 @@ const FAIL_KINDS = {
   blocked_timeout: "sat blocked with nobody answering",
   cost_limit: "cost more than one run may",
   dispatch_failed: "dispatch failed",
+  no_result_reported: "no result was reported",
 };
 
 export function failKindLabel(kind) {
@@ -124,8 +125,24 @@ function pendingStanding(t) {
   return { tone: "wait", text: `waiting for ${count} prerequisite${count === 1 ? "" : "s"}`, detail: null };
 }
 
+/// What a permanent agent does in its own conversation (#476): a task that
+/// nothing starts, and whose end touches no session.
+export function isDirect(t) {
+  return !!t?.direct;
+}
+
+/// The direct task its creator had open when this one was made, as a title, or
+/// `null` for a task that came from nowhere in particular.
+export function createdFrom(t, tasks) {
+  if (!t?.created_from) return null;
+  return tasks?.get?.(t.created_from)?.title || t.created_from.slice(0, 8);
+}
+
 export function standing(t) {
   if (!t) return null;
+  if (isDirect(t) && t.status === "running" && t.direct.waiting_since) {
+    return { tone: "wait", text: "waiting for an answer in its own conversation", detail: null };
+  }
   if (hasFailed(t)) {
     const f = t.failure || {};
     const attempt = f.attempt ? `attempt ${f.attempt} ` : "last attempt ";
@@ -163,17 +180,20 @@ export function relationLabel(t, tasks) {
 /// exactly this) that is not closed already and not still in intake;
 /// Reopen is for a closed one, except intake's `wontfix`, which intake
 /// decides again. A task a budget holds (`#471`) is released, not run: a run
-/// would be refused.
+/// would be refused. Direct work is only ever cancelled: that ends the task and
+/// leaves the conversation alone.
 export function taskActions(t, activeRun) {
   const active = !!activeRun;
   const intakeWontfix = t?.intake?.stage === "wontfix";
-  const held = !active && !!t?.slot_wait?.budget;
+  // Factory cannot start direct work (#476), so it offers neither.
+  const starts = !isDirect(t);
+  const held = !active && starts && !!t?.slot_wait?.budget;
   return {
-    run: !active && !held && t?.after == null,
+    run: !active && starts && !held && t?.after == null,
     release: held,
     cancel: active,
     close: !active && !!t && !isClosed(t) && t.status !== "intake",
-    reopen: !active && isClosed(t) && !intakeWontfix,
+    reopen: !active && starts && isClosed(t) && !intakeWontfix,
   };
 }
 

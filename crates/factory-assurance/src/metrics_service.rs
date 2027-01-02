@@ -1168,7 +1168,7 @@ impl<'a, P: Ports> Service<'a, P> {
         } else {
             0
         };
-        let standing = total.standing.unknown + total.standing.partial;
+        let standing = total.standing.unknown + total.standing.partial + total.direct.partial + total.direct.cost_unknown;
         if unmeasured > 0 || lower_bound > 0 || unattributed > 0 || standing > 0 {
             let known_runs = total
                 .runs
@@ -1215,7 +1215,7 @@ fn is_operations_metric(id: &str) -> bool {
 const OPERATIONS_WINDOW_DAYS: i64 = 28;
 
 fn is_usage_metric(id: &str) -> bool {
-    id == "estimate_accuracy"
+    id == "estimate_accuracy" || id.starts_with("estimate_accuracy.") || id == "tracked_work_share"
 }
 
 fn is_hours_metric(id: &str) -> bool {

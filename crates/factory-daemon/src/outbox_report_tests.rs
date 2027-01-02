@@ -52,7 +52,7 @@ impl Rig {
     }
 
     async fn task(&self, scope: &str, title: &str) -> Task {
-        let new = NewTask { title: title.into(), instructions: "true".into(), scope: Some(scope.into()), agent: Some("shell".into()), worktree: Some(false), ..Default::default() };
+        let new = NewTask { title: title.into(), instructions: "true".into(), scope: Some(scope.into()), agent: Some("shell".into()), worktree: Some(false), estimate_seconds: Some(600), ..Default::default() };
         match self.owner(Request::TaskCreate(new)).await {
             Payload::Task { task } => task,
             other => panic!("{other:?}"),
