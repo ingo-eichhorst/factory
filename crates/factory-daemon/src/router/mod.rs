@@ -113,6 +113,6 @@ mod tests {
                 assert!(seen.insert(name.clone()), "{name} has arms in two routers");
             }
         }
-        assert_eq!(seen.len(), 196);
+        assert_eq!(seen.len(), 197);
     }
 }
