@@ -1,9 +1,9 @@
 //! L4 releases intent through L3; L2 alone checks and removes owned workspaces.
 use crate::l4_service::L4Service;
-use crate::worktree::SCOPE_WORKSPACE_CAP;
+use crate::worktree::{Outcome, OwnedWorkspace, SCOPE_WORKSPACE_CAP};
 use factory_core::adapter::runtime::RuntimeStatus;
 use factory_core::error::{FactoryError, Result};
-use factory_core::task::{TaskEntry, TaskFilter, TaskStatus};
+use factory_core::task::{SessionRef, TaskEntry, TaskFilter, TaskStatus};
 use factory_core::workflow::WorkflowNodeStatus;
 use factory_kernel::WorkspaceLifetime;
 use std::path::Path;
@@ -169,6 +169,16 @@ impl L4Service<'_> {
         path: &Path,
         excluding: Option<&str>,
     ) -> Result<()> {
+        self.workspace_quiet(task_id, path, excluding, &mut Sessions::default()).await
+    }
+
+    async fn workspace_quiet(
+        &self,
+        task_id: &str,
+        path: &Path,
+        excluding: Option<&str>,
+        sessions: &mut Sessions,
+    ) -> Result<()> {
         for attempt in self.state.store.runs(task_id, u32::MAX).await? {
             if excluding == Some(attempt.id.as_str())
                 || attempt
@@ -185,8 +195,16 @@ impl L4Service<'_> {
                 ));
             }
             if let Some(session) = attempt.last_session.as_ref().or(attempt.session.as_ref()) {
-                let runtime = self.wiring.registry().runtime(&session.runtime)?;
-                if !matches!(runtime.status(session).await, Ok(RuntimeStatus::Gone)) {
+                let gone = match sessions.gone(session) {
+                    Some(gone) => gone,
+                    None => {
+                        let runtime = self.wiring.registry().runtime(&session.runtime)?;
+                        let gone = matches!(runtime.status(session).await, Ok(RuntimeStatus::Gone));
+                        sessions.answers.push((session.clone(), gone));
+                        gone
+                    }
+                };
+                if !gone {
                     return Err(FactoryError::BadRequest(format!(
                         "workspace retained: session for run {} is not confirmed gone",
                         attempt.id
@@ -197,31 +215,81 @@ impl L4Service<'_> {
         Ok(())
     }
 
-    /// Startup and periodic backstop. The admission lock protects the whole
-    /// eligibility/release interval, not just a stale snapshot of active runs.
-    /// No workflow_edit acquisition here: callers may already hold that lock.
+    /// Startup and periodic backstop, one at a time. No workflow_edit
+    /// acquisition here: callers may already hold that lock.
     pub(crate) async fn sweep_workspaces(&self) {
         if let Err(error) = self.release_closed_workspaces().await {
             tracing::warn!("workspace sweep: {error}");
         }
     }
 
+    /// Look, ask, look again. Which workspaces are over, whether their
+    /// sessions are gone and whether their trees are clean is found out
+    /// without `admission_lock`: that is most of a sweep's time, all of it
+    /// spent waiting for runtimes and `git`, and every dispatch needs the
+    /// lock. Only a workspace that passed all of it is removed under the
+    /// lock, after a second look at the store: a run admitted in between owns
+    /// its tree again, and one that came and went has a session nobody asked
+    /// about. The owner is held first, because it may be busy making a
+    /// worktree for another run.
     async fn release_closed_workspaces(&self) -> Result<()> {
-        let _admission = self.state.admission_lock.lock().await;
-        let records = self
-            .state.workspaces
-            .records()
-            .await
-            .map_err(|e| FactoryError::adapter("workspace", e))?;
-        if records.is_empty() {
+        let _sweep = self.state.workspace_sweep.lock().await;
+        let owner = &self.state.workspaces;
+        let adapter = |e| FactoryError::adapter("workspace", e);
+        let mut sessions = Sessions::default();
+        let records = owner.records().await.map_err(adapter)?;
+        let (over, completed_workflows) = self.closed_workspaces(&records, &mut sessions).await?;
+        if over.is_empty() {
             return Ok(());
+        }
+        sessions.asked_all = true;
+        for record in &over {
+            let outcomes = match crate::assignments::refusal(owner, record).await.map_err(adapter)? {
+                Some(refused) => refused,
+                None => {
+                    let owner = owner.hold().await;
+                    let _admission = self.state.admission_lock.lock().await;
+                    let (still, _) = self.closed_workspaces(std::slice::from_ref(record), &mut sessions).await?;
+                    if still.is_empty() {
+                        continue;
+                    }
+                    crate::assignments::release_held(&owner, std::slice::from_ref(&record.path)).await.map_err(adapter)?
+                }
+            };
+            self.journal_releases(outcomes).await;
+        }
+        let remaining = owner.records().await.map_err(adapter)?;
+        for id in completed_workflows {
+            if remaining
+                .iter()
+                .any(|record| record.spec.workflow_run_id.as_deref() == Some(&id))
+            {
+                continue;
+            }
+            if let Some(workflow) = self.state.workflows.mark_workspace_cleanup(&id).await? {
+                self.wiring.bus()
+                    .publish(factory_core::event::Event::WorkflowRunUpdated { run: workflow });
+            }
+        }
+        Ok(())
+    }
+
+    /// Those of `records` whose work is over and whose sessions are gone, and
+    /// the workflows among their owners.
+    async fn closed_workspaces(
+        &self,
+        records: &[OwnedWorkspace],
+        sessions: &mut Sessions,
+    ) -> Result<(Vec<OwnedWorkspace>, std::collections::BTreeSet<String>)> {
+        if records.is_empty() {
+            return Ok(Default::default());
         }
         let tasks = self.state.store.list(&TaskFilter::default()).await?;
         let active = self.state.store.active_runs().await?;
         let mut eligible = Vec::new();
         let mut completed_workflows = std::collections::BTreeSet::new();
         let mut workflow_eligibility = std::collections::BTreeMap::new();
-        for record in &records {
+        for record in records {
             // Bench workspaces are evidence, explicitly removed by bench clean.
             if record.spec.lifetime == WorkspaceLifetime::Run {
                 continue;
@@ -230,7 +298,7 @@ impl L4Service<'_> {
             let workflow = if let Some(id) = &record.spec.workflow_run_id {
                 if let Some(eligible_workflow) = workflow_eligibility.get(id) {
                     if *eligible_workflow {
-                        eligible.push(record.path.clone());
+                        eligible.push(record.clone());
                     }
                     continue;
                 }
@@ -287,7 +355,7 @@ impl L4Service<'_> {
                     for attempt in self.state.store.runs(&sibling.id, u32::MAX).await? {
                         if let Some(path) = attempt.worktree_path {
                             if self
-                                .require_workspace_quiet(&sibling.id, Path::new(&path), None)
+                                .workspace_quiet(&sibling.id, Path::new(&path), None, sessions)
                                 .await
                                 .is_err()
                             {
@@ -316,7 +384,7 @@ impl L4Service<'_> {
                     continue;
                 }
                 if self
-                    .require_workspace_quiet(&task.id, &record.path, None)
+                    .workspace_quiet(&task.id, &record.path, None, sessions)
                     .await
                     .is_err()
                 {
@@ -324,15 +392,16 @@ impl L4Service<'_> {
                 }
                 None
             };
-            eligible.push(record.path.clone());
+            eligible.push(record.clone());
             if let Some(workflow) = workflow {
                 completed_workflows.insert(workflow.id);
             }
         }
-        for (record, outcome) in crate::assignments::release(&self.state.workspaces, &eligible)
-            .await
-            .map_err(|e| FactoryError::adapter("workspace", e))?
-        {
+        Ok((eligible, completed_workflows))
+    }
+
+    async fn journal_releases(&self, outcomes: Vec<Outcome>) {
+        for (record, outcome) in outcomes {
             let (kind, description) = match outcome {
                 Ok(()) => (
                     "workspace_released",
@@ -350,23 +419,24 @@ impl L4Service<'_> {
             self.entry(&record.spec.task_id, TaskEntry::new("daemon", kind, description)
                 .with_data(serde_json::json!({ "path": record.path, "branch": record.branch, "workflow_run_id": record.spec.workflow_run_id }))).await;
         }
-        let remaining = self
-            .state.workspaces
-            .records()
-            .await
-            .map_err(|e| FactoryError::adapter("workspace", e))?;
-        for id in completed_workflows {
-            if remaining
-                .iter()
-                .any(|record| record.spec.workflow_run_id.as_deref() == Some(&id))
-            {
-                continue;
-            }
-            if let Some(workflow) = self.state.workflows.mark_workspace_cleanup(&id).await? {
-                self.wiring.bus()
-                    .publish(factory_core::event::Event::WorkflowRunUpdated { run: workflow });
-            }
-        }
-        Ok(())
+    }
+}
+
+/// What the runtimes said about the sessions a sweep asked about, each asked
+/// once. After `asked_all` nobody is asked any more: a session without an
+/// answer came up since, and is not gone.
+#[derive(Default)]
+struct Sessions {
+    answers: Vec<(SessionRef, bool)>,
+    asked_all: bool,
+}
+
+impl Sessions {
+    fn gone(&self, session: &SessionRef) -> Option<bool> {
+        self.answers
+            .iter()
+            .find(|(asked, _)| asked == session)
+            .map(|(_, gone)| *gone)
+            .or(self.asked_all.then_some(false))
     }
 }

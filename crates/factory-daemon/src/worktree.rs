@@ -14,7 +14,7 @@ use std::path::Path;
 use tokio::process::Command;
 
 mod owner;
-pub use owner::{Owner, OwnedWorkspace, SCOPE_WORKSPACE_CAP};
+pub use owner::{Held, Outcome, Owner, OwnedWorkspace, SCOPE_WORKSPACE_CAP};
 
 async fn git_output(scope_path: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     Command::new("git")

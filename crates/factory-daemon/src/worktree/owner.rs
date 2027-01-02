@@ -20,6 +20,9 @@ pub struct OwnedWorkspace {
     pub last_refusal: Option<String>,
 }
 
+/// What became of one workspace somebody asked to release.
+pub type Outcome = (OwnedWorkspace, Result<(), String>);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,7 +533,9 @@ impl Owner {
         Ok(())
     }
 
-    async fn release_one(&self, record: &OwnedWorkspace) -> Result<(), String> {
+    /// Whether `record` can be released, by reading only: the commit its
+    /// branch is at, or `None` when nothing of it is left to remove.
+    async fn releasable(&self, record: &OwnedWorkspace) -> Result<Option<String>, String> {
         self.validate_path(&record.path)?;
         if record.path.exists() {
             self.validate(record).await?;
@@ -569,7 +574,7 @@ impl Owner {
         )
         .await?;
         if exists.status.code() == Some(1) && !record.path.exists() {
-            return Ok(()); // Receipt-before-create crash, or completed release.
+            return Ok(None); // Receipt-before-create crash, or completed release.
         }
         if !exists.status.success() {
             return Err(git_error("workspace branch lookup", &exists));
@@ -623,6 +628,13 @@ impl Owner {
                 return Err("branch is checked out in another worktree; preserving it".into());
             }
         }
+        Ok(Some(String::from_utf8_lossy(&head.stdout).trim().to_string()))
+    }
+
+    async fn release_one(&self, record: &OwnedWorkspace) -> Result<(), String> {
+        let Some(head) = self.releasable(record).await? else {
+            return Ok(());
+        };
         if record.path.exists() || is_registered(&record.scope_path, &record.path).await {
             let removed = git_output(
                 &record.scope_path,
@@ -643,8 +655,8 @@ impl Owner {
             &[
                 "update-ref",
                 "-d",
-                &reference,
-                String::from_utf8_lossy(&head.stdout).trim(),
+                &format!("refs/heads/{}", record.branch),
+                &head,
             ],
         )
         .await?;
@@ -654,17 +666,52 @@ impl Owner {
         Ok(())
     }
 
-    /// L4 sends eligible identities; L2 owns all deletion and refusal receipts.
-    /// Returns only changed outcomes, avoiding a journal flood every tick.
-    pub async fn release(
-        &self,
-        paths: &[PathBuf],
-    ) -> Result<Vec<(OwnedWorkspace, Result<(), String>)>, String> {
+    /// Keep everybody else from making or removing a workspace.
+    pub async fn hold(&self) -> Held<'_> {
+        Held { owner: self, _guard: self.lock.lock().await }
+    }
+
+    /// What `release` would refuse `record` for, found out without the lock
+    /// and noted as `release` notes it; `None` when it would not. Most closed
+    /// workspaces are refused, on every sweep, and reading a large tree on a
+    /// busy host takes long: nobody who needs a workspace waits for that.
+    pub async fn refusal(&self, record: &OwnedWorkspace) -> Result<Option<Vec<Outcome>>, String> {
+        let Err(reason) = self.releasable(record).await else {
+            return Ok(None);
+        };
+        let _guard = self.lock.lock().await;
+        let mut records = self.read()?;
+        let Some(noted) = records
+            .iter_mut()
+            .find(|noted| noted.path == record.path && noted.last_refusal.as_ref() != Some(&reason))
+        else {
+            return Ok(Some(Vec::new()));
+        };
+        let outcome = (noted.clone(), Err(reason.clone()));
+        noted.last_refusal = Some(reason);
+        self.write(&records)?;
+        Ok(Some(vec![outcome]))
+    }
+
+    pub async fn release(&self, paths: &[PathBuf]) -> Result<Vec<Outcome>, String> {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
-        let _guard = self.lock.lock().await;
-        let mut records = self.read()?;
+        self.hold().await.release(paths).await
+    }
+}
+
+/// The owner, with its lock held.
+pub struct Held<'a> {
+    owner: &'a Owner,
+    _guard: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl Held<'_> {
+    /// L4 sends eligible identities; L2 owns all deletion and refusal receipts.
+    /// Returns only changed outcomes, avoiding a journal flood every tick.
+    pub async fn release(&self, paths: &[PathBuf]) -> Result<Vec<Outcome>, String> {
+        let mut records = self.owner.read()?;
         let mut outcomes = Vec::new();
         let mut kept = Vec::new();
         for mut record in records.drain(..) {
@@ -672,7 +719,7 @@ impl Owner {
                 kept.push(record);
                 continue;
             }
-            let outcome = self.release_one(&record).await;
+            let outcome = self.owner.release_one(&record).await;
             if let Err(reason) = &outcome {
                 if record.last_refusal.as_ref() != Some(reason) {
                     outcomes.push((record.clone(), outcome.clone()));
@@ -684,7 +731,7 @@ impl Owner {
             }
         }
         if !outcomes.is_empty() {
-            self.write(&kept)?;
+            self.owner.write(&kept)?;
         }
         Ok(outcomes)
     }

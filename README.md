@@ -5641,6 +5641,12 @@ daemon is down: the overdue slot fires once, late, and the journal records the
 ones after it as a single `schedule_skipped` entry with how many, the first
 and the last.
 
+Due tasks are fired by a loop of their own, apart from the watchdog, which
+sweeps workspaces and looks after standing agents and running runs: a runtime
+or a `git` that takes minutes to answer, or never does, holds up the watchdog
+and no slot. A pass of either that takes longer than a minute is in the
+daemon's log with its slowest step, and one that hangs with the step it is in.
+
 ```sh
 factory task run <id>          # a retry is just another run
 factory run list <id>          # every attempt, newest first
@@ -6757,7 +6763,9 @@ Startup after run/workflow reconciliation and each scheduler tick sweep the
 durable receipts. Unknown/manual directories are never swept; recorded legacy
 run workspaces are adopted on startup only at their exact generated run path,
 after registration, repository and branch validation (also when reused). Admission
-and owner locks serialize cleanup with new run reservations/provisioning.
+and owner locks serialize cleanup with new run reservations/provisioning. They
+are held for a removal only, after a second look at the store: whether a
+workspace can go is found out before, because no dispatch may wait for that.
 A hard **128-workspace cap per repository scope**, including retained and
 bench evidence, refuses new allocations rather than evicting live or unsaved
 work. Reuse remains available at the cap. Close and back up the retained work,

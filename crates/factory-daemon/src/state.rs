@@ -196,7 +196,15 @@ pub struct L4State {
     /// person's or the clock's account: the scheduler firing a due task, and
     /// `task.skip_next`. Each re-reads the task under it, so a slot is
     /// either fired or skipped, never both (`#106`).
+    ///
+    /// A run that ended settles its task under it too: until its retry is
+    /// queued, the task is blocked on the failure with a slot that may be due.
     pub(crate) schedule_lock: tokio::sync::Mutex<()>,
+    /// One sweep of the closed workspaces at a time. Its own lock rather than
+    /// `admission_lock`, which a sweep takes only to remove a tree: a sweep
+    /// asks runtimes and `git` about every retained workspace, and no
+    /// dispatch may wait for that.
+    pub(crate) workspace_sweep: tokio::sync::Mutex<()>,
     /// Serializes a `max_sessions` admission decision with the run it gates
     /// (`#179`): read the live counts, decide, `create_run` -- all under this
     /// one lock, so two dispatches racing for the last slot cannot both take

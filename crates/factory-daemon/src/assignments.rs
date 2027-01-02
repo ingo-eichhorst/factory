@@ -1,6 +1,6 @@
 //! L3 assignment preparation asks the L2 workspace owner to provision cwd.
 //! Conversation reset and workspace lifetime are deliberately independent.
-use crate::worktree::{OwnedWorkspace, Owner};
+use crate::worktree::{Held, Outcome, OwnedWorkspace, Owner};
 use factory_kernel::WorkspaceSpec;
 use std::path::{Path, PathBuf};
 
@@ -36,9 +36,16 @@ impl AssignmentWorkspace {
     }
 }
 
-pub async fn release(
-    owner: &Owner,
-    paths: &[PathBuf],
-) -> Result<Vec<(OwnedWorkspace, Result<(), String>)>, String> {
+pub async fn release(owner: &Owner, paths: &[PathBuf]) -> Result<Vec<Outcome>, String> {
     owner.release(paths).await
+}
+
+/// `release` for somebody who holds the owner already.
+pub async fn release_held(owner: &Held<'_>, paths: &[PathBuf]) -> Result<Vec<Outcome>, String> {
+    owner.release(paths).await
+}
+
+/// What `release` would refuse `record` for; see `Owner::refusal`.
+pub async fn refusal(owner: &Owner, record: &OwnedWorkspace) -> Result<Option<Vec<Outcome>>, String> {
+    owner.refusal(record).await
 }

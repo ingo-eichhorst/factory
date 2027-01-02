@@ -97,6 +97,8 @@ mod scenarios;
 mod signposts;
 mod standing_usage;
 mod scheduler;
+#[cfg(test)]
+mod scheduler_tests;
 mod secrets;
 mod service_observations;
 mod schedule;

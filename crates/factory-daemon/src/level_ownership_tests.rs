@@ -89,6 +89,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("verification.rs", L4),
     ("waiting.rs", L4),
     ("scheduler.rs", L4),
+    ("scheduler_tests.rs", L4),
     ("schedule.rs", L4),
     ("occupancy.rs", L4),
     ("occupancy_page.rs", Wiring), // the occupancy chart: L4 runs and liveness composed with L3's roster

@@ -312,7 +312,7 @@ impl L4Service<'_> {
         duplicate_of: Option<String>,
         asked: &Asked,
     ) -> Result<Task> {
-        let _slot = self.state.schedule_lock.lock().await;
+        let slot = self.state.schedule_lock.lock().await;
         let task = self.require(id).await?;
         if task.status == TaskStatus::Intake {
             return Err(FactoryError::BadRequest(
@@ -390,6 +390,9 @@ impl L4Service<'_> {
         )
         .await;
         self.wiring.bus().publish(factory_core::event::Event::TaskUpdated { task: updated.clone() });
+        // Closed by now, so nothing fires it -- and a sweep can take as long
+        // as `git` and the runtimes do, which no other task's slot waits for.
+        drop(slot);
         self.sweep_workspaces().await;
         // `#274`: a closed task's sandboxed conversation, if it preserved
         // one, is released the same way its worktree is -- no new sweeper,

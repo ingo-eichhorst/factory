@@ -282,9 +282,8 @@ impl L4Service<'_> {
         let _ = self.state.capacity_release_tx.send(CapacityEvent::Release(scope.to_string(), agent.to_string()));
     }
     /// The scheduler tick's own sweep, queued rather than run inline: a tick
-    /// that blocked on one slow dispatch would delay every due task it fires
-    /// afterward, the ack/run-timeout checks, and `supervise_agents` behind
-    /// it -- exactly why the due-task loop already spawns each dispatch
+    /// that blocked on one slow dispatch would delay every due task after it
+    /// -- exactly why the due-task loop already spawns each dispatch
     /// instead of awaiting it in place, and `recheck_harnesses` backgrounds
     /// itself. Going through the same channel `Release` does also means a
     /// sweep and a release can never run at once.
