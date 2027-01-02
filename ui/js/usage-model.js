@@ -145,7 +145,7 @@ export function spendCounts(row) {
   const all = runs + agents + tasks;
   const unknown = (row?.runs_unknown || 0) + (standing.unknown || 0);
   const unread = direct.unknown || 0;
-  const costUnknown = row?.runs_cost_unknown || 0;
+  const costUnknown = (row?.runs_cost_unknown || 0) + (direct.cost_unknown || 0);
   const partial = (row?.runs_partial || 0) + (standing.partial || 0) + (direct.partial || 0);
   return { runs, agents, tasks, all, unknown, unread, costUnknown, partial, costed: all - unknown - unread - costUnknown };
 }
@@ -164,6 +164,7 @@ export function standingNotes(row) {
   const direct = row?.direct || {};
   const notes = [];
   if (direct.unknown) notes.push(`${direct.unknown} direct not measured on their own`);
+  if (direct.cost_unknown) notes.push(`${direct.cost_unknown} direct without a price`);
   if (direct.partial) notes.push(`${direct.partial} direct partial`);
   if (standing.unknown) notes.push(`${standing.unknown} standing unmeasured`);
   if (standing.partial) notes.push(`${standing.partial} standing partial`);

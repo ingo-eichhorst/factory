@@ -176,7 +176,9 @@ different about it:
 - **A task the agent creates meanwhile points back** to what it had open
   (`created_from`).
 - **Work that nobody closes is closed after 24 hours without any work on it**, as
-  "no result reported", with the time at which it was last worked on.
+  "no result reported", with the time at which it was last worked on. A question
+  may wait longer than that, unless its session has been gone for 24 hours: then
+  nobody is left who could answer or close it.
 
 The agent knows all this from its guide. Claude Code, codex, pi and OpenCode take
 part. With Claude Code the daemon also hears when a turn begins, uses a

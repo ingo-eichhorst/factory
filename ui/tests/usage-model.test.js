@@ -167,6 +167,11 @@ test("a standing agent's own tasks are named beside the runs, and one without a 
   assert.equal(spendWho(row({ tasks: 2 }, { runs: 3, standing: { agents: 1 } })), "3 runs and 2 direct tasks and 1 standing agent");
   assert.deepEqual(costFigure(row()), { text: "$2.00", hasCost: true });
   assert.deepEqual(costFigure(row({ partial: 1 })), { text: "≥ $2.00", hasCost: true });
+  // Its tokens were read and have no price: that cost is in no sum.
+  const priceless = row({ cost_unknown: 1, cost_usd: 0 }, { cost_usd: 0 });
+  assert.deepEqual(costFigure(priceless), { text: "?", hasCost: false });
+  assert.deepEqual(costFigure(row({ tasks: 2, cost_unknown: 1 })), { text: "≥ $2.00", hasCost: true });
+  assert.match(taskUsageLine(priceless), /\? \(not in the sum: 1 direct without a price\)/);
   // What it used is the agent's then, which is in the sum.
   const beside = row({ unknown: 1, cost_usd: 0 }, { standing: { agents: 1, unknown: 0, partial: 0, cost_usd: 2 } });
   assert.deepEqual(costFigure(beside), { text: "$2.00", hasCost: true });

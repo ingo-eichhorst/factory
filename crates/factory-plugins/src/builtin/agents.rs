@@ -1544,6 +1544,26 @@ mod tests {
         std::fs::remove_dir_all(&standing.guides_dir).ok();
     }
 
+    /// Two instances that shared one would report as each other.
+    #[tokio::test]
+    async fn every_instance_has_a_token_file_of_its_own_tracked_or_not() {
+        let mut standing = ctx(None);
+        standing.task = None;
+        let mut guides = Vec::new();
+        for instance in [1, 2] {
+            standing.own_work = Some(OwnWork { track: TrackWork::Off, instance });
+            standing.identity_token = Some(format!("secret-{instance}"));
+            HarnessAgent::codex().launch_spec(&standing).await.unwrap();
+            guides.push((standing.token_path(), format!("secret-{instance}")));
+        }
+        assert_ne!(guides[0].0, guides[1].0);
+        for (path, secret) in guides {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), secret);
+        }
+        assert!(!standing.factory_guide().contains("work start"), "and nothing is asked of an agent nobody tracks");
+        std::fs::remove_dir_all(&standing.guides_dir).ok();
+    }
+
     #[test]
     fn the_four_harnesses_can_be_told_about_their_own_work_and_shell_cannot() {
         for agent in [HarnessAgent::claude_code(), HarnessAgent::codex(), HarnessAgent::pi(), HarnessAgent::opencode()] {

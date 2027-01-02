@@ -176,6 +176,10 @@ async fn a_start_needs_an_estimate_and_a_session_has_one_task_at_a_time() {
     let refused = rig.say("demo/watcher", WorkCall::Start { title: Some("No idea".into()), estimate_seconds: None }).await.unwrap_err();
     assert!(refused.contains("--estimate 40m") && refused.contains("working time"), "{refused}");
     assert!(rig.say("demo/watcher", WorkCall::Start { title: None, estimate_seconds: Some(60) }).await.is_err(), "and a title");
+    for seconds in [u64::MAX, i64::MAX as u64] {
+        let call = WorkCall::Start { title: Some("For ever".into()), estimate_seconds: Some(seconds) };
+        assert!(rig.say("demo/watcher", call).await.unwrap_err().contains("at most a year"));
+    }
     assert!(rig.engine.l4.store.list(&Default::default()).await.unwrap().is_empty(), "nothing was stored");
 
     rig.open("demo/watcher", "First").await;
@@ -321,13 +325,22 @@ async fn it_survives_a_restart_of_the_daemon_and_of_the_agent() {
     rig.say("demo/watcher", done("finished after all")).await.unwrap();
     assert_eq!(rig.task(&id).await.status, TaskStatus::Done);
 
-    // A start that was written down halfway is closed: nobody else would.
-    let lost = rig.open("demo/watcher", "half written").await;
-    let patch = TaskPatch { status: Some(TaskStatus::Running), ..Default::default() };
+    // An end that reached the run and not the task yet: the task gets what was reported, not a cancel.
+    let under_way = TaskPatch { status: Some(TaskStatus::Running), ..Default::default() };
+    let half = rig.open("demo/watcher", "half written").await;
     rig.say("demo/watcher", done("x")).await.unwrap();
-    rig.engine.l4.store.update(&lost, &patch).await.unwrap();
+    rig.engine.l4.store.update(&half, &under_way).await.unwrap();
     rig.engine.l4_service().settle_direct_orphans().await;
-    assert_eq!(rig.task(&lost).await.status, TaskStatus::Cancelled);
+    let task = rig.task(&half).await;
+    assert_eq!((task.status, task.result.as_deref()), (TaskStatus::Done, Some("x")));
+
+    // A start that never got as far as a run is closed: nobody else would.
+    let new = NewTask { title: "never begun".into(), scope: Some("demo".into()), estimate_seconds: Some(60), ..Default::default() };
+    let mark = factory_core::direct::DirectMark::working("demo/watcher");
+    let begun = rig.engine.l4_service().create_direct(new, mark).await.unwrap();
+    assert_eq!(rig.task(&begun.id).await.status, TaskStatus::Running);
+    rig.engine.l4_service().settle_direct_orphans().await;
+    assert_eq!(rig.task(&begun.id).await.status, TaskStatus::Cancelled);
 }
 
 /// After a day in which nobody worked on it, it is closed without a result -- at the moment it was last worked on, and
@@ -352,6 +365,27 @@ async fn work_nobody_closes_is_closed_after_a_day_without_any() {
     assert!((6..=8).contains(&worked.num_minutes()), "it ended when it was last worked on: {worked}");
     assert_eq!(rig.run(&waits).await.status, RunStatus::Running, "a question may take a weekend");
     rig.conversation_goes_on("a day").await;
+}
+
+/// A question nobody is left to answer: its agent was stopped or taken out. Its session may come back, so not at once.
+#[tokio::test]
+async fn a_question_whose_session_is_gone_for_a_day_is_closed() {
+    let rig = rig().await;
+    let now = Utc::now();
+    let mut asked = Vec::new();
+    for id in ["demo/watcher", "demo/watcher#2"] {
+        asked.push(rig.open(id, "asks").await);
+        rig.say(id, waiting("yes or no?")).await.unwrap();
+        // The record alone is not enough: a daemon on its way out writes the same.
+        rig.seen(id, RuntimeStatus::Gone, now + Duration::minutes(1)).await;
+    }
+    rig.owner(Request::AgentStop { id: "demo/watcher#2".into() }).await.unwrap();
+    let status = |task: String| { let rig = &rig; async move { rig.run(&task).await.status } };
+    rig.engine.l4_service().tend_direct_work(now + Duration::hours(CLOSE_AFTER_HOURS - 1)).await;
+    assert_eq!(status(asked[1].clone()).await, RunStatus::Running);
+    rig.engine.l4_service().tend_direct_work(now + Duration::hours(CLOSE_AFTER_HOURS + 1)).await;
+    assert_eq!(status(asked[1].clone()).await, RunStatus::Cancelled);
+    assert_eq!(status(asked[0].clone()).await, RunStatus::Running, "its session is up");
 }
 
 /// The answer to a question arrives in the conversation, where the daemon only sees that work goes on.
@@ -386,6 +420,41 @@ async fn a_wait_ends_when_the_agent_works_again() {
     assert!((9..=10).contains(&waited.num_minutes()), "until it was seen working again: {waited}");
 }
 
+/// Without hooks, as above, with an answer that came faster than the daemon looks, and once more across a restart: all it
+/// has is the record.
+#[tokio::test]
+async fn a_quick_answer_ends_a_wait_as_well() {
+    let rig = rig().await;
+    let (id, now) = (rig.open("demo/watcher", "asks").await, Utc::now());
+    rig.seen("demo/watcher", RuntimeStatus::Working, now - Duration::minutes(1)).await;
+    rig.say("demo/watcher", waiting("yes or no?")).await.unwrap();
+    for (status, seconds) in [(RuntimeStatus::Idle, 4), (RuntimeStatus::Gone, 8), (RuntimeStatus::Working, 12)] {
+        rig.seen("demo/watcher", status, now + Duration::seconds(seconds)).await;
+    }
+    rig.engine.l4_service().tend_direct_work(now + Duration::seconds(20)).await;
+    assert!(rig.task(&id).await.direct.unwrap().waiting_since.is_some(), "it may be the turn that asked");
+    rig.engine.l4_service().tend_direct_work(now + Duration::seconds(140)).await;
+    let waits = rig.run(&id).await.direct.unwrap().waits;
+    assert!((waits[0].to.expect("answered") - now).num_seconds() <= 12, "{waits:?}");
+}
+
+/// The harness says which tool was used right after `factory work waiting` ran in it. In the first turn after a restart
+/// nothing else is known of the turn yet.
+#[tokio::test]
+async fn the_hook_of_its_own_call_does_not_answer_a_question() {
+    let rig = rig().await;
+    let id = rig.open("demo/watcher", "asks").await;
+    rig.engine.l4.direct.forget_turns();
+    rig.say("demo/watcher", waiting("yes or no?")).await.unwrap();
+    for event in [TurnEvent::Tool, TurnEvent::Stop] {
+        rig.say("demo/watcher", WorkCall::Turn { event }).await.unwrap();
+        assert!(rig.task(&id).await.direct.unwrap().waiting_since.is_some(), "{event:?}");
+    }
+    // The next turn, which nobody typed for, goes on with the work.
+    rig.say("demo/watcher", WorkCall::Turn { event: TurnEvent::Tool }).await.unwrap();
+    assert!(rig.task(&id).await.direct.unwrap().waiting_since.is_none());
+}
+
 /// Once in a turn, after two minutes, and only where there is something to open.
 #[tokio::test]
 async fn an_agent_that_opens_nothing_is_reminded_once_in_a_turn() {
@@ -410,6 +479,13 @@ async fn an_agent_that_opens_nothing_is_reminded_once_in_a_turn() {
     // A turn nobody typed for counts from its first tool call.
     assert_eq!(turn("demo/watcher", Tool, 700).await, None);
     assert!(turn("demo/watcher", Tool, 830).await.is_some());
+
+    // A turn that had a task for most of its time has worked without one only since.
+    turn("demo/watcher", Prompt, -600).await;
+    rig.open("demo/watcher", "quickly done").await;
+    rig.say("demo/watcher", done("x")).await.unwrap();
+    assert_eq!(turn("demo/watcher", Tool, 30).await, None, "it has just closed its task");
+    assert!(turn("demo/watcher", Tool, 130).await.is_some());
 
     // Not with an open task, and not where nothing is tracked. With times only, the times still need one.
     rig.open("demo/watcher#2", "open").await;

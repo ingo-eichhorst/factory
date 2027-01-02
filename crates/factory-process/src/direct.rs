@@ -31,6 +31,9 @@ pub const CLOSE_AFTER_HOURS: i64 = 24;
 /// Two stretches of work this close are one: the runtime is polled, and a turn
 /// flickers between its tool calls.
 const SAME_TURN_SECONDS: i64 = 15;
+/// A session has to have been quiet this long before working again is at once
+/// an answer: a turn flickers between its tool calls.
+const QUIET_SECONDS: i64 = 20;
 /// How many finished tasks the answer to `start` looks back on.
 pub const LOOK_BACK: usize = 10;
 
@@ -104,11 +107,17 @@ impl DirectRun {
         }
     }
 
-    /// Since when nobody has worked on it, if it is neither waiting nor being
-    /// worked on: the agent stopped without closing it.
-    pub fn stale(&self, now: DateTime<Utc>) -> bool {
-        self.waiting_since().is_none()
-            && now - self.active_at >= Duration::hours(CLOSE_AFTER_HOURS)
+    /// Whether nobody has worked on it for so long that its agent is taken to
+    /// have stopped without closing it. A question may wait as long as it likes,
+    /// unless the session it was asked in is gone (`gone_since`): then nobody can
+    /// answer it, and nobody is left who could close it.
+    pub fn stale(&self, now: DateTime<Utc>, gone_since: Option<DateTime<Utc>>) -> bool {
+        let quiet_since = match (self.waiting_since(), gone_since) {
+            (None, _) => self.active_at,
+            (Some(_), Some(gone)) => self.active_at.max(gone),
+            (Some(_), None) => return false,
+        };
+        now - quiet_since >= Duration::hours(CLOSE_AFTER_HOURS)
     }
 
     fn waited(&self, until: DateTime<Utc>) -> Vec<Stretch> {
@@ -280,16 +289,57 @@ pub fn measure(
     let work = if observed { work } else { vec![(from, until)] };
     let work = minus(&work, &waited);
     let worked = seconds(&work);
-    let passed_at = estimate.and_then(|estimate| reached(&work, estimate as i64));
+    let passed_at = estimate.and_then(|estimate| reached(&work, i64::try_from(estimate).unwrap_or(i64::MAX)));
     Measured {
         worked_seconds: worked.max(0) as u64,
         waited_seconds: seconds(&clip(&waited, from, until)).max(0) as u64,
         expected_end: match (estimate, passed_at) {
-            (Some(estimate), None) => Some(until + Duration::seconds(estimate as i64 - worked)),
+            (Some(estimate), None) => after(until, estimate.saturating_sub(worked.max(0) as u64)),
             _ => None,
         },
         passed_at,
     }
+}
+
+/// `seconds` after `at`, or `None` for a moment no clock has: an estimate from
+/// before they had a limit must not take the chart down.
+pub fn after(at: DateTime<Utc>, seconds: u64) -> Option<DateTime<Utc>> {
+    at.checked_add_signed(Duration::try_seconds(i64::try_from(seconds).ok()?)?)
+}
+
+/// When a question asked at `asked` was answered, as far as the session's
+/// liveness shows it: it works again after a quiet moment. The turn that asked
+/// goes on for a little, and flickers; so after a moment too short to tell, it is
+/// an answer once it has worked for longer than that turn needs to end. A session
+/// that never paused and works on and on does not wait, whatever it said. A gap
+/// in the record is no quiet moment: the daemon leaves one when it restarts.
+/// `changes` is its liveness, ascending, with the state it was in when it asked.
+pub fn answered(changes: &[StatusChange], asked: DateTime<Utc>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let (mut quiet, mut back): (Option<DateTime<Utc>>, Option<DateTime<Utc>>) = (None, None);
+    for span in spans_from(changes, now) {
+        if span.to.is_some_and(|to| to <= asked) {
+            continue;
+        }
+        let (from, to) = (span.from.max(asked), span.to.unwrap_or(now));
+        match span.status {
+            RuntimeStatus::Working => {
+                if let Some(quiet) = quiet.take() {
+                    if (from - quiet).num_seconds() >= QUIET_SECONDS {
+                        return Some(from);
+                    }
+                    back.get_or_insert(from);
+                }
+                let since = back.unwrap_or(asked);
+                if (to - since).num_seconds() >= ANSWER_SECONDS {
+                    return Some(since);
+                }
+            }
+            _ => {
+                quiet.get_or_insert(from);
+            }
+        }
+    }
+    None
 }
 
 /// The stretches a session was seen working in `from..until`, and whether the
@@ -481,12 +531,55 @@ mod tests {
     #[test]
     fn a_task_goes_stale_after_a_day_without_work_but_not_while_it_waits() {
         let mut run = DirectRun::open("demo/helper", TrackWork::Full, at(0));
-        assert!(!run.stale(at(23 * 60)));
-        assert!(run.stale(at(24 * 60)));
+        assert!(!run.stale(at(23 * 60), None));
+        assert!(run.stale(at(24 * 60), None));
         run.wait(at(1));
-        assert!(!run.stale(at(72 * 60)), "the owner may answer after the weekend");
+        assert!(!run.stale(at(72 * 60), None), "the owner may answer after the weekend");
+        // Unless there is no session left to answer in.
+        assert!(!run.stale(at(72 * 60), Some(at(71 * 60))), "it may only be starting again");
+        assert!(run.stale(at(72 * 60), Some(at(48 * 60))));
         run.go_on(at(72 * 60));
-        assert!(!run.stale(at(72 * 60 + 1)));
+        assert!(!run.stale(at(72 * 60 + 1), None));
+    }
+
+    #[test]
+    fn a_question_is_answered_when_the_session_works_again_and_not_while_its_turn_ends() {
+        let second = |s: i64| at(0) + Duration::seconds(s);
+        let seen_at = |states: &[(i64, RuntimeStatus)]| {
+            let mut changes = seen(&states.iter().map(|(_, status)| (0, *status)).collect::<Vec<_>>());
+            for (change, (s, _)) in changes.iter_mut().zip(states) {
+                change.at = second(*s);
+            }
+            changes
+        };
+        // Asked at 0, in the middle of a turn that began a minute before.
+        let asking = (-60, Working);
+        let answered = |states: &[(i64, RuntimeStatus)], now: i64| answered(&seen_at(states), at(0), second(now));
+        assert_eq!(answered(&[asking], 30), None, "the turn that asked is ending");
+        assert_eq!(answered(&[asking, (5, Idle)], 3600), None, "nobody has answered");
+        assert_eq!(answered(&[asking, (5, Idle), (3600, Working)], 3601), Some(second(3600)));
+        // Answered after ten seconds: told from a flicker once it goes on.
+        let quick = [asking, (5, Idle), (15, Working)];
+        assert_eq!((answered(&quick, 30), answered(&quick, 134)), (None, None));
+        assert_eq!(answered(&quick, 135), Some(second(15)));
+        assert_eq!(answered(&[asking, (5, Idle), (8, Working), (12, Idle)], 3600), None, "that was the flicker");
+        // No pause at all: it works, so it does not wait.
+        assert_eq!(answered(&[asking], 120), Some(at(0)));
+        // A restart of the daemon is no quiet moment of the session's.
+        let restart = [asking, (5, Gone), (40, Working)];
+        assert_eq!((answered(&restart, 60), answered(&restart, 120)), (None, Some(at(0))));
+        // Nothing but idle was seen, because the turn was short.
+        assert_eq!(answered(&[(-60, Idle), (300, Working)], 301), Some(second(300)));
+    }
+
+    #[test]
+    fn an_estimate_beyond_any_clock_has_no_expected_end_and_breaks_nothing() {
+        let run = DirectRun::open("demo/helper", TrackWork::Full, at(0));
+        for estimate in [u64::MAX, i64::MAX as u64, i64::MAX as u64 / 1000] {
+            let measured = measure(&run, at(0), at(10), &[], Some(estimate));
+            assert_eq!((measured.worked_seconds, measured.passed_at, measured.expected_end), (600, None, None));
+            assert!(crate::task::Estimate::about(estimate).validate().is_err());
+        }
     }
 
     #[test]

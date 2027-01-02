@@ -467,6 +467,32 @@ pub fn run_usage(snapshots: &[UsageSnapshot]) -> RunUsage {
     run_usage_with_prior(snapshots, None)
 }
 
+/// What a task a standing agent opened for its own work used (#476). Its
+/// session may go on in another conversation while the task is open -- started
+/// afresh, or cleared -- and then the first is not in the newest reading any
+/// more. Each conversation counts up to the last reading that had it, which is
+/// what [`RunReading`] calls the run's and the standing agent's ledger leaves
+/// out; what the first used is in one of the two sums, and not in neither.
+pub fn direct_usage(snapshots: &[UsageSnapshot]) -> RunUsage {
+    let mut ordered = snapshots.to_vec();
+    ordered.sort_by_key(|s| s.at);
+    if let Some(begin) = ordered.iter().position(|s| s.point == SnapshotPoint::Dispatch).map(|at| at + 1) {
+        let end = begin + up_to_end(&ordered[begin..]).len();
+        let newest = ordered[begin..end].iter().rposition(|s| s.usage.is_some()).map(|at| begin + at);
+        if let Some(newest) = newest {
+            let (earlier, rest) = ordered.split_at_mut(newest);
+            let sessions = &mut rest[0].usage.as_mut().expect("found by is_some").sessions;
+            for had in earlier[begin..].iter().rev().filter_map(|s| s.usage.as_ref()).flat_map(|usage| &usage.sessions) {
+                // A process comes back under its conversation's name.
+                if !had.is_process_placeholder() && sessions.iter().all(|s| s.session_id != had.session_id) {
+                    sessions.push(had.clone());
+                }
+            }
+        }
+    }
+    run_usage(&ordered)
+}
+
 /// What a run of an agent that starts no model used (`Agent::uses_model`):
 /// nothing, once the runtime has looked at the run after its baseline and no
 /// reading of it ever saw a harness session. `None` leaves the run to
@@ -1210,7 +1236,7 @@ pub fn allocate_plan_share(
 
 // -- rolling up ---------------------------------------------------------------
 
-pub use factory_kernel::{CostGroupBy, CostReport, CostRow, StandingSpend, TokenSums};
+pub use factory_kernel::{CostGroupBy, CostReport, CostRow, DirectSpend, StandingSpend, TokenSums};
 
 /// Presentation arithmetic stays outside the plain fact schema.
 pub trait TokenSumsExt {
@@ -1258,13 +1284,16 @@ impl CostRowExt for CostRow {
     /// Count in one task a standing agent opened for its own work (#476).
     fn add_direct(&mut self, usage: Option<&RunUsage>) {
         self.direct.tasks += 1;
-        let known = usage.filter(|u| u.is_known());
-        match known.and_then(|u| sum_up(self, u).map(|usd| (usd, u.partial))) {
-            Some((usd, partial)) => {
+        let Some(u) = usage.filter(|u| u.is_known()) else {
+            self.direct.unknown += 1;
+            return;
+        };
+        match sum_up(self, u) {
+            Some(usd) => {
                 self.direct.cost_usd += usd;
-                self.direct.partial += u32::from(partial);
+                self.direct.partial += u32::from(u.partial);
             }
-            None => self.direct.unknown += 1,
+            None => self.direct.cost_unknown += 1,
         }
     }
 
@@ -1295,7 +1324,7 @@ impl CostRowExt for CostRow {
     /// Whether anything at all in this group has a measured cost: without
     /// one, `cost_usd` is the sum of nothing and not $0.00.
     fn has_cost(&self) -> bool {
-        self.runs_costed() > 0 || self.standing.agents > self.standing.unknown || self.direct.tasks > self.direct.unknown
+        self.runs_costed() > 0 || self.standing.agents > self.standing.unknown || self.direct.costed() > 0
     }
 }
 
@@ -1622,6 +1651,47 @@ mod tests {
             sampled_at: None,
             sessions,
         }
+    }
+
+    #[test]
+    fn direct_work_counts_every_conversation_up_to_its_last_reading() {
+        let one = |id: &str, tokens: u64, usd: f64| usage(vec![session(id, Some(tokens), 0, Some(usd))]);
+        let mut snapshots = vec![
+            snap(SnapshotPoint::Dispatch, 0, Some(one("a", 100, 1.0))),
+            snap(SnapshotPoint::TurnEnded, 5, Some(one("a", 150, 1.5))),
+            snap(SnapshotPoint::TurnEnded, 10, Some(one("b", 30, 0.3))),
+            // Nobody answered, and the process before its conversation was known.
+            snap(SnapshotPoint::TurnEnded, 12, None),
+            snap(SnapshotPoint::TurnEnded, 15, Some(one("proc-77", 5, 0.05))),
+            snap(SnapshotPoint::RunEnd, 20, Some(one("b", 50, 0.5))),
+        ];
+        // In whatever order they were stored.
+        snapshots.rotate_left(2);
+        let counted = direct_usage(&snapshots);
+        assert_eq!((counted.tokens.input, counted.cost_usd, counted.partial), (Some(100), Some(1.0), false));
+        assert_eq!(run_usage(&snapshots).tokens.input, Some(50), "a run with a session of its own is the newest reading alone");
+        // Gone before it was read again: a lower bound, and said so.
+        let lost = [snap(SnapshotPoint::Dispatch, 0, Some(one("a", 100, 1.0))), snap(SnapshotPoint::RunEnd, 9, Some(one("b", 50, 0.5)))];
+        assert_eq!((direct_usage(&lost).tokens.input, direct_usage(&lost).partial), (Some(50), true));
+        assert!(!direct_usage(&[]).is_known());
+    }
+
+    #[test]
+    fn direct_work_without_a_price_is_a_missing_cost_and_not_the_agents() {
+        let known = |usd: Option<f64>| {
+            direct_usage(&[
+                snap(SnapshotPoint::Dispatch, 0, Some(usage(vec![session("a", Some(0), 0, usd.map(|_| 0.0))]))),
+                snap(SnapshotPoint::RunEnd, 9, Some(usage(vec![session("a", Some(70), 0, usd)]))),
+            ])
+        };
+        let mut row = CostRow::new("total", None);
+        row.add_direct(Some(&known(None)));
+        assert_eq!((row.direct.tasks, row.direct.unknown, row.direct.cost_unknown, row.tokens.input), (1, 0, 1, 70));
+        assert!(!row.has_cost(), "? and not $0.00");
+        row.add_direct(Some(&known(Some(0.7))));
+        row.add_direct(None);
+        assert_eq!((row.direct.tasks, row.direct.unknown, row.direct.cost_unknown, row.direct.costed()), (3, 1, 1, 1));
+        assert!(row.has_cost());
     }
 
     #[test]
