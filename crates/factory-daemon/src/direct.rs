@@ -25,7 +25,8 @@ use factory_core::protocol::Request;
 use factory_core::run::{FailKind, NewRun, Run, RunPatch, RunStatus, Trigger};
 use factory_core::task::{NewTask, Task, TaskEntry, TaskPatch, TaskStatus};
 use factory_core::usage::SnapshotPoint;
-use std::collections::HashMap;
+use factory_process::direct_figures::DirectFigures;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
 /// How often a run that is being worked on has that written down. Every tick would be a write and
@@ -67,6 +68,13 @@ impl DirectState {
 struct Turn {
     since: DateTime<Utc>,
     reminded: bool,
+}
+
+/// The standing agents that are to open tasks for their own work, by scope and name.
+pub(crate) fn tracked_agents(factory: &factory_core::config::Factory) -> BTreeSet<(String, String)> {
+    let scopes = factory.config.scopes.iter();
+    let declared = scopes.flat_map(|scope| scope.declared_agents().into_iter().map(|agent| (scope.name.clone(), agent)));
+    declared.filter(|(_, agent)| agent.track_work() != TrackWork::Off).map(|(scope, agent)| (scope, agent.name())).collect()
 }
 
 /// Refuse what would start direct work again, or hand it to a session of its own.
@@ -439,6 +447,27 @@ impl L4Service<'_> {
             return;
         }
         self.entry(&run.task_id, TaskEntry::new("daemon", "working", "working on it again").in_run(&run.id)).await;
+    }
+
+    /// What standing agents did in their own conversations between two times.
+    pub(crate) async fn direct_runs(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Run>> {
+        self.state.store.direct_runs_between(from, to).await
+    }
+
+    /// Their figures for the days that end at `now`, for a scope and those under it, or for all.
+    pub(crate) async fn direct_figures(&self, scope: Option<&str>, days: i64, now: DateTime<Utc>) -> Result<DirectFigures> {
+        let factory = self.wiring.snapshot();
+        let tracked = tracked_agents(&factory);
+        let scopes: Option<BTreeSet<String>> = match scope {
+            None => None,
+            Some(name) => Some(factory.scope_tree().subtree_scopes(Some(name))?.1.iter().map(|s| s.name.clone()).collect()),
+        };
+        let who = |scope: &str, agent: &str| {
+            let scope = factory.canonical_scope_name(scope);
+            let asked_for = scopes.as_ref().is_none_or(|scopes| scopes.contains(&scope));
+            asked_for.then(|| tracked.contains(&(scope, agent.to_string())))
+        };
+        factory_process::direct_figures::read(self.state.store.as_ref(), &who, now - Duration::days(days), now).await
     }
 
     /// The open direct task of one standing session, if it has one.

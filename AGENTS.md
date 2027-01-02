@@ -17,7 +17,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     crates/factory-plugins   built-in adapters, the plugin host, the registry
     crates/factory-daemon    engine, scheduler, interfaces, the binary
     crates/factory-daemon/src/estimates.rs    L4: no task without an estimate (#476): the life of one after creation; looking one up is pure in factory-process/src/estimates.rs, and creation asks for it in one place, `creation.rs`
-    crates/factory-daemon/src/direct.rs       L4: what a standing agent does in its own conversation (#476) as a task; nothing in it may touch the session. The rules are pure in factory-process/src/direct.rs
+    crates/factory-daemon/src/direct.rs       L4: what a standing agent does in its own conversation (#476) as a task; nothing in it may touch the session. The rules are pure in factory-process/src/direct.rs, its bars in occupancy_direct.rs, its figures in direct_figures.rs
     crates/factory-daemon/src/outbox.rs       L4: every message to the owner (#463); the rules, times and words are pure in factory-process/src/owner_messages/
     crates/factory-daemon/src/outbox_manager.rs L4: the orchestrator's turn before the owner's (`manager_first:`), its decisions, the owner's answers and the standing rules; pure half in owner_messages/{manager,rules}.rs
     crates/factory-daemon/src/outbox_page.rs  L4: what the Notifications page reads of it, and its tests to a channel; the numbers are counted in factory-process/src/owner_messages/counts.rs and named in factory-assurance/src/owner_message_metrics.rs
