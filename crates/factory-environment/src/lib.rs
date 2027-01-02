@@ -13,6 +13,7 @@ pub mod declarations;
 pub mod dependencies;
 pub mod dependency_inventory;
 pub mod expiry_store;
+pub mod mail;
 pub mod observer;
 pub mod openshell;
 pub mod provision;

@@ -5,5 +5,6 @@
 //! being migrated separately; moving view code does not complete that work.
 pub mod building;
 pub mod config;
+pub mod daily_report;
 pub mod dashboard;
 pub mod operations;
