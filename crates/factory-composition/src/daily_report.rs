@@ -29,7 +29,7 @@ use factory_direction::goals::{Band, CycleReport};
 use factory_direction::policy_report::PolicyReport;
 use factory_kernel::{CostReport, DateSource, ImportantDateEntry, StatusKind};
 use factory_process::owner_messages::config::Language;
-use factory_process::owner_messages::report::{Before, Letter};
+use factory_process::owner_messages::report::{self, Before, Letter};
 use factory_process::owner_messages::{self as om, encode_segment, inbox_href, task_href, Class, OwnerMessage, SOURCE_NOTIFY};
 use factory_process::run::{Run, RunStatus};
 use factory_process::task::{Task, TaskEntry};
@@ -84,6 +84,12 @@ pub struct Pull {
 pub struct Records {
     /// The open messages that wait for the owner.
     pub needs: Option<Vec<OwnerMessage>>,
+    /// How many the manager has and has said nothing about yet.
+    pub with_manager: usize,
+    /// The titles of the open messages, by id. What the manager settled is
+    /// open for as long as its source reports it, and the journal keeps none
+    /// of its words.
+    pub titles: BTreeMap<String, String>,
     /// The messages that waited for this report. All of them are in it.
     pub noted: Vec<OwnerMessage>,
     /// How many more wait for the next one.
@@ -103,16 +109,14 @@ pub struct Records {
     pub budgets: Option<budget::Report>,
 }
 
-/// The journal kinds [`Records::decisions`] is read by. `decided` is on the
-/// task that asked, `decision` on the decision task, and `stale` says that a
-/// decision came too late to count.
+/// The journal kinds [`Records::decisions`] is read by: `decided` is on the
+/// task that asked, `decision` on the decision task.
 #[derive(Debug, Clone, Copy)]
 pub struct DecisionKinds {
     pub decided: &'static str,
     pub decision: &'static str,
-    pub stale: &'static str,
-    /// The label a decision task carries.
-    pub label: &'static str,
+    /// A decision task carries one of these labels.
+    pub labels: &'static [&'static str],
 }
 
 /// How the controls and key results stood, for the next report to compare.
@@ -372,6 +376,16 @@ impl<'a> Writer<'a> {
         (open, hidden)
     }
 
+    /// The scope something of `scope` is told or counted under: when it also
+    /// holds words of others, the first of them that may only be counted.
+    fn told_of<'s>(&self, scope: Option<&'s str>, also_of: &'s [String]) -> Option<&'s str> {
+        scope.into_iter().chain(also_of.iter().map(String::as_str)).find(|s| self.is_reduced(Some(s))).or(scope)
+    }
+
+    fn told_of_item<'s>(&self, item: &'s om::OwnerItem) -> Option<&'s str> {
+        self.told_of(item.scope.as_deref(), &item.also_of)
+    }
+
     fn hidden(&self, counts: &BTreeMap<String, usize>, page: &str, en: (&'a str, &'a str), de: (&'a str, &'a str)) -> Vec<Block> {
         let entry = |(scope, n): (&String, &usize)| {
             let title = format!("{scope}: {}", self.count(*n, en, de));
@@ -469,11 +483,12 @@ impl<'a> Writer<'a> {
         let title = self.pick("What needs you", "Was dich braucht").to_string();
         let Some(needs) = &self.day.records.needs else { return Section { title, blocks: vec![self.unread()] } };
         if needs.is_empty() {
-            return Section { title, blocks: vec![Block::Line(self.pick("Nothing.", "Nichts.").into())] };
+            let nothing = Block::Line(self.pick("Nothing.", "Nichts.").into());
+            return Section { title, blocks: std::iter::once(nothing).chain(self.with_the_manager()).collect() };
         }
         let mut sorted: Vec<&OwnerMessage> = needs.iter().collect();
         sorted.sort_by(|a, b| (a.class, a.item.since, &a.id).cmp(&(b.class, b.item.since, &b.id)));
-        let (open, hidden) = self.split(sorted, |m| m.item.scope.as_deref());
+        let (open, hidden) = self.split(sorted, |m| self.told_of_item(&m.item));
         let left = open.len().saturating_sub(self.most(NEEDS));
         let entry = |m: &OwnerMessage| {
             let urgent = if m.class == Class::Urgent { self.pick("Urgent: ", "Dringend: ") } else { "" };
@@ -486,7 +501,16 @@ impl<'a> Writer<'a> {
         let mut blocks: Vec<Block> = open.into_iter().take(self.most(NEEDS)).map(entry).collect();
         blocks.extend(self.more(left, self.link(&inbox_href(None))));
         blocks.extend(self.hidden(&hidden, "dash/inbox", ("thing is waiting", "things are waiting"), ("Sache wartet", "Dinge warten")));
+        blocks.extend(self.with_the_manager());
         Section { title, blocks }
+    }
+
+    /// What is not the owner's yet and may become so.
+    fn with_the_manager(&self) -> Option<Block> {
+        let n = self.day.records.with_manager;
+        let has = self.count(n, ("thing is with the manager", "things are with the manager"), ("Sache liegt beim Manager", "Dinge liegen beim Manager"));
+        let then = self.pick("What is not settled there comes to you.", "Was dort nicht geklärt wird, kommt zu dir.");
+        (n > 0).then(|| Block::Line(format!("{has}. {then}")))
     }
 
     // ------------------------------------------- 2. what was decided
@@ -502,6 +526,7 @@ impl<'a> Writer<'a> {
         struct Decided {
             what: String,
             scope: Option<String>,
+            also_of: Vec<String>,
             task: Option<String>,
             how: Option<String>,
             why: Option<String>,
@@ -514,39 +539,52 @@ impl<'a> Writer<'a> {
             let words = |key: &str| said(entry, key).filter(|_| self.may_tell(task));
             let how = words("answer").map(|a| format!("{}: {}", self.pick("Answer", "Antwort"), short(&a, TEXT)));
             let what = task.map_or_else(|| self.pick("A question", "Eine Frage").to_string(), |t| t.title.clone());
-            all.push((entry.at, Decided { what, scope: task.map(|t| t.scope.clone()), task: Some(id.clone()), how, why: words("reason") }));
+            let scope = task.map(|t| t.scope.clone());
+            all.push((entry.at, Decided { what, scope, also_of: Vec::new(), task: Some(id.clone()), how, why: words("reason") }));
         }
         // What is on the decision task and not on the task that asked: what
-        // the manager settled without an answer to give. An escalation is the
-        // owner's, and is in the first section; an answer that came too late
-        // decided nothing.
-        let late = |id: &str| entries.iter().any(|(_, e)| e.kind == kinds.stale && e.message.contains(id));
-        for (_, entry) in entries.iter().filter(|(id, e)| e.kind == kinds.decision && !counted.contains(id) && !late(id)) {
+        // the manager settled without an answer to give, one entry for each.
+        // An escalation is the owner's, and is in the first section; what came
+        // too late decided nothing.
+        let is_late = |entry: &TaskEntry| entry.data.as_ref().is_some_and(|d| d.get("stale").and_then(|s| s.as_bool()) == Some(true));
+        for (id, entry) in entries.iter().filter(|(_, e)| e.kind == kinds.decision && !is_late(e)) {
             let how = match said(entry, "decision").as_deref() {
                 Some("settle") => self.pick("Dealt with.", "Erledigt."),
-                Some("answer") => self.pick("Answered.", "Beantwortet."),
+                Some("answer") if !counted.contains(id) => self.pick("Answered.", "Beantwortet."),
                 _ => continue,
             };
             let items = entry.data.as_ref().and_then(|d| d.get("items")?.as_array().cloned()).unwrap_or_default();
             let field = |item: &serde_json::Value, key: &str| item.get(key).and_then(|v| v.as_str()).map(str::to_string);
             let known = |item: &serde_json::Value| field(item, "task_id").and_then(|t| self.tasks.get(t.as_str()).copied());
             let scope_of = |item: &serde_json::Value| field(item, "scope").or_else(|| known(item).map(|t| t.scope.clone()));
-            // One reason for all of them: with one among them that may only
-            // be counted, or whose scope nobody knows, it may speak of that.
-            let may_say_why = items.iter().all(|i| scope_of(i).map_or(self.may_tell(None), |s| !self.is_reduced(Some(&s))));
+            let also_of = |item: &serde_json::Value| -> Vec<String> {
+                let scopes = item.get("also_of").and_then(|v| v.as_array()).into_iter().flatten();
+                scopes.filter_map(|s| s.as_str()).map(str::to_string).collect()
+            };
+            let task_of = |item: &serde_json::Value| field(item, "task_id").filter(|t| !t.is_empty());
+            // A backup is of no scope and nobody's secret. What came from a
+            // task that is gone is of one that nobody can name any more.
+            let may_tell = |item: &serde_json::Value| match self.told_of(scope_of(item).as_deref(), &also_of(item)) {
+                Some(scope) => !self.is_reduced(Some(scope)),
+                None => task_of(item).is_none() || self.may_tell(None),
+            };
+            // One reason for all of them: with one among them that may not be
+            // told of, it may speak of that.
+            let may_say_why = items.iter().all(may_tell);
             for item in &items {
-                let task = field(item, "task_id").filter(|t| !t.is_empty());
-                let what = known(item).map_or_else(|| self.kind(field(item, "kind").as_deref().unwrap_or_default()).to_string(), |t| t.title.clone());
-                let scope = scope_of(item);
+                let title = field(item, "id").and_then(|id| self.day.records.titles.get(&id)).filter(|_| may_tell(item));
+                let what = known(item).map(|t| &t.title).or(title).cloned();
+                let what = what.unwrap_or_else(|| self.kind(field(item, "kind").as_deref().unwrap_or_default()).to_string());
                 let why = said(entry, "reason").filter(|_| may_say_why);
-                all.push((entry.at, Decided { what, scope, task, how: Some(how.into()), why }));
+                all.push((entry.at, Decided { what, scope: scope_of(item), also_of: also_of(item), task: task_of(item), how: Some(how.into()), why }));
             }
         }
         if all.is_empty() {
-            return Section { title, blocks: vec![Block::Line(self.pick("Nothing.", "Nichts.").into())] };
+            let nothing = Block::Line(self.pick("Nothing.", "Nichts.").into());
+            return Section { title, blocks: std::iter::once(nothing).chain(self.gave_up()).collect() };
         }
         all.sort_by_key(|(at, _)| *at);
-        let (open, hidden) = self.split(all, |(_, d)| d.scope.as_deref());
+        let (open, hidden) = self.split(all, |(_, d)| self.told_of(d.scope.as_deref(), &d.also_of));
         let left = open.len().saturating_sub(self.most(DECIDED));
         let entry = |(_, d): (DateTime<Utc>, Decided)| {
             let why = d.why.filter(|w| !w.trim().is_empty()).map(|w| format!("{}: {}", self.pick("Why", "Warum"), short(&w, TEXT)));
@@ -559,7 +597,18 @@ impl<'a> Writer<'a> {
         let mut blocks: Vec<Block> = open.into_iter().take(self.most(DECIDED)).map(entry).collect();
         blocks.extend(self.more(left, self.page(None, "proc/tasks")));
         blocks.extend(self.hidden(&hidden, "proc/tasks", ("decision", "decisions"), ("Entscheidung", "Entscheidungen")));
+        blocks.extend(self.gave_up());
         Section { title, blocks }
+    }
+
+    /// The manager's own runs that failed. They are no work of the owner's,
+    /// and what they were about is said where it belongs.
+    fn gave_up(&self) -> Option<Block> {
+        let failed = |run: &&Run| self.is_decision(run) && self.ended(run, RunStatus::Failed).is_some();
+        let n = self.day.records.runs.iter().flatten().filter(failed).count();
+        let said = self.count(n, ("run of the manager failed", "runs of the manager failed"), ("Lauf des Managers schlug fehl", "Läufe des Managers schlugen fehl"));
+        let then = self.pick("What was left undecided came to you.", "Was dabei offen blieb, kam zu dir.");
+        (n > 0).then(|| Block::Line(format!("{said}. {then}")))
     }
 
     // ------------------------------------------------- 3. what failed
@@ -574,13 +623,18 @@ impl<'a> Writer<'a> {
         self.tasks.get(run.task_id.as_str()).is_some_and(|t| t.bench_origin.is_some())
     }
 
+    /// The manager deciding something: what came of it is the second section.
+    fn is_decision(&self, run: &Run) -> bool {
+        self.tasks.get(run.task_id.as_str()).is_some_and(|t| self.day.kinds.labels.iter().any(|label| t.labels.contains_key(*label)))
+    }
+
     /// By task, the newest first. Fixed is what a later run of the same task
     /// did.
     fn failures(&self) -> Option<Vec<Failure<'a>>> {
         let (runs, _) = (self.day.records.runs.as_ref()?, self.day.records.tasks.as_ref()?);
         let mut by_task: BTreeMap<&str, (usize, &Run, DateTime<Utc>)> = BTreeMap::new();
         for run in runs {
-            let Some(at) = self.ended(run, RunStatus::Failed).filter(|_| !self.is_bench(run)) else { continue };
+            let Some(at) = self.ended(run, RunStatus::Failed).filter(|_| !self.is_bench(run) && !self.is_decision(run)) else { continue };
             let entry = by_task.entry(&run.task_id).or_insert((0, run, at));
             entry.0 += 1;
             if at >= entry.2 {
@@ -658,7 +712,7 @@ impl<'a> Writer<'a> {
         let mut done: Vec<_> = runs
             .iter()
             .filter_map(|run| Some((self.ended(run, RunStatus::Done)?, run, self.tasks.get(run.task_id.as_str()).copied())))
-            .filter(|(_, run, task)| !self.is_bench(run) && !task.is_some_and(|t| t.labels.contains_key(self.day.kinds.label)))
+            .filter(|(_, run, _)| !self.is_bench(run) && !self.is_decision(run))
             .collect();
         done.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
         Some(done)
@@ -956,8 +1010,9 @@ impl<'a> Writer<'a> {
     }
 
     fn noted(&self, failures: &[Failure<'_>]) -> Option<Section> {
-        let noted = self.day.records.noted.iter().filter(|m| !self.is_told(m, failures)).collect();
-        let (open, hidden) = self.split(noted, |m| m.item.scope.as_deref());
+        // What the manager left to the owner is in the first section.
+        let noted = self.day.records.noted.iter().filter(|m| !report::needs_the_owner(m) && !self.is_told(m, failures)).collect();
+        let (open, hidden) = self.split(noted, |m| self.told_of_item(&m.item));
         let mut blocks: Vec<Block> = open
             .into_iter()
             .map(|m| {

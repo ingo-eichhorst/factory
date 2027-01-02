@@ -31,8 +31,8 @@ use factory_environment::channels::{self as ch, Receipt};
 use factory_kernel::ChannelDeliveriesFact;
 use factory_process::owner_messages::config::{DailyReport, Language};
 use factory_process::owner_messages::report::{self, Before, Heard, Letter, Row, Step};
-use factory_process::owner_messages::{route, sha256_hex, Class, OwnerMessage, State};
-use std::collections::BTreeSet;
+use factory_process::owner_messages::{route, sha256_hex, OwnerMessage, State};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How many of the last days' rows are looked at.
 const ROWS: u32 = 30;
@@ -71,7 +71,12 @@ pub(crate) struct Job {
     pub(crate) reduced: BTreeSet<String>,
     /// What waits for the owner.
     pub(crate) needs: Vec<OwnerMessage>,
-    /// What waits for this report, and how much more for the next.
+    /// How much the manager has and has not decided yet.
+    pub(crate) with_manager: usize,
+    /// The titles of the open messages, by id.
+    pub(crate) titles: BTreeMap<String, String>,
+    /// What waits for this report, and how much more for the next. What of
+    /// it the manager left to the owner is in `needs` as well.
     pub(crate) noted: Vec<OwnerMessage>,
     pub(crate) noted_later: usize,
     /// How many characters it may have on this channel.
@@ -170,9 +175,15 @@ impl L4Service<'_> {
         let reduced = setup.scopes.scopes.iter().map(|s| s.name.clone()).chain(setup.sensitive.clone());
         // What is in a report that is still under way is not in this one, too.
         let under_way = |m: &OwnerMessage| rows.first().is_some_and(|last| last.has(m));
-        let open = self.state.outbox.store.known(now).await?;
-        let (waiting, others): (Vec<_>, Vec<_>) =
-            open.into_iter().filter(|m| m.is_open() && !under_way(m)).partition(|m| report::waits_for_it(m, &setup.config));
+        let mut open = self.state.outbox.store.known(now).await?;
+        open.retain(OwnerMessage::is_open);
+        let titles = open.iter().map(|m| (m.id.clone(), m.item.title.clone())).collect();
+        // Settled by it, a thing is open for as long as its source reports it.
+        let with_manager = open.iter().filter(|m| m.state == State::WithManager && m.awaits_manager()).count();
+        let needs = open.iter().filter(|m| report::needs_the_owner(m) && !under_way(m)).cloned().collect();
+        open.retain(|m| report::waits_for_it(m, &setup.config) && !under_way(m));
+        // What needs the owner is told of with that, and takes no room here.
+        let (left_to_them, waiting): (Vec<_>, Vec<_>) = open.into_iter().partition(report::needs_the_owner);
         let limit = channel.filter(|c| c.kind != ch::ChannelKind::Email).map(|_| CHAT_LIMIT);
         let room = if limit.is_some() { CHAT_NOTED_CHARS } else { NOTED_CHARS };
         let mut chars = 0;
@@ -188,6 +199,8 @@ impl L4Service<'_> {
             })
             .count();
         noted.truncate(fits.min(NOTED));
+        let noted_later = waiting.len() - noted.len();
+        noted.extend(left_to_them);
         let (since, before) = report::since(rows, day, now);
         Ok(Job {
             day,
@@ -200,10 +213,11 @@ impl L4Service<'_> {
             tz: setup.config.timezone().parse().unwrap_or(Tz::UTC),
             link_base: setup.config.link_base.clone(),
             reduced: reduced.filter(|s| setup.counts_only(Some(s), channel)).collect(),
-            // What the manager has is not the owner's yet.
-            needs: others.into_iter().filter(|m| matches!(m.class, Class::Urgent | Class::Question) && m.state != State::WithManager).collect(),
-            noted_later: waiting.len() - noted.len(),
+            needs,
+            with_manager,
+            titles,
             noted,
+            noted_later,
             limit,
         })
     }

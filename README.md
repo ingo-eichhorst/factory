@@ -1812,8 +1812,8 @@ does not decide in time. A message of class `urgent` goes to both at once.
   of it, and never stands in a list with others. Something to approve takes no
   `--option`: the owner approves and rejects it with 1 and 2.
 - **What it settles** never reaches a channel, even while its source goes on
-  reporting it: no message, no reminder. It stays in the Inbox as long as it
-  is true. What waits for a word, a question or an approval, cannot be
+  reporting it: no message, no reminder. The owner reads the reason in the
+  daily report. It stays in the Inbox as long as it is true. What waits for a word, a question or an approval, cannot be
   settled; it is answered or escalated.
 - **After `max_wait`** the owner gets it, with one line that the manager did
   not decide: a question now, an update with its next bundle. The same happens at once when the decision task ends without a
@@ -1822,8 +1822,9 @@ does not decide in time. A message of class `urgent` goes to both at once.
   to the owner on the next look.
 - **Never the manager's:** a scope under `orchestrator.exclude`, here with the
   scopes nested below it; what somebody sent with `factory notify owner`; a
-  chat's question; benchmarks; its own decision tasks, and every question its
-  own agent asks in any task. Not a word of an excluded scope gets into a
+  chat's question; benchmarks; its own decision tasks (that one of them takes
+  long is no news for the owner either), and every question its own agent asks
+  in any task. Not a word of an excluded scope gets into a
   decision task, which is stored and read by its model.
 - **Nothing is asked twice.** An agent that puts its question in other words
   while nobody has answered gets it to the owner, and not to the manager
@@ -1834,7 +1835,8 @@ does not decide in time. A message of class `urgent` goes to both at once.
 Every decision is a `decision` entry in the decision task's journal:
 `{ "decision": "answer" | "settle" | "escalate", "reason": "...", "items":
 [{ "id", "key", "kind", "scope", "task_id" }] }`, with `"stale": true` when it
-came too late.
+came too late. An item has `also_of` when its text holds words of other scopes
+too: the daily report counts it under one of those that is sensitive.
 
 #### Answering any message
 
@@ -1867,7 +1869,8 @@ comes back says what was done:
   [iMessage](#imessage-through-a-bridge-463)): a task that runs may not be
   undone. Words without a reply are never a decision.
 - On Telegram the options are **buttons** too, with ticks and Send where
-  several may be picked.
+  several may be picked. Send is in the block's `language:`, like the text
+  that says to press it.
 - Where nobody would carry it out, the message promises nothing, and a reply
   gets the link to where it can be done. So does a reply to a list, for it
   could mean anything in it.
@@ -1914,7 +1917,8 @@ message a day, at `at:` in the block's timezone, also after a quiet day: a
 missing one then means that something is wrong. It is made from Factory's own
 records, without a model and without asking anybody outside, in `language:`:
 
-1. what needs the owner, with the recommendation where there is one;
+1. what needs the owner, with the recommendation where there is one, and in
+   one line how much is still with the manager;
 2. what the orchestrator decided or settled, and why;
 3. what failed, and whether a later run of the same task succeeded;
 4. what was finished, by scope, and the pull requests the runs named.
@@ -1923,8 +1927,17 @@ records, without a model and without asking anybody outside, in `language:`:
    the deadlines of the next 14 days;
 6. what the runs since the last report cost, and the month against its limits.
 
-Each section is short and counts the rest; every entry has its link. The
-`report` messages are at the end, and a text from `factory notify` is settled
+Each section is short and counts the rest; every entry has its link.
+
+Where [the manager goes first](#the-manager-goes-first), what it settled is
+in 2. with its reason, once. What it escalated is in 1. until it is dealt
+with, whatever its class. What the owner answered is no need of theirs any
+more; the task that carries it out is under what was finished, or what
+failed. A decision that came too late is in none of them. The manager's own
+decision tasks are not in 3. and 4.: when some of them failed, a line in 2.
+says how many.
+
+The `report` messages are at the end, and a text from `factory notify` is settled
 with that; one of the Inbox stays there until its cause is gone, and is not
 in the next report again. One that a section above tells of already, such as
 a failed run, is not repeated there.

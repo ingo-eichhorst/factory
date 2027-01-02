@@ -18,7 +18,7 @@
 
 use super::config::{DailyReport, Notifications, SendTiming};
 use super::route::{Clock, RETRY_MINUTES};
-use super::{OwnerMessage, State as MessageState};
+use super::{Class, Outcome, OwnerMessage, State as MessageState};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use factory_kernel::{ChannelDelivery, DeliveryState};
 use serde::{Deserialize, Serialize};
@@ -271,12 +271,25 @@ pub fn try_again(row: &mut Row) -> bool {
 
 /// Whether `message` waits for the daily report.
 pub fn waits_for_it(message: &OwnerMessage, config: &Notifications) -> bool {
-    message.state == MessageState::Waiting && message.is_open() && config.route(message.class).send == SendTiming::DailyReport
+    message.state == MessageState::Waiting && message.is_open() && !message.is_dealt_with() && config.route(message.class).send == SendTiming::DailyReport
+}
+
+/// Whether `message` needs the owner now: by its class, or because the
+/// manager left it to them. What the manager still has does not yet, and what
+/// either of them has dealt with does not any more, though its source may go
+/// on reporting it.
+pub fn needs_the_owner(message: &OwnerMessage) -> bool {
+    let is_left_to_them = matches!(message.outcome(), Some(Outcome::Escalated { .. }));
+    message.is_open()
+        && message.state != MessageState::WithManager
+        && !message.is_dealt_with()
+        && (matches!(message.class, Class::Urgent | Class::Question) || is_left_to_them)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::at;
+    use super::super::testing::{at, item};
+    use super::super::Undecided;
     use super::*;
 
     fn config(more: &str) -> Notifications {
@@ -472,6 +485,37 @@ mod tests {
     }
 
     /// A row that an earlier version wrote, and what one says of its messages.
+    /// Whose a message is, with the manager before the owner.
+    #[test]
+    fn what_the_manager_has_or_settled_is_neither_for_the_report_nor_what_needs_the_owner() {
+        let c = config("");
+        let now = at("2026-11-02T09:00:00Z");
+        let whose = |m: &OwnerMessage| (waits_for_it(m, &c), needs_the_owner(m));
+        let new = |class| OwnerMessage::new(item("aging:r1", class), class, now);
+        let with_manager = |class| {
+            let mut m = new(class);
+            m.give_to_manager(now);
+            m
+        };
+        let after = |class, outcome| {
+            let mut m = with_manager(class);
+            m.end_turn(outcome, now);
+            m
+        };
+        let settled = || Outcome::Settled { at: now, reason: "it went through".into() };
+        let escalated = || Outcome::Escalated { at: now, handover: Default::default() };
+        let undecided = || Outcome::Undecided { at: now, because: Undecided::TimeUp };
+        let (report, update, question, urgent) = (Class::Report, Class::Update, Class::Question, Class::Urgent);
+        assert_eq!([report, update, question, urgent].map(|class| whose(&new(class))), [(true, false), (false, false), (false, true), (false, true)]);
+        assert_eq!([report, question, urgent].map(|class| whose(&with_manager(class))), [(false, false), (false, false), (false, true)], "the urgent is both's");
+        assert_eq!([report, question, urgent].map(|class| whose(&after(class, settled()))), [(false, false); 3]);
+        assert_eq!([report, update, question].map(|class| whose(&after(class, escalated()))), [(true, true), (false, true), (false, true)], "the manager says that only they can decide");
+        assert_eq!([report, update, question].map(|class| whose(&after(class, undecided()))), [(true, false), (false, false), (false, true)]);
+        // A rule made it a matter for the report after it was settled.
+        assert_eq!(whose(&OwnerMessage { class: report, ..after(urgent, settled()) }), (false, false));
+        assert_eq!(whose(&OwnerMessage { state: MessageState::Answered, ..after(question, escalated()) }), (false, false));
+    }
+
     #[test]
     fn a_row_keeps_no_words_and_an_older_one_is_read() {
         let old: Row = serde_json::from_str(r#"{"day":"2026-11-03","state":"sent","until":"2026-11-03T06:30:00Z","seen":{}}"#).unwrap();

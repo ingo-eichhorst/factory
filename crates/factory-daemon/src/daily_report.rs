@@ -24,8 +24,7 @@ use factory_process::owner_messages::report::{Letter, State};
 const KINDS: DecisionKinds = DecisionKinds {
     decided: crate::escalation::ORCHESTRATOR_DECIDED_KIND,
     decision: crate::escalation::DECISION_KIND,
-    stale: crate::escalation::DECISION_STALE_KIND,
-    label: crate::escalation::DECIDES_TASK,
+    labels: &crate::outbox_manager::DECISION_LABELS,
 };
 
 impl Engine {
@@ -50,13 +49,15 @@ impl Engine {
     /// The letter for `job`, and how things stand in it for the next one.
     async fn write_daily_report(&self, job: &Job) -> (Letter, serde_json::Value) {
         let l4 = self.l4_service();
-        let line = l4.report_line(job.since, job.now, &[KINDS.decided, KINDS.decision, KINDS.stale]).await;
+        let line = l4.report_line(job.since, job.now, &[KINDS.decided, KINDS.decision]).await;
         let pulls = line.workflows.iter().filter_map(|w| {
             let url = w.integration.as_ref()?.pr_url.as_deref()?;
             Some(Pull { scope: w.scope.clone(), title: w.definition.name.clone(), url: report::pull_requests(url).pop()? })
         });
         let mut records = Records {
             needs: Some(job.needs.clone()),
+            with_manager: job.with_manager,
+            titles: job.titles.clone(),
             noted: job.noted.clone(),
             noted_later: job.noted_later,
             pulls: pulls.collect(),

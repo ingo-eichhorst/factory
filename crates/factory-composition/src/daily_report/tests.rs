@@ -4,7 +4,7 @@ use factory_process::owner_messages::{OwnerItem, SOURCE_OPERATIONS};
 use factory_process::task::{CronSchedule, Schedule, TaskStatus};
 use serde_json::json;
 
-const KINDS: DecisionKinds = DecisionKinds { decided: "orchestrator_decided", decision: "decision", stale: "decision_stale", label: "decides.task" };
+const KINDS: DecisionKinds = DecisionKinds { decided: "orchestrator_decided", decision: "decision", labels: &["decides.run", "decides.items"] };
 
 fn at(text: &str) -> DateTime<Utc> {
     text.parse().unwrap()
@@ -477,8 +477,7 @@ fn what_the_manager_decided_is_in_it_once_from_either_record() {
             // The owner's: in the first section, not here.
             journal("d3", KINDS.decision, json!({ "decision": "escalate", "reason": "it costs money", "items": items("t3") })),
             // Too late: it decided nothing.
-            journal("d4", KINDS.decision, json!({ "decision": "answer", "reason": "late reason", "items": items("t4") })),
-            { let (t, mut e) = journal("t4", KINDS.stale, json!({})); e.message = "the answer of d4 came too late".into(); (t, e) },
+            journal("d4", KINDS.decision, json!({ "decision": "answer", "reason": "late reason", "items": items("t4"), "stale": true })),
             // Settled, and never of a task: its kind is all that is left.
             journal("d6", KINDS.decision, json!({ "decision": "settle", "reason": "it came back", "items": [{ "id": "m2", "kind": "server", "scope": "app" }] })),
             // What an entry was before it named its items.
@@ -509,6 +508,105 @@ fn one_reason_for_several_things_is_not_told_when_one_of_them_may_only_be_counte
     assert!(!reduced.to_lowercase().contains("secret"), "{reduced}");
     assert!(reduced.contains("• Deploy the site (site)\n  Dealt with.\n  https://") && reduced.contains("  Why: renewed it\n"), "{reduced}");
     assert_eq!(decided(&frame()).matches("Why: both failed").count(), 2);
+}
+
+/// As the manager's side writes them: a decision task for several updates has
+/// an entry for each, and what came too late is among them.
+#[test]
+fn several_updates_settled_in_one_task_each_have_their_reason_and_a_late_one_is_none() {
+    let of = |id: &str, more: serde_json::Value| {
+        let mut item = json!({ "id": id, "key": format!("server:{id}"), "kind": "server", "scope": "app", "task_id": null });
+        item.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        item
+    };
+    let settled = |reason: &str, items: serde_json::Value| journal("d1", KINDS.decision, json!({ "decision": "settle", "reason": reason, "items": items }));
+    let mut late = settled("too late", json!([of("m3", json!({}))]));
+    late.1.data.as_mut().unwrap()["stale"] = true.into();
+    let records = Records {
+        decisions: Some(vec![
+            settled("it answers again", json!([of("m1", json!({}))])),
+            settled("one cable for both", json!([of("m2", json!({})), of("m4", json!({}))])),
+            late,
+            settled("the next one went through", json!([of("m5", json!({ "kind": "backup", "scope": null }))])),
+            settled("a word of the books", json!([of("m6", json!({ "also_of": ["books"] }))])),
+        ]),
+        // Open still, because its source goes on reporting it.
+        titles: BTreeMap::from([("m1".to_string(), "Shop is down".to_string()), ("m6".to_string(), "A key for the books".to_string())]),
+        ..quiet()
+    };
+    let decided = |frame: &Frame| section(&written(&records, None, frame), "What the manager decided for you");
+    let all = decided(&frame());
+    assert_eq!((all.matches("• ").count(), all.matches("Why: one cable for both").count()), (5, 2), "{all}");
+    assert!(all.contains("• Shop is down (app)\n  Dealt with.\n  Why: it answers again\n") && !all.contains("too late"), "{all}");
+
+    // What is of no scope is nobody's secret. What also holds the words of one
+    // that may only be counted is counted there.
+    let reduced = decided(&Frame { reduced: BTreeSet::from(["books".to_string()]), ..frame() });
+    assert!(reduced.contains("• A backup\n  Dealt with.\n  Why: the next one went through\n"), "{reduced}");
+    assert!(reduced.contains("• books: 1 decision\n") && !reduced.contains("A key for") && !reduced.contains("a word of"), "{reduced}");
+}
+
+#[test]
+fn what_the_manager_has_is_counted_in_one_line_and_is_no_need_of_the_owners() {
+    let needs = |with_manager, needs: Vec<OwnerMessage>, language| {
+        let records = Records { needs: Some(needs), with_manager, ..quiet() };
+        let letter = written(&records, None, &Frame { language, ..frame() });
+        (letter.subject.clone(), section(&letter, if language == Language::De { "Was dich braucht" } else { "What needs you" }))
+    };
+    let (subject, said) = needs(2, Vec::new(), Language::En);
+    assert!(subject.ends_with("nothing needs you"), "{subject}");
+    assert_eq!(said, "Nothing.\n2 things are with the manager. What is not settled there comes to you.");
+    let asks = || vec![message("a", Class::Question, "site", "Which region?")];
+    let (subject, said) = needs(1, asks(), Language::De);
+    assert!(subject.ends_with("1 Sache braucht dich"), "{subject}");
+    assert!(said.ends_with("\n\n1 Sache liegt beim Manager. Was dort nicht geklärt wird, kommt zu dir."), "{said}");
+    assert!(!needs(0, asks(), Language::En).1.contains("manager"));
+}
+
+/// The manager's own work is in no section but its own, and there as a line.
+#[test]
+fn a_decision_task_that_failed_is_one_line_and_no_failure_of_the_owners() {
+    let decides = |id: &str, label: &str| Task { labels: BTreeMap::from([(label.to_string(), "x".to_string())]), ..task(id, "root", "Decide: 3 updates") };
+    let failed = |id: &str, task: &str, ended| because(run(id, task, RunStatus::Failed, ended), "the model is away");
+    let mut records = Records {
+        tasks: Some(vec![decides("d1", "decides.items"), decides("d2", "decides.run"), task("t1", "site", "Import")]),
+        runs: Some(vec![failed("r1", "d1", 90), failed("r2", "d2", 80), failed("r3", "d2", 1500)]),
+        ..quiet()
+    };
+    let letter = written(&records, None, &frame());
+    assert!(letter.text.contains("nothing was finished and nothing failed."), "{}", letter.text);
+    assert!(!letter.text.contains("Decide:") && !letter.text.contains("the model is away"), "{}", letter.text);
+    let said = "2 runs of the manager failed. What was left undecided came to you.";
+    assert_eq!(section(&letter, "What the manager decided for you"), format!("Nothing.\n{said}"));
+    records.decisions = Some(vec![journal("t1", KINDS.decided, json!({ "decision_task": "d1", "answer": "EU", "reason": "the docs say so" }))]);
+    assert!(section(&written(&records, None, &frame()), "What the manager decided for you").ends_with(&format!("\n\n{said}")));
+}
+
+/// Of class `report`, and the manager says that only the owner can decide it.
+#[test]
+fn what_the_manager_left_to_the_owner_is_what_needs_them_and_not_noted_as_well() {
+    let left = |id: &str, scope: &str| {
+        let mut left = message(id, Class::Report, scope, &format!("Run {id} takes long"));
+        let handover = om::Handover { reason: "it costs money".into(), recommend: Some("let it run".into()), ..Default::default() };
+        left.end_turn(om::Outcome::Escalated { at: ago(100), handover }, ago(100));
+        left
+    };
+    let note = message("plain", Class::Report, "site", "A plain entry");
+    let records = Records { needs: Some(vec![left("t1", "site")]), noted: vec![note.clone(), left("t1", "site")], ..quiet() };
+    let letter = written(&records, None, &frame());
+    assert!(section(&letter, "What needs you").contains("• Run t1 takes long (site)\n  text of t1\n  Recommended: let it run\n"), "{}", letter.text);
+    let noted = section(&letter, "For the record");
+    assert!(noted.contains("A plain entry") && !noted.contains("takes long"), "{noted}");
+
+    // Words of another scope in it, which this channel may only count.
+    let with_others = |mut m: OwnerMessage| {
+        m.item.also_of = vec!["books".into()];
+        m
+    };
+    let records = Records { needs: Some(vec![with_others(left("t2", "site"))]), noted: vec![with_others(note)], ..quiet() };
+    let letter = written(&records, None, &Frame { reduced: BTreeSet::from(["books".to_string()]), ..frame() });
+    assert!(section(&letter, "What needs you").starts_with("• books: 1 thing is waiting") && section(&letter, "For the record").starts_with("• books: 1 entry"), "{}", letter.text);
+    assert!(!letter.text.contains("takes long") && !letter.text.contains("A plain entry"), "{}", letter.text);
 }
 
 #[test]
@@ -545,9 +643,11 @@ fn every_section_counts_what_does_not_fit() {
 #[test]
 fn what_was_finished_is_by_scope_and_a_schedules_runs_are_only_counted() {
     let mut decides = task("d1", "site", "A decision");
-    decides.labels.insert(KINDS.label.into(), "t1".into());
+    decides.labels.insert("decides.run".into(), "r0".into());
+    let mut of_updates = task("d2", "site", "Another");
+    of_updates.labels.insert("decides.items".into(), "m1,m2".into());
     let records = Records {
-        tasks: Some(vec![task("a1", "app", "App work"), task("s1", "site", "Site work"), task("s2", "site", "More site work"), daily("n1", "site", "Nightly"), daily("n2", "ops", "Backup"), decides]),
+        tasks: Some(vec![task("a1", "app", "App work"), task("s1", "site", "Site work"), task("s2", "site", "More site work"), daily("n1", "site", "Nightly"), daily("n2", "ops", "Backup"), decides, of_updates]),
         runs: Some(vec![
             run("r1", "a1", RunStatus::Done, 50),
             run("r2", "s1", RunStatus::Done, 50),
@@ -556,6 +656,7 @@ fn what_was_finished_is_by_scope_and_a_schedules_runs_are_only_counted() {
             run("r5", "n1", RunStatus::Done, 20),
             run("r6", "n2", RunStatus::Done, 20),
             run("r7", "d1", RunStatus::Done, 20),
+            run("r10", "d2", RunStatus::Done, 20),
             run("r8", "s1", RunStatus::Done, 10),
             run("r9", "s1", RunStatus::Done, 1441),
         ]),

@@ -436,12 +436,22 @@ impl Engine {
 
     /// The attention queue's items, and the credentials it speaks of.
     async fn owner_items_of_operations(&self, now: DateTime<Utc>) -> Result<(Vec<OwnerItem>, BTreeSet<(String, String, String)>)> {
-        let report = self.operations_report(None, HealthWindow::Week, false).await?;
+        let mut report = self.operations_report(None, HealthWindow::Week, false).await?;
+        let l4 = self.l4_service();
+        // A decision that takes long ends with `max_wait` at the latest, and
+        // what it is about is the owner's then: that is what they hear.
+        let mut slow_decisions = BTreeSet::new();
+        for task in report.attention.iter().filter(|e| e.kind == ExceptionKind::Aging).filter_map(|e| e.task_id.as_ref()) {
+            if l4.is_decision_task(task).await? {
+                slow_decisions.insert(task.clone());
+            }
+        }
+        report.attention.retain(|e| e.kind != ExceptionKind::Aging || !e.task_id.as_ref().is_some_and(|t| slow_decisions.contains(t)));
         let mut turns = BTreeMap::new();
         let may_ask = [ExceptionKind::Blocked, ExceptionKind::FailedExhausted];
         for e in report.attention.iter().filter(|e| may_ask.contains(&e.kind) && e.actions.contains(&Action::Answer)) {
             let Some(run) = &e.run_id else { continue };
-            turns.insert(run.clone(), self.l4_service().asking(run, now).await?);
+            turns.insert(run.clone(), l4.asking(run, now).await?);
         }
         let suffix = factory_environment::openshell::instance_suffix(&self.factory_snapshot().config.instance.id);
         let credentials = report
