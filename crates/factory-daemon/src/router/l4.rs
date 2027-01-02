@@ -306,7 +306,7 @@ impl Engine {
                 // journal would say so twice for no reason.
                 if let Some(wait) = &task.slot_wait {
                     if let Some(hold) = &wait.account {
-                        return self.start_held(caller, &task, hold, override_wait, reason).await;
+                        return self.start_held(caller, &task, hold, (override_wait, continue_run), reason).await;
                     }
                     if let Some(budget) = &wait.budget {
                         return Err(FactoryError::BadRequest(format!(
@@ -759,13 +759,14 @@ impl Engine {
 
     /// `task.run` of a task that waits for the reset of an AI account
     /// (`#470`): refused, unless a person says to start it anyway. Then it is
-    /// tried again as it was asked for, off the request's path.
+    /// tried again as it was asked for, by the one worker that tries waiting
+    /// tasks.
     async fn start_held(
-        self: &Arc<Self>,
+        &self,
         caller: &Caller,
         task: &Task,
         hold: &factory_kernel::AccountHold,
-        anyway: bool,
+        (anyway, continue_run): (bool, bool),
         reason: Option<String>,
     ) -> Result<Payload> {
         if !anyway {
@@ -781,9 +782,13 @@ impl Engine {
                 caller.describe()
             )));
         }
+        if continue_run {
+            return Err(FactoryError::BadRequest(
+                "this task starts the way it was asked for before it had to wait; leave out --continue".into(),
+            ));
+        }
         self.l4_service().start_despite(task, hold, crate::operations::Asked::new(caller, reason)).await?;
-        let (engine, id) = (self.clone(), task.id.clone());
-        tokio::spawn(async move { engine.l4_service().try_waiting(&id).await });
+        self.l4_service().enqueue_capacity_release(&task.scope, &task.agent);
         Ok(Payload::Ok)
     }
 }

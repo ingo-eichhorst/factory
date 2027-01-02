@@ -71,7 +71,7 @@ fn a_declared_account_has_its_windows_their_age_and_who_uses_it() {
     let infrastructure = infrastructure(TWO);
     let last = [AccountReadings {
         account: "plan".into(),
-        windows: vec![window(10_080, 40.0, 4_000, -600), window(300, 95.0, 30, -5)],
+        windows: vec![window(10_080, 40.0, 4_000, -1_500), window(300, 95.0, 30, -5)],
         waiting: 2,
     }];
     let report = report(given(&infrastructure, nobody(), &last));
@@ -92,8 +92,8 @@ fn a_declared_account_has_its_windows_their_age_and_who_uses_it() {
         "the shorter first"
     );
     assert_eq!(
-        (plan.from, &plan.note, plan.agents.len()),
-        (Some(LimitsFrom::Usage), &None, 1)
+        (plan.windows[0].from, &plan.note, plan.agents.len()),
+        (LimitsFrom::Usage, &None, 1)
     );
     let wait = plan.wait.as_ref().unwrap();
     assert_eq!((wait.at_percent, wait.waiting), (90.0, 2));
@@ -120,8 +120,8 @@ fn an_account_that_was_only_seen_is_listed_as_such_and_matched_by_nobody_but_a_p
         panic!("{report:?}")
     };
     assert_eq!(
-        (&other.name, other.from),
-        (&None, Some(LimitsFrom::Observer))
+        (&other.name, other.windows[0].from),
+        (&None, LimitsFrom::Observer)
     );
     let note = other.note.as_ref().unwrap();
     assert!(
@@ -154,15 +154,15 @@ fn a_declared_account_the_observer_knows_goes_by_its_word_and_is_listed_once() {
     assert_eq!(known.accounts.len(), 2);
     let plan = &known.accounts[0];
     assert_eq!(
-        (plan.from, plan.windows[0].window.used_percent),
-        (Some(LimitsFrom::Observer), Some(99.0))
+        (plan.windows[0].from, plan.windows[0].window.used_percent),
+        (LimitsFrom::Observer, Some(99.0))
     );
     assert!(plan.wait.as_ref().unwrap().full.is_some());
     // It knows another one only, so what was told here counts.
     let other = report("account-bbbbbbbbbbbb");
     assert_eq!(
-        (other.accounts.len(), other.accounts[0].from),
-        (3, Some(LimitsFrom::Usage))
+        (other.accounts.len(), other.accounts[0].windows[0].from),
+        (3, LimitsFrom::Usage)
     );
 }
 

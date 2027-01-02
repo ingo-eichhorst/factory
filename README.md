@@ -2416,12 +2416,14 @@ it shows the accounts that agents there and below use.
 
 **Who says how full it is.** The session observer, if it has an answer about
 whole accounts, since only it sees every session on one. The `herdr` observer
-has none yet. Until then, and whenever an observer says nothing about now, it is
-what runs and standing agents here were last told, and the page says which of
-the two it is. Within a window use only grows, so of several readings of one
-window the highest stands: a session that sat idle repeats what it heard long
-ago. A reading older than five hours is called **old**, and one from before the
-window's reset says so. What nobody said is unknown, never 0 %.
+has none yet. Until then, and for every window the observer says nothing about
+now, it is what runs and standing agents here were last told, and the page says
+which of the two it is. Only sessions of the agent's own harness count, and only
+limits the observer is sure belong to them. Within a window use only grows, so
+of several readings of one window the highest stands: a session that sat idle
+repeats what it heard long ago. A reading is called **old** after a seventh of
+its window and not before five hours, so after a day for a week, and one from
+before the window's reset says so. What nobody said is unknown, never 0 %.
 
 An account the observer sees and nobody declared is listed as **not declared**,
 and a declared one that nobody ever told of says that. Factory does not guess
@@ -2437,7 +2439,9 @@ short plain word through.
 account, new runs on it wait as soon as one of its windows is 95 % full, until
 that window is reset, and then start by themselves. If several windows are full
 they wait for the last reset. Such a task is `pending`, and its card, its page
-and `factory task show` say which account it waits for and until when.
+and `factory task show` say which account it waits for and until when. Where the
+reading gets old before the reset, as for a week's window, they say that too:
+then the task starts already, unless somebody heard a newer figure.
 
 - A person can start one anyway: **Start anyway…** in the task, or `factory task
   run <id> --override-wait --reason "..."`. That is the owner's alone, counts for
@@ -2447,8 +2451,10 @@ and `factory task show` say which account it waits for and until when.
   answer that resumes a conversation.
 - Nothing waits for a figure that is unknown, old or from before a reset, and
   nothing for an observer that fails. If a provider resets a window early, the
-  last figure still stands until somebody hears a newer one from the observer,
-  or for five hours after it was last said: start the run anyway.
+  last figure still stands until somebody hears the new one or it gets old:
+  start a run anyway.
+- After a restart Factory knows what runs were told and what tasks wait for
+  already. What only a standing agent was told is unknown until it says it again.
 - The slots of a schedule that pass meanwhile become the one run after the wait.
 
 ## Knowledge

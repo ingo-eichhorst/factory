@@ -14,10 +14,10 @@ use chrono::{DateTime, Utc};
 use factory_agents::dispatch::Assignments;
 use factory_core::error::{FactoryError, Result};
 use factory_core::run::{FailKind, Run, RunPatch, RunStatus, Trigger};
-use factory_core::task::{SlotWait, Task, TaskClosure, TaskEntry, TaskPatch, TaskStatus};
+use factory_core::task::{PendingRetry, SlotWait, Task, TaskClosure, TaskEntry, TaskPatch, TaskStatus};
 use factory_core::usage::SnapshotPoint;
 use factory_kernel::{AccountHold, BudgetLimit, BudgetRelease, CostRow, Month, SpendPrice};
-use factory_process::account_wait::same_hold;
+use factory_process::account_wait::{is_fresher, same_hold};
 use factory_process::budget_hold::{self, store::BudgetReleaseStore};
 use factory_process::creation::REVIEW_STEP_LABEL;
 use factory_process::task::BudgetWait;
@@ -86,6 +86,8 @@ pub(crate) struct HeldRun {
     pub(crate) continue_from: Option<String>,
     /// How the task was closed when it was asked for, if it was.
     pub(crate) closure: Option<TaskClosure>,
+    /// How many runs the task had then. One more, and somebody else started it.
+    pub(crate) runs: u32,
 }
 
 /// What Factory starts itself because running work or the owner needs it: the
@@ -126,6 +128,15 @@ impl Holder {
         match self {
             Self::Budget(budget) => wait.budget.as_ref() == Some(budget),
             Self::Account(hold) => wait.account.as_ref().is_some_and(|held| same_hold(hold, held)),
+        }
+    }
+
+    /// The hold to write down in place of the one `wait` names, when a newer
+    /// reading stands behind it.
+    fn fresher_than(&self, wait: &SlotWait) -> Option<AccountHold> {
+        match (self, &wait.account) {
+            (Self::Account(hold), Some(held)) => is_fresher(hold, held).then(|| hold.clone()),
+            _ => None,
         }
     }
 
@@ -258,13 +269,19 @@ impl L4Service<'_> {
         let slot = self.state.schedule_lock.lock().await;
         if let Ok(Some(task)) = self.state.store.get(task_id).await {
             let before = task.slot_wait.as_ref().filter(|wait| holder.holds(wait));
-            if task.closure != asked.closure {
+            if task.closure != asked.closure || task.runs != asked.runs {
                 tracing::debug!(
                     task = task_id,
-                    "closed in the meantime, so it waits for nothing"
+                    "closed or started in the meantime, so it waits for nothing"
                 );
-            } else if before.is_some_and(|wait| holder.said_by(wait)) {
+            } else if let Some(before) = before.filter(|wait| holder.said_by(wait)) {
                 tracing::debug!(task = task_id, "{reason}");
+                if let Some(account) = holder.fresher_than(before) {
+                    let wait = SlotWait { account: Some(account), ..before.clone() };
+                    let patch = TaskPatch { slot_wait: Some(wait), ..Default::default() };
+                    let _ = self.state.store.update(task_id, &patch).await;
+                    self.publish_task(task_id).await;
+                }
             } else {
                 tracing::info!(task = task_id, "{reason}");
                 let agent = self
@@ -295,6 +312,11 @@ impl L4Service<'_> {
                 let patch = TaskPatch {
                     status: Some(TaskStatus::Pending),
                     slot_wait: Some(wait),
+                    // Its upstream released it, and this is what it waits for
+                    // now. Admission does the same for one that starts.
+                    clear_after: asked.trigger == Trigger::Dependency
+                        && task.after.is_some()
+                        && self.dependency_blockers(&task).await.is_ok_and(|open| open.is_empty()),
                     ..Default::default()
                 };
                 let _ = self.state.store.update(task_id, &patch).await;
@@ -310,8 +332,9 @@ impl L4Service<'_> {
         self.record_workflow_task_state(task_id).await;
     }
 
-    /// The run of a task that was held has begun. The slots of its schedule
-    /// that passed meanwhile are this one run, not another right after it.
+    /// A task that was held waits no more, or only for a slot. The slots of its
+    /// schedule that passed meanwhile are this one run, not another right
+    /// after it.
     pub(crate) async fn pass_held_slots(&self, task_id: &str, holder: &Holder) {
         // The lock the scheduler fires under, and the task as it is by now.
         let _slot = self.state.schedule_lock.lock().await;
@@ -345,6 +368,8 @@ impl L4Service<'_> {
         };
         let patch = TaskPatch {
             next_run_at: Some(next),
+            // A retry puts the slot it stands in front of back when it is over.
+            pending_retry: task.pending_retry.map(|retry| PendingRetry { resume_at: next, ..retry }),
             ..Default::default()
         };
         if let Err(e) = self.state.store.update(&task.id, &patch).await {

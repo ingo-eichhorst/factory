@@ -17,15 +17,17 @@ const STALE = {
 };
 
 /// One window: how full, until when, and how old that is. `at` is when the
-/// daemon answered.
-function windowRow(window, at) {
+/// daemon answered, `from` who said it, when that is not the same for all, and
+/// `limit` the percentage from which on it is full.
+function windowRow(window, at, from, limit) {
   const used = given(window.used_percent) ? `${num(window.used_percent, 0)} %` : "unknown";
   const width = given(window.used_percent) ? Math.min(100, Math.max(0, window.used_percent)) : 0;
   const [word, why] = STALE[window.state] || [];
   const parts = [];
   if (window.resets_at) parts.push(`${new Date(window.resets_at) > new Date(at) ? "resets" : "was reset"} ${timeText(window.resets_at)}`);
   parts.push(window.read_at ? `read ${esc(spanText(window.read_at, at))} ago` : "nobody said when it was read");
-  return `<div class="acct-window" data-state="${esc(window.state)}"><span class="acct-name">${esc(windowName(window.window_minutes))}</span>
+  if (from) parts.push(esc(from));
+  return `<div class="acct-window" data-state="${esc(window.state)}" data-full="${given(window.used_percent) && window.used_percent >= limit}"><span class="acct-name">${esc(windowName(window.window_minutes))}</span>
     <span class="acct-bar" aria-hidden="true"><i style="width:${width}%"></i></span><strong>${used}</strong>
     ${word ? `<span class="tag" title="${esc(why)}">${esc(word)}</span>` : ""}<div class="sub">${parts.join(" · ")}</div></div>`;
 }
@@ -36,21 +38,29 @@ const FROM = {
 };
 
 export function windowsCell(row, report) {
-  const windows = (row.windows || []).map((window) => windowRow(window, report.at)).join("");
-  const from = row.from ? `<div class="sub">${esc(FROM[row.from]?.(report.observer) || row.from)}</div>` : "";
-  const note = row.note ? `<div class="sub">${said(row.note)}</div>` : "";
+  const all = row.windows || [];
+  const said = (window) => FROM[window.from]?.(report.observer) || window.from || "";
+  const same = all.every((window) => window.from === all[0].from);
+  const windows = all.map((window) => windowRow(window, report.at, same ? "" : said(window), row.wait?.at_percent ?? 100)).join("");
+  const from = all.length && same ? `<div class="sub">${esc(said(all[0]))}</div>` : "";
+  const note = row.note ? `<div class="sub">${withCode(row.note)}</div>` : "";
   return windows + from + note;
 }
 
 /// The daemon's words, with what it puts in backticks set as code.
-const said = (text) => esc(text).replace(/`([^`]+)`/g, "<code>$1</code>");
+const withCode = (text) => esc(text).replace(/`([^`]+)`/g, "<code>$1</code>");
+
+/// When new runs start before the reset, because nobody heard a newer figure.
+function earlier(full) {
+  return new Date(full.old_at) < new Date(full.until) ? `<div class="sub">or already ${timeText(full.old_at)}, if nobody hears a newer figure</div>` : "";
+}
 
 /// Whether new runs wait for the reset, and whether they do now.
 export function waitCell(row) {
   if (!row.wait) return `<span class="sub" title="New runs start however full it is">off</span>`;
   const limit = `from ${num(row.wait.at_percent)} % on`;
   const waiting = `${row.wait.waiting} ${row.wait.waiting === 1 ? "task waits" : "tasks wait"}`;
-  if (row.wait.full) return `${stat("wait", "new runs wait", limit)}<div class="sub">until ${timeText(row.wait.full.until)} · ${waiting}</div>`;
+  if (row.wait.full) return `${stat("wait", "new runs wait", limit)}<div class="sub">until ${timeText(row.wait.full.until)} · ${waiting}</div>${earlier(row.wait.full)}`;
   return `${stat("run", "on")}<div class="sub">${esc(limit)}${row.wait.waiting ? ` · ${waiting}` : ""}</div>`;
 }
 

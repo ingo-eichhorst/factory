@@ -908,6 +908,7 @@ async fn a_task_closed_while_it_is_being_held_stays_closed() {
         due: Due::now(),
         continue_from: None,
         closure: None,
+        runs: 0,
     };
     service
         .wait_for(&task.id, asked, Holder::Budget(budget), "held".into())

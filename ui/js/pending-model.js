@@ -87,7 +87,8 @@ export function notStartedNote(t, tasks) {
   }
   const account = t.slot_wait?.account;
   if (account) {
-    return `${accountWords(account)}, so this has waited since ${formatTime(t.slot_wait.since)}. It starts by itself after the reset on ${formatTime(account.until)}. A person can start it anyway.`;
+    const earlier = Date.parse(account.old_at) < Date.parse(account.until) ? `, or already on ${formatTime(account.old_at)} if nobody hears a newer figure by then` : "";
+    return `${accountWords(account)}, so this has waited since ${formatTime(t.slot_wait.since)}. It starts by itself after the reset on ${formatTime(account.until)}${earlier}. A person can start it anyway.`;
   }
   if (t.slot_wait?.stuck) {
     return `Waiting for a slot since ${formatTime(t.slot_wait.since)}, and this will not clear by itself: ${t.slot_wait.stuck}.`;

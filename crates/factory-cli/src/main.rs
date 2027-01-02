@@ -9074,12 +9074,12 @@ fn detail(t: &Task) -> String {
         ));
     } else if let Some((wait, hold)) = t.slot_wait.as_ref().and_then(|wait| Some((wait, wait.account.as_ref()?))) {
         s.push_str(&format!(
-            "  held       {} of the {} of the AI account {} are used, since {}; starts at {}, or after `factory task run {} --override-wait --reason \"...\"`\n",
+            "  held       {} of the {} of the AI account {} are used, since {}; starts {}, or after `factory task run {} --override-wait --reason \"...\"`\n",
             hold.used(),
             factory_core::accounts::window_name(hold.window_minutes),
             hold.account,
             wait.since.to_rfc3339(),
-            hold.until.to_rfc3339(),
+            hold.ends(),
             t.id
         ));
     } else if let Some(wait) = &t.slot_wait {

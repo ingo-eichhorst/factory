@@ -13,7 +13,7 @@ import { estimateComparisonView, newestRead, runUsageView, taskUsageLine } from 
 import { boardColumn, matchesFilter, closedAt, standing, taskActions, relationLabel, failKindLabel, CLOSE_REASONS, closeBody } from "./task-model.js";
 import { agentLink, confirmDialog, fold, menu, onMenu, promptDialog, refLinks, relPath, scopeLink, setHtml, shortId, timeText } from "./ui.js";
 import { readTaskLayer, taskLayer } from "./ui-model.js";
-import { accountWords, notStartedNote, waitingLabel } from "./pending-model.js";
+import { notStartedNote, waitingLabel } from "./pending-model.js";
 import { entryChoice, numbered, pickedLines, questionState } from "./choice-model.js";
 
 export { scheduleLabel };
@@ -90,7 +90,7 @@ const ago = (iso) => timeText(iso, { relative: true });
 
 /// The one line of a card that says what matters about it now: its age, its
 /// schedule in words, or why it failed.
-function nowLine(t, column) {
+export function nowLine(t, column) {
   const s = standing(t);
   if (column === "blocked") {
     // One line on the card; the whole text is in its title and in the task.
@@ -103,11 +103,11 @@ function nowLine(t, column) {
     return { html: `${verb} · started ${ago(t.last_run_at)}` };
   }
   if (column === "waiting") {
-    if (s) return { tone: "wait", html: esc(s.text) };
-    // Standing instances hold every slot, so no slot opens until somebody acts.
     if (t.slot_wait?.budget) return { tone: "wait", html: `Held by the budget of ${esc(t.slot_wait.budget.scope)} since ${ago(t.slot_wait.since)}` };
     const account = t.slot_wait?.account;
-    if (account) return { tone: "wait", html: `${esc(accountWords(account))}: starts after ${timeText(account.until)}`, title: notStartedNote(t) };
+    if (account) return { tone: "wait", html: `Waits until ${timeText(account.until)}: ${esc(account.account)} at ${account.used_percent} %`, title: notStartedNote(t) };
+    if (s) return { tone: "wait", html: esc(s.text) };
+    // Standing instances hold every slot, so no slot opens until somebody acts.
     if (t.slot_wait?.stuck) return { tone: "fault", html: `No slot will open by itself: ${esc(t.slot_wait.stuck)}`, title: t.slot_wait.stuck };
     if (t.slot_wait) return { tone: "wait", html: `Waiting for a free slot since ${ago(t.slot_wait.since)}` };
     return { tone: "wait", html: `Due ${ago(t.next_run_at)}` };

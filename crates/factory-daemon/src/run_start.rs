@@ -65,12 +65,12 @@ impl L4Service<'_> {
         extra_upstream: Vec<UpstreamOutput>,
     ) {
         let continued = continue_from.as_ref().map(|run| run.id.clone());
-        let mut closure = None;
+        let (mut closure, mut runs) = (None, 0);
         // However it was asked for, an item still in intake is not started --
         // and not failed either, which is what a dispatch error below would
         // do to it (`#119`).
         if let Ok(Some(task)) = self.state.store.get(task_id).await {
-            closure = task.closure.clone();
+            (closure, runs) = (task.closure.clone(), task.runs);
             if task.status == TaskStatus::Intake {
                 self.entry(
                     task_id,
@@ -124,6 +124,7 @@ impl L4Service<'_> {
                 let reason = held.to_string();
                 if let Ok(Some(task)) = self.state.store.get(task_id).await {
                     let despite_account = task.slot_wait.as_ref().and_then(|w| w.despite_account.clone());
+                    let held_by = task.slot_wait.as_ref().and_then(Holder::of);
                     let this_wait = task.slot_wait.filter(|w| w.for_a_slot() && w.agent == *agent && w.scope == task.scope);
                     // The tick sweep re-tries every waiting task every few
                     // seconds; only the first hold is worth an info line.
@@ -169,6 +170,10 @@ impl L4Service<'_> {
                             )
                             .await;
                         self.entry(task_id, TaskEntry::new("daemon", "capacity_held", reason)).await;
+                        // From here on nothing says any more that it was held.
+                        if let Some(holder) = held_by {
+                            self.pass_held_slots(task_id, &holder).await;
+                        }
                         self.publish_task(task_id).await;
                     }
                 }
@@ -178,13 +183,13 @@ impl L4Service<'_> {
             // Held by a budget (`#471`): the same wait, for another reason.
             Err(ref held @ FactoryError::BudgetHeld { ref budget, ref scope, until }) => {
                 let budget = BudgetWait { id: budget.clone(), scope: scope.clone(), until };
-                let asked = HeldRun { trigger, due, continue_from: continued, closure };
+                let asked = HeldRun { trigger, due, continue_from: continued, closure, runs };
                 self.wait_for(task_id, asked, Holder::Budget(budget), held.to_string()).await;
                 return;
             }
             // And by a full window of its AI account (`#470`).
             Err(ref held @ FactoryError::AccountHeld(ref hold)) => {
-                let asked = HeldRun { trigger, due, continue_from: continued, closure };
+                let asked = HeldRun { trigger, due, continue_from: continued, closure, runs };
                 self.wait_for(task_id, asked, Holder::Account(hold.clone()), held.to_string()).await;
                 return;
             }
@@ -1009,7 +1014,7 @@ impl L4Service<'_> {
     }
     /// Start a waiting task as it is now. It may have been closed or started
     /// since the list of them was read, and then it waits for nothing.
-    pub(crate) async fn try_waiting(&self, task_id: &str) {
+    async fn try_waiting(&self, task_id: &str) {
         let Ok(Some(task)) = self.state.store.get(task_id).await else { return };
         let Some(wait) = task.slot_wait else { return };
         let continue_from = match &wait.continue_from {

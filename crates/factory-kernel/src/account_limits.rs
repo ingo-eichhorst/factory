@@ -7,11 +7,19 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
-/// How long a reading says something about now: the length of the shorter of
-/// the two windows plans have. Use only grows until a window is reset, so a
-/// full one stays full for that long, unless the provider resets it early or
-/// the plan is changed. After that nothing is held back on it.
+/// How long a reading says something about now, at the least: the length of the
+/// shorter of the two windows plans have.
 pub const OLD_AFTER: TimeDelta = TimeDelta::hours(5);
+
+/// The same for a window of this length: a seventh of it, so a day for a week.
+/// Use only grows until a window is reset, so a full one stays full, unless
+/// the provider resets it early or the plan is changed. Once the reading is
+/// old, nothing is held back on it.
+pub fn old_after(window_minutes: Option<u32>) -> TimeDelta {
+    OLD_AFTER.max(TimeDelta::minutes(
+        i64::from(window_minutes.unwrap_or(0)) / 7,
+    ))
+}
 
 /// One window of an account's plan, as last read. Each part is absent when
 /// nobody said it, never zero.
@@ -49,7 +57,7 @@ impl AccountWindow {
         };
         if resets_at <= now {
             WindowState::Reset
-        } else if now - read_at >= OLD_AFTER {
+        } else if now - read_at >= old_after(self.window_minutes) {
             WindowState::Old
         } else {
             WindowState::Current
@@ -68,11 +76,36 @@ pub struct AccountHold {
     pub used_percent: u32,
     /// When the window is reset.
     pub until: DateTime<Utc>,
+    /// When the reading it rests on is old, and holds nothing any more unless
+    /// somebody heard a newer one.
+    pub old_at: DateTime<Utc>,
 }
 
 impl AccountHold {
     pub fn used(&self) -> String {
         format!("{} %", self.used_percent)
+    }
+
+    /// When new runs start again, in words: at the reset, or before it when
+    /// the reading gets old first.
+    pub fn ends(&self) -> String {
+        let at = |at: DateTime<Utc>| at.format("%Y-%m-%d %H:%M UTC").to_string();
+        if self.old_at < self.until {
+            let (reset, old) = (at(self.until), at(self.old_at));
+            format!("at {reset}, or already at {old} if nobody hears a newer figure by then")
+        } else {
+            format!("at {}", at(self.until))
+        }
+    }
+
+    /// The reading it rests on.
+    pub fn window(&self) -> AccountWindow {
+        AccountWindow {
+            window_minutes: self.window_minutes,
+            used_percent: Some(f64::from(self.used_percent)),
+            resets_at: Some(self.until),
+            read_at: Some(self.old_at - old_after(self.window_minutes)),
+        }
     }
 }
 
@@ -152,10 +185,39 @@ mod tests {
         ] {
             assert_eq!(unknown, WindowState::Unknown);
         }
+        assert_eq!(but(|w, _| w.window_minutes = None), WindowState::Current);
+        let week = |hours: i64| AccountWindow {
+            window_minutes: Some(10_080),
+            resets_at: Some(now + TimeDelta::days(3)),
+            read_at: Some(now - TimeDelta::hours(hours)),
+            ..window.clone()
+        };
         assert_eq!(
-            but(|w, _| w.window_minutes = None),
-            WindowState::Current,
-            "its length changes nothing"
+            [23, 24].map(|hours| week(hours).state(now)),
+            [WindowState::Current, WindowState::Old],
+            "a longer window fills slower"
+        );
+    }
+
+    #[test]
+    fn a_hold_says_when_it_ends_although_the_reset_is_later() {
+        let now: DateTime<Utc> = "2027-01-02T12:00:00Z".parse().unwrap();
+        let hold = |until: i64, old_at: i64| AccountHold {
+            account: "plan".into(),
+            window_minutes: Some(10_080),
+            used_percent: 97,
+            until: now + TimeDelta::hours(until),
+            old_at: now + TimeDelta::hours(old_at),
+        };
+        assert_eq!(hold(3, 24).ends(), "at 2027-01-02 15:00 UTC");
+        assert_eq!(
+            hold(96, 24).ends(),
+            "at 2027-01-06 12:00 UTC, or already at 2027-01-03 12:00 UTC if nobody hears a newer figure by then"
+        );
+        let window = hold(96, 24).window();
+        assert_eq!(
+            (window.read_at, window.state(now)),
+            (Some(now), WindowState::Current)
         );
     }
 }

@@ -64,8 +64,8 @@ pub enum FactoryError {
     /// declaration allows (#470). Like `BudgetHeld` it leaves the task
     /// `Pending`: the window is reset, or a person starts the run anyway.
     #[error(
-        "waiting for the AI account {}: {} of its {} are used; new runs on it start again at {}, or when a person starts one anyway",
-        .0.account, .0.used(), crate::window_name(.0.window_minutes), .0.until.format("%Y-%m-%d %H:%M UTC")
+        "waiting for the AI account {}: {} of its {} are used; new runs on it start again {}, or when a person starts one anyway",
+        .0.account, .0.used(), crate::window_name(.0.window_minutes), .0.ends()
     )]
     AccountHeld(crate::AccountHold),
 

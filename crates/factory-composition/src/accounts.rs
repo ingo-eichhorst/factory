@@ -50,9 +50,6 @@ pub struct AccountRow {
     pub agents: Vec<AccountAgent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<WindowRow>,
-    /// Who said `windows`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from: Option<LimitsFrom>,
     /// Why there are none, or what to do about the row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -73,6 +70,7 @@ pub struct WindowRow {
     #[serde(flatten)]
     pub window: AccountWindow,
     pub state: WindowState,
+    pub from: LimitsFrom,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,21 +144,19 @@ fn declared_row(provider: &Provider, seen: &[AccountStanding], given: &Given) ->
         .as_ref()
         .and_then(|name| seen.iter().find(|s| s.account == *name));
     let readings = given.last.iter().find(|r| r.account == provider.name);
-    let limits = limits(
+    let windows = limits(
         told,
         readings.map(|r| r.windows.clone()).unwrap_or_default(),
         given.at,
     );
-    let note = match (provider.kind, &limits, &provider.observer_account) {
-        (_, Some(_), _) => None,
+    let note = match (provider.kind, windows.is_empty(), &provider.observer_account) {
+        (_, false, _) => None,
         (ProviderKind::ApiKey, ..) => Some("Paid by use, so there is no window to fill.".into()),
-        (_, None, Some(name)) if told.is_none() && given.told.value.is_some() => {
+        (_, _, Some(name)) if told.is_none() && given.told.value.is_some() => {
             Some(format!("Declared and never seen: the observer knows no account {name}, and no run or standing agent was told its limits."))
         }
-        (_, None, _) => Some("Declared and never seen: no run or standing agent was told its limits so far.".into()),
+        _ => Some("Declared and never seen: no run or standing agent was told its limits so far.".into()),
     };
-    let (from, windows) =
-        limits.map_or((None, Vec::new()), |(from, windows)| (Some(from), windows));
     AccountRow {
         name: Some(provider.name.clone()),
         reference: provider.observer_account.clone(),
@@ -177,15 +173,12 @@ fn declared_row(provider: &Provider, seen: &[AccountStanding], given: &Given) ->
             waiting: readings.map_or(0, |r| r.waiting),
         }),
         windows: rows(windows, given.at),
-        from,
         note,
     }
 }
 
 fn seen_row(standing: &AccountStanding, given: &Given) -> AccountRow {
-    let windows = limits(Some(standing), Vec::new(), given.at)
-        .map(|(_, windows)| windows)
-        .unwrap_or_default();
+    let windows = limits(Some(standing), Vec::new(), given.at);
     // Which one it is only a person can say, so this is a hint and no match.
     let mut alike = given.infrastructure.providers.iter().filter(|provider| {
         let vendor = standing.provider.as_deref().unwrap_or_default();
@@ -204,7 +197,6 @@ fn seen_row(standing: &AccountStanding, given: &Given) -> AccountRow {
         kind: None,
         plan: standing.plan_type.clone(),
         agents: Vec::new(),
-        from: (!windows.is_empty()).then_some(LimitsFrom::Observer),
         windows: rows(windows, given.at),
         note: Some(format!(
             "Seen and not declared. {it}, give that one `observer_account: {}` in `infrastructure.providers`.",
@@ -215,13 +207,14 @@ fn seen_row(standing: &AccountStanding, given: &Given) -> AccountRow {
 }
 
 /// The shorter window first.
-fn rows(mut windows: Vec<AccountWindow>, now: DateTime<Utc>) -> Vec<WindowRow> {
-    windows.sort_by_key(|window| window.window_minutes.unwrap_or(u32::MAX));
+fn rows(mut windows: Vec<(LimitsFrom, AccountWindow)>, now: DateTime<Utc>) -> Vec<WindowRow> {
+    windows.sort_by_key(|(_, window)| window.window_minutes.unwrap_or(u32::MAX));
     windows
         .into_iter()
-        .map(|window| WindowRow {
+        .map(|(from, window)| WindowRow {
             state: window.state(now),
             window,
+            from,
         })
         .collect()
 }

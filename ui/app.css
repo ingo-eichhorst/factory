@@ -723,8 +723,9 @@ table.accounts td { vertical-align: top; max-width: 52ch; }
 .acct-window .tag { justify-self: start; }
 .acct-bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .acct-bar i { display: block; height: 100%; background: var(--run); }
+.acct-window[data-full="true"] .acct-bar i { background: var(--wait); }
 .acct-window:not([data-state="current"]) .acct-bar i { background: var(--muted); }
-@media (max-width: 900px) { table.accounts td { max-width: none; } table.accounts td > strong ~ .sub { margin-left: 0; } table.stack.accounts td > .acct-window + .sub { margin-left: 0; } }
+@media (max-width: 900px) { table.accounts td { max-width: none; } table.accounts td > strong ~ .sub { margin-left: 0; } table.stack.accounts td > .acct-window ~ .sub { margin-left: 0; } }
 /* The fetch failed. Its own element rather than text put over a note, so the
    notes that hold whether or not it worked go on saying so beside it. */
 .env-note.bad { border-color: var(--fault); background: var(--fault-wash); color: var(--ink); }

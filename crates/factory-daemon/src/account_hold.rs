@@ -83,8 +83,12 @@ impl L4Service<'_> {
                 Vec::new()
             }
         };
-        let (_, windows) = limits(told.as_ref(), last, now)?;
-        full(&account.name, at_percent, &windows, now)
+        full(
+            &account.name,
+            at_percent,
+            &limits(told.as_ref(), last, now),
+            now,
+        )
     }
 
     /// A person starts a task that waits for `hold` anyway. It counts for this

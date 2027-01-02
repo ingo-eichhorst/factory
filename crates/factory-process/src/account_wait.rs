@@ -6,14 +6,14 @@
 //! what is not known, is old or was reset since holds nothing back, and a
 //! person's word goes first.
 use crate::store::TaskStore;
-use crate::task::{TaskFilter, TaskStatus};
+use crate::task::{SlotWait, TaskFilter, TaskStatus};
 use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use factory_kernel::session_observation::AccountStanding;
 use factory_kernel::session_usage::{RateLimitWindow, SessionUsage};
 use factory_kernel::{
-    AccountHold, AccountReadings, AccountReadingsFact, AccountWindow, FactProvider, FactoryError,
-    Provide, Result, WindowState, L4, OLD_AFTER,
+    old_after, AccountHold, AccountReadings, AccountReadingsFact, AccountWindow, FactProvider,
+    FactoryError, Provide, Result, WindowState, L4,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -33,23 +33,28 @@ pub enum LimitsFrom {
     Usage,
 }
 
-/// The reading of an account that counts: the observer's as long as it says
-/// something about now, and otherwise the last one Factory came by itself.
+/// The readings of an account that count, and who said each. For every window:
+/// the observer's word while it says something about now, else the last one
+/// Factory came by itself, else whatever there is to show.
 pub fn limits(
     told: Option<&AccountStanding>,
-    last: Vec<AccountWindow>,
+    mut last: Vec<AccountWindow>,
     now: DateTime<Utc>,
-) -> Option<(LimitsFrom, Vec<AccountWindow>)> {
-    let told = told.map(windows).unwrap_or_default();
-    let current =
-        |windows: &[AccountWindow]| windows.iter().any(|w| w.state(now) == WindowState::Current);
-    if !told.is_empty() && (current(&told) || !current(&last)) {
-        Some((LimitsFrom::Observer, told))
-    } else if !last.is_empty() {
-        Some((LimitsFrom::Usage, last))
-    } else {
-        None
+) -> Vec<(LimitsFrom, AccountWindow)> {
+    let current = |window: &AccountWindow| window.state(now) == WindowState::Current;
+    let mut counts = Vec::new();
+    for window in told.map(windows).unwrap_or_default() {
+        let own = last
+            .iter()
+            .position(|own| own.window_minutes == window.window_minutes)
+            .map(|at| last.remove(at));
+        counts.push(match own {
+            Some(own) if current(&own) && !current(&window) => (LimitsFrom::Usage, own),
+            _ => (LimitsFrom::Observer, window),
+        });
     }
+    counts.extend(last.into_iter().map(|own| (LimitsFrom::Usage, own)));
+    counts
 }
 
 fn windows(told: &AccountStanding) -> Vec<AccountWindow> {
@@ -73,11 +78,12 @@ fn moment(text: &str) -> Option<DateTime<Utc>> {
 pub fn full(
     account: &str,
     at_percent: f64,
-    windows: &[AccountWindow],
+    windows: &[(LimitsFrom, AccountWindow)],
     now: DateTime<Utc>,
 ) -> Option<AccountHold> {
     windows
         .iter()
+        .map(|(_, window)| window)
         .filter(|window| window.state(now) == WindowState::Current)
         .filter_map(|window| {
             let used = window.used_percent.filter(|used| *used >= at_percent)?;
@@ -86,6 +92,7 @@ pub fn full(
                 window_minutes: window.window_minutes,
                 used_percent: used.round() as u32,
                 until: window.resets_at?,
+                old_at: window.read_at? + old_after(window.window_minutes),
             })
         })
         .max_by_key(|hold| hold.until)
@@ -99,20 +106,37 @@ pub fn same_hold(new: &AccountHold, before: &AccountHold) -> bool {
         && (new.until - before.until).abs() <= SAME_RESET
 }
 
+/// Whether the hold a task waits for is to be written down again although it is
+/// the same one: a newer reading stands behind it, so it may last longer.
+pub fn is_fresher(new: &AccountHold, before: &AccountHold) -> bool {
+    new.old_at - before.old_at >= SAME_RESET
+}
+
 /// The limits runs and standing agents were last told, by declared account.
 /// One window per length, as plans have them.
 #[derive(Debug, Default)]
 pub struct LastLimits(BTreeMap<String, Vec<AccountWindow>>);
 
 impl LastLimits {
-    /// What one answer about a session's use says of `account`. `asked` stands
-    /// in when it does not say when it was read.
-    pub fn note(&mut self, account: &str, usage: &SessionUsage, asked: DateTime<Utc>) {
+    /// What one answer about a session's use says of `account`, which the
+    /// session's own `harness` is on. Another harness started inside it may be
+    /// on another account, and a limit the observer is not sure of is not
+    /// known. `asked` stands in when it does not say when it was read.
+    pub fn note(
+        &mut self,
+        account: &str,
+        harness: &str,
+        usage: &SessionUsage,
+        asked: DateTime<Utc>,
+    ) {
         let read_at = usage.sampled_at.unwrap_or(asked);
+        let sure = |quality: &Option<String>| quality.as_ref().is_none_or(|q| q == "confirmed");
         let told = usage
             .sessions
             .iter()
-            .filter_map(|session| session.rate_limit.as_ref());
+            .filter(|session| session.adapter.as_ref().is_none_or(|seen| seen == harness))
+            .filter_map(|session| session.rate_limit.as_ref())
+            .filter(|limit| sure(&limit.attribution_quality));
         for window in told.flat_map(|limit| &limit.windows) {
             let (Some(minutes), Some(used), Some(resets_at)) = (
                 window.window_minutes,
@@ -132,12 +156,19 @@ impl LastLimits {
                 resets_at: Some(resets_at),
                 read_at: Some(read_at),
             };
-            let known = self.0.entry(account.to_string()).or_default();
-            match known.iter_mut().find(|w| w.window_minutes == Some(minutes)) {
-                Some(before) if replaces(&new, before) => *before = new,
-                Some(_) => {}
-                None => known.push(new),
-            }
+            self.take(account, new);
+        }
+    }
+
+    fn take(&mut self, account: &str, new: AccountWindow) {
+        let known = self.0.entry(account.to_string()).or_default();
+        match known
+            .iter_mut()
+            .find(|window| window.window_minutes == new.window_minutes)
+        {
+            Some(before) if replaces(&new, before) => *before = new,
+            Some(_) => {}
+            None => known.push(new),
         }
     }
 }
@@ -146,8 +177,9 @@ impl LastLimits {
 /// have, and a day.
 const LOOK_BACK: TimeDelta = TimeDelta::days(8);
 
-/// What L4 keeps of the accounts' limits. In memory: filled from the stored
-/// snapshots of runs when first asked, and from then on as readings come.
+/// What L4 keeps of the accounts' limits. In memory: filled when first asked
+/// from the stored snapshots of runs and from what tasks wait for already, and
+/// from then on as readings come.
 #[derive(Default)]
 pub struct KnownLimits(Mutex<Known>);
 
@@ -162,10 +194,16 @@ impl KnownLimits {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Somebody was told what a session on `account` used.
-    pub fn note(&self, account: Option<&str>, usage: Option<&SessionUsage>, asked: DateTime<Utc>) {
+    /// Somebody was told what a session of `harness` on `account` used.
+    pub fn note(
+        &self,
+        account: Option<&str>,
+        harness: &str,
+        usage: Option<&SessionUsage>,
+        asked: DateTime<Utc>,
+    ) {
         if let (Some(account), Some(usage)) = (account, usage) {
-            self.held().last.note(account, usage, asked);
+            self.held().last.note(account, harness, usage, asked);
         }
     }
 
@@ -191,20 +229,40 @@ impl KnownLimits {
             .await?
         {
             if let Some(account) = run.provider_account {
-                stored.push((account, tasks.usage_snapshots(&run.id).await?));
+                let snapshots = tasks.usage_snapshots(&run.id).await?;
+                stored.push((account, run.adapter, snapshots));
             }
         }
+        // What a standing agent was told is stored nowhere else.
+        let waits = waiting(tasks).await?;
         let mut known = self.held();
-        for (account, snapshots) in &stored {
+        for (account, harness, snapshots) in &stored {
             for snapshot in snapshots {
                 if let Some(usage) = &snapshot.usage {
-                    known.last.note(account, usage, snapshot.at);
+                    known.last.note(account, harness, usage, snapshot.at);
                 }
             }
+        }
+        for hold in waits {
+            known.last.take(&hold.account, hold.window());
         }
         known.read_back = true;
         Ok(())
     }
+}
+
+/// What each task that waits for an account's reset waits for.
+async fn waiting(tasks: &dyn TaskStore) -> Result<Vec<AccountHold>> {
+    let pending = TaskFilter {
+        status: Some(TaskStatus::Pending),
+        ..Default::default()
+    };
+    let held = |wait: Option<SlotWait>| wait.and_then(|wait| wait.account);
+    let tasks = tasks.list(&pending).await?;
+    Ok(tasks
+        .into_iter()
+        .filter_map(|task| held(task.slot_wait))
+        .collect())
 }
 
 /// L4's word on the accounts its runs and standing agents use.
@@ -238,17 +296,11 @@ impl Provide<AccountReadingsFact> for Provider<'_> {
                 },
             );
         }
-        let pending = TaskFilter {
-            status: Some(TaskStatus::Pending),
-            ..Default::default()
-        };
-        for task in self.tasks.list(&pending).await? {
-            if let Some(hold) = task.slot_wait.and_then(|wait| wait.account) {
-                accounts
-                    .entry(hold.account.clone())
-                    .or_insert_with(|| row(&hold.account))
-                    .waiting += 1;
-            }
+        for hold in waiting(self.tasks).await? {
+            accounts
+                .entry(hold.account.clone())
+                .or_insert_with(|| row(&hold.account))
+                .waiting += 1;
         }
         Ok(AccountReadingsFact {
             accounts: accounts.into_values().collect(),
@@ -267,7 +319,7 @@ fn replaces(new: &AccountWindow, before: &AccountWindow) -> bool {
     let (Some(read), Some(was_read)) = (new.read_at, before.read_at) else {
         return true;
     };
-    if read - was_read >= OLD_AFTER {
+    if read - was_read >= old_after(new.window_minutes) {
         return true;
     }
     if (resets - reset).abs() > SAME_RESET {
@@ -328,10 +380,14 @@ mod tests {
         }
     }
 
+    fn ours(windows: &[AccountWindow]) -> Vec<(LimitsFrom, AccountWindow)> {
+        limits(None, windows.to_vec(), at(0))
+    }
+
     #[test]
     fn a_window_is_full_at_the_limit_and_the_one_reset_last_counts() {
         let full_at = |limit, windows: &[AccountWindow]| {
-            full("plan", limit, windows, at(0)).map(|hold| hold.until)
+            full("plan", limit, &ours(windows), at(0)).map(|hold| hold.until)
         };
         let short = window(300, 95.0, 60, -1);
         let week = window(10_080, 95.0, 4_000, -1);
@@ -349,9 +405,10 @@ mod tests {
 
     #[test]
     fn what_is_unknown_old_or_reset_since_holds_nothing() {
-        let holds = |window: AccountWindow| full("plan", 50.0, &[window], at(0)).is_some();
+        let holds = |window: AccountWindow| full("plan", 50.0, &ours(&[window]), at(0)).is_some();
         assert!(holds(window(300, 100.0, 1, -299)));
-        assert!(!holds(window(10_080, 100.0, 4_000, -300)), "old");
+        assert!(holds(window(10_080, 100.0, 4_000, -1439)));
+        assert!(!holds(window(10_080, 100.0, 4_000, -1440)), "old");
         assert!(!holds(window(300, 100.0, 0, -10)), "reset");
         for unknown in [
             AccountWindow {
@@ -378,7 +435,8 @@ mod tests {
     #[test]
     fn a_wait_is_the_same_while_its_window_is() {
         let hold = |minutes, used, until| {
-            full("plan", 90.0, &[window(minutes, used, until, -1)], at(0)).unwrap()
+            let windows = ours(&[window(minutes, used, until, -1)]);
+            full("plan", 90.0, &windows, at(0)).unwrap()
         };
         let before = hold(300, 95.0, 60);
         assert!(
@@ -401,42 +459,73 @@ mod tests {
 
     #[test]
     fn the_observer_counts_while_it_says_something_about_now() {
-        let from = |told: Option<&AccountStanding>, last: Vec<AccountWindow>| {
-            limits(told, last, at(0))
-                .map(|(from, windows)| (from, windows[0].used_percent.unwrap()))
+        use LimitsFrom::{Observer, Usage};
+        let from = |told: Option<&AccountStanding>, last: &[AccountWindow]| {
+            let counts = limits(told, last.to_vec(), at(0));
+            let row = |(from, w): &(_, AccountWindow)| (*from, w.used_percent.unwrap());
+            counts.iter().map(row).collect::<Vec<_>>()
         };
-        let last = vec![window(300, 40.0, 60, -5)];
+        let last = [window(300, 40.0, 60, -5)];
         let fresh = told(&[(300, 90.0, 60)], Some(-1));
-        assert_eq!(
-            from(Some(&fresh), last.clone()),
-            Some((LimitsFrom::Observer, 90.0))
-        );
+        assert_eq!(from(Some(&fresh), &last), [(Observer, 90.0)]);
         for silent in [
             told(&[], Some(-1)),
             told(&[(300, 90.0, 60)], None),
-            told(&[(10_080, 90.0, 60)], Some(-600)),
+            told(&[(300, 90.0, 60)], Some(-600)),
             told(&[(300, 90.0, -5)], Some(-9)),
         ] {
-            assert_eq!(
-                from(Some(&silent), last.clone()),
-                Some((LimitsFrom::Usage, 40.0)),
-                "{silent:?}"
-            );
+            assert_eq!(from(Some(&silent), &last), [(Usage, 40.0)], "{silent:?}");
         }
-        let old = told(&[(10_080, 90.0, 60)], Some(-600));
+        let old = told(&[(300, 90.0, 60)], Some(-600));
         assert_eq!(
-            from(Some(&old), vec![]),
-            Some((LimitsFrom::Observer, 90.0)),
+            from(Some(&old), &[]),
+            [(Observer, 90.0)],
             "better than nothing to show"
         );
-        assert_eq!(from(None, last), Some((LimitsFrom::Usage, 40.0)));
-        assert_eq!(from(None, vec![]), None);
+        assert_eq!(from(None, &last), [(Usage, 40.0)]);
+        assert_eq!(from(None, &[]), []);
+    }
+
+    /// Each window by itself: what the observer knows of the week says nothing
+    /// about a short window that began since.
+    #[test]
+    fn a_current_week_does_not_hide_that_the_short_window_is_full() {
+        let told = told(&[(10_080, 30.0, 4_000), (300, 80.0, -60)], Some(-120));
+        let counts = limits(Some(&told), vec![window(300, 100.0, 200, -5)], at(0));
+        let row = |(from, w): &(_, AccountWindow)| (*from, w.used_percent.unwrap());
+        assert_eq!(
+            counts.iter().map(row).collect::<Vec<_>>(),
+            [(LimitsFrom::Observer, 30.0), (LimitsFrom::Usage, 100.0)]
+        );
+        assert_eq!(full("plan", 95.0, &counts, at(0)).unwrap().until, at(200));
+    }
+
+    /// A harness started inside another one may be on another account.
+    #[test]
+    fn only_the_sessions_of_the_accounts_own_harness_tell_of_it_and_only_for_sure() {
+        let session = |adapter: &str, quality: &str, used: f64| {
+            json!({"session_id": "s", "adapter": adapter, "rate_limit": {
+                "attribution_quality": quality,
+                "windows": [{"window_minutes": 300, "used_percent": used, "resets_at": at(60)}]}})
+        };
+        let usage = |sessions: &[serde_json::Value]| {
+            let usage = json!({"schema": 1, "sampled_at": at(0), "sessions": sessions});
+            SessionUsage::parse(&usage.to_string()).unwrap()
+        };
+        let own = session("pi", "confirmed", 20.0);
+        let others = [
+            session("codex", "confirmed", 100.0),
+            session("pi", "guessed", 90.0),
+        ];
+        assert_eq!(after(&[usage(&others)]), []);
+        let [a, b] = others;
+        assert_eq!(after(&[usage(&[a, own, b])]), [(300, 20.0, 60, 0)]);
     }
 
     fn after(readings: &[SessionUsage]) -> Vec<(u32, f64, i64, i64)> {
         let mut last = LastLimits::default();
         for reading in readings {
-            last.note("plan", reading, at(0));
+            last.note("plan", "pi", reading, at(0));
         }
         let minutes = |moment: Option<DateTime<Utc>>| (moment.unwrap() - at(0)).num_minutes();
         last.0
@@ -483,10 +572,10 @@ mod tests {
         );
         let over = usage(210, &[(300, 99.0, 200)]);
         assert_eq!(after(&[over]), [], "it was over when it was read");
-        let changed = usage(400, &[(10_080, 10.0, 9_000)]);
+        let changed = usage(1_450, &[(10_080, 10.0, 9_000)]);
         assert_eq!(
             after(&[busy, changed])[1],
-            (10_080, 10.0, 9_000, 400),
+            (10_080, 10.0, 9_000, 1_450),
             "the higher one is old by then"
         );
     }

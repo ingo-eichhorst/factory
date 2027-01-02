@@ -2,6 +2,7 @@
 //! a runtime that opens nothing and an observer that says what the test sets.
 //! Every account and address here is made up.
 use super::*;
+use crate::budget_hold::{HeldRun, Holder};
 use chrono::{DateTime, TimeDelta};
 use factory_core::accounts::{AccountRow, AccountsReport};
 use factory_core::adapter::{AgentRuntime, Observer, RuntimeStatus, StartRequest, TaskStore};
@@ -10,7 +11,7 @@ use factory_core::config::{
 };
 use factory_core::protocol::{Envelope, Payload, Request, Response};
 use factory_core::run::{Run, Trigger};
-use factory_core::task::{NewTask, Schedule, SessionRef, SlotWait, TaskStatus};
+use factory_core::task::{NewTask, PendingRetry, Schedule, SessionRef, SlotWait, TaskStatus};
 use factory_environment::account_standings::reference;
 use factory_kernel::session_observation::AccountStanding;
 use factory_kernel::session_usage::SessionUsage;
@@ -228,6 +229,29 @@ impl Rig {
         self.active(task).await
     }
 
+    /// A slot of its schedule was a second ago, and with `retry` it is one
+    /// that a retry stands in front of.
+    async fn slot_has_come(&self, task: &Task, retry: Option<u32>) -> DateTime<Utc> {
+        let slot = Utc::now() - TimeDelta::seconds(1);
+        let due = TaskPatch {
+            next_run_at: Some(slot),
+            pending_retry: retry.map(|attempts| PendingRetry {
+                attempts,
+                resume_at: slot,
+            }),
+            ..Default::default()
+        };
+        self.engine.l4.store.update(&task.id, &due).await.unwrap();
+        slot
+    }
+
+    /// What a run of an account of `plan` was told at `read`.
+    fn was_told(&self, used: f64, resets: DateTime<Utc>, read: DateTime<Utc>) {
+        let usage = limits_of(used, resets, read);
+        let known = &self.engine.l4.account_limits;
+        known.note(Some("plan"), "configured", Some(&usage), read);
+    }
+
     async fn sweep(&self) {
         self.engine.l4_service().recheck_capacity().await;
     }
@@ -302,12 +326,7 @@ async fn a_due_task_waits_for_the_reset_says_why_and_starts_after_it() {
     let task = rig
         .task_with("worker", |new| new.schedule = Some(every))
         .await;
-    let slot = Utc::now() - TimeDelta::seconds(1);
-    let due = TaskPatch {
-        next_run_at: Some(slot),
-        ..Default::default()
-    };
-    rig.engine.l4.store.update(&task.id, &due).await.unwrap();
+    let slot = rig.slot_has_come(&task, None).await;
     assert_eq!(
         rig.engine.l4.store.due(Utc::now()).await.unwrap().len(),
         1,
@@ -334,6 +353,7 @@ async fn a_due_task_waits_for_the_reset_says_why_and_starts_after_it() {
         window_minutes: Some(300),
         used_percent: 100,
         until: reset,
+        old_at: wait.account.as_ref().unwrap().old_at,
     };
     assert_eq!(
         (wait.account.as_ref(), &wait.budget, wait.for_a_slot()),
@@ -354,6 +374,13 @@ async fn a_due_task_waits_for_the_reset_says_why_and_starts_after_it() {
     assert_eq!(rig.wait(&task).await, Some(wait));
     assert_eq!(rig.said(&task, "account_held").await.len(), 1);
     assert_eq!(rig.quiet.asked.load(Ordering::SeqCst), 1);
+
+    // No run was told, so after a restart only the wait itself knows.
+    let known = factory_process::account_wait::KnownLimits::default();
+    let store = rig.engine.l4.store.as_ref();
+    let windows = known.of(store, "plan", Utc::now()).await.unwrap();
+    assert_eq!(windows[0].used_percent, Some(100.0));
+    assert_eq!(windows[0].state(Utc::now()), WindowState::Current);
 
     tokio::time::sleep((reset - Utc::now()).to_std().unwrap_or_default()).await;
     rig.sweep().await;
@@ -462,8 +489,8 @@ async fn without_an_observer_the_last_limits_a_run_was_told_count() {
     assert!(rig.active(&first).await.is_some(), "what runs goes on");
     let row = rig.plan().await;
     assert_eq!(
-        (row.from, row.windows[0].state),
-        (Some(LimitsFrom::Usage), WindowState::Current)
+        (row.windows[0].from, row.windows[0].state),
+        (LimitsFrom::Usage, WindowState::Current)
     );
 
     // A daemon that starts again reads it back from the runs.
@@ -501,8 +528,17 @@ async fn a_person_can_start_it_anyway_and_an_agent_cannot() {
         rig.run_request(&task, true, &agent).await,
         Err(FactoryError::Denied(_))
     ));
+    let resume = Request::TaskRun {
+        id: task.id.clone(),
+        reason: Some("it is urgent".into()),
+        continue_run: true,
+        override_wait: true,
+    };
+    let refused = rig.engine.dispatch_request(&owner, resume).await;
+    assert!(refused.unwrap_err().to_string().contains("--continue"));
     assert!(rig.active(&task).await.is_none());
 
+    rig.engine.spawn_capacity_release_worker();
     rig.run_request(&task, true, &owner).await.unwrap();
     let started = async {
         while rig.active(&task).await.is_none() {
@@ -526,13 +562,13 @@ async fn started_anyway_it_still_waits_its_turn_for_a_slot_and_keeps_the_word() 
     let rig = rig("wait_at_percent: 95");
     let running = rig.task("worker").await;
     let first = rig.start(&running).await.expect("there is room");
-    let full = limits_of(100.0, in_minutes(60), Utc::now());
-    rig.engine
-        .l4
-        .account_limits
-        .note(Some("plan"), Some(&full), Utc::now());
-    let task = rig.task("worker").await;
+    rig.was_told(100.0, in_minutes(60), Utc::now());
+    let every = Schedule::Every { seconds: 3600 };
+    let task = rig
+        .task_with("worker", |new| new.schedule = Some(every))
+        .await;
     assert!(rig.start(&task).await.is_none());
+    rig.slot_has_come(&task, None).await;
     let hold = rig
         .wait(&task)
         .await
@@ -554,6 +590,11 @@ async fn started_anyway_it_still_waits_its_turn_for_a_slot_and_keeps_the_word() 
     assert!(wait.for_a_slot());
     assert_eq!(wait.despite_account.as_deref(), Some("plan"));
     assert_eq!(rig.said(&task, "capacity_held").await.len(), 1);
+    let next = rig.stored(&task).await.next_run_at.unwrap();
+    assert!(
+        next > Utc::now(),
+        "what passed while it was held is this run"
+    );
 
     rig.engine
         .l4_service()
@@ -565,6 +606,112 @@ async fn started_anyway_it_still_waits_its_turn_for_a_slot_and_keeps_the_word() 
         "the slot is free, and the word still counts"
     );
     assert_eq!(rig.wait(&task).await, None);
+}
+
+/// The sweep may still be asking how full the account is when a person starts
+/// the task anyway.
+#[tokio::test]
+async fn what_was_started_meanwhile_is_not_made_to_wait_again() {
+    let rig = rig(&waits());
+    let task = rig.task("worker").await;
+    let run = rig.start(&task).await.expect("nobody knows anything yet");
+    let now = Utc::now();
+    let late = HeldRun {
+        trigger: Trigger::Manual,
+        due: crate::engine::Due::retry(now),
+        continue_from: None,
+        closure: None,
+        runs: 0,
+    };
+    let hold = AccountHold {
+        account: "plan".into(),
+        window_minutes: Some(300),
+        used_percent: 100,
+        until: in_minutes(60),
+        old_at: in_minutes(300),
+    };
+    let l4 = rig.engine.l4_service();
+    l4.wait_for(&task.id, late, Holder::Account(hold), "full".into())
+        .await;
+    let stored = rig.stored(&task).await;
+    assert_ne!(stored.status, TaskStatus::Pending);
+    assert_eq!(stored.slot_wait, None);
+    assert_eq!(rig.active(&task).await.unwrap().id, run.id);
+}
+
+/// A day is as long as a reading of a week's window holds, and a newer one
+/// makes it longer without a word in the journal.
+#[tokio::test]
+async fn a_wait_for_a_long_window_says_how_long_its_reading_holds_and_keeps_up_with_it() {
+    let rig = rig("wait_at_percent: 95");
+    let told = |used: f64, read: i64| {
+        let mut usage = limits_of(used, in_minutes(4 * 1440), in_minutes(read));
+        let limit = usage.sessions[0].rate_limit.as_mut().unwrap();
+        limit.windows[0].window_minutes = Some(10_080);
+        let known = &rig.engine.l4.account_limits;
+        known.note(Some("plan"), "configured", Some(&usage), in_minutes(read));
+    };
+    told(97.0, -300);
+    let task = rig.task("worker").await;
+    assert!(
+        rig.start(&task).await.is_none(),
+        "five hours are not old for a week"
+    );
+    let hours = |hold: AccountHold| (hold.old_at - Utc::now()).num_minutes() / 60;
+    let account = |wait: Option<SlotWait>| wait.unwrap().account.unwrap();
+    assert_eq!(hours(account(rig.wait(&task).await)), 18);
+    let said = rig.said(&task, "account_held").await;
+    assert!(said[0].contains("or already at"), "{said:?}");
+
+    told(98.0, 0);
+    rig.sweep().await;
+    assert_eq!(hours(account(rig.wait(&task).await)), 23);
+    assert_eq!(rig.said(&task, "account_held").await.len(), 1);
+}
+
+/// Its upstream is done, so it no longer waits for that.
+#[tokio::test]
+async fn a_task_its_upstream_released_waits_for_the_account_alone() {
+    let rig = rig(&waits());
+    rig.observer_says(100.0, in_minutes(60));
+    let first = rig.task("script").await;
+    let after = vec![first.id.clone()];
+    let task = rig.task_with("worker", |new| new.after = Some(after)).await;
+    let l4 = rig.engine.l4_service();
+    l4.start_run(&task.id, Trigger::Dependency).await;
+    assert_eq!(rig.wait(&task).await, None, "it is not released yet");
+    let done = TaskPatch {
+        status: Some(TaskStatus::Done),
+        ..Default::default()
+    };
+    rig.engine.l4.store.update(&first.id, &done).await.unwrap();
+    l4.start_run(&task.id, Trigger::Dependency).await;
+    let stored = rig.stored(&task).await;
+    assert!(stored.slot_wait.unwrap().account.is_some());
+    assert!(stored.after.is_none());
+}
+
+/// A retry puts the slot it stood in front of back when it is over, and that
+/// one has passed.
+#[tokio::test]
+async fn a_retry_that_was_held_does_not_bring_a_passed_slot_back() {
+    let rig = rig("wait_at_percent: 95");
+    let every = Schedule::Every { seconds: 3600 };
+    let task = rig
+        .task_with("worker", |new| new.schedule = Some(every))
+        .await;
+    rig.was_told(100.0, in_minutes(60), Utc::now());
+    assert!(rig.start(&task).await.is_none());
+    rig.slot_has_come(&task, Some(1)).await;
+    let hold = Holder::of(&rig.wait(&task).await.unwrap()).unwrap();
+    rig.engine
+        .l4_service()
+        .pass_held_slots(&task.id, &hold)
+        .await;
+    let stored = rig.stored(&task).await;
+    let next = stored.next_run_at.unwrap();
+    assert!(next > Utc::now());
+    assert_eq!(stored.pending_retry.unwrap().resume_at, next);
 }
 
 /// A review of a run that is going, and what the owner decided.
