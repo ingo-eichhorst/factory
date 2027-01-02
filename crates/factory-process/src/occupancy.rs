@@ -534,7 +534,14 @@ mod tests {
 
     #[test]
     fn two_sessions_up_side_by_side_count_each_second_once() {
-        let session = |uptime| OccupancySession { subject: "s".into(), uptime, spans: Vec::new() };
+        let session = |uptime| OccupancySession {
+            subject: "s".into(),
+            uptime,
+            spans: Vec::new(),
+            blocks: Vec::new(),
+            untracked: Vec::new(),
+            doing: None,
+        };
         let sessions = [
             session(vec![up(0, Some(100), Some(UptimeEnd::Gone))]),
             session(vec![up(50, None, None)]),

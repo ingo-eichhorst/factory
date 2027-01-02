@@ -31,7 +31,7 @@ use crate::l4_spawner::L4Spawner;
 use crate::schedule;
 
 #[cfg(test)]
-use factory_process::occupancy_history::{block_of, blocked_segments, lay_out, window_bounds};
+use factory_process::occupancy_history::{block_of, blocked_segments, lay_out, on_the_clock, window_bounds};
 #[cfg(test)]
 use factory_process::occupancy_history::{busy_seconds, blocked_seconds, pack_lanes, MAX_MINUTES};
 /// Bound the number of planned firings drawn for one schedule.

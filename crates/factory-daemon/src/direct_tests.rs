@@ -762,7 +762,7 @@ async fn an_agent_nobody_declares_any_more_has_not_worked_all_the_time() {
     rig.open("demo/watcher", "Sort the post").await;
     tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
     assert_eq!(rig.chart("watcher").await.sessions[0].blocks[0].worked_seconds, Some(0));
-    for scope in &mut rig.engine.shared.factory.write().unwrap().scopes {
+    for scope in &mut rig.engine.shared.factory.write().unwrap().config.scopes {
         scope.agents.retain(|agent| agent.name() != "watcher");
     }
     let row = rig.chart("watcher").await;
