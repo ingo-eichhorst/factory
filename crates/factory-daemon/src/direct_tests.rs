@@ -1,7 +1,7 @@
 //! Direct work (#476) end to end over a recording runtime: what an agent says about its own work is a task, and nothing
 //! that happens to that task reaches the conversation.
 
-use crate::agents::tests::{ask, instance, recording_engine, recording_engine_over, StubRuntime};
+use crate::agents::tests::{ask, config_file, instance, recording_engine, recording_engine_over, StubRuntime};
 use crate::engine::Engine;
 use chrono::{DateTime, Duration, Utc};
 use factory_core::adapter::runtime::RuntimeStatus;
@@ -582,8 +582,14 @@ async fn what_would_run_it_is_refused() {
     let task = rig.task(&id).await;
     assert!(task.title == "a better name" && task.direct.is_some());
 
+    // Its name is what the work is kept under.
+    let file = config_file(&rig.root);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let declared: String = SCOPE.lines().filter(|line| !line.starts_with("path:")).map(|line| format!("  {line}\n")).collect();
+    std::fs::write(file, format!("version: 1\nscope:\n{declared}")).unwrap();
     let rename = Request::AgentRename { scope: "demo".into(), from: "watcher".into(), to: "guard".into() };
-    assert!(rig.owner(rename).await.unwrap_err().contains("in flight"), "its name is what the work is kept under");
+    let refused = rig.owner(rename).await.unwrap_err();
+    assert!(refused.contains("in flight"), "{refused}");
 
     rig.say("demo/watcher", done("ok")).await.unwrap();
     let again = Request::TaskReopen { id: id.clone(), reason: None };

@@ -1295,10 +1295,12 @@ mod tests {
             }
             let launch = HarnessAgent::codex().launch_spec(&context).await.unwrap();
             assert_eq!(
-                launch.args,
+                launch.args[..2],
                 ["-c", "check_for_update_on_startup=false"],
                 "the exact Codex config override must be present"
             );
+            // And where its guide is, which a task run has in its prompt (#476).
+            assert_eq!(launch.args.len(), if standing { 4 } else { 2 }, "{:?}", launch.args);
             assert_eq!(launch.env, context.env());
         }
     }
@@ -1536,7 +1538,7 @@ mod tests {
         // the guide names the socket and this session's own token, by file.
         let text = std::fs::read_to_string(&guide).unwrap();
         let token = standing.guides_dir.join("agent-demo-claude-code#2.token");
-        let flags = format!("--socket /tmp/factory.sock --token-file {}", token.display());
+        let flags = format!("--socket /tmp/factory.sock --token-file '{}'", token.display());
         assert!(text.contains(&format!("{flags} work start ")), "{text}");
         assert!(!text.contains("its-own-secret") && !line.contains("its-own-secret"));
         assert_eq!(std::fs::read_to_string(&token).unwrap(), "its-own-secret");
