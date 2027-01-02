@@ -107,6 +107,10 @@ enum Command {
         /// Only this scope and the scopes under it.
         #[arg(long)]
         scope: Option<String>,
+        /// Instead: what is enforced for every agent, by whom, and what
+        /// happened.
+        #[arg(long)]
+        access: bool,
     },
     /// L1 Infrastructure: the host, the daemon on it, and which declared AI
     /// account each agent's model calls go to. Read-only; never reads a
@@ -2934,7 +2938,15 @@ async fn main() -> Result<()> {
             })
         }
 
-        Command::Observe { scope } => {
+        Command::Observe { scope, access: true } => {
+            let payload = client.send(Request::ObserveAccess { scope }).await?;
+            print(&payload, cli.json, |p| match p {
+                Payload::AgentAccess { report } => Some(observe::access_text(report)),
+                _ => None,
+            })
+        }
+
+        Command::Observe { scope, access: false } => {
             let payload = client.send(Request::Observe { scope, wait: true }).await?;
             print(&payload, cli.json, |p| match p {
                 Payload::Observation { report } => Some(observe::text(report)),

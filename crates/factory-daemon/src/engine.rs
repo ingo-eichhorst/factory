@@ -287,6 +287,8 @@ impl Engine {
                 attention: Default::default(),
                 lifecycle: Default::default(),
                 labelled: Default::default(),
+                grant_use: factory_agents::grant_use::GrantUseStore::in_memory()
+                    .expect("an in-memory grant use store should open"),
                 chats: Default::default(),
                 learning: Default::default(),
             },

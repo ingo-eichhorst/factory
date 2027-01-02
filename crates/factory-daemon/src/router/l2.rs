@@ -26,6 +26,9 @@ impl Engine {
             Request::Observe { scope, wait } => Ok(Payload::Observation {
                 report: Box::pin(self.observation(scope.as_deref(), wait)).await?,
             }),
+            Request::ObserveAccess { scope } => Ok(Payload::AgentAccess {
+                report: Box::pin(self.agent_access(scope.as_deref())).await?,
+            }),
             Request::SecretSet { name, metadata } => Ok(Payload::Secret {
                 secret: Box::pin(self.set_secret(caller, &name, metadata)).await?,
             }),

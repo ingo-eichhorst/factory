@@ -2358,6 +2358,52 @@ any other terminal is not listed, and the page says so. Since when a state
 lasts is kept in memory: after a daemon restart, or when nobody could look for
 90 seconds, it says "at least".
 
+### Access
+
+The third tab, **Access** (#469), puts side by side for every declared agent
+what is **enforced**, and by whom, and what actually **happened**. Only the two
+together say whether an agent may do more than it needs. `factory observe
+--access [--scope S]` prints it and `GET /api/observe/access?scope=` answers it.
+Every agent may read it.
+
+| | happened | did not happen | nobody saw |
+|---|---|---|---|
+| **allowed, limited** | in order | more allowed than needed | unknown |
+| **forbidden, enforced** | attempt refused: look at it | quiet | unknown: the limit holds |
+| **nothing enforced** | gap | open risk | blind |
+
+There is a row per agent and area, and one more where part of an area is allowed
+and the rest is not. A limit nobody can tell Factory about is "unknown" in every
+column.
+
+- **Network.** In an OpenShell sandbox the sandbox enforces its policy, and its
+  log says what was reached and what was refused, as counts of entries and of
+  different hosts. Such a log is never complete, so what is not in it is unknown
+  and never "not used". Outside a sandbox the limit is "nobody".
+- **Files, databases, secrets.** What the sandbox enforces, or nobody. For files
+  outside a sandbox it is the mode of the agent's own program, as far as its
+  arguments name one: `--permission-mode` of Claude Code, `--sandbox` and
+  `--ask-for-approval` of Codex. A program started without one goes by its own
+  settings, which Factory does not read, and the row says that.
+- **Tools.** The mode of the agent's own program, the same way. Inside a sandbox
+  too, since a sandbox limits no tool.
+- **Factory grants.** Factory's role check sees every request that carries an
+  agent's token, so here "not used" can be said. It counts each answer per agent
+  and grant, allowed and refused, as one counter a day on the instance's
+  database, and keeps 30 days. Reads need no grant and are not counted, and
+  neither is the owner. A grant nobody used is called so only when the agent has
+  held it for the whole 30 days, as far as Factory has seen. It looks at start
+  and once an hour, so the first suggestions come 30 days after the release that
+  has this. After more than a day without a look, because the daemon was off or
+  ran in an older version, the counts start over. A role is a guard rail and no wall: a request without a token counts
+  as the owner's, whoever sent it.
+
+What agents did with files, databases, secrets and tools nobody tells Factory
+yet, so it stays unknown. The page names no host, file, database or secret, only
+how many. A **suggestion** is a text with its evidence: which grants were not
+used, who else with that role used them, and where the role is written. Factory
+changes no right itself.
+
 ## Knowledge
 
 `<root>/.factory/knowledge/` is a vault Factory keeps — one Obsidian-compatible
@@ -7619,7 +7665,7 @@ every instance, plus `instance` for one), `POST /api/agents/stop-check` and
 `POST /api/agents/attach` (`{id}`; see "Task agents and standing agents"
 above), `POST /api/agents/harness` (`{id, harness, model, force}`, or `{id}`
 alone for the config's), `GET /api/harness-models?harness=`,
-`GET /api/agent-runtime`, `GET /api/environment`, `GET /api/observe?scope=&wait=`, `GET /api/infrastructure`,
+`GET /api/agent-runtime`, `GET /api/environment`, `GET /api/observe?scope=&wait=`, `GET /api/observe/access?scope=`, `GET /api/infrastructure`,
 `GET /api/backup`, `POST /api/backup/run`, `POST /api/backup/verify?snapshot=`,
 `GET`/`PUT /api/notifications`, `GET /api/owner-messages?show=&class=&limit=`,
 `GET /api/owner-messages/{id}`,

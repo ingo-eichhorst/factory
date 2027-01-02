@@ -901,6 +901,12 @@ pub enum Request {
         #[serde(default)]
         wait: bool,
     },
+    /// What is enforced for every declared agent, and what happened (`#469`).
+    #[serde(rename = "observe.access")]
+    ObserveAccess {
+        #[serde(default)]
+        scope: Option<String>,
+    },
     #[serde(rename = "dependencies")]
     Dependencies { scope: String },
     #[serde(rename = "dependencies.vex")]
@@ -1824,6 +1830,7 @@ impl Request {
             Request::TaskAttach { .. } |
             Request::Environment |
             Request::Observe { .. } |
+            Request::ObserveAccess { .. } |
             Request::Dependencies { .. } |
             Request::DependenciesVex { .. } |
             Request::DependencyDocument { .. } |
@@ -2205,6 +2212,9 @@ pub enum Payload {
     },
     Observation {
         report: factory_composition::observation::ObservationReport,
+    },
+    AgentAccess {
+        report: factory_composition::agent_access::AccessReport,
     },
     /// The answer to `Request::SecretSet`: the entry as it now stands.
     Secret {

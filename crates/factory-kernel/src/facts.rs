@@ -6,7 +6,7 @@ use crate::fact_vocabulary::*;
 use crate::{ArtifactProvenance, CostReport, ProductionFact, ProcessMetricFact, BenchResolutionFact, MetricValuesFact, CheckEvaluationFact, CheckComparisonFact, CompiledPlanFact, WorkflowBlueprintFact, SandboxServiceEvidenceFact, ChannelDeliveriesFact, OwnerMessagesFact};
 use crate::{WorkflowPreviewFact, WorkflowTargetsFact};
 use crate::ScopeMemory;
-use crate::{AccountStandingsFact, ObservedSessionsFact, SessionAccessFact, SessionUsageFact, StandingAgentUsageFact};
+use crate::{AccountStandingsFact, GrantUseFact, ObservedSessionsFact, SessionAccessFact, SessionUsageFact, StandingAgentUsageFact};
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -218,6 +218,7 @@ impl Fact for ScopeMemory { type Producer = L3; }
 /// What a session observer answered (#467); the schemas are in `session_observation.rs`.
 impl Fact for SessionUsageFact { type Producer = L2; }
 impl Fact for StandingAgentUsageFact { type Producer = L3; }
+impl Fact for GrantUseFact { type Producer = L3; }
 impl Fact for ObservedSessionsFact { type Producer = L2; }
 impl Fact for AccountStandingsFact { type Producer = L2; }
 impl Fact for SessionAccessFact { type Producer = L2; }
@@ -1075,6 +1076,10 @@ pub const FACT_CATALOGUE: &[FactCatalogueEntry] = &[
         fact: "StandingAgentActionsFact", producer: "L3", readers: &["L4 journal (the factory:agents line of who started, stopped, attached to or scaled a standing agent)"],
         lives_in_kernel: true,
         note: "what standing agents were asked to do and by whom, in order, from a cursor; bounded; L4 journals it, L3 tells nobody",
+    },
+    FactCatalogueEntry {
+        fact: "GrantUseFact", producer: "L3", readers: &["People (Agent observation, Access)"],
+        lives_in_kernel: true, note: "how often each agent's role let it through and refused it, per grant (#469); counts and times, never a request's content",
     },
     FactCatalogueEntry {
         fact: "StandingAgentUsageFact", producer: "L3", readers: &["L4 costs (what permanent agents used, booked beside the runs)"],

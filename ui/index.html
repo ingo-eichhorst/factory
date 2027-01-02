@@ -840,11 +840,13 @@
       <button class="btn" id="observation-refresh">Refresh</button>
     </div>
     <template data-help="observation"><p>Every agent session on this host: whose it is, what it does and what it has used. Factory knows the sessions it started itself. For any other one it has only the labels on it, which any program on this host can write, so nothing is allowed or billed on them.</p>
-      <p>Tokens and cost are those of the whole conversation a session is in. What was said in it is never read.</p></template>
+      <p>Tokens and cost are those of the whole conversation a session is in. What was said in it is never read.</p>
+      <p>Access puts two things side by side for every agent: what is enforced, and by whom, and what happened. Only the two together say whether an agent may do more than it needs. What nobody saw is unknown, which is not the same as unused. Factory only suggests what could be taken away. It changes no right itself.</p></template>
     <p class="env-note bad" id="observation-error" hidden></p>
     <div id="observation-tabs"></div>
     <section id="observation-live"></section>
     <section id="observation-unassigned" class="tab-off"></section>
+    <section id="observation-access" class="tab-off"></section>
     <div id="observation-missing"></div>
   </div>
 

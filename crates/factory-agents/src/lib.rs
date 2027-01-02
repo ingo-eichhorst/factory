@@ -11,6 +11,7 @@ pub mod agent;
 pub mod assignment;
 pub mod chat;
 pub mod dispatch;
+pub mod grant_use;
 pub mod harness;
 pub mod memory;
 pub mod role;
