@@ -18,6 +18,8 @@ impl TimeEstimateRange {
             high: seconds,
         }
     }
+    pub const MAX_SECONDS: u64 = 366 * 24 * 3600;
+
     /// What one number means as a range (#476): give or take half of it. A
     /// range with no width would call every run a miss.
     pub fn about(seconds: u64) -> Self {
@@ -33,6 +35,10 @@ impl TimeEstimateRange {
         }
         if self.low > self.expected || self.expected > self.high {
             return Err("estimate time must be ordered low <= expected <= high".into());
+        }
+        // Past any real piece of work, and below what a date can be moved by.
+        if self.expected > Self::MAX_SECONDS || self.high > 2 * Self::MAX_SECONDS {
+            return Err("an estimate is at most a year".into());
         }
         Ok(())
     }

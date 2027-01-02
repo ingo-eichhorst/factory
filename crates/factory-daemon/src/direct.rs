@@ -30,9 +30,6 @@ use std::sync::Mutex;
 /// How often a run that is being worked on has that written down. Every tick would be a write and
 /// a reload of every open page for nothing anybody can see.
 const ACTIVE_EVERY: Duration = Duration::minutes(5);
-/// A session has to have been quiet this long before working again counts as an answer: a turn
-/// flickers between its tool calls.
-const QUIET: Duration = Duration::seconds(20);
 /// How far back `start` looks for the agent's last tasks.
 const LOOK_BACK_DAYS: i64 = 90;
 
@@ -41,8 +38,6 @@ const LOOK_BACK_DAYS: i64 = 90;
 #[derive(Default)]
 pub(crate) struct DirectState {
     turns: Mutex<HashMap<String, Turn>>,
-    /// Since when a session has not been working, from the liveness record.
-    quiet: Mutex<HashMap<String, DateTime<Utc>>>,
     /// One change at a time: a cancel and the agent's own `done` may arrive together.
     gate: tokio::sync::Mutex<()>,
     /// Runs whose session is to be asked what it has used, for `standing_usage`'s loop: nobody
@@ -59,6 +54,12 @@ impl DirectState {
 
     pub(crate) fn take_to_read(&self) -> Vec<(String, SnapshotPoint)> {
         std::mem::take(&mut self.to_read.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// As after a restart of the daemon.
+    #[cfg(test)]
+    pub(crate) fn forget_turns(&self) {
+        self.turns.lock().unwrap().clear();
     }
 }
 
@@ -154,6 +155,9 @@ impl L4Service<'_> {
         if let WorkCall::Turn { event } = ask.call {
             return Ok(self.turn(&agent, allowed, event, now).await);
         }
+        // Said in a turn nobody told us of, such as the first after a restart. Its hooks follow, and the
+        // one for this very call must not read as a new turn: that would end the wait it may ask for.
+        self.turns_seen().entry(agent.id.clone()).or_insert(Turn { since: now, reminded: false });
         let _one_at_a_time = self.state.direct.gate.lock().await;
         let open = self.open_direct(&agent.id).await?;
         // The stricter of what was agreed when it was opened and what is agreed now. From here on
@@ -260,6 +264,9 @@ impl L4Service<'_> {
             WorkCall::Progress { text, estimate_seconds } => {
                 let resumed = direct.go_on(now);
                 let again = estimate_seconds.filter(|s| *s > 0).map(factory_core::task::Estimate::about);
+                if let Some(again) = &again {
+                    again.validate().map_err(FactoryError::BadRequest)?;
+                }
                 let words = again.as_ref().map(|e| format!("now expects {}", factory_core::estimates::words(e.time.expected)));
                 if resumed {
                     self.entry(&run.task_id, TaskEntry::new("agent", "working", "working on it again").in_run(&run.id)).await;
@@ -298,10 +305,14 @@ impl L4Service<'_> {
         }
     }
 
+    fn turns_seen(&self) -> std::sync::MutexGuard<'_, HashMap<String, Turn>> {
+        self.state.direct.turns.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// The harness saying a turn began, used a tool or ended.
     pub(crate) async fn turn(&self, agent: &AgentSession, tracking: TrackWork, event: TurnEvent, now: DateTime<Utc>) -> WorkAnswer {
         let (due, began) = {
-            let mut turns = self.state.direct.turns.lock().unwrap_or_else(|p| p.into_inner());
+            let mut turns = self.turns_seen();
             match event {
                 TurnEvent::Prompt => {
                     turns.insert(agent.id.clone(), Turn { since: now, reminded: false });
@@ -329,7 +340,7 @@ impl L4Service<'_> {
         if !due || tracking == TrackWork::Off || !matches!(self.open_direct(&agent.id).await, Ok(None)) {
             return WorkAnswer::default();
         }
-        if let Some(turn) = self.state.direct.turns.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&agent.id) {
+        if let Some(turn) = self.turns_seen().get_mut(&agent.id) {
             turn.reminded = true;
         }
         let remind = factory_agents::adapter::work_reminder(&self.wiring.factory_bin().display().to_string());
@@ -372,6 +383,10 @@ impl L4Service<'_> {
         };
         let by = if matches!(kind, None | Some(FailKind::AgentFailed)) { "agent" } else { "daemon" };
         let patch = RunPatch { status: Some(status), result, error, fail_kind: kind, ended_at: Some(at), clear_token: true, ..Default::default() };
+        // Up to here the turn had a task, so it has not been working without one.
+        if let Some(turn) = self.turns_seen().get_mut(&direct.subject) {
+            turn.since = turn.since.max(at);
+        }
         let run = self.keep_direct(&run, direct, patch).await?;
         self.state.direct.read_soon(&run, SnapshotPoint::RunEnd);
         self.entry(&run.task_id, TaskEntry::new(by, status.as_str(), words).in_run(&run.id)).await;
@@ -465,13 +480,14 @@ impl L4Service<'_> {
             // Read again under the gate: it may have ended since.
             let Ok(run) = self.require_run(&run.id).await else { continue };
             let Some(direct) = run.direct.clone().filter(|_| !run.status.is_terminal()) else { continue };
-            let working = last.get(&direct.subject).filter(|c| c.status == RuntimeStatus::Working);
-            if let Some(since) = working.map(|c| c.at) {
-                let quiet = self.state.direct.quiet.lock().unwrap_or_else(|p| p.into_inner()).remove(&direct.subject);
-                let waiting = direct.waiting_since();
-                if waiting.is_some_and(|from| since > from) && quiet.is_some_and(|from| since - from >= QUIET) {
-                    self.works_again(&run, since).await;
-                } else if waiting.is_none() && now - direct.active_at >= ACTIVE_EVERY {
+            let seen = last.get(&direct.subject);
+            if seen.is_some_and(|c| c.status == RuntimeStatus::Working) {
+                if let Some(asked) = direct.waiting_since() {
+                    let changes = self.liveness_of(&direct.subject, asked).await;
+                    if let Some(at) = direct::answered(&changes, asked, now) {
+                        self.works_again(&run, at).await;
+                    }
+                } else if now - direct.active_at >= ACTIVE_EVERY {
                     let seen = DirectRun { active_at: now, ..direct };
                     if let Err(e) = self.state.store.update_run(&run.id, &RunPatch { direct: Some(seen), ..Default::default() }).await {
                         tracing::warn!(run = %run.id, "could not note that direct work goes on: {e}");
@@ -479,11 +495,11 @@ impl L4Service<'_> {
                 }
                 continue;
             }
-            // Gone says nothing about the turn: the daemon writes it on its own way out too.
-            if let Some(quiet) = last.get(&direct.subject).filter(|c| c.status != RuntimeStatus::Gone) {
-                self.state.direct.quiet.lock().unwrap_or_else(|p| p.into_inner()).entry(direct.subject.clone()).or_insert(quiet.at);
-            }
-            if direct.stale(now) {
+            let gone_since = match seen.filter(|c| c.status == RuntimeStatus::Gone) {
+                Some(gone) if !self.session_is_up(&direct.subject).await => Some(gone.at),
+                _ => None,
+            };
+            if direct.stale(now, gone_since) {
                 // It ended when the session was last seen working, not when somebody noticed.
                 let changes = self.liveness_of(&direct.subject, run.started_at).await;
                 let (work, _) = direct::working(&changes, run.started_at, now);
@@ -496,13 +512,26 @@ impl L4Service<'_> {
         }
     }
 
-    /// At the start: a direct task without a run is one whose `start` never got that far.
+    /// Whether there is a session by this name, as the roster has it: after a restart of the daemon
+    /// the record says gone for a moment longer.
+    async fn session_is_up(&self, subject: &str) -> bool {
+        // A store that cannot say is no reason to close anything.
+        self.state.store.get_agent(subject).await.map_or(true, |agent| agent.is_some_and(|a| a.state.is_live()))
+    }
+
+    /// At the start: a direct task that says it is under way and has no open run. Either its end was
+    /// written on the run and not on the task yet, or its `start` never got as far as a run.
     pub(crate) async fn settle_direct_orphans(&self) {
         let Ok(tasks) = self.state.store.list(&Default::default()).await else { return };
         for task in tasks.into_iter().filter(|t| t.direct.is_some() && t.status == TaskStatus::Running) {
-            if matches!(self.state.store.active_run(&task.id).await, Ok(None)) {
-                let patch = TaskPatch { status: Some(TaskStatus::Cancelled), ..Default::default() };
-                let _ = self.state.store.update(&task.id, &patch).await;
+            let Ok(runs) = self.state.store.runs(&task.id, 1).await else { continue };
+            match runs.first() {
+                Some(run) if run.status.is_terminal() => self.mirror_to_task(run).await,
+                Some(_) => {}
+                None => {
+                    let patch = TaskPatch { status: Some(TaskStatus::Cancelled), ..Default::default() };
+                    let _ = self.state.store.update(&task.id, &patch).await;
+                }
             }
         }
     }

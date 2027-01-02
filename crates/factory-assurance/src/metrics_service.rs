@@ -1168,7 +1168,7 @@ impl<'a, P: Ports> Service<'a, P> {
         } else {
             0
         };
-        let standing = total.standing.unknown + total.standing.partial + total.direct.partial;
+        let standing = total.standing.unknown + total.standing.partial + total.direct.partial + total.direct.cost_unknown;
         if unmeasured > 0 || lower_bound > 0 || unattributed > 0 || standing > 0 {
             let known_runs = total
                 .runs

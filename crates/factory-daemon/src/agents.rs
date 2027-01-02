@@ -453,8 +453,10 @@ impl L3Service<'_> {
             // How its own work is kept as tasks (`#476`): agreed at its
             // start, because a session keeps the guide it began with. The
             // daemon still asks the declaration on every call.
-            own_work: Some(OwnWork { track: decl.track_work(), instance })
-                .filter(|own| own.track != TrackWork::Off && adapter.tracks_own_work()),
+            own_work: Some(OwnWork {
+                track: if adapter.tracks_own_work() { decl.track_work() } else { TrackWork::Off },
+                instance,
+            }),
         };
 
         // `#340`: a standing codex agent whose model the backend does not

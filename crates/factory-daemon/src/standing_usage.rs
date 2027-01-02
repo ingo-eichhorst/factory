@@ -16,7 +16,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use factory_core::error::Result;
 use factory_core::event::Event;
 use factory_core::run::{Run, RunPatch};
-use factory_core::usage::{run_usage, SnapshotPoint, UsageSnapshot};
+use factory_core::usage::{direct_usage, SnapshotPoint, UsageSnapshot};
 use factory_kernel::{StandingAgentUsage, StandingAgentUsageFact, StandingUsageQuery};
 use factory_process::standing_usage;
 use factory_process::usage::RunReading;
@@ -152,8 +152,9 @@ impl L4Service<'_> {
 
     /// Keep a reading of the session as one of the run's, and bring the run's
     /// usage up to date: the same two steps as for a run with a session of its
-    /// own. From its first reading to its last the conversation is the run's
-    /// (`RunReading`), so the ledger books none of that again.
+    /// own, except that the conversation may change meanwhile. From its first
+    /// reading to its last a conversation is the run's (`RunReading`), so the
+    /// ledger books none of that again.
     ///
     /// Without a first reading there is nothing to take a difference from, so
     /// no later one is kept either: what was used then stays the standing
@@ -180,7 +181,7 @@ impl L4Service<'_> {
         }
         snapshots.push(snapshot);
         let patch = RunPatch {
-            usage: Some(run_usage(&snapshots)),
+            usage: Some(direct_usage(&snapshots)),
             provider_account: reading.provider_account.clone(),
             ..Default::default()
         };
@@ -420,6 +421,31 @@ mod tests {
         let alone = Request::Costs { group_by: CostGroupBy::Agent, from: None, to: None, scope: None, direct: true };
         let Response::Ok { data: Payload::Costs { report } } = engine.handle_request(alone).await else { panic!() };
         assert_eq!(((report.total.cost_usd * 100.0).round(), report.total.standing.agents, report.rows.len()), (200.0, 0, 1));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The conversation is cleared, or the agent started afresh, while its task is open.
+    #[tokio::test]
+    async fn own_work_that_goes_on_in_another_conversation_keeps_what_the_first_one_used() {
+        let (engine, stub, root) = up().await;
+        stub.set_session_usage(KEEPER, used("a", 100, 1.0));
+        book(&engine).await;
+        let task = work(&engine, open()).await.unwrap();
+        engine.l4_spawner().read_own_work().await;
+        stub.set_session_usage(KEEPER, used("a", 250, 2.5));
+        book(&engine).await;
+        stub.set_session_usage(KEEPER, used("b", 40, 0.4));
+        book(&engine).await;
+        let cents = |run: Run| (run.usage.unwrap().cost_usd.unwrap() * 100.0).round();
+        assert_eq!(cents(run_of(&engine, &task).await), 190.0, "150 of the first and 40 of the second");
+        stub.set_session_usage(KEEPER, used("b", 60, 0.6));
+        work(&engine, factory_core::direct::WorkCall::Done { text: None }).await;
+        engine.l4_spawner().read_own_work().await;
+        stub.set_session_usage(KEEPER, used("b", 70, 0.7));
+        book(&engine).await;
+        assert_eq!(cents(run_of(&engine, &task).await), 210.0);
+        let total = costs(&engine, CostGroupBy::Scope).await.total;
+        assert_eq!(((total.cost_usd * 100.0).round(), total.tokens.input), (320.0, 320), "all that was used, once");
         std::fs::remove_dir_all(root).ok();
     }
 

@@ -149,7 +149,9 @@ impl<P: Selection> Service<'_, P> {
             estimate.validate().map_err(FactoryError::BadRequest)?;
             new.estimate_seconds = Some(estimate.time.expected);
         } else if let Some(seconds) = new.estimate_seconds {
-            new.estimate = Some(Estimate::about(seconds));
+            let estimate = Estimate::about(seconds);
+            estimate.validate().map_err(FactoryError::BadRequest)?;
+            new.estimate = Some(estimate);
         }
         if new.estimate.is_some() && new.estimate_auto {
             return Err(FactoryError::BadRequest(

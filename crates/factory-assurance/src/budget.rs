@@ -89,8 +89,10 @@ pub fn assess(
     let missing = spend.runs_unknown.saturating_add(spend.runs_cost_unknown);
     // A standing agent nobody could measure is spend as much as a run is (#467).
     // What a task of its own (#476) used without anybody being able to say is
-    // among its own use, so only a lower bound leaves something out.
-    let standing = spend.standing.unknown.saturating_add(spend.standing.partial).saturating_add(spend.direct.partial);
+    // among its own use, so only a lower bound or a missing price leaves
+    // something out.
+    let direct = spend.direct.partial.saturating_add(spend.direct.cost_unknown);
+    let standing = spend.standing.unknown.saturating_add(spend.standing.partial).saturating_add(direct);
     let incomplete = missing > 0 || spend.runs_partial > 0 || unattributed_runs > 0 || standing > 0;
     if spend.cost_usd > limit {
         out.state = State::Over;
@@ -267,6 +269,13 @@ mod tests {
         let mut input = policy_input();
         let now = input.month.as_of;
         assert_eq!(within(Some(&input), now).0, Some(true));
+        // Direct work (#476) whose use nobody could say is among the agents';
+        // without a price it is in no sum.
+        input.caps[0].spend.total.direct.unknown = 1;
+        assert_eq!(within(Some(&input), now).0, Some(true));
+        input.caps[0].spend.total.direct.cost_unknown = 1;
+        assert_eq!(within(Some(&input), now).0, None);
+        input.caps[0].spend.total.direct = Default::default();
         input.caps[0].spend.total.runs_unknown = 1;
         assert_eq!(within(Some(&input), now).0, None);
         input.caps[1].monthly_usd = 5.0;

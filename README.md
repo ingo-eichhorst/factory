@@ -176,10 +176,12 @@ different about it:
 - **A task the agent creates meanwhile points back** to what it had open
   (`created_from`).
 - **Work that nobody closes is closed after 24 hours without any work on it**, as
-  "no result reported", with the time at which it was last worked on.
+  "no result reported", with the time at which it was last worked on. A question
+  may wait longer than that, unless its session has been gone for 24 hours: then
+  nobody is left who could answer or close it.
 
-The agent knows all this from its guide. Three harnesses take part: Claude Code,
-codex and pi. With Claude Code the daemon also hears when a turn begins, uses a
+The agent knows all this from its guide. Claude Code, codex, pi and OpenCode take
+part. With Claude Code the daemon also hears when a turn begins, uses a
 tool and ends, so a wait ends by itself when the agent works again, and an agent
 that has worked for two minutes without opening a task is reminded once in that
 turn. With the others the liveness record says when work goes on, and there is no
@@ -507,8 +509,9 @@ guide the same way, so the prompt itself stays narrower. `codex`'s own
 multi-paragraph argument does not survive `herdr agent start` — verified
 live, herdr refuses it outright rather than mistyping it — so `codex` takes
 the documented fallback: a task run gets the guide above the task in its
-prompt, and a standing `codex` agent gets nothing at all. `shell` is not a
-model and gets no guide either way. A standing agent's session that outlived
+prompt, and a standing `codex` agent is told in that one line which file to
+read its guide from (#476). `shell` is not a model and gets no guide either
+way. A standing agent's session that outlived
 the daemon is *adopted* rather than restarted, so it keeps whatever guide it
 started with; a role given to it afterward with `factory agent role` is not
 reflected in a guide already sitting in a launched session.
@@ -525,6 +528,9 @@ reporting contract writes the socket and the run token into every command
 and `task attach --id … --run-token …`). Flags beat the variables in the CLI,
 so reporting works whatever the host inherited. The token is in the prompt,
 and so in the harness transcript. It is good only while the run is active.
+A standing codex agent's guide names a file instead: `--token-file` reads the
+session's own token from `.factory/guides/`, where only the owner can read it,
+and wins over `FACTORY_TOKEN` (#476).
 Everything else a codex agent runs still sees the stale variables, so
 **never start a throwaway instance's codex run while a live one might own
 the shared server**: its herdr calls can land in the live session.

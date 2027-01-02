@@ -8924,7 +8924,7 @@ fn costs_text(r: &factory_core::usage::CostReport) -> String {
             row.runs,
             row.direct.tasks,
             row.standing.agents,
-            row.runs_unknown + row.runs_cost_unknown + row.standing.unknown + row.direct.unknown,
+            row.runs_unknown + row.runs_cost_unknown + row.standing.unknown + row.direct.unknown + row.direct.cost_unknown,
             if row.runs_unknown == row.runs && row.tokens.total() == 0 && !row.has_cost() {
                 "?".to_string()
             } else {
@@ -8953,10 +8953,13 @@ fn costs_text(r: &factory_core::usage::CostReport) -> String {
         s.push_str(&format!(
             "\n\n{} {tasks} permanent agents opened for their own work (DIRECT) {are} in these sums, with {} of the cost.",
             direct.tasks,
-            if direct.tasks > direct.unknown { fmt_usd(direct.cost_usd) } else { "?".into() }
+            if direct.costed() > 0 { fmt_usd(direct.cost_usd) } else { "?".into() }
         ));
         if direct.unknown > 0 {
             s.push_str(&format!(" For {} nobody could say; what those used is counted under STANDING.", direct.unknown));
+        }
+        if direct.cost_unknown > 0 {
+            s.push_str(&format!(" For {} there is no price, so that cost is in no sum.", direct.cost_unknown));
         }
     }
     let standing = &r.total.standing;
@@ -11527,6 +11530,32 @@ mod tests {
         let silent = StandingSpend { agents: 1, unknown: 1, ..Default::default() };
         let text = costs_text(&report(silent, 0.0));
         assert!(text.contains("with ? of the cost") && !text.contains("$0.00"), "nothing measured is ?, not free: {text}");
+    }
+
+    #[test]
+    fn the_cost_table_says_where_the_cost_of_direct_work_is() {
+        use factory_core::usage::{CostGroupBy, CostReport, CostRow, DirectSpend};
+        let text = |direct: DirectSpend, cost: f64| {
+            let mut row = CostRow::new("Tidy up", None);
+            (row.cost_usd, row.direct) = (cost, direct);
+            costs_text(&CostReport {
+                basis: Default::default(), finished: None,
+                group_by: CostGroupBy::Task,
+                from: chrono::Utc::now() - chrono::Duration::days(30),
+                to: chrono::Utc::now(),
+                scope: None,
+                rows: vec![row.clone()],
+                total: row,
+                unattributed_runs: 0,
+                daily: Vec::new(),
+            })
+        };
+        let some = text(DirectSpend { tasks: 3, unknown: 1, cost_unknown: 1, partial: 0, cost_usd: 2.0 }, 2.0);
+        assert!(some.contains("$2.00"), "{some}");
+        assert!(some.contains("For 1 nobody could say; what those used is counted under STANDING."), "{some}");
+        assert!(some.contains("For 1 there is no price, so that cost is in no sum."), "{some}");
+        let none = text(DirectSpend { tasks: 1, cost_unknown: 1, ..Default::default() }, 0.0);
+        assert!(!none.contains("$0.00") && !none.contains("STANDING."), "no price is ?, not free: {none}");
     }
 
     #[test]

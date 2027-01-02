@@ -88,16 +88,25 @@ impl StandingSpend {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DirectSpend {
     pub tasks: u32,
-    /// Of those, with a cost nobody could say. What they used is then among
-    /// the standing agents', so the sum is not short by it.
+    /// Of those, with a use nobody could say. It is then among the standing
+    /// agents', so the sum is not short by it.
     pub unknown: u32,
-    /// Of those, with a cost that is a lower bound, for the same reason.
+    /// Of those, with a cost that is a lower bound.
     pub partial: u32,
+    /// Of those, with tokens that were read and no price for them. Their cost
+    /// is in no sum.
+    #[serde(default)]
+    pub cost_unknown: u32,
     /// Their part of the row's `cost_usd`.
     pub cost_usd: f64,
 }
 
 impl DirectSpend {
+    /// Those whose cost is in the sums.
+    pub fn costed(&self) -> u32 {
+        self.tasks.saturating_sub(self.unknown).saturating_sub(self.cost_unknown)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.tasks == 0
     }

@@ -377,8 +377,8 @@ pub struct AgentContext {
     /// a scope binding no quality profile, or none ranked H, and then
     /// `factory_guide` says nothing about quality at all.
     pub quality: Vec<QualityAttributeContext>,
-    /// For a standing agent whose own work is tracked (#476): what is kept of
-    /// it. `None` for a task run, and for an agent with `track_work: off`.
+    /// For a standing agent (#476): which of its instances this is, and what is
+    /// kept of its own work. `None` for a task run.
     pub own_work: Option<OwnWork>,
 }
 
@@ -386,6 +386,8 @@ pub struct AgentContext {
 /// the agent's instances is being told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OwnWork {
+    /// `Off` too for a harness that cannot tell Factory about its work: its
+    /// guide then says nothing of it.
     pub track: TrackWork,
     /// Counted from 1. Each instance has files of its own.
     pub instance: u32,
