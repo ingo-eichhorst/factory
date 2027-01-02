@@ -2194,7 +2194,7 @@ fn a_runs_session_is_observed_live_and_one_started_by_hand_is_unassigned() {
     wait_for("somebody to listen", Duration::from_secs(60), || {
         post(
             &format!("{base}/api/tasks"),
-            &json!({ "title": "Knock", "scope": "demo", "agent": "shell", "instructions": "true" }),
+            &json!({ "estimate_seconds": 60, "title": "Knock", "scope": "demo", "agent": "shell", "instructions": "true" }),
         );
         std::fs::metadata(&heard).is_ok_and(|log| log.len() > 0).then(|| json!(true))
     });
