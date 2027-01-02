@@ -39,12 +39,16 @@ use factory_core::error::{FactoryError, Result};
 use factory_core::protocol::Decision;
 use factory_core::run::{BlockSource, Run, RunStatus};
 use factory_core::task::{NewTask, Task, TaskEntry};
-use factory_process::owner_messages::{manager, Handover, Outcome, OwnerItem, Undecided};
+use factory_process::owner_messages::config::Language;
+use factory_process::owner_messages::{manager, render, Handover, Outcome, OwnerItem, Undecided};
 use std::collections::BTreeMap;
 use factory_environment::channels::{self as ch, Button};
 
 /// The journal kind of a question sent to the owner's channel.
 pub(crate) const ESCALATION_SENT_KIND: &str = "escalation_sent";
+
+/// What `notice` and the buttons under it are written in.
+const NOTICE_LANGUAGE: Language = Language::En;
 
 /// How far back a reply or a button press may reach for its question.
 const ANSWER_WINDOW_DAYS: i64 = 14;
@@ -99,6 +103,8 @@ pub(crate) struct Sent {
     pub task: String,
     pub run: String,
     pub waiting: Waiting,
+    /// What the message that carried it is written in.
+    pub language: Language,
 }
 
 impl Sent {
@@ -581,7 +587,7 @@ impl L4Service<'_> {
             _ => None,
         };
         let text = notice(&task.title, &task.scope, &task.id, run.attempt, question, why, choice);
-        let buttons = choice.map(|c| buttons(&run.id, c, &[])).unwrap_or_default();
+        let buttons = choice.map(|c| buttons(&run.id, c, &[], NOTICE_LANGUAGE)).unwrap_or_default();
         let notified = self.notify(&Caller::Owner, &channel, text, Vec::new(), reply_to, buttons).await?;
         self.entry(
             &task.id,
@@ -631,7 +637,9 @@ impl L4Service<'_> {
         if another || !waiting.is_about(&entry) {
             return Err(FactoryError::BadRequest("that question has been answered already; its agent has asked another one since".into()));
         }
-        Ok(Sent { task, run, waiting })
+        let by_outbox = entry.data.as_ref().is_some_and(|d| d.get("owner_message").is_some());
+        let language = self.wiring.snapshot().config.notifications.as_ref().filter(|_| by_outbox).map(|n| n.language).unwrap_or_default();
+        Ok(Sent { task, run, waiting, language })
     }
 
     /// Whose turn a blocked run is, for the outbox (`#463`): its question,
@@ -720,8 +728,16 @@ impl L4Service<'_> {
     }
 
     /// Draw the buttons under `message` again, with `picked` ticked. `about`
-    /// is what they name (`buttons`).
-    pub(crate) async fn redraw_ticks(&self, channel: &str, about: &str, choice: Option<&Choice>, message: i64, picked: &[usize]) -> Result<()> {
+    /// is what they name, and `language` what they are written in (`buttons`).
+    pub(crate) async fn redraw_ticks(
+        &self,
+        channel: &str,
+        about: &str,
+        choice: Option<&Choice>,
+        message: i64,
+        picked: &[usize],
+        language: Language,
+    ) -> Result<()> {
         let choice = choice
             .filter(|c| c.multi)
             .ok_or_else(|| FactoryError::BadRequest("this question takes one answer, not several".into()))?;
@@ -733,7 +749,7 @@ impl L4Service<'_> {
         if picked.iter().any(|i| *i >= choice.options.len()) {
             return Err(FactoryError::BadRequest("that question has no such option".into()));
         }
-        self.wiring.l3().port().redraw_buttons(channel, message, buttons(about, choice, picked)).await
+        self.wiring.l3().port().redraw_buttons(channel, message, buttons(about, choice, picked, language)).await
     }
 
     /// `run_id`'s question, while it is still the one its task waits on: its
@@ -897,6 +913,8 @@ pub(crate) fn truncate(text: &str, chars: usize) -> String {
 ///
 /// What it offers is listed in the text too: a phone cuts a long button short,
 /// and a reply names an option by its number.
+///
+/// Only the outbox has a language. This is English, and so are its buttons.
 fn notice(title: &str, scope: &str, task_id: &str, attempt: u32, question: &str, why: Option<&str>, choice: Option<&Choice>) -> String {
     let mut text = format!("❓ {title} ({scope}) is waiting for your answer:\n\n{question}");
     if let Some(choice) = choice {
@@ -920,9 +938,10 @@ fn notice(title: &str, scope: &str, task_id: &str, attempt: u32, question: &str,
 
 /// The buttons under a question: one per option, each answering with it --
 /// or, where several may be picked, a row per option to tick, with `picked`
-/// ticked, and Send below them. `about` is the run that asked, or the owner
-/// message no run asked about (`#463`).
-pub(crate) fn buttons(about: &str, choice: &Choice, picked: &[usize]) -> Vec<Button> {
+/// ticked, and Send below them, in the `language` of the text that says to
+/// press it. `about` is the run that asked, or the owner message no run asked
+/// about (`#463`).
+pub(crate) fn buttons(about: &str, choice: &Choice, picked: &[usize], language: Language) -> Vec<Button> {
     let options = choice.options.iter().enumerate();
     if !choice.multi {
         return options.map(|(i, text)| Button { text: text.clone(), data: format!("{ANSWER_BUTTON}:{about}:{i}"), row: false }).collect();
@@ -933,12 +952,7 @@ pub(crate) fn buttons(about: &str, choice: &Choice, picked: &[usize]) -> Vec<But
             Button { text: format!("{mark} {}. {text}", i + 1), data: Tick::data(about, Some(i), picked), row: true }
         })
         .collect();
-    let send = match picked.len() {
-        0 if choice.least() == 0 => "Send: none of them".to_string(),
-        0 => "Send".to_string(),
-        n => format!("Send ({n})"),
-    };
-    out.push(Button { text: send, data: Tick::data(about, None, picked), row: true });
+    out.push(Button { text: render::send_button(language, choice, picked.len()), data: Tick::data(about, None, picked), row: true });
     out
 }
 
@@ -958,7 +972,7 @@ mod tests {
     #[test]
     fn a_button_fits_telegrams_callback_data() {
         let run = "5731d80a-1f5f-486a-b3f5-3f54d3588b3d";
-        let made = buttons(run, &Choice::one_of(vec!["Merge as-is".into(), "Suppress, then merge".into()]).unwrap(), &[]);
+        let made = buttons(run, &Choice::one_of(vec!["Merge as-is".into(), "Suppress, then merge".into()]).unwrap(), &[], Language::En);
         assert_eq!(made[1].data, format!("ans:{run}:1"));
         assert!(made.iter().all(|b| b.data.len() <= 64));
     }
@@ -970,15 +984,15 @@ mod tests {
     #[test]
     fn a_question_with_several_answers_is_a_list_to_tick_with_send_below() {
         let run = "5731d80a-1f5f-486a-b3f5-3f54d3588b3d";
-        let made = buttons(run, &several(3, None), &[0, 2]);
+        let made = buttons(run, &several(3, None), &[0, 2], Language::En);
         let labels: Vec<&str> = made.iter().map(|b| b.text.as_str()).collect();
         assert_eq!(labels, ["☑ 1. option number 1", "☐ 2. option number 2", "☑ 3. option number 3", "Send (2)"]);
         assert!(made.iter().all(|b| b.row), "a row each");
         assert_eq!(made[1].data, format!("tick:{run}:1:5"));
         assert_eq!(made[3].data, format!("tick:{run}:send:5"));
         let all: Vec<usize> = (0..12).collect();
-        assert!(buttons(run, &several(12, None), &all).iter().all(|b| b.data.len() <= 64), "Telegram's limit");
-        let send = |choice: &Choice| buttons(run, choice, &[]).last().unwrap().text.clone();
+        assert!(buttons(run, &several(12, None), &all, Language::En).iter().all(|b| b.data.len() <= 64), "Telegram's limit");
+        let send = |choice: &Choice| buttons(run, choice, &[], Language::En).last().unwrap().text.clone();
         assert_eq!((send(&several(3, None)), send(&several(3, Some(1)))), ("Send: none of them".into(), "Send".into()));
     }
 

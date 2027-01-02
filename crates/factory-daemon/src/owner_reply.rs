@@ -289,7 +289,8 @@ impl L4Service<'_> {
         if !row.is_open() || !self.still_waits(&row).await? {
             return Err(FactoryError::BadRequest("that has been answered already".into()));
         }
-        self.redraw_ticks(channel, about, row.item.choice.as_ref(), message, picked).await?;
+        let language = self.setup().map(|s| s.config.language).unwrap_or_default();
+        self.redraw_ticks(channel, about, row.item.choice.as_ref(), message, picked, language).await?;
         Ok(true)
     }
 

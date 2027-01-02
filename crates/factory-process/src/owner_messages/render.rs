@@ -103,6 +103,11 @@ impl Words {
     fn in_scope(&self, scope: &str) -> String {
         format!("{} {scope}", self.pick("in scope", "im Scope"))
     }
+    /// The word on the button below options to tick. The text that says to
+    /// press it has it from here too.
+    fn send(&self) -> &'static str {
+        self.pick("Send", "Senden")
+    }
     /// How to answer what offers `choice`, with a button for each option or
     /// without.
     fn how(&self, choice: Option<&Choice>, buttons: bool) -> String {
@@ -114,7 +119,7 @@ impl Words {
             (Language::En, false, true) => "Press a button, or reply to this message with a number or in your own words.".into(),
             (Language::En, false, false) => "Reply to this message with a number or in your own words.".into(),
             (Language::En, true, true) => {
-                format!("Tick {count} of them and press Send, or reply to this message with their numbers, such as 1 3, or in your own words.")
+                format!("Tick {count} of them and press {}, or reply to this message with their numbers, such as 1 3, or in your own words.", self.send())
             }
             (Language::En, true, false) => {
                 format!("Pick {count} of them: reply to this message with their numbers, such as 1 3, or in your own words.")
@@ -122,7 +127,7 @@ impl Words {
             (Language::De, false, true) => "Drück einen Knopf oder antworte auf diese Nachricht mit einer Nummer oder in eigenen Worten.".into(),
             (Language::De, false, false) => "Antworte auf diese Nachricht mit einer Nummer oder in eigenen Worten.".into(),
             (Language::De, true, true) => {
-                format!("Hake {count} davon an und drück „Send“, oder antworte auf diese Nachricht mit den Nummern, etwa 1 3, oder in eigenen Worten.")
+                format!("Hake {count} davon an und drück „{}“, oder antworte auf diese Nachricht mit den Nummern, etwa 1 3, oder in eigenen Worten.", self.send())
             }
             (Language::De, true, false) => {
                 format!("Wähle {count} davon: Antworte auf diese Nachricht mit den Nummern, etwa 1 3, oder in eigenen Worten.")
@@ -213,6 +218,17 @@ fn icon(class: Class) -> &'static str {
         Class::Question => "❓",
         Class::Update => "ℹ️",
         Class::Report => "📄",
+    }
+}
+
+/// The button that sends what is ticked of `choice`, so far `ticked` of them.
+pub fn send_button(language: Language, choice: &Choice, ticked: usize) -> String {
+    let words = Words(language);
+    let send = words.send();
+    match ticked {
+        0 if choice.least() == 0 => format!("{send}: {}", words.pick("none of them", "nichts davon")),
+        0 => send.to_string(),
+        n => format!("{send} ({n})"),
     }
 }
 
@@ -553,6 +569,20 @@ mod tests {
         asked.item.recommendation = Some("Frankfurt".into());
         let said = single(open(&asked), &frame(Language::En));
         assert!(said.contains("Why you: it costs money\n\nTried: compared the prices\n\nRecommended: Frankfurt"), "{said}");
+    }
+
+    /// A phone shows both, one below the other.
+    #[test]
+    fn the_button_that_sends_the_ticks_is_called_what_the_text_calls_it() {
+        let mut several = question();
+        several.item.choice = Some(Choice { options: ["a", "b", "c"].map(String::from).to_vec(), multi: true, ..Default::default() });
+        let choice = several.item.choice.clone().unwrap();
+        for (language, quoted, button, none) in [(Language::En, "press Send,", "Send", "Send: none of them"), (Language::De, "drück „Senden“,", "Senden", "Senden: nichts davon")] {
+            let said = single(open(&several), &Frame { buttons: true, ..frame(language) });
+            assert!(said.contains(quoted), "{said}");
+            assert_eq!((send_button(language, &choice, 0), send_button(language, &choice, 2)), (none.into(), format!("{button} (2)")));
+            assert_eq!(send_button(language, &Choice { min: Some(1), ..choice.clone() }, 0), button);
+        }
     }
 
     #[test]

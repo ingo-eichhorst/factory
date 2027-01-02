@@ -692,6 +692,35 @@ async fn a_question_with_several_answers_is_ticked_under_the_outboxs_message() {
     assert!(refused.err().unwrap().to_string().contains("asked another one since"));
 }
 
+/// The outbox speaks German here. A question out of a conversation does not
+/// go through it: its text is English, and so are its buttons.
+#[tokio::test]
+async fn a_button_is_called_what_the_text_above_it_calls_it() {
+    let rig = rig(&ROUTES.replace("notifications:\n", "notifications:\n  language: de\n"));
+    let several = Choice { options: ["Docs", "Tests"].map(String::from).to_vec(), multi: true, ..Default::default() };
+    let task = rig.task("demo", "Tidy up", |_| {}).await;
+    rig.asks_with(&task, "Which of these?", Some(&several)).await;
+    rig.look(Utc::now().date_naive().and_hms_opt(12, 0, 0).unwrap().and_utc()).await;
+    let chat = rig.task("demo", "A question", |new| new.labels = [(factory_environment::channels::LABEL_CHANNEL.to_string(), "phone".to_string())].into()).await;
+    let run = rig.asks_with(&chat, "And which here?", Some(&several)).await;
+    rig.engine.l4_service().escalate_to_owner(&run, "And which here?", None, Some(&several)).await.unwrap();
+
+    let _gateway = rig.serve();
+    let runs = [&rig.engine.l4.store.runs(&task.id, 1).await.unwrap()[0], &run];
+    for (n, (run, asks, says, none, one)) in [
+        (runs[0], "Which of these?", "drück „Senden“", "Senden: nichts davon", "Senden (1)"),
+        (runs[1], "And which here?", "press Send", "Send: none of them", "Send (1)"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let asked = rig.bot.sent().into_iter().find(|c| c.text().contains(asks)).unwrap();
+        assert!(asked.text().contains(says) && asked.rows().last().unwrap().0 == none, "{}", asked.text());
+        rig.bot.push(press(n as i64 + 1, OWNER, &asked.button("☐ 1. Docs").unwrap(), rig.sent_as(run).await));
+        wait_for(one, || rig.bot.calls().into_iter().find(|c| c.rows().last().is_some_and(|(label, _)| label == one))).await;
+    }
+}
+
 #[tokio::test]
 async fn a_channel_marked_reduced_learns_of_a_sensitive_scope_only_that_something_waits() {
     let rig = rig(&ROUTES.replace("question: { channel: phone", "question: { channel: spare"));

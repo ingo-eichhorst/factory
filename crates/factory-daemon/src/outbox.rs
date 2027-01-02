@@ -177,7 +177,7 @@ impl Setup {
                 // messages in; without one it would do nothing.
                 let pressed = !one.reduced && channel.is_some_and(|c| c.inbound.is_some());
                 let buttons = match (about, &item.choice) {
-                    (Some(about), Some(choice)) if pressed => crate::escalation::buttons(about, choice, &[]),
+                    (Some(about), Some(choice)) if pressed => crate::escalation::buttons(about, choice, &[], self.config.language),
                     _ => Vec::new(),
                 };
                 (render::single(*one, &Frame { carries_out, ..self.frame(channel, !buttons.is_empty(), instead_of) }), buttons)
