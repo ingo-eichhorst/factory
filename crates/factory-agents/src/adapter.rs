@@ -793,7 +793,9 @@ impl AgentContext {
              recently and whether a backup has been verified; {bin} env \
              [<name>], which shows the environments this company deploys \
              to, what runs on each, its health and SLA, and {bin} deploy \
-             list.\n\n\
+             list. A scope marked private is the exception: only its own \
+             agents read or act in it, so what is missing or refused there \
+             is meant to be.\n\n\
              The company's knowledge base is part of that: {bin} knowledge \
              search <words> [--tag <tag>] lists the pages that match, best \
              first, as file paths with the reason each matched. It never \

@@ -3104,6 +3104,10 @@ pub struct ScopeView {
     pub id: String,
     pub name: String,
     pub path: String,
+    /// Kept to its own agents and the owner. An agent from outside is shown
+    /// the scope and who is in it, never what they work on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     /// The adapter a task here runs on unless it says otherwise.
     pub default_agent: String,
     pub runtime: String,

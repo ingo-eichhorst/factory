@@ -107,13 +107,15 @@ impl L4Service<'_> {
         self.manager().is_some()
     }
 
-    /// Whether one of `scopes` is kept from the orchestrator: excluded, or
-    /// nested below an excluded one. Without an orchestrator none is.
+    /// Whether one of `scopes` is kept from the orchestrator: excluded or
+    /// private, or nested below one that is. Without an orchestrator none is.
     pub(crate) fn kept_from_manager<'s>(&self, scopes: impl IntoIterator<Item = &'s str>) -> bool {
         let snapshot = self.wiring.snapshot();
-        let Some(orchestrator) = &snapshot.config.daemon.orchestrator else { return false };
-        let tree = snapshot.scope_tree();
-        scopes.into_iter().any(|s| lineage(&tree, s).iter().any(|name| orchestrator.exclude.contains(name)))
+        if snapshot.config.daemon.orchestrator.is_none() {
+            return false;
+        }
+        let (tree, kept) = (snapshot.scope_tree(), snapshot.kept_from_orchestrator());
+        scopes.into_iter().any(|s| lineage(&tree, s).iter().any(|name| kept.contains(name)))
     }
 
     fn item_kept_from_manager(&self, item: &OwnerItem) -> bool {

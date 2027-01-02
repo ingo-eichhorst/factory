@@ -120,7 +120,9 @@ function row(node, depth) {
   const text = node.scope.name;
   // A deep name does not fit the column and is cut short there, so the tooltip
   // carries the whole of it as well as the path it sits on.
-  const head = `<button class="rail-row" style="--d:${depth}" data-scope="${esc(node.scope.name)}" title="${esc(node.scope.name)} · ${esc(node.scope.id)} · ${esc(node.scope.path)}"${on}>${esc(text)}</button>`;
+  // Kept to its own agents and the owner.
+  const kept = node.scope.private;
+  const head = `<button class="rail-row" style="--d:${depth}" data-scope="${esc(node.scope.name)}" title="${esc(node.scope.name)} · ${esc(node.scope.id)} · ${esc(node.scope.path)}${kept ? " · private: no agent from outside reads or acts in it" : ""}"${on}>${esc(text)}${kept ? ` <span class="sub">private</span>` : ""}</button>`;
   return `<li>${head}${branch(node, depth + 1)}</li>`;
 }
 

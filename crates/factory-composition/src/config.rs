@@ -1781,6 +1781,11 @@ pub struct Scope {
     /// Further agents in this scope. A scope can have as many as it likes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<ScopeAgent>,
+    /// Keeps the scope, and every scope below it, to its own agents and the
+    /// owner: no agent from outside reads its work or acts in it, whatever
+    /// its role (`Factory::kept_from`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2156,6 +2161,31 @@ impl Factory {
     pub fn subtree_scopes(&self, scope: Option<&str>) -> Result<(Option<Scope>, Vec<Scope>)> {
         let (asked, scopes) = factory_kernel::scope_subtree(&self.config.scopes, scope)?;
         Ok((asked.cloned(), scopes.into_iter().cloned().collect()))
+    }
+
+    /// The scopes an agent of `viewer` is kept out of: every `private` one
+    /// with what is below it, unless `viewer` is that scope or below it
+    /// itself. `None`, or a scope this instance does not have, is inside none.
+    pub fn kept_from(&self, viewer: Option<&str>) -> std::collections::BTreeSet<String> {
+        let scopes = &self.config.scopes;
+        scopes
+            .iter()
+            .filter(|scope| scope.private)
+            .filter_map(|scope| factory_kernel::scope_subtree(scopes, Some(&scope.name)).ok())
+            .map(|(_, below)| below.into_iter().map(|s| s.name.clone()).collect::<std::collections::BTreeSet<_>>())
+            .filter(|below| !viewer.is_some_and(|v| below.contains(&self.canonical_scope_name(v))))
+            .flatten()
+            .collect()
+    }
+
+    /// The scopes whose questions and items the orchestrator never gets:
+    /// what its config excludes, and what is private. It works in the root
+    /// scope, and a decision hands it the end of an agent's screen.
+    pub fn kept_from_orchestrator(&self) -> Vec<String> {
+        let mut out = self.config.daemon.orchestrator.as_ref().map(|o| o.exclude.clone()).unwrap_or_default();
+        let root = self.config.scope.as_ref().map(|s| s.name.as_str());
+        out.extend(self.kept_from(root).into_iter().filter(|s| !out.contains(s)).collect::<Vec<_>>());
+        out
     }
 
     /// Every scope discovered from its own local configuration.

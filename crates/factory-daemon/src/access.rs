@@ -30,6 +30,7 @@ use factory_core::task::Task;
 use factory_core::workflow::WorkflowActor;
 
 use crate::engine::Engine;
+use crate::private_scopes::KeptFrom;
 
 /// Whether `subject` names `scope` or a registered scope below it (`#376`).
 /// Both names resolve through the canonical L0 tree -- aliases, legacy paths,
@@ -175,8 +176,9 @@ impl Engine {
     /// What a request asks of whoever is making it.
     ///
     /// Reading is open to every agent: one that cannot see the board cannot
-    /// coordinate with anyone. Every read is listed by name rather than caught
-    /// by a `_` arm, so a request added later will not fall open by default --
+    /// coordinate with anyone. What is left out is a private scope, for every
+    /// read at once (`private_scopes.rs`). Every read is listed by name rather
+    /// than caught by a `_` arm, so a request added later will not fall open by default --
     /// it will fail to compile until somebody says which it is.
     fn needs(request: &Request) -> Needs {
         Needs::Grant(match request {
@@ -529,6 +531,11 @@ impl Engine {
         })
     }
 
+    /// Whether `request` only reads, for what its answer may show.
+    pub(crate) fn is_read(request: &Request) -> bool {
+        matches!(Self::needs(request), Needs::Nothing)
+    }
+
     /// What a request needs a grant for, as it is counted (`#469`): `None` is
     /// what only the owner may do. Nothing for a read.
     pub(crate) fn grants_needed(request: &Request) -> Vec<Option<Grant>> {
@@ -570,6 +577,11 @@ impl Engine {
             FactoryError::Denied(format!("{} may not {what}", caller.describe()))
         };
 
+        // Before anything else, reads included: a private scope is nobody's
+        // outside it, and no role says otherwise (`private_scopes.rs`).
+        let kept = self.kept_from(caller);
+        self.refuse_private(&kept, request).await?;
+
         let grant = match Self::needs(request) {
             Needs::Nothing => return Ok(()), // a read
             Needs::Owner => return Err(deny("do that; it is the owner's to do")),
@@ -599,6 +611,9 @@ impl Engine {
         let in_scope = |s: &str| -> Result<()> {
             if s == scope {
                 return Ok(());
+            }
+            if let Some(private) = kept.scope(s) {
+                return Err(KeptFrom::refusal(private));
             }
             match &tree {
                 Some(tree) if within_subtree(tree, scope, s) => Ok(()),
@@ -891,6 +906,8 @@ impl Engine {
             | Request::AgentRestart { id, .. } => match def.reach {
                 Reach::Scope | Reach::Subtree => match self.l4.store.get_agent(&AgentSession::canonical_id(id)).await? {
                     Some(agent) => match request {
+                        // A private scope's agents too: they run on the same
+                        // harness, and a restart says nothing of their work.
                         Request::AgentRestart { .. } => {
                             in_scope(&agent.scope).or_else(|outside| in_root_scope().map_err(|_| outside))
                         }

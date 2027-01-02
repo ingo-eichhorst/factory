@@ -27,6 +27,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     crates/factory-daemon/src/channel_bridge.rs  L2: the queue of a channel with a bridge, its claims and its reports
     crates/factory-daemon/src/session_watch.rs    L2: the one loop that looks at this host's sessions (#468), and who is asked what they used
     crates/factory-daemon/src/observation_page.rs the page that says whose each session is; putting it together is factory-composition/src/observation.rs
+    crates/factory-daemon/src/private_scopes.rs  what an agent from outside a private scope may not name and is not shown; called by `access.rs`, the entry point and the event stream
     crates/factory-daemon/src/access_page.rs  the page that puts what is enforced beside what happened (#469); the rows and their assessment are factory-composition/src/agent_access.rs
     crates/factory-daemon/src/grant_use.rs    L3: counts each answer of `access.rs` per agent and grant, and since when a grant is held; the tables are factory-agents/src/grant_use.rs
     crates/factory-cli       the `factory` binary
@@ -319,6 +320,13 @@ something impossible.
 - A role is data, not a match arm: role definitions, grant expansion and reach live in L3's `factory-agents/src/role.rs` (re-exported by `factory-core/src/role.rs`)
   and are checked in one place. A new request has to say which grant it needs --
   the match in `access.rs` has no wildcard arm, so the compiler asks.
+- A scope with `private: true` is closed to every agent from outside it,
+  whatever its role, for acting and for reading (`private_scopes.rs`). It goes
+  by the data: a request naming the scope, or a task, run or agent of it, is
+  refused, and its rows are taken out of every answer and event. So a row about
+  something of a scope carries that `scope`, or the id of its task or run; a
+  new read is added to the lists in that file's tests, which fail without it;
+  and what names its subject by a name of its own goes into `scopes_behind`.
 - Live facts and their nested schema live in L0, with a `Fact::Producer` and
   a complete typed catalogue test. The shared `Grant` vocabulary lives there
   too and is re-exported by `role.rs`; wildcard expansion stays in L3,

@@ -123,6 +123,16 @@ async fn serve_connection(engine: Arc<Engine>, stream: UnixStream) -> anyhow::Re
         // Subscribe takes over the connection: from here it is one event per
         // line until the client goes away.
         if matches!(envelope.request, Request::Subscribe) {
+            let caller = match engine.caller_for(envelope.token.as_deref()).await {
+                Ok(caller) => caller,
+                Err(e) => {
+                    let response = Response::error(e.code(), e.to_string());
+                    write_half
+                        .write_all(format!("{}\n", serde_json::to_string(&response)?).as_bytes())
+                        .await?;
+                    continue;
+                }
+            };
             let ack = Response::ok(Payload::Ok);
             write_half
                 .write_all(format!("{}\n", serde_json::to_string(&ack)?).as_bytes())
@@ -131,7 +141,10 @@ async fn serve_connection(engine: Arc<Engine>, stream: UnixStream) -> anyhow::Re
             loop {
                 match events.recv().await {
                     Ok(event) => {
-                        let msg = Response::ok(Payload::Event { event });
+                        // An event about a private scope is no event for an
+                        // agent from outside it.
+                        let Ok(shown) = engine.shown_to(&caller, Payload::Event { event }).await else { continue };
+                        let msg = Response::ok(shown);
                         if write_half
                             .write_all(format!("{}\n", serde_json::to_string(&msg)?).as_bytes())
                             .await
