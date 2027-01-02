@@ -561,6 +561,13 @@ port!(
     l4::budget_holds_provider
 );
 port!(
+    AccountReadingsFact,
+    factory_process::account_wait::Provider<'a>,
+    (),
+    AccountReadingsFact,
+    l4::account_readings_provider
+);
+port!(
     OwnerMessagesFact,
     factory_process::owner_messages::counts::Provider,
     factory_process::owner_messages::counts::Span,
@@ -961,6 +968,7 @@ mod tests {
         registered::<ArtifactProvenance>();
         registered::<CostReport>();
         registered::<BudgetHoldsFact>();
+        registered::<AccountReadingsFact>();
         registered::<ConfirmedSecurityReport>();
         registered::<GateFact>();
         registered::<KnowledgeTags>();

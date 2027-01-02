@@ -3,17 +3,22 @@
 //! In memory only. After a restart it is "at least since then" and "not asked
 //! yet" until it is known again.
 
-use crate::observer::{ObservedSession, ObservedState, StateSince};
+use crate::observer::{AccountStanding, ObservedSession, ObservedState, StateSince};
 use chrono::{DateTime, TimeDelta, Utc};
 use factory_kernel::session_usage::SessionUsage;
 use factory_kernel::{Observed, SessionRef};
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
+use tokio::time::Instant;
 
 /// How long an answer about usage is shown before it is asked for again. Each
 /// time starts the observer's plugin once per session.
 const FRESH_FOR: TimeDelta = TimeDelta::seconds(60);
+
+/// How long an answer about the accounts stands for the next one who asks.
+const ACCOUNTS_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// How long ago the last listing may be for a change since then to have
 /// happened just now. Whoever follows the sessions lists them every half
@@ -69,7 +74,11 @@ pub struct SessionMemory {
     remembered: Mutex<Remembered>,
     /// Told each time a question is over.
     over: Notify,
+    /// The last answer about the accounts, by which observer and when.
+    accounts: tokio::sync::Mutex<Option<(String, Instant, AccountsTold)>>,
 }
+
+type AccountsTold = Observed<Vec<AccountStanding>>;
 
 #[derive(Default)]
 struct Remembered {
@@ -107,6 +116,21 @@ impl SessionMemory {
             states, readings, ..
         } = &mut *held;
         readings.retain(|session, _| states.contains_key(session));
+    }
+
+    /// What was said of the accounts within the last minute, or else what
+    /// `ask` answers. Every task that waits for one asks on every tick, so
+    /// those that come meanwhile get the same answer.
+    pub(crate) async fn accounts(&self, observer: &str, ask: impl Future<Output = AccountsTold>) -> AccountsTold {
+        let mut last = self.accounts.lock().await;
+        if let Some((by, at, told)) = &*last {
+            if by == observer && at.elapsed() < ACCOUNTS_FOR {
+                return told.clone();
+            }
+        }
+        let told = ask.await;
+        *last = Some((observer.to_string(), Instant::now(), told.clone()));
+        told
     }
 
     pub fn reading(&self, session: &ObservedSession) -> Option<Reading> {
@@ -309,6 +333,27 @@ mod tests {
         assert!(!waits(&a).await && waits(&b).await, "only a has answered");
         let (waited, ()) = tokio::join!(waits(&b), async { drop(questions) });
         assert!(!waited, "told while it waits");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_accounts_are_asked_once_a_minute_however_many_want_to_know() {
+        let memory = SessionMemory::default();
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        let (memory, asked) = (&memory, &asked);
+        let ask = |observer: &'static str| {
+            memory.accounts(observer, async move {
+                let n = asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                Observed::unknown(observer, format!("answer {n}"))
+            })
+        };
+        let (first, second) = tokio::join!(ask("stub"), ask("stub"));
+        assert_eq!((first.unknown.as_deref(), &first), (Some("answer 1"), &second), "both waited for one answer");
+        tokio::time::advance(ACCOUNTS_FOR - std::time::Duration::from_secs(1)).await;
+        assert_eq!(ask("stub").await, first, "one that failed is not asked again at once either");
+        assert_eq!(ask("other").await.unknown.as_deref(), Some("answer 2"), "another observer is another answer");
+        tokio::time::advance(ACCOUNTS_FOR).await;
+        assert_eq!(ask("other").await.unknown.as_deref(), Some("answer 3"));
     }
 
     #[test]

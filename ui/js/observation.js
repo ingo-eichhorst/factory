@@ -10,16 +10,20 @@ import { agentLink, applyFilters, filterField, pageTabs, relPath, scopeLink, set
 import {
   claimsText, costCell, countsText, modelCell, quotaCell, sandboxCell, sourceCell, stateCell, tokensCell,
 } from "./observation-model.js";
+import { accountsHTML } from "./accounts-model.js";
 import { accessHTML } from "./agent-access-model.js";
 
-export const observationTabs = pageTabs(["live", "unassigned", "access"], "Agent observation");
+export const observationTabs = pageTabs(["live", "unassigned", "access", "accounts"], "Agent observation");
 
-/// How old what Access shows may be. To answer, the daemon asks the sandboxes
-/// that are up for their logs, so it is asked less often than the sessions and
-/// only while the tab is open.
-const ACCESS_KEPT = 60_000;
-let accessAsked = 0;
-let access = null; // { scope, when } with { report } or { error }, once there is one
+/// The sections that are answered by themselves, while their tab is open, and
+/// how old what each shows may be. For Access the daemon asks the sandboxes
+/// that are up for their logs, and for Accounts an observer, which both take a
+/// moment, so they are asked less often than the sessions.
+const KEPT = 60_000;
+const SECTIONS = {
+  access: { asked: 0, held: null, html: (answer) => accessHTML(answer, accessShown) },
+  accounts: { asked: 0, held: null, html: accountsHTML },
+};
 let accessShown = ""; // one assessment, or every row
 
 let asked = 0;
@@ -90,33 +94,38 @@ export function observationHTML(report) {
 }
 
 /// The page's part of the address. Back and Forward change the tab without a
-/// click, and Access is asked for only once it is open.
-export const observationTail = observationTabs.tail({ write: () => [], read: (_, again) => { if (again) void loadAccess(); } });
+/// click, and a section is asked for only once it is open.
+export const observationTail = observationTabs.tail({ write: () => [], read: (_, again) => { if (again) void loadSection(); } });
 
-/// Ask for Access, unless it is not on screen or what is there is fresh.
-export async function loadAccess({ again = false } = {}) {
+/// Ask for the section on screen, if it is one of them and what is there is
+/// not fresh. `held` is { scope, when } with { report } or { error }.
+export async function loadSection({ again = false } = {}) {
   const scope = state.scope || "";
-  if (observationTabs.current !== "access") return;
-  if (!again && access?.scope === scope && Date.now() - access.when < ACCESS_KEPT) return;
-  const mine = ++accessAsked;
+  const name = observationTabs.current;
+  const section = SECTIONS[name];
+  if (!section) return;
+  const { held } = section;
+  if (!again && held?.scope === scope && Date.now() - held.when < KEPT) return;
+  const mine = ++section.asked;
   // What is there stays until there is something newer, for the same scope.
-  access = { ...(access?.scope === scope ? access : {}), scope, when: Date.now() };
-  renderAccess();
+  section.held = { ...(held?.scope === scope ? held : {}), scope, when: Date.now() };
+  renderSection(name);
   let next;
   try {
-    next = { report: (await api(`/api/observe/access${scope ? `?scope=${encodeURIComponent(scope)}` : ""}`)).report };
+    next = { report: (await api(`/api/observe/${name}${scope ? `?scope=${encodeURIComponent(scope)}` : ""}`)).report };
   } catch (error) {
     next = { error: error.message };
   }
-  if (mine !== accessAsked) return;
-  access = { ...next, scope, when: Date.now() };
-  renderAccess();
+  if (mine !== section.asked) return;
+  section.held = { ...next, scope, when: Date.now() };
+  renderSection(name);
 }
 
-function renderAccess(options) {
-  const section = $("observation-access");
-  setHtml(section, accessHTML(access?.report || access?.error ? access : null, accessShown), options);
-  applyFilters(section);
+function renderSection(name, options) {
+  const { held, html } = SECTIONS[name];
+  const element = $(`observation-${name}`);
+  setHtml(element, html(held?.report || held?.error ? held : null), options);
+  applyFilters(element);
 }
 
 export function renderObservation() {
@@ -132,19 +141,20 @@ export function renderObservation() {
     { id: "live", label: "Live", count: report?.live.length, els: [$("observation-live")] },
     { id: "unassigned", label: "Unassigned", count: report?.unassigned.length, els: [$("observation-unassigned")] },
     { id: "access", label: "Access", els: [$("observation-access")] },
+    { id: "accounts", label: "Accounts", els: [$("observation-accounts")] },
   ]);
-  void loadAccess();
+  void loadSection();
 }
 
 export function wireObservation() {
   $("observation-refresh").onclick = () => {
     void loadObservation();
-    void loadAccess({ again: true });
+    void loadSection({ again: true });
   };
-  $("observation-tabs").addEventListener("ui-tab", () => void loadAccess());
+  $("observation-tabs").addEventListener("ui-tab", () => void loadSection());
   $("observation-access").addEventListener("change", (event) => {
     if (event.target.id !== "access-assessment") return;
     accessShown = event.target.value;
-    renderAccess({ force: true }); // the picker itself is in it, and has the focus
+    renderSection("access", { force: true }); // the picker itself is in it, and has the focus
   });
 }

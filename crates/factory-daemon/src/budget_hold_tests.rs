@@ -904,14 +904,15 @@ async fn a_task_closed_while_it_is_being_held_stays_closed() {
         scope: "demo".into(),
         until: Month::at(Utc::now()).unwrap().until,
     };
-    let asked = BudgetAsked {
+    let asked = HeldRun {
         trigger: Trigger::Schedule,
         due: Due::now(),
         continue_from: None,
         closure: None,
+        runs: 0,
     };
     service
-        .wait_for_budget(&task.id, asked, budget, "held".into())
+        .wait_for(&task.id, asked, Holder::Budget(budget), "held".into())
         .await;
     let stored = rig.stored(&task).await;
     assert!(stored.closure.is_some());

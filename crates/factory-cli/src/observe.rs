@@ -1,6 +1,8 @@
 //! `factory observe` (#468): the sessions on this host, as two lists. With
 //! `--access` (#469): what is enforced for every agent, and what happened.
+//! With `--accounts` (#470): the AI accounts and how full each is.
 use chrono::{DateTime, Utc};
+use factory_core::accounts::{window_name, AccountRow, AccountsReport, WindowRow, WindowState};
 use factory_core::adapter::observer::ObservedState;
 use factory_core::agent_access::{AccessReport, AccessRow, Area, Assessment, Enforcer, Happened, Source};
 use factory_core::observation::{ObservationReport, OwnerFrom, SessionRow};
@@ -101,6 +103,73 @@ pub(crate) fn access_text(r: &AccessReport) -> String {
         out.push_str(&format!("\n{}", missing.why));
     }
     out.trim_end().to_string()
+}
+
+/// A line per window, so that an account with two has two.
+pub(crate) fn accounts_text(r: &AccountsReport) -> String {
+    let mut rows = Vec::new();
+    for row in &r.accounts {
+        let windows: Vec<Option<&WindowRow>> = match row.windows.is_empty() {
+            true => vec![None],
+            false => row.windows.iter().map(Some).collect(),
+        };
+        for (i, window) in windows.into_iter().enumerate() {
+            let first = |text: String| if i == 0 { text } else { String::new() };
+            let agents: Vec<String> = row.agents.iter().map(|a| format!("{}/{}", a.scope, a.agent)).collect();
+            let mut line = vec![first(account_name(row))];
+            line.extend(window_cells(window, r.at));
+            line.extend([first(waits(row)), first(if agents.is_empty() { "-".into() } else { agents.join(", ") })]);
+            rows.push(line);
+        }
+    }
+    let mut out = table(&["ACCOUNT", "WINDOW", "USED", "RESETS", "READ", "FROM THE LIMIT ON", "USED BY"], rows);
+    if out.is_empty() {
+        out.push_str("No AI account is declared.");
+    }
+    for row in &r.accounts {
+        if let Some(note) = &row.note {
+            out.push_str(&format!("\n{}: {note}", account_name(row)));
+        }
+    }
+    for missing in &r.missing {
+        out.push_str(&format!("\n{}", missing.why));
+    }
+    out.trim_end().to_string()
+}
+
+fn account_name(row: &AccountRow) -> String {
+    let seen = || format!("{} (not declared)", word(&row.reference));
+    row.name.clone().unwrap_or_else(seen)
+}
+
+fn window_cells(row: Option<&WindowRow>, now: DateTime<Utc>) -> [String; 4] {
+    let Some(WindowRow { window, state, .. }) = row else {
+        return [UNKNOWN; 4].map(String::from);
+    };
+    let known = |value: Option<String>| value.unwrap_or_else(|| UNKNOWN.into());
+    let stale = match state {
+        WindowState::Old => " (old)",
+        WindowState::Reset => " (reset since)",
+        WindowState::Current | WindowState::Unknown => "",
+    };
+    let ago = |at: DateTime<Utc>| format!("{} ago", crate::duration((now - at).num_seconds().max(0) as u64));
+    [
+        window_name(window.window_minutes),
+        known(window.used_percent.map(|used| format!("{used:.0}%{stale}"))),
+        known(window.resets_at.map(|at| at.format("%Y-%m-%d %H:%M UTC").to_string())),
+        known(window.read_at.map(ago)),
+    ]
+}
+
+/// What new runs do at the limit.
+fn waits(row: &AccountRow) -> String {
+    match &row.wait {
+        None => "new runs start".into(),
+        Some(wait) => {
+            let now = if wait.full.is_some() { format!(", now: {} waiting", wait.waiting) } else { String::new() };
+            format!("wait from {}%{now}", wait.at_percent)
+        }
+    }
 }
 
 fn assessment(assessment: Assessment) -> &'static str {
@@ -255,6 +324,36 @@ mod tests {
             )
         );
         assert!(text.ends_with("Only some are seen."));
+    }
+
+    #[test]
+    fn an_account_says_how_full_each_window_is_how_old_that_is_and_who_waits() {
+        let report: AccountsReport = serde_json::from_value(serde_json::json!({
+            "at": "2027-01-02T10:00:00Z", "observer": "stub",
+            "accounts": [
+                { "name": "example-plan", "agents": [{ "scope": "demo", "agent": "builder", "harness": "h" }],
+                  "wait": { "at_percent": 95.0, "waiting": 2, "full": { "account": "example-plan", "window_minutes": 300, "used_percent": 97.2, "until": "2027-01-02T12:00:00Z", "old_at": "2027-01-02T14:58:00Z" } },
+                  "windows": [
+                    { "window_minutes": 300, "used_percent": 97.2, "resets_at": "2027-01-02T12:00:00Z", "read_at": "2027-01-02T09:58:00Z", "state": "current", "from": "usage" },
+                    { "window_minutes": 10080, "used_percent": 41.6, "resets_at": "2027-01-05T12:00:00Z", "read_at": "2027-01-01T10:00:00Z", "state": "old", "from": "usage" }] },
+                { "reference": "account-0123456789ab", "note": "Seen and not declared." },
+            ],
+            "missing": [{ "what": "accounts", "why": "Nobody says." }],
+        }))
+        .unwrap();
+        let text = accounts_text(&report);
+        let lines: Vec<String> = text.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+        assert_eq!(
+            lines[1..],
+            [
+                format!("example-plan 5-hour window 97% 2027-01-02 12:00 UTC {} ago wait from 95%, now: 2 waiting demo/builder", crate::duration(120)),
+                format!("7-day window 42% (old) 2027-01-05 12:00 UTC {} ago", crate::duration(86_400)),
+                "account-0123456789ab (not declared) ? ? ? ? new runs start -".into(),
+                String::new(),
+                "account-0123456789ab (not declared): Seen and not declared.".into(),
+                "Nobody says.".into(),
+            ]
+        );
     }
 
     #[test]

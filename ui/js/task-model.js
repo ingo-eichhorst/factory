@@ -180,17 +180,20 @@ export function relationLabel(t, tasks) {
 /// exactly this) that is not closed already and not still in intake;
 /// Reopen is for a closed one, except intake's `wontfix`, which intake
 /// decides again. A task a budget holds (`#471`) is released, not run: a run
-/// would be refused. Direct work is only ever cancelled: that ends the task and
+/// would be refused. One that waits for an AI account's reset (`#470`) can be
+/// started anyway. Direct work is only ever cancelled: that ends the task and
 /// leaves the conversation alone.
 export function taskActions(t, activeRun) {
   const active = !!activeRun;
   const intakeWontfix = t?.intake?.stage === "wontfix";
-  // Factory cannot start direct work (#476), so it offers neither.
+  // Factory cannot start direct work (#476), so it offers none of the three.
   const starts = !isDirect(t);
   const held = !active && starts && !!t?.slot_wait?.budget;
+  const anyway = !active && starts && !!t?.slot_wait?.account;
   return {
-    run: !active && starts && !held && t?.after == null,
+    run: !active && starts && !held && !anyway && t?.after == null,
     release: held,
+    anyway,
     cancel: active,
     close: !active && !!t && !isClosed(t) && t.status !== "intake",
     reopen: !active && starts && isClosed(t) && !intakeWontfix,

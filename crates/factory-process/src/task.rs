@@ -1,5 +1,6 @@
 pub use crate::origin::OriginRef;
 use chrono::{DateTime, Utc};
+use factory_kernel::AccountHold;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -416,7 +417,7 @@ pub struct TaskFailure {
 /// attempt) -- or the task is cancelled, closed, deleted, or moved to a
 /// different agent or scope, none of which leave the original wait still
 /// meaningful.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SlotWait {
     /// The agent name the limit was declared on -- the bare adapter name for
     /// a task with no declaration, held only by its scope's own cap.
@@ -441,10 +442,24 @@ pub struct SlotWait {
     /// Set when it waits for a budget and not for a slot (#471).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<BudgetWait>,
+    /// Set when it waits for the reset of an AI account's window (#470).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<AccountHold>,
+    /// The account a person said to start it on however full that is. It
+    /// counts for this one start, also when that waits for something else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub despite_account: Option<String>,
     /// The attempt whose conversation the waiting one goes on with, by run id,
     /// where it was asked to (`--continue`, a workflow's rework).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continue_from: Option<String>,
+}
+
+impl SlotWait {
+    /// Whether a free slot is all it waits for.
+    pub fn for_a_slot(&self) -> bool {
+        self.budget.is_none() && self.account.is_none()
+    }
 }
 
 /// The budget a task waits for: it has reached its limit for the month.
@@ -1160,6 +1175,8 @@ mod tests {
             since: "2024-01-01T00:00:00Z".parse().unwrap(),
             stuck: None,
             budget: None,
+            account: None,
+            despite_account: None,
             continue_from: None,
         });
         assert!(!task.fires(), "already claimed by the wait it is in");

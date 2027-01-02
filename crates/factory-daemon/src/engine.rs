@@ -86,6 +86,8 @@ impl Due {
 pub(crate) enum CapacityEvent {
     /// A run ending: try to admit whatever is waiting on this (scope, agent).
     Release(String, String),
+    /// A person started this waiting task anyway: try it, whatever its status.
+    Task(String),
     /// The scheduler tick's own sweep: try every waiting task, for a
     /// restart, a raised limit, or a `Release` this channel dropped.
     Sweep,
@@ -305,6 +307,7 @@ impl Engine {
                     factory_process::budget_hold::store::BudgetReleaseStore::in_memory()
                         .expect("an in-memory budget release store should open"),
                 ),
+                account_limits: Default::default(),
                 workflows: crate::workflows::WorkflowStore::in_memory()
                     .expect("an in-memory workflow store should open"),
                 workflow_edit: tokio::sync::Mutex::new(()),
@@ -644,7 +647,7 @@ impl Engine {
                 let cap = self.l4_service().capacity_for(&scope.name, &name, Some(max)).await?;
                 let waiting = tasks
                     .iter()
-                    .filter(|t| t.slot_wait.as_ref().is_some_and(|w| w.budget.is_none() && w.scope == scope.name && w.agent == name))
+                    .filter(|t| t.slot_wait.as_ref().is_some_and(|w| w.for_a_slot() && w.scope == scope.name && w.agent == name))
                     .count() as u32;
                 capacity.push(CapacityRow { scope: scope.name.clone(), agent: name, in_use: cap.in_use, max, waiting });
             }
@@ -1095,8 +1098,9 @@ impl Engine {
         // A wait names the agent and scope it is waiting on (`#179`); moving
         // either makes the wait meaningless -- it would go on counting
         // against a slot this task no longer means to use. A wait for a
-        // budget stays (`#471`): the next sweep asks the budgets it has now.
-        let clears_wait = current.slot_wait.as_ref().is_some_and(|wait| wait.budget.is_none()) && (patch.agent.is_some() || patch.scope.is_some());
+        // budget or an account stays (`#471`, `#470`): the next sweep asks for
+        // the ones it has now.
+        let clears_wait = current.slot_wait.as_ref().is_some_and(|wait| wait.for_a_slot()) && (patch.agent.is_some() || patch.scope.is_some());
         if clears_wait {
             patch.clear_slot_wait = true;
         }
@@ -1267,9 +1271,11 @@ impl Engine {
         let engine = self.clone();
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
+                let l4 = engine.l4_service();
                 match event {
-                    CapacityEvent::Release(scope, agent) => engine.l4_service().release_waiting(&scope, &agent).await,
-                    CapacityEvent::Sweep => engine.l4_service().recheck_capacity().await,
+                    CapacityEvent::Release(scope, agent) => l4.release_waiting(&scope, &agent).await,
+                    CapacityEvent::Task(id) => l4.try_waiting(&id).await,
+                    CapacityEvent::Sweep => l4.recheck_capacity().await,
                 }
             }
         });

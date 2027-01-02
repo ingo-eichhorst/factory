@@ -1448,6 +1448,7 @@ impl Default for DaemonConfig {
 pub use factory_infrastructure::interfaces::{InterfaceConfig, DEFAULT_HTTP_BIND};
 
 pub use factory_environment::sandbox::Sandbox;
+use factory_environment::account_standings::{is_reference, REFERENCE_DIGITS};
 
 /// The root config's `infrastructure:` block: what the agents run on that
 /// Factory does not run itself: `providers`, the AI accounts that pay for
@@ -1530,6 +1531,7 @@ impl CodexModelsConfig {
 ///       kind: subscription
 ///       plan: Max 20x
 ///       plan_monthly_usd: 100
+///       wait_at_percent: 95        # off by default: new runs wait for the reset
 ///       harnesses: [claude-code]
 /// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1549,6 +1551,16 @@ pub struct Provider {
     /// is paid by use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_monthly_usd: Option<f64>,
+    /// From how many percent of a window of its plan on new runs on this
+    /// account wait until the window is reset (#470). Off when absent.
+    /// Refused on an api-key provider, which has no window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_at_percent: Option<f64>,
+    /// Which of the accounts the session observer sees this one is, by the
+    /// reference `factory observe --accounts` shows (#470). Without it only
+    /// what runs and standing agents here were told counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observer_account: Option<String>,
     /// The *name* of the environment variable an api-key provider's key
     /// lives in. Shown, never read. Refused on a subscription, which has no
     /// key to point at.
@@ -1661,6 +1673,7 @@ impl Infrastructure {
         }
         let mut names = std::collections::BTreeSet::new();
         let mut claimed: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut seen_as: BTreeMap<&str, &str> = BTreeMap::new();
         for provider in &self.providers {
             if provider.name.trim().is_empty() {
                 return Err(FactoryError::BadRequest(
@@ -1692,6 +1705,35 @@ impl Infrastructure {
                 if !usd.is_finite() || usd < 0.0 {
                     return Err(FactoryError::BadRequest(format!(
                         "provider {:?}: plan_monthly_usd must be finite and nonnegative",
+                        provider.name
+                    )));
+                }
+            }
+            if let Some(percent) = provider.wait_at_percent {
+                if provider.kind == ProviderKind::ApiKey {
+                    return Err(FactoryError::BadRequest(format!(
+                        "provider {:?} is paid by use but names a `wait_at_percent`. Only a subscription has a window that is reset",
+                        provider.name
+                    )));
+                }
+                if !(percent > 0.0 && percent <= 100.0) {
+                    return Err(FactoryError::BadRequest(format!(
+                        "provider {:?}: wait_at_percent must be above 0 and at most 100",
+                        provider.name
+                    )));
+                }
+            }
+            if let Some(reference) = &provider.observer_account {
+                // Not said back: what was put here may be an address.
+                if !is_reference(reference) {
+                    return Err(FactoryError::BadRequest(format!(
+                        "provider {:?}: observer_account must be a reference as `factory observe --accounts` shows it (`account-` and {} hex digits), never an address or a number",
+                        provider.name, REFERENCE_DIGITS
+                    )));
+                }
+                if let Some(first) = seen_as.insert(reference.as_str(), provider.name.as_str()) {
+                    return Err(FactoryError::BadRequest(format!(
+                        "providers {first:?} and {:?} both name the observer_account {reference}. One account is declared once",
                         provider.name
                     )));
                 }
@@ -4262,6 +4304,38 @@ mod tests {
             reparsed.infrastructure, c.infrastructure,
             "round-trips through its own YAML"
         );
+    }
+
+    #[test]
+    fn an_account_waits_for_its_reset_only_when_its_declaration_says_so() {
+        assert_eq!(with_providers("").unwrap().infrastructure.providers[0].wait_at_percent, None);
+        let plan = |keys: &str| {
+            let yaml = format!("providers: [{{name: plan, vendor: v, kind: subscription, {keys}}}]");
+            serde_yaml_ng::from_str::<Infrastructure>(&yaml).unwrap()
+        };
+        let declared = plan("wait_at_percent: 92.5, observer_account: account-0123456789ab");
+        declared.validate().unwrap();
+        assert_eq!(declared.providers[0].wait_at_percent, Some(92.5));
+        for refused in ["0", "-1", "100.1", ".nan"] {
+            let said = plan(&format!("wait_at_percent: {refused}")).validate().unwrap_err().to_string();
+            assert!(said.contains("wait_at_percent"), "{said}");
+        }
+        let mut by_use = declared.clone();
+        by_use.providers[0].kind = ProviderKind::ApiKey;
+        assert!(by_use.validate().unwrap_err().to_string().contains("paid by use"));
+        let mut twice = declared.clone();
+        twice.providers.push(Provider { name: "again".into(), ..declared.providers[0].clone() });
+        assert!(twice.validate().unwrap_err().to_string().contains("declared once"));
+    }
+
+    /// The refusal goes into a log, so it must not repeat what was written.
+    #[test]
+    fn an_address_is_no_observer_account_and_is_not_said_back() {
+        for name in ["ada@example.org", "47110815", "account-XYZ"] {
+            let yaml = format!("providers: [{{name: plan, vendor: v, kind: subscription, observer_account: \"{name}\"}}]");
+            let said = serde_yaml_ng::from_str::<Infrastructure>(&yaml).unwrap().validate().unwrap_err().to_string();
+            assert!(said.contains("factory observe --accounts") && !said.contains(name), "{said}");
+        }
     }
 
     #[test]

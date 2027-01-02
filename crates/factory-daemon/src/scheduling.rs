@@ -281,6 +281,9 @@ impl L4Service<'_> {
     pub(crate) fn enqueue_capacity_release(&self, scope: &str, agent: &str) {
         let _ = self.state.capacity_release_tx.send(CapacityEvent::Release(scope.to_string(), agent.to_string()));
     }
+    pub(crate) fn enqueue_waiting_task(&self, id: &str) {
+        let _ = self.state.capacity_release_tx.send(CapacityEvent::Task(id.to_string()));
+    }
     /// The scheduler tick's own sweep, queued rather than run inline: a tick
     /// that blocked on one slow dispatch would delay every due task it fires
     /// afterward, the ack/run-timeout checks, and `supervise_agents` behind

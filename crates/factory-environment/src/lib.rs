@@ -3,6 +3,7 @@
 //!
 //! Configuration validation and planning do not reach into whole-instance
 //! configuration, adapter traits, process tasks, or the router.
+pub mod account_standings;
 pub mod channel_ledger;
 pub mod channel_queue;
 pub mod channels;

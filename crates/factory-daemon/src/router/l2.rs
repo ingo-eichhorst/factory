@@ -29,6 +29,9 @@ impl Engine {
             Request::ObserveAccess { scope } => Ok(Payload::AgentAccess {
                 report: Box::pin(self.agent_access(scope.as_deref())).await?,
             }),
+            Request::ObserveAccounts { scope } => Ok(Payload::AiAccounts {
+                report: Box::pin(self.ai_accounts(scope.as_deref())).await?,
+            }),
             Request::SecretSet { name, metadata } => Ok(Payload::Secret {
                 secret: Box::pin(self.set_secret(caller, &name, metadata)).await?,
             }),

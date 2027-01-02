@@ -925,6 +925,13 @@ pub enum Request {
         #[serde(default)]
         scope: Option<String>,
     },
+    /// The AI accounts: how full each is, until when, who uses it, and
+    /// whether new runs wait for its reset (`#470`).
+    #[serde(rename = "observe.accounts")]
+    ObserveAccounts {
+        #[serde(default)]
+        scope: Option<String>,
+    },
     #[serde(rename = "dependencies")]
     Dependencies { scope: String },
     #[serde(rename = "dependencies.vex")]
@@ -1864,6 +1871,7 @@ impl Request {
             Request::Environment |
             Request::Observe { .. } |
             Request::ObserveAccess { .. } |
+            Request::ObserveAccounts { .. } |
             Request::Dependencies { .. } |
             Request::DependenciesVex { .. } |
             Request::DependencyDocument { .. } |
@@ -2257,6 +2265,9 @@ pub enum Payload {
     },
     AgentAccess {
         report: factory_composition::agent_access::AccessReport,
+    },
+    AiAccounts {
+        report: factory_composition::accounts::AccountsReport,
     },
     /// The answer to `Request::SecretSet`: the entry as it now stands.
     Secret {

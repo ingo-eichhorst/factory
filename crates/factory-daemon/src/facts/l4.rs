@@ -56,3 +56,8 @@ pub(super) fn measurement_provider(
 pub(super) fn budget_holds_provider(engine: &Engine) -> factory_process::budget_hold::Provider<'_> {
     engine.budget_holds()
 }
+
+/// The accounts' limits as L4 was last told (#470).
+pub(super) fn account_readings_provider(engine: &Engine) -> factory_process::account_wait::Provider<'_> {
+    engine.account_readings()
+}

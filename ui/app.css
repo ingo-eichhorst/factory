@@ -706,15 +706,26 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
 }
 .env-note.warn { border-color: var(--wait); background: var(--wait-wash); color: var(--ink); }
 #observation-missing { margin-top: var(--sp-3); }
-/* What limits the two lists of sessions. Access has notes of its own. */
-#view-observation:has(#observation-access:not(.tab-off)) #observation-missing { display: none; }
-#observation-access > .env-note { margin: var(--sp-3) 14px; }
+/* What limits the two lists of sessions. Access and Accounts have notes of their own. */
+#view-observation:has(#observation-access:not(.tab-off), #observation-accounts:not(.tab-off)) #observation-missing { display: none; }
+:is(#observation-access, #observation-accounts) > .env-note { margin: var(--sp-3) 14px; }
 .access-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); padding: var(--sp-3) 14px; }
 .access-tools .tfilter { margin: 0; }
 .access-pick { display: inline-flex; align-items: center; gap: var(--sp-2); margin: 0; }
 .access-pick select { width: auto; max-width: 100%; }
 table.access td { max-width: 46ch; vertical-align: top; }
 @media (max-width: 900px) { table.access td > strong + .sub, table.access td > strong ~ .sub { margin-left: 0; } table.access td { max-width: none; } }
+/* One window of an account (#470): its length, how full, and when it is reset. */
+table.accounts td { vertical-align: top; max-width: 52ch; }
+.acct-window { display: grid; grid-template-columns: 6.5em minmax(60px, 140px) auto 1fr; align-items: center; column-gap: var(--sp-2); }
+.acct-window + .acct-window, .acct-window + .sub { margin-top: var(--sp-2); }
+.acct-window .sub { grid-column: 1 / -1; }
+.acct-window .tag { justify-self: start; }
+.acct-bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.acct-bar i { display: block; height: 100%; background: var(--run); }
+.acct-window[data-full="true"] .acct-bar i { background: var(--wait); }
+.acct-window:not([data-state="current"]) .acct-bar i { background: var(--muted); }
+@media (max-width: 900px) { table.accounts td { max-width: none; } table.accounts td > strong ~ .sub { margin-left: 0; } table.stack.accounts td > .acct-window ~ .sub { margin-left: 0; } }
 /* The fetch failed. Its own element rather than text put over a note, so the
    notes that hold whether or not it worked go on saying so beside it. */
 .env-note.bad { border-color: var(--fault); background: var(--fault-wash); color: var(--ink); }

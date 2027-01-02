@@ -138,6 +138,10 @@ enum Command {
         /// happened.
         #[arg(long)]
         access: bool,
+        /// Instead: the AI accounts, how full each is, when it is reset and
+        /// who uses it.
+        #[arg(long, conflicts_with = "access")]
+        accounts: bool,
     },
     /// L1 Infrastructure: the host, the daemon on it, and which declared AI
     /// account each agent's model calls go to. Read-only; never reads a
@@ -2062,7 +2066,8 @@ enum TaskCmd {
         /// itself from going through.
         #[arg(long = "continue")]
         continue_run: bool,
-        /// Run before upstream releases it. Requires a journaled --reason.
+        /// Run before upstream releases it, or although the AI account it
+        /// waits for is full (the owner only). Requires a journaled --reason.
         #[arg(long, requires = "reason")]
         override_wait: bool,
     },
@@ -3001,7 +3006,15 @@ async fn main() -> Result<()> {
             })
         }
 
-        Command::Observe { scope, access: true } => {
+        Command::Observe { scope, accounts: true, .. } => {
+            let payload = client.send(Request::ObserveAccounts { scope }).await?;
+            print(&payload, cli.json, |p| match p {
+                Payload::AiAccounts { report } => Some(observe::accounts_text(report)),
+                _ => None,
+            })
+        }
+
+        Command::Observe { scope, access: true, .. } => {
             let payload = client.send(Request::ObserveAccess { scope }).await?;
             print(&payload, cli.json, |p| match p {
                 Payload::AgentAccess { report } => Some(observe::access_text(report)),
@@ -3009,7 +3022,7 @@ async fn main() -> Result<()> {
             })
         }
 
-        Command::Observe { scope, access: false } => {
+        Command::Observe { scope, .. } => {
             let payload = client.send(Request::Observe { scope, wait: true }).await?;
             print(&payload, cli.json, |p| match p {
                 Payload::Observation { report } => Some(observe::text(report)),
@@ -9172,6 +9185,16 @@ fn detail(t: &Task) -> String {
             budget.scope,
             wait.since.to_rfc3339(),
             budget.until.to_rfc3339(),
+            t.id
+        ));
+    } else if let Some((wait, hold)) = t.slot_wait.as_ref().and_then(|wait| Some((wait, wait.account.as_ref()?))) {
+        s.push_str(&format!(
+            "  held       {} of the {} of the AI account {} are used, since {}; starts {}, or after `factory task run {} --override-wait --reason \"...\"`\n",
+            hold.used(),
+            factory_core::accounts::window_name(hold.window_minutes),
+            hold.account,
+            wait.since.to_rfc3339(),
+            hold.ends(),
             t.id
         ));
     } else if let Some(wait) = &t.slot_wait {

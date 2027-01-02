@@ -373,6 +373,8 @@ impl L4Service<'_> {
                             since: Utc::now(),
                             stuck: stuck.clone(),
                             budget: None,
+                            account: None,
+                            despite_account: None,
                             continue_from: None,
                         }),
                         ..Default::default()

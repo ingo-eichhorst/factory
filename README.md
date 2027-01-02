@@ -2478,6 +2478,60 @@ how many. A **suggestion** is a text with its evidence: which grants were not
 used, who else with that role used them, and where the role is written. Factory
 changes no right itself.
 
+### Accounts
+
+The fourth tab, **Accounts** (#470), lists the AI accounts the agents work on:
+each one the root config declares under
+[`infrastructure.providers`](#the-ai-accounts-behind-the-agents), with the
+windows of its plan, how full each is, when it is reset, how old that is, and
+which agents use it. `factory observe --accounts [--scope S]` prints it and `GET
+/api/observe/accounts?scope=` answers it. Every agent may read it. For a scope
+it shows the accounts that agents there and below use.
+
+**Who says how full it is.** The session observer, if it has an answer about
+whole accounts, since only it sees every session on one. The `herdr` observer
+has none yet. Until then, and for every window the observer says nothing about
+now, it is what runs and standing agents here were last told, and the page says
+which of the two it is. Only sessions of the agent's own harness count, and only
+limits the observer is sure belong to them. Within a window use only grows, so
+of several readings of one window the highest stands: a session that sat idle
+repeats what it heard long ago. A lower one counts once nobody has said the
+higher one for five hours. A reading is called **old** after a seventh of
+its window and not before five hours, so after a day for a week, and one from
+before the window's reset says so. What nobody said is unknown, never 0 %.
+
+An account the observer sees and nobody declared is listed as **not declared**,
+and a declared one that nobody ever told of says that. Factory does not guess
+which belongs to which: put the reference the row shows on the declaration, as
+`observer_account`.
+
+No address and no number of an account is shown, answered or logged. Whatever an
+observer sends as an account's name, L2 replaces it with a digest of it
+(`account-` and 12 hex digits), and of its provider and plan it lets only a
+short plain word through.
+
+**Waiting for the reset.** Off by default. With `wait_at_percent: 95` on an
+account, new runs on it wait as soon as one of its windows is 95 % full, until
+that window is reset, and then start by themselves. If several windows are full
+they wait for the last reset. Such a task is `pending`, and its card, its page
+and `factory task show` say which account it waits for and until when. Where the
+reading gets old before the reset, as for a week's window, they say that too:
+then the task starts already, unless somebody heard a newer figure.
+
+- A person can start one anyway: **Start anyway…** in the task, or `factory task
+  run <id> --override-wait --reason "..."`. That is the owner's alone, counts for
+  that one start and is in the journal. An agent's `task run` is refused.
+- Never held: what runs already, standing agents, a review of a run that is
+  going, a question on its way to the owner and what the owner decided, and an
+  answer that resumes a conversation.
+- Nothing waits for a figure that is unknown, old or from before a reset, and
+  nothing for an observer that fails. If a provider resets a window early or the
+  plan is changed, what runs were last told may stand for hours, because a lower
+  figure could also be an idle session's: start a run anyway.
+- After a restart Factory knows what runs were told and what tasks wait for
+  already. What only a standing agent was told is unknown until it says it again.
+- The slots of a schedule that pass meanwhile become the one run after the wait.
+
 ## Knowledge
 
 `<root>/.factory/knowledge/` is a vault Factory keeps — one Obsidian-compatible
@@ -6177,7 +6231,9 @@ exempt_tasks: [backup-task-id, alert-task-id]
   the part of the weekly rate-limit window a run is known to have used, times the
   plan's price for a week. It needs the account's price,
   `infrastructure.providers[].plan_monthly_usd`. Work on an API key counts at its
-  price either way. Where the share or the price is not known, the run is
+  price either way. Factory works the share out itself, from the readings its own
+  runs took, and a run's figure says so (`worked out by Factory`). Where the
+  share or the price is not known, the run is
   unknown, never free: with several runs at once on one account shares often
   are, and a standing agent's on a subscription always is. Every place that shows
   a limit says which of the two it counts.
@@ -7433,6 +7489,8 @@ infrastructure:
       kind: subscription
       plan: Max 20x
       plan_monthly_usd: 100      # optional: what it costs, for a budget with `counts: plan_price`
+      wait_at_percent: 95        # optional: new runs wait for the reset from here on; off when absent
+      observer_account: account-0123456789ab   # optional: which account the observer sees this is
       harnesses: [claude-code]
     - name: openrouter
       vendor: openrouter
@@ -7465,10 +7523,16 @@ synthesized foreman is bound like any other agent, by its harness.
 Refused when the config loads, naming what is wrong: a `provider:` that names
 no declared provider (also refused by the Roster before it writes the file), two
 providers claiming the same harness, the same provider name twice, `env:` on a
-`subscription`, `plan_monthly_usd:` on an `api-key` or below zero, a `kind`
+`subscription`, `plan_monthly_usd:` on an `api-key` or below zero,
+`wait_at_percent:` on an `api-key` or not above 0 and at most 100, an
+`observer_account:` that is not a reference as
+[Accounts](#accounts) shows it or that two providers name, a `kind`
 other than `subscription` or `api-key`, a provider claiming `shell` or a shell
 agent naming one, and an `infrastructure:` block in a nested scope's own file --
 only the root's is read.
+
+`wait_at_percent` and `observer_account` are described under
+[Accounts](#accounts).
 
 The provider cards also show the latest 5-hour and weekly rate-limit windows,
 when each resets, freshness and attribution quality, a snapshot-derived
@@ -7894,7 +7958,8 @@ every instance, plus `instance` for one), `POST /api/agents/stop-check` and
 `POST /api/agents/attach` (`{id}`; see "Task agents and standing agents"
 above), `POST /api/agents/harness` (`{id, harness, model, force}`, or `{id}`
 alone for the config's), `GET /api/harness-models?harness=`,
-`GET /api/agent-runtime`, `GET /api/environment`, `GET /api/observe?scope=&wait=`, `GET /api/observe/access?scope=`, `GET /api/infrastructure`,
+`GET /api/agent-runtime`, `GET /api/environment`, `GET /api/observe?scope=&wait=`, `GET /api/observe/access?scope=`,
+`GET /api/observe/accounts?scope=`, `GET /api/infrastructure`,
 `GET /api/backup`, `POST /api/backup/run`, `POST /api/backup/verify?snapshot=`,
 `GET`/`PUT /api/notifications`, `GET /api/owner-messages?show=&class=&limit=`,
 `GET /api/owner-messages/{id}`,

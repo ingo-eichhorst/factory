@@ -12,6 +12,7 @@
 //! decides what a missing, failing or silent observer means: the value is
 //! unknown, with the reason. No run is held up or failed for it.
 
+use crate::account_standings;
 use crate::observed_sessions::SessionMemory;
 use crate::sandbox_runtime::{read_usage, Teardown, META_KEY};
 pub use factory_kernel::session_observation::{
@@ -204,7 +205,9 @@ impl Provide<AccountStandingsFact> for Provider {
     type Value = AccountStandingsFact;
     type Error = FactoryError;
     async fn get(&self, _: &()) -> Result<AccountStandingsFact> {
-        Ok(AccountStandingsFact(self.ask("accounts", |o| async move { o.accounts().await }).await))
+        let observer = self.observer.as_ref().map_or(SWITCHED_OFF, |o| o.name());
+        let ask = async { account_standings::safe(self.ask("accounts", |o| async move { o.accounts().await }).await) };
+        Ok(AccountStandingsFact(self.memory.accounts(observer, ask).await))
     }
 }
 
