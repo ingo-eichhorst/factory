@@ -135,7 +135,7 @@ impl ChannelKind {
     pub fn carries_files(self) -> bool {
         match self {
             Self::Telegram => true,
-            Self::Imessage => false,
+            Self::Email | Self::Imessage => false,
         }
     }
 
@@ -143,7 +143,7 @@ impl ChannelKind {
     pub fn has_buttons(self) -> bool {
         match self {
             Self::Telegram => true,
-            Self::Imessage => false,
+            Self::Email | Self::Imessage => false,
         }
     }
 }
@@ -1260,6 +1260,8 @@ mod tests {
         let channels = parse(&format!("[{{ name: m, kind: email, {ok} }}]"));
         validate(&channels, &secrets()).unwrap();
         assert_eq!((channels[0].kind, channels[0].sensitive()), (ChannelKind::Email, Sensitive::Reduced));
+        let can = |c: &ChannelDecl| (c.takes_replies(), c.has_buttons(), c.kind.carries_files(), c.kind.has_bridge());
+        assert_eq!(can(&channels[0]), (false, false, false, false), "a mail is read, and nothing comes back");
         let again: Vec<ChannelDecl> = serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&channels).unwrap()).unwrap();
         assert_eq!(again, channels);
         validate(&parse("[{ name: m, kind: email, smtp: 'smtp://localhost:25', from: { secret: owner-chat }, to: { secret: owner-chat } }]"), &secrets())
