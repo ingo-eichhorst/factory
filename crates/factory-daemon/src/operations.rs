@@ -86,7 +86,7 @@ const MISSED_LOOKBACK_HOURS: i64 = 24;
 /// How much of an open run's journal is read for its last word and its
 /// block reason. An open run has not written its transcript yet, and a
 /// block reason older than this many lines has been talked over since.
-const OPEN_RUN_ENTRIES: u32 = 50;
+pub(crate) const OPEN_RUN_ENTRIES: u32 = 50;
 
 /// The journal kind of an answer typed into a blocked run -- what the
 /// report counts as an intervention, when the owner gave it.
@@ -462,8 +462,9 @@ impl L4Service<'_> {
     /// closed. Standing agents' sessions are never reached from here: the
     /// id is a run's. The reason is required and journaled as an
     /// intervention; the text is not, since a record is no place for what
-    /// a person had to type. The run stays `Blocked` until its agent says
-    /// otherwise.
+    /// a person had to type. The run stays `Blocked` until its agent reports
+    /// again: after an answer any report does, with a status or without one
+    /// (`#490`, `L4Service::report`).
     ///
     /// The answer is journaled the moment the text is in the session, before
     /// enter is pressed: text that reached the agent is on record even if
@@ -502,6 +503,10 @@ impl L4Service<'_> {
             return Err(FactoryError::BadRequest(format!("run {} has no session to answer into", run.id)));
         };
         let runtime = self.wiring.registry().runtime(&session.runtime)?;
+        // A report that arrives now waits until the answer is sent or not:
+        // it may end the block only in the first case (`#490`).
+        let lifecycle = self.run_lifecycle_lock(&run.id);
+        let _typing = lifecycle.lock().await;
         runtime.send_text(session, &answer.text).await?;
         self.entry(
             &run.task_id,
@@ -839,6 +844,8 @@ mod tests {
         }
         async fn send_keys(&self, _: &SessionRef, keys: &[String]) -> Result<()> {
             if self.keys_fail.load(std::sync::atomic::Ordering::SeqCst) {
+                // Long enough for whatever else happens in the meantime.
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 return Err(FactoryError::Other(anyhow::anyhow!("the pane is gone")));
             }
             self.typed.lock().unwrap().extend(keys.iter().map(|k| format!("<{k}>")));
@@ -1729,6 +1736,167 @@ mod tests {
         let err = engine.l4_service().answer_task(&task.id, "yes", &owner("r")).await.err().unwrap();
         assert!(err.to_string().contains("no question waiting"), "{err}");
         assert!(runtime.typed.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    // -- what ends a block that was answered (#490) ---------------------------
+
+    /// What the agent of [`run_of`] says about its run.
+    async fn says(engine: &Engine, task_id: &str, status: Option<RunStatus>, message: &str) -> Run {
+        let report = serde_json::json!({ "status": status, "message": message, "token": "tok" });
+        engine.l4_service().report(task_id, serde_json::from_value(report).unwrap()).await.unwrap()
+    }
+
+    /// A run whose agent asked something `minutes` ago, in a session.
+    async fn asking(engine: &Engine, title: &str, minutes: i64) -> Run {
+        let task = task_in(engine, "demo", title, None).await;
+        let run = run_of(engine, &task.id).await;
+        let mut asked = TaskEntry::new("agent", "blocked", "merge it?").in_run(&run.id);
+        asked.at = Utc::now() - Duration::minutes(minutes);
+        engine.l4.store.append_entry(&task.id, &asked).await.unwrap();
+        let blocked = RunPatch {
+            status: Some(RunStatus::Blocked),
+            session: Some(session(&run)),
+            blocked_since: Some(asked.at),
+            blocked_source: Some(factory_core::run::BlockSource::Agent),
+            ..Default::default()
+        };
+        engine.l4.store.update_run(&run.id, &blocked).await.unwrap()
+    }
+
+    /// The answer, as [`L4Service::type_answer`] journals it, `minutes` ago.
+    async fn answered(engine: &Engine, run: &Run, minutes: i64) {
+        let mut answer = owner("it asked").entry(ANSWER_KIND, "answered".into(), serde_json::json!({})).in_run(&run.id);
+        answer.at = Utc::now() - Duration::minutes(minutes);
+        engine.l4.store.append_entry(&run.task_id, &answer).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_first_report_without_a_status_after_an_answer_is_running() {
+        let (engine, _, root) = test_engine();
+        let run = asking(&engine, "t", 1).await;
+        let noted = says(&engine, &run.task_id, None, "the branch is ready, by the way").await;
+        assert_eq!((noted.status, noted.blocked_since), (RunStatus::Blocked, run.blocked_since), "a note leaves the question open");
+
+        engine.l4_service().answer_run(&run.id, "yes", &owner("it asked")).await.unwrap();
+        assert_eq!(engine.l4_service().require_run(&run.id).await.unwrap().status, RunStatus::Blocked, "an answer alone asserts nothing");
+
+        let going = says(&engine, &run.task_id, None, "merging").await;
+        assert_eq!((going.status, going.blocked_since, going.blocked_source), (RunStatus::Running, None, None));
+        assert_eq!(engine.l4_service().require(&run.task_id).await.unwrap().status, TaskStatus::Running);
+        let entries = engine.l4.store.run_entries(&run.id, 50).await.unwrap();
+        let said = entries.last().unwrap();
+        assert_eq!((said.kind.as_str(), said.message.as_str()), ("running", "merging"));
+        assert!(said.data.as_ref().unwrap()["answered_at"].is_string(), "why, as the agent named no status: {said:?}");
+        assert_eq!(says(&engine, &run.task_id, None, "half way").await.status, RunStatus::Running);
+        assert_eq!(engine.l4.store.run_entries(&run.id, 50).await.unwrap().last().unwrap().kind, "note");
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_was_not_sent_leaves_a_note_a_note() {
+        let (engine, runtime, root) = test_engine();
+        let run = asking(&engine, "t", 1).await;
+        runtime.keys_fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(engine.l4_service().answer_run(&run.id, "yes", &owner("it asked")).await.is_err());
+        assert_eq!(says(&engine, &run.task_id, None, "still here").await.status, RunStatus::Blocked);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The blocked timeout and the run's own both read these clocks
+    /// (`scheduler::overdue`, `scheduler::working_since`).
+    #[tokio::test]
+    async fn a_question_after_an_answer_has_its_own_clock_and_the_work_between_them_is_work() {
+        let (engine, _, root) = test_engine();
+        let hours = |run: &Run| run.blocked_secs / 3600;
+
+        // Asked 30 hours ago, answered 24 hours ago, and now it asks again.
+        let run = asking(&engine, "asks twice", 30 * 60).await;
+        answered(&engine, &run, 24 * 60).await;
+        let again = says(&engine, &run.task_id, Some(RunStatus::Blocked), "and the next one?").await;
+        assert!(Utc::now() - again.blocked_since.unwrap() < Duration::minutes(1), "{:?}", again.blocked_since);
+        assert_eq!((again.blocked_source, hours(&again)), (run.blocked_source, 6), "waited 6 hours, worked 24");
+        let patience = crate::scheduler::Patience { ack: 60, timeout: 48 * 3600, blocked: 24 * 3600 };
+        assert!(!engine.l4_service().fail_if_overdue(&again, Utc::now(), patience).await, "asked just now");
+
+        // The same question again, with no answer between, is the same wait.
+        let repeated = says(&engine, &run.task_id, Some(RunStatus::Blocked), "and the next one?").await;
+        assert_eq!((repeated.blocked_since, repeated.blocked_secs), (again.blocked_since, again.blocked_secs));
+
+        // With a status or without one, the wait ends at the answer.
+        for status in [None, Some(RunStatus::Running)] {
+            let run = asking(&engine, "goes on", 30 * 60).await;
+            answered(&engine, &run, 24 * 60).await;
+            let going = says(&engine, &run.task_id, status, "on it").await;
+            assert_eq!((going.status, hours(&going)), (RunStatus::Running, 6), "{status:?}");
+        }
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_hold_and_a_hooks_block_are_not_ended_by_a_note() {
+        use factory_core::run::BlockSource;
+        let (engine, _, root) = test_engine();
+        for source in [BlockSource::Verification, BlockSource::Runtime] {
+            let run = asking(&engine, "held", 60).await;
+            let held = RunPatch { blocked_source: Some(source), ..Default::default() };
+            engine.l4.store.update_run(&run.id, &held).await.unwrap();
+            answered(&engine, &run, 30).await;
+            let noted = says(&engine, &run.task_id, None, "look at this").await;
+            assert_eq!((noted.status, noted.blocked_source, noted.blocked_since), (RunStatus::Blocked, Some(source), run.blocked_since));
+            // Nor is it known that it was over when the words were typed.
+            let going = says(&engine, &run.task_id, Some(RunStatus::Running), "on it").await;
+            assert_eq!(going.blocked_secs / 60, 60, "{source:?}");
+        }
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// The journal can miss an entry: writing one is logged and not retried.
+    #[tokio::test]
+    async fn an_answer_from_before_the_question_answers_nothing() {
+        let (engine, _, root) = test_engine();
+        let run = asking(&engine, "t", 30).await;
+        answered(&engine, &run, 20).await;
+        let later = RunPatch { blocked_since: Some(Utc::now() - Duration::minutes(5)), ..Default::default() };
+        engine.l4.store.update_run(&run.id, &later).await.unwrap();
+        assert_eq!(says(&engine, &run.task_id, None, "more about it").await.status, RunStatus::Blocked);
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn a_note_waits_for_an_answer_being_typed_and_for_a_cancel() {
+        let (engine, runtime, root) = test_engine();
+        let note = |run: &Run| {
+            let report = serde_json::json!({ "message": "one more thing", "token": "tok" });
+            let (engine, task) = (engine.clone(), run.task_id.clone());
+            async move { engine.l4_service().report(&task, serde_json::from_value(report).unwrap()).await }
+        };
+
+        // Between the words and an enter that fails.
+        let run = asking(&engine, "typed", 1).await;
+        runtime.keys_fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (service, asked) = (engine.l4_service(), owner("it asked"));
+        let (typed, noted) = tokio::join!(service.answer_run(&run.id, "yes", &asked), async {
+            while runtime.typed.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            note(&run).await
+        });
+        assert!(typed.is_err());
+        assert_eq!(noted.unwrap().status, RunStatus::Blocked, "nobody has answered it");
+
+        // While the run is being ended.
+        let run = asking(&engine, "cancelled", 30).await;
+        answered(&engine, &run, 20).await;
+        let lifecycle = engine.l4_service().run_lifecycle_lock(&run.id);
+        let ending = lifecycle.lock().await;
+        let (noted, ()) = tokio::join!(note(&run), async {
+            let over = RunPatch { status: Some(RunStatus::Cancelled), ended_at: Some(Utc::now()), ..Default::default() };
+            engine.l4.store.update_run(&run.id, &over).await.unwrap();
+            drop(ending);
+        });
+        assert!(noted.unwrap_err().to_string().contains("no run in progress"));
+        assert_eq!(engine.l4_service().require_run(&run.id).await.unwrap().status, RunStatus::Cancelled);
         std::fs::remove_dir_all(root).ok();
     }
 

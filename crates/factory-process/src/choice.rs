@@ -385,8 +385,8 @@ pub fn waiting(entries: &[TaskEntry]) -> Option<Waiting> {
 
 /// When the block `entries` end in was answered: an answer reached the
 /// session and nothing has asked since. Whether it unblocked the agent is the
-/// agent's to report; until then the run is still blocked, but waits for
-/// nobody.
+/// agent's to report, and its next report says so whatever it holds (`#490`);
+/// until then the run is still blocked, but waits for nobody.
 pub fn answered_at(entries: &[TaskEntry]) -> Option<DateTime<Utc>> {
     let newest = entries.iter().rev().find(|e| matches!(e.kind.as_str(), "answer" | "answer_unsent" | "blocked"))?;
     (newest.kind == "answer").then_some(newest.at)

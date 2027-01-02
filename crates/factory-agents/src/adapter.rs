@@ -601,13 +601,15 @@ impl AgentContext {
              - Starting work:   {bin} task report {id} --status running --message \"<what you are doing>\"\n\
              - A useful update: {bin} task report {id} --message \"<the update>\"\n\
              - Need a human:    {bin} task report {id} --status blocked --message \"<what you need>\"\n\
+             - Once answered:   {bin} task report {id} --status running --message \"<what you do now>\"\n\
              - Finished:        {bin} task report {id} --status done --result \"<what you did>\"\n\
              {routing}\
              - Gave up:         {bin} task report {id} --status failed --error \"<why>\"\n\
              \n\
              When you need a human to choose, add the answers to the blocked command, each a short line: \
              `--option \"<answer>\" --option \"<answer>\"` (2 to 4, one is picked), or with `--multi [--min <n>] [--max <n>]` \
-             any of up to 12. You are answered in words or with the options that were picked.\n\
+             any of up to 12. You are answered in words or with the options that were picked. After an answer any report \
+             counts as running; if you still have to wait, report blocked again.\n\
              \n\
              Release outputs: add `--artifact <file>` to the done command (repeat for multiple files). Paths are relative to this run's working directory. Factory captures their bytes and publishes provenance only after required verification passes; do not change the source or outputs while it verifies.\n\
              \n\
@@ -1715,8 +1717,8 @@ mod tests {
         let report = format!(
             "--socket /tmp/factory.sock --token tok task report {id} --run-token tok --status"
         );
-        // All five report lines, and attach, carry both flags.
-        assert_eq!(explicit.matches(&report).count(), 4, "{explicit}");
+        // All six report lines, and attach, carry both flags.
+        assert_eq!(explicit.matches(&report).count(), 5, "{explicit}");
         assert!(
             explicit.contains(&format!(
                 "--token tok task report {id} --run-token tok --message"
@@ -1736,6 +1738,15 @@ mod tests {
                 && !plain.contains("tok "),
             "{plain}"
         );
+    }
+
+    #[test]
+    fn the_contract_says_how_to_go_on_after_an_answer() {
+        let contract = with_task(base(Some(worker()))).reporting_contract();
+        let (asks, after) = contract.split_once("- Need a human:").expect("how to ask");
+        assert!(!asks.contains("Once answered"));
+        let line = after.lines().nth(1).unwrap();
+        assert!(line.starts_with("- Once answered:") && line.contains("--status running"), "{line}");
     }
 
     /// `#463`: the one place an agent learns that it can offer answers.

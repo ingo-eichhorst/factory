@@ -209,7 +209,7 @@ impl L4Service<'_> {
     ) -> bool {
         let task = self.state.store.get(&run.task_id).await.ok().flatten();
         let ack_secs = self.ack_timeout_for(task.as_ref(), run, defaults.ack) as i64;
-        let timeout_secs = timeout_for(task.as_ref(), defaults);
+        let timeout_secs = timeout_for(task.as_ref(), defaults.timeout);
         let blocked_secs = task
             .as_ref()
             .and_then(|t| t.blocked_timeout_seconds)
@@ -244,7 +244,7 @@ impl L4Service<'_> {
     /// seconds.
     pub(crate) async fn warn_if_nearly_overdue(&self, run: &Run, now: DateTime<Utc>, defaults: Patience) {
         let task = self.state.store.get(&run.task_id).await.ok().flatten();
-        let timeout_secs = timeout_for(task.as_ref(), defaults);
+        let timeout_secs = timeout_for(task.as_ref(), defaults.timeout);
         if left_to_warn_of(run, now, timeout_secs).is_none() {
             return;
         }
@@ -290,8 +290,8 @@ impl L4Service<'_> {
 }
 
 /// The run's own cap on working time: its task's, else the daemon's.
-fn timeout_for(task: Option<&Task>, defaults: Patience) -> i64 {
-    task.and_then(|t| t.timeout_seconds).unwrap_or(defaults.timeout) as i64
+pub(crate) fn timeout_for(task: Option<&Task>, default: u64) -> i64 {
+    task.and_then(|t| t.timeout_seconds).unwrap_or(default) as i64
 }
 
 /// Where the run's timeout counts from: its start, moved on by every block
@@ -311,6 +311,17 @@ fn left_to_warn_of(run: &Run, now: DateTime<Utc>, timeout_secs: i64) -> Option<i
     }
     let left = timeout_secs - (now - working_since(run)).num_seconds();
     (left >= 0 && left <= timeout_secs / 5).then_some(left)
+}
+
+/// Until when the wait of a run that goes on `now`, after an answer at
+/// `answered`, is booked as waiting: until the answer, so that the work since
+/// counts towards `timeout_secs`. But nothing warned the run while it was
+/// blocked, so what it has done unseen takes it to the warning at most, never
+/// past it (`#490`).
+pub(crate) fn waited_until(run: &Run, answered: DateTime<Utc>, now: DateTime<Utc>, timeout_secs: i64) -> DateTime<Utc> {
+    let before = run.blocked_since.unwrap_or(answered) - working_since(run);
+    let to_the_warning = chrono::Duration::seconds(timeout_secs - timeout_secs / 5) - before;
+    now - (now - answered).min(to_the_warning.max(chrono::Duration::zero()))
 }
 
 /// How many ticks in a row a session must read `Gone` before its run is
@@ -463,6 +474,25 @@ mod tests {
         let judged = |secs| overdue(run.status, working_since(&run), None, at(waited + secs), 100, 3600, 86_400);
         assert_eq!(judged(3600), None);
         assert!(judged(3601).is_some());
+    }
+
+    /// Nothing warns a blocked run, so one that worked on for long after its
+    /// answer, and says so only then, must not end before it was warned (#490).
+    #[test]
+    fn work_after_an_answer_counts_and_takes_a_run_to_the_warning_at_most() {
+        // (asked, answered, reports again) -> until when it waited
+        for (asked, answer, reports, until, left) in [
+            (600, 1200, 1800, 1200, 2400),   // ten minutes before, ten since
+            (600, 1200, 10_000, 7720, 720),  // hours since: 80% used from now on
+            (3000, 3600, 4500, 4500, 600),   // past the warning when it asked
+        ] {
+            let mut run = run_in("blocked", 0);
+            run.blocked_since = Some(at(asked));
+            assert_eq!(waited_until(&run, at(answer), at(reports), 3600), at(until), "{asked} {answer} {reports}");
+            let goes_on = run_in("running", (until - asked) as u64);
+            assert_eq!(3600 - (at(reports) - working_since(&goes_on)).num_seconds(), left);
+            assert_eq!(left_to_warn_of(&goes_on, at(reports), 3600), (left <= 720).then_some(left));
+        }
     }
 
     #[test]

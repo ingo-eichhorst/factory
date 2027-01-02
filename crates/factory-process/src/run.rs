@@ -470,6 +470,11 @@ pub struct RunPatch {
     /// above, applied to the pair together.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear_blocked: bool,
+    /// When the block `clear_blocked` ends was over: when its question was
+    /// answered (`#490`). Absent, it is over now. Only what is added to
+    /// `Run::blocked_secs` depends on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_until: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_suspected_since: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
