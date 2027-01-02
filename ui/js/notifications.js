@@ -343,7 +343,6 @@ function classCard({ id, label, what }) {
   const reference = (name) => form.view.channels.find((c) => c.name === name);
   // Only a channel with a bridge is ever waited for; what is set is shown.
   const waits = fallback && (reference(channel)?.bridge || own?.fallback_after !== undefined || refused?.field === at("fallback_after"));
-  const test = tests.get(id);
   const why = !form.base.block ? "Save first." : "";
   const tryOn = [channel, fallback].filter((c, i, all) => c && all.indexOf(c) === i && reference(c)).map((c) =>
     `<button type="button" class="btn" data-test="${id}" data-channel="${esc(c)}"${why ? ` disabled title="${why}"` : ""}>Send a test on ${esc(c)}</button>`).join("");
@@ -359,8 +358,13 @@ function classCard({ id, label, what }) {
     ${field(at("repeat"), "Said again while it is open", `${pick(at("repeat"), again, [["", `default: ${repeatText(normal.repeat)}`], ["never", "never"], ["on", "until you read or answer it"]], { route: id, key: "repeat", part: "form" })}
       ${again === "on" ? `<span class="nf-pair">every ${textBox(`${at("repeat")}.every`, own.repeat.every, { route: id, key: "repeat", part: "every" }, "24h", ` aria-label="${label}: said again after"`)} at most ${textBox(`${at("repeat")}.max`, own.repeat.max, { route: id, key: "repeat", part: "max" }, "3", ` inputmode="numeric" aria-label="${label}: how many times at most"`)} times</span>` : ""}`)}
     </div><div class="notif-test"><div class="row-btns">${tryOn}</div>${why && tryOn ? `<span class="sub">Save first: a test goes out as the saved settings say.</span>` : ""}
-      <span role="status">${test ? stat({ tone: test.tone, label: test.text }, " notif-said") : ""}</span></div></section>`;
+      <span role="status" data-said="${id}">${saidHtml(id)}</span></div></section>`;
 }
+
+const saidHtml = (cls) => {
+  const test = tests.get(cls);
+  return test ? stat({ tone: test.tone, label: test.text }, " notif-said") : "";
+};
 
 function timesHtml() {
   const { draft, view } = form;
@@ -581,7 +585,11 @@ const TEST_TRIES = 40;
 
 async function sendTest(cls, channel) {
   const mine = { tone: "run", text: `Sending on ${channel}…` };
-  const say = (result) => { Object.assign(mine, result); if (tests.get(cls) === mine) drawSettings(); };
+  // Into its own place: the form around it may be in somebody's hands by now.
+  const say = (result) => {
+    Object.assign(mine, result);
+    if (tests.get(cls) === mine) setHtml($("notif-form")?.querySelector(`[data-said="${cls}"]`), saidHtml(cls));
+  };
   tests.set(cls, mine);
   drawSettings({ force: true });
   const answer = await attempt(async () => (await api("/api/notifications/test", { method: "POST", body: JSON.stringify({ class: cls, channel }) })).test);
