@@ -85,7 +85,7 @@ impl Clock {
     }
 
     /// The first moment after `after` whose wall clock shows `time`.
-    fn next(&self, time: NaiveTime, after: DateTime<Utc>) -> DateTime<Utc> {
+    pub(super) fn next(&self, time: NaiveTime, after: DateTime<Utc>) -> DateTime<Utc> {
         let today = after.with_timezone(&self.tz).date_naive();
         (0..4)
             .filter_map(|n| today.checked_add_days(Days::new(n)))
@@ -94,7 +94,18 @@ impl Clock {
             .unwrap_or(after)
     }
 
-    fn is_quiet(&self, at: DateTime<Utc>) -> bool {
+    /// The last moment, not after `now`, whose wall clock shows `time`, and
+    /// the date it shows with it.
+    pub(super) fn latest(&self, time: NaiveTime, now: DateTime<Utc>) -> (NaiveDate, DateTime<Utc>) {
+        let today = now.with_timezone(&self.tz).date_naive();
+        (0..4)
+            .filter_map(|n| today.checked_sub_days(Days::new(n)))
+            .map(|day| (day, self.moment(day, time)))
+            .find(|(_, at)| *at <= now)
+            .unwrap_or((today, now))
+    }
+
+    pub(super) fn is_quiet(&self, at: DateTime<Utc>) -> bool {
         let Some(QuietHours { from, until }) = self.quiet else { return false };
         let (from, until, shown) = (from.time(), until.time(), at.with_timezone(&self.tz).time());
         if from < until { from <= shown && shown < until } else { shown >= from || shown < until }

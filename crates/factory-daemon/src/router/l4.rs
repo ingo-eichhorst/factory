@@ -97,7 +97,7 @@ impl Engine {
                 if send {
                     return self.answer_escalated(sent, "", &picked, caller, format!("chose on {channel}")).await;
                 }
-                self.l4_service().redraw_ticks(&channel, &sent.run, sent.waiting.choice.as_ref(), message, &picked).await?;
+                self.l4_service().redraw_ticks(&channel, &sent.run, sent.waiting.choice.as_ref(), message, &picked, sent.language).await?;
                 Ok(Payload::Ok)
             }
 
@@ -114,7 +114,7 @@ impl Engine {
                 Ok(Payload::Notifications { notifications: self.l4_service().notifications() })
             }
             Request::NotificationsPreview => Ok(Payload::NotificationsPreview {
-                preview: self.l4_service().notifications_preview(Utc::now()).await?,
+                preview: self.notifications_preview(Utc::now()).await?,
             }),
             Request::NotificationsTest { class } => Ok(Payload::NotificationsTest {
                 test: self.l4_service().notifications_test(class).await?,

@@ -1272,11 +1272,12 @@ whether a file is there. No value is opened, held, logged, or returned --
 
 A run can hand the owner its result -- a message and files -- through a
 **channel** (`#337`): one Factory-owned send path, the same for every
-harness, through the callback binary and its `FACTORY_TOKEN`. There are two
-kinds: a Telegram bot writing to one chat, described here, and Messages on
-this Mac, which needs [a bridge](#imessage-through-a-bridge-463). Channels are
-declared in the instance root's `.factory/config.yaml`, beside the secrets
-their tokens name:
+harness, through the callback binary and its `FACTORY_TOKEN`. There are three
+kinds: a Telegram bot writing to one chat, described here; a mail to one
+address ([below](#a-mail-address-as-a-channel-463)); and Messages on this Mac,
+which needs [a bridge](#imessage-through-a-bridge-463). Channels are declared
+in the instance root's `.factory/config.yaml`, beside the secrets their tokens
+name:
 
 ```yaml
 secrets:
@@ -1288,7 +1289,7 @@ secrets:
 
 channels:
   - name: owner-telegram
-    kind: telegram                   # or imessage
+    kind: telegram                   # or email, or imessage
     token: { secret: telegram-bot-token }
     chat: { from: env, name: FACTORY_OWNER_TELEGRAM_CHAT }
     # api: https://api.telegram.org  # optional: a self-hosted Bot API server
@@ -1377,6 +1378,42 @@ factory task create "Konferenz-Radar" --scope conferenz-radar \
 The daemon reads `--file` paths on the host. A run inside an OpenShell
 sandbox (`FACTORY_URL`) can send text, but its paths name nothing there, so
 its files are refused as outside its working directory.
+
+### A mail address as a channel (#463)
+
+A channel of kind `email` hands each text to one mail server, for one
+address. It only sends: an `inbound:` on it is refused.
+
+```yaml
+channels:
+  - name: owner-mail
+    kind: email
+    smtp: smtps://smtp.example.net:465       # or smtp://smtp.example.net:587, with STARTTLS
+    user: { from: env, name: FACTORY_MAIL_USER }
+    password: { secret: mail-password }      # always an entry of secrets:
+    from: { from: env, name: FACTORY_MAIL_FROM }
+    to: { from: env, name: FACTORY_OWNER_MAIL }
+    # sensitive: full                        # reduced by default
+```
+
+- **The server.** `smtps://` is TLS from the first byte. On `smtp://` the
+  connection must turn to TLS with STARTTLS before anything is said, or
+  nothing is sent; only a server on this machine (`127.0.0.1`, `localhost`,
+  `[::1]`) may do without. `user:` and `password:` go together, and both may
+  be left out for a server that asks for none. Only use a server that is the
+  sender's own: what it does with the mail after taking it is its own affair.
+- **What is in it.** The text as plain text, and for the daily report the
+  same as HTML beside it. The subject says what it is; of a text sent with
+  `factory notify owner-mail "..."` it is the first line. No files, no
+  buttons, and no reply comes back: a mail is answered in Factory.
+- **Sent once.** A mail the server took is not sent again when the connection
+  breaks afterwards. When it breaks between the last line and the server's
+  answer, nobody can know; Factory counts that one as sent, and says so
+  (`did not confirm it`) instead of risking a second one. Everything before
+  that is a failure, and is tried again.
+- The login and both addresses reach `curl` on its stdin, like a bot's token.
+  They are in no command line, journal, log or error, and a mail's text is in
+  none of them either.
 
 ### Taking messages in (#338)
 
@@ -1659,6 +1696,7 @@ notifications:
   rules:
     - match: { kind: failed_exhausted, scope: shop }
       class: urgent
+  daily_report: { channel: owner-mail, at: "07:30" }
 ```
 
 | Class | For what | Goes by default |
@@ -1712,7 +1750,7 @@ notifications:
   while its agent has not gone on yet. A task that came in on a channel still
   asks in its own conversation.
 - **What a channel may carry.** A channel has `sensitive: full` or `reduced`;
-  `reduced` is the default for Telegram. Of a scope named in `sensitive:` (and
+  `reduced` is the default for Telegram and for mail. Of a scope named in `sensitive:` (and
   those nested below it) a reduced channel carries only that something waits in it,
   and the link: no title, no text, no options. A reply to such a message, or to a
   list, is answered with the link; its words go to no agent.
@@ -1774,9 +1812,10 @@ does not decide in time. A message of class `urgent` goes to both at once.
   of it, and never stands in a list with others. Something to approve takes no
   `--option`: the owner approves and rejects it with 1 and 2.
 - **What it settles** never reaches a channel, even while its source goes on
-  reporting it: no message, no reminder. It stays in the Inbox as long as it
-  is true. What waits for a word, a question or an approval, cannot be
-  settled; it is answered or escalated.
+  reporting it: no message, no reminder. The owner reads the reason in the
+  daily report. It stays in the Inbox as long as it is true. What waits for a
+  word, a question or an approval, cannot be settled; it is answered or
+  escalated.
 - **After `max_wait`** the owner gets it, with one line that the manager did
   not decide: a question now, an update with its next bundle. The same happens at once when the decision task ends without a
   word about it. What the manager decides later is recorded and dropped.
@@ -1784,9 +1823,10 @@ does not decide in time. A message of class `urgent` goes to both at once.
   to the owner on the next look.
 - **Never the manager's:** a scope under `orchestrator.exclude`, here with the
   scopes nested below it; what somebody sent with `factory notify owner`; a
-  chat's question; benchmarks; its own decision tasks, and every question its
-  own agent asks in any task. Not a word of an excluded scope gets into a
-  decision task, which is stored and read by its model.
+  chat's question; benchmarks; its own decision tasks (that one of them takes
+  long is no news for the owner either), and every question its own agent asks
+  in any task. Not a word of an excluded scope gets into a decision task,
+  which is stored and read by its model.
 - **Nothing is asked twice.** An agent that puts its question in other words
   while nobody has answered gets it to the owner, and not to the manager
   again. A new attempt that asks the same as the one before goes on under the
@@ -1796,7 +1836,8 @@ does not decide in time. A message of class `urgent` goes to both at once.
 Every decision is a `decision` entry in the decision task's journal:
 `{ "decision": "answer" | "settle" | "escalate", "reason": "...", "items":
 [{ "id", "key", "kind", "scope", "task_id" }] }`, with `"stale": true` when it
-came too late.
+came too late. An item has `also_of` when its text holds words of other scopes
+too: the daily report counts it under one of those that is sensitive.
 
 #### Answering any message
 
@@ -1829,7 +1870,8 @@ comes back says what was done:
   [iMessage](#imessage-through-a-bridge-463)): a task that runs may not be
   undone. Words without a reply are never a decision.
 - On Telegram the options are **buttons** too, with ticks and Send where
-  several may be picked.
+  several may be picked. Send is in the block's `language:`, like the text
+  that says to press it.
 - Where nobody would carry it out, the message promises nothing, and a reply
   gets the link to where it can be done. So does a reply to a list, for it
   could mean anything in it.
@@ -1861,7 +1903,7 @@ A change takes effect with the next send, without a restart:
 factory notifications                       # the routes, with every default filled in
 factory notifications set --file new.yaml   # replaces the block; --off removes it
 factory notifications list [--all]          # what waits, what was sent, what failed
-factory notifications preview               # the next bundles, as they would read
+factory notifications preview               # the next bundles and the daily report, as they would read
 factory notifications test --class urgent   # a marked test, now
 ```
 
@@ -1871,9 +1913,70 @@ the file stays as it is. Over HTTP: `GET` and `PUT /api/notifications` (`{"notif
 `GET /api/notifications/preview` and `POST /api/notifications/test`
 (`{"class": "urgent"}`). All of it is the owner's alone.
 
-**Not built yet** (#463 lists the steps): the daily report, so a `report`
-message is kept and listed but goes nowhere. The key is read and checked, and
-`factory notifications` says that nothing acts on it.
+**The daily report.** With `daily_report:` in the block the owner gets one
+message a day, at `at:` in the block's timezone, also after a quiet day: a
+missing one then means that something is wrong. It is made from Factory's own
+records, without a model and without asking anybody outside, in `language:`:
+
+1. what needs the owner, with the recommendation where there is one, and in
+   one line how much is still with the manager;
+2. what the orchestrator decided or settled, and why;
+3. what failed, and whether a later run of the same task succeeded;
+4. what was finished, by scope, and the pull requests the runs named.
+   Factory does not know whether one is merged, and says that;
+5. policy controls and goals whose state changed since the last report, and
+   the deadlines of the next 14 days;
+6. what the runs since the last report cost, and the month against its limits.
+
+Each section is short and counts the rest; every entry has its link.
+
+Where [the manager goes first](#the-manager-goes-first), what it settled is
+in 2. with its reason, once. What it escalated is in 1. until it is dealt
+with, whatever its class. What the owner answered is no need of theirs any
+more; the task that carries it out is under what was finished, or what
+failed. A failed run that either of them dealt with is still in 3., which
+says so instead of "not fixed". A decision that came too late is in none of
+them. The manager's own decision tasks are not in 3. and 4.: when some of
+them failed, a line in 2. says how many.
+
+The `report` messages are at the end, and a text from `factory notify` is settled
+with that; one of the Inbox stays there until its cause is gone, and is not
+in the next report again. One that a section above tells of already, such as
+a failed run, is not repeated there.
+
+- **Once a day.** When the daemon was down at the time, the report goes as
+  soon as it is up, or when the quiet hours end; after several days there is
+  one that reaches back to the last, at most a week. At its own time it goes
+  whatever the quiet hours say.
+- **When it does not go** it is tried again after 1, 5 and 15 minutes, each
+  time written anew, then given up until the next morning. The next one says
+  that the last did not arrive and covers its time too. One that was under
+  way when the daemon went down is not sent again; the next says that nobody
+  knows whether it arrived.
+- **Nothing waits for it.** It goes after whatever else was due, and beside
+  what comes then: a mail server that does not answer holds up the report for
+  some minutes, and no other message. Any other message that goes by mail does
+  hold up what comes after it for that long, four and a half minutes at most;
+  of what is due at once the urgent ones go first, and chats before mails.
+- **Through a bridge** (`kind: imessage`) it counts as sent when the bridge
+  says that it went, and its `report` messages are settled when it arrived.
+  One that the bridge could not send is tried again like any other. One that
+  no bridge took until the next is due is taken back, and that next one says
+  so; if a bridge had it in its hands before it fell silent, it says that
+  nobody knows.
+- **On a chat it is shorter.** There it has at most 8000 characters, which is
+  all a bridge takes at once and two messages on Telegram. On a day with more
+  than that every section shows fewer entries and counts the rest; what still
+  does not fit is left out, from the end, with a line in its place. What needs
+  the owner stays, and so do the `report` messages; those beyond 3000
+  characters wait for the next report. A mail has all of it.
+- **Of a sensitive scope** every section has how many and the link on a
+  reduced channel, no title and no amount; its cost is in no total either.
+- The first one comes at the next `at:` after the block got its
+  `daily_report:`. On a mail channel it is plain text and HTML without images
+  or anything loaded from elsewhere; on a chat it is the text.
+- Without `daily_report:` the `report` messages are kept and listed, and go
+  nowhere.
 
 ### iMessage, through a bridge (#463)
 
@@ -1925,7 +2028,7 @@ factory bridge imessage --channel owner-imessage
 - **When it does not work** there is an urgent message to the owner (`bridge:<channel>`),
   on the fallback: no bridge for 5 minutes while something waits, or for 15
   minutes at all; the database cannot be read; or Messages takes nothing. Only
-  a channel that a route names needs its bridge.
+  a channel that a route or the daily report names needs its bridge.
 - **What it shows** on its console is ids and states, never a word of a
   message or the recipient. The queue drops a text once it was sent or given
   up, and its rows after 30 days.
@@ -6607,6 +6710,11 @@ channels:                    # optional: where a run can send the owner its resu
       users: [123456789]
       scope: assistant
       agent: assistant
+  - name: owner-mail           # a mail address, see "A mail address as a channel"
+    kind: email
+    smtp: smtps://smtp.example.net:465
+    from: { from: env, name: FACTORY_MAIL_FROM }
+    to: { from: env, name: FACTORY_OWNER_MAIL }
 
 scope:                       # optional: make the instance root a scope too
   id: cc23161d-82b9-4e75-8d88-e5195bc6d6e8

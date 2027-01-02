@@ -52,6 +52,10 @@ pub struct ChannelDelivery {
     /// Why it failed, in the bridge's fixed words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// It failed because it was taken back or given up, and a bridge had it
+    /// in its hands before that: nobody knows whether it went.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_have_gone: bool,
 }
 
 /// What a bridge can say is wrong with it.
