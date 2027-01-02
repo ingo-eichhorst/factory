@@ -16,6 +16,8 @@ A daemon that gives tasks to coding agents and watches what happens.
     crates/factory-core      compatibility re-export paths
     crates/factory-plugins   built-in adapters, the plugin host, the registry
     crates/factory-daemon    engine, scheduler, interfaces, the binary
+    crates/factory-daemon/src/estimates.rs    L4: no task without an estimate (#476): the life of one after creation; looking one up is pure in factory-process/src/estimates.rs, and creation asks for it in one place, `creation.rs`
+    crates/factory-daemon/src/direct.rs       L4: what a standing agent does in its own conversation (#476) as a task; nothing in it may touch the session. The rules are pure in factory-process/src/direct.rs
     crates/factory-daemon/src/outbox.rs       L4: every message to the owner (#463); the rules, times and words are pure in factory-process/src/owner_messages/
     crates/factory-daemon/src/outbox_manager.rs L4: the orchestrator's turn before the owner's (`manager_first:`), its decisions, the owner's answers and the standing rules; pure half in owner_messages/{manager,rules}.rs
     crates/factory-daemon/src/outbox_page.rs  L4: what the Notifications page reads of it, and its tests to a channel; the numbers are counted in factory-process/src/owner_messages/counts.rs and named in factory-assurance/src/owner_message_metrics.rs
@@ -49,6 +51,7 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/js/choice-model.js       answers to pick from (#463): what a question offers, what is picked, what was; pure
     ui/js/{chat,chat-model}.js  a standing agent as a chat, for a phone: its conversation, one box, the keys a question takes; the pure half
     ui/js/agents-model.js      the roster's standing-instance count, − / + and Start/Stop rules (#329) and Rename (#351), pure
+    ui/js/estimate-model.js    estimates in words and back, and what the task form sends for one (#476), pure
     ui/js/schedule.js          a task's schedule between the wire and the form, pure
     ui/js/occupancy-model.js   the occupancy chart's window: live or fixed, zoom, pan, ticks, pure
     ui/js/{dashboard,activity}.js                                the dashboard and the live tail

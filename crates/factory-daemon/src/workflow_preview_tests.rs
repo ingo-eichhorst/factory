@@ -276,6 +276,7 @@ fn blueprint_projection_preserves_every_authored_field_and_normalizes_old_rework
     assert_eq!(expected["nodes"][0]["exits"][0]["to"], "prior");
     // Guard additions too: a new authored field must enter the typed snapshot,
     // not silently disappear in serde's otherwise permissive projection.
+    // One serde skips is nobody's to author: it is never read or written.
     fn fields(source: &str, name: &str) -> Vec<String> {
         let body = source
             .split(&format!("pub struct {name} {{"))
@@ -284,12 +285,14 @@ fn blueprint_projection_preserves_every_authored_field_and_normalizes_old_rework
             .split("\n}")
             .next()
             .unwrap();
+        let mut skipped = false;
         body.lines()
             .filter_map(|line| {
-                line.trim()
-                    .strip_prefix("pub ")
-                    .and_then(|field| field.split_once(':'))
-                    .map(|(field, _)| field.to_string())
+                if line.trim() == "#[serde(skip)]" {
+                    skipped = true;
+                }
+                let (field, _) = line.trim().strip_prefix("pub ")?.split_once(':')?;
+                (!std::mem::take(&mut skipped)).then(|| field.to_string())
             })
             .collect()
     }

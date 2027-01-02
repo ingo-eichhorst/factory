@@ -59,6 +59,7 @@ fn task(id: &str, scope: &str, title: &str) -> Task {
         schedule: None,
         estimate_seconds: None,
         estimate: None,
+        estimate_origin: None,
         result: None,
         routed_to: None,
         error: None,
@@ -87,6 +88,8 @@ fn task(id: &str, scope: &str, title: &str) -> Task {
         closure: None,
         slot_wait: None,
         deliver: None,
+        created_from: None,
+        direct: None,
     }
 }
 

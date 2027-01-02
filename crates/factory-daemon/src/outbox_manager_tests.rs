@@ -1089,7 +1089,9 @@ async fn a_decision_that_takes_long_is_nothing_for_the_owner() {
     let of = |label: &str| BTreeMap::from([(label.to_string(), "x".to_string())]);
     let (batch, question) = (of(DECIDES_ITEMS), of(crate::escalation::DECIDES_RUN));
     for (title, labels) in [("Nightly import", BTreeMap::new()), ("Decide: 3 updates", batch), ("Decide: PR 2097", question)] {
-        let task = rig.task("demo", title, |new| new.labels = labels).await;
+        // Nobody gave it an estimate, so its like is what its finished runs took.
+        let new = NewTask { title: title.into(), scope: Some("demo".into()), agent: Some("shell".into()), worktree: Some(false), labels, ..Default::default() };
+        let task = rig.engine.l4_service().create(new).await.unwrap();
         let store = &rig.engine.l4.store;
         for n in 0..factory_core::operations::MIN_HISTORY {
             let run = rig.run(&task, &format!("{title} {n}"), Default::default()).await;

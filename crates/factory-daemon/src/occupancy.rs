@@ -296,25 +296,6 @@ impl L4Service<'_> {
         Ok((changes, self.state.store.status_origin().await?))
     }
 
-    /// How long this task usually takes, from its own finished runs. The median
-    /// rather than the mean: one run that sat waiting for a human all night
-    /// should not move the estimate for the rest.
-    pub(crate) async fn historical_estimate_for(&self, task_id: &str) -> (Option<u64>, u32) {
-        let runs = self.state.store.runs(task_id, 50).await.unwrap_or_default();
-        let mut lengths: Vec<i64> = runs
-            .iter()
-            .filter(|r| r.status == RunStatus::Done)
-            .filter_map(|r| r.ended_at.map(|end| (end - r.started_at).num_seconds()))
-            .filter(|s| *s > 0)
-            .collect();
-        if lengths.is_empty() {
-            return (None, 0);
-        }
-        lengths.sort_unstable();
-        let samples = lengths.len() as u32;
-        (Some(lengths[lengths.len() / 2] as u64), samples)
-    }
-
     /// What the run's session is doing and where the runtime learned it (L2's `SessionStatusFact`, a live read of the
     /// runtime: unknown, never an error).
     async fn session_status_report(&self, run: &Run) -> StatusReport {
@@ -333,18 +314,6 @@ impl L4Service<'_> {
             },
             Err(_) => unknown,
         }
-    }
-}
-
-/// The task's own estimate is the planning fact somebody deliberately wrote.
-/// History only fills the gap when they did not write one.
-pub(crate) fn plan_estimate(
-    user: Option<u64>,
-    historical: (Option<u64>, u32),
-) -> (Option<u64>, u32, bool) {
-    match user {
-        Some(estimate) => (Some(estimate), 0, true),
-        None => (historical.0, historical.1, false),
     }
 }
 
@@ -822,6 +791,9 @@ mod tests {
             resume_context: None,
             resumed_session: None,
             original_estimate: None,
+            estimate_origin: None,
+            agent_estimate: None,
+            estimate_asked: false,
             provider_account: None,
             re_estimate: None,
             result: None,
@@ -843,6 +815,7 @@ mod tests {
             queued_at: None,
             scheduled_for: None,
             fail_kind: None,
+            direct: None,
         }
     }
 
@@ -865,16 +838,6 @@ mod tests {
             projected.from + Duration::seconds(projected.estimate_seconds.unwrap() as i64);
         assert!(expected_end < at(120));
         assert_eq!(projected.estimate_seconds, Some(60));
-    }
-
-    #[test]
-    fn a_user_estimate_wins_over_history_for_a_scheduled_plan() {
-        assert_eq!(
-            plan_estimate(Some(900), (Some(120), 4)),
-            (Some(900), 0, true)
-        );
-        assert_eq!(plan_estimate(None, (Some(120), 4)), (Some(120), 4, false));
-        assert_eq!(plan_estimate(None, (None, 0)), (None, 0, false));
     }
 
     #[test]

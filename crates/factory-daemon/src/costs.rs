@@ -267,7 +267,7 @@ impl L4Service<'_> {
         let mut active_ratios = Vec::new();
         let mut cost_ratios = Vec::new();
         let mut sample_count = 0u32;
-        for peer in tasks.iter().filter(|peer| {
+        for peer in tasks.iter().filter(|peer| peer.direct.is_none()).filter(|peer| {
             snapshot.canonical_scope_name(&peer.scope) == scope
                 && factory_core::control_plan::effective_category(peer.category.as_deref()) == category
         }) {
@@ -366,6 +366,7 @@ impl L4Service<'_> {
         let mut total = CostRow::new(task.id.clone(), Some(task.title.clone()));
         let mut entries = Vec::with_capacity(runs.len());
         let mut actual_wall = 0u64;
+        let mut actual_time = 0u64;
         let mut actual_active = Some(0.0);
         let mut actual_cost = Some(0.0);
         // The task's estimate is the sum of what each run was estimated at
@@ -375,9 +376,16 @@ impl L4Service<'_> {
         let mut all_terminal = true;
         let mut all_cost_measurements_final = true;
         for run in runs {
-            total.add(run.usage.as_ref());
+            // Direct work (#476) is held to its working time, and is no run in
+            // the sums: see `CostRow::direct`.
+            match run.is_direct() {
+                true => total.add_direct(run.usage.as_ref()),
+                false => total.add(run.usage.as_ref()),
+            }
             let wall = (run.ended_at.unwrap_or(now) - run.started_at).num_seconds().max(0) as u64;
+            let took = run.direct.as_ref().and_then(|own| own.worked_seconds).unwrap_or(wall);
             actual_wall += wall;
+            actual_time += took;
             let terminal = run.status.is_terminal();
             let final_usage = run.usage.as_ref().filter(|usage| {
                 terminal && usage.as_of_point == Some(SnapshotPoint::RunEnd) && !usage.partial
@@ -398,7 +406,7 @@ impl L4Service<'_> {
                     estimate.time.low,
                     estimate.time.expected,
                     estimate.time.high,
-                    terminal.then_some(wall),
+                    terminal.then_some(took),
                 )
             });
             let cost_comparison = run.original_estimate.as_ref().and_then(|estimate| estimate.cost.as_ref()).map(|estimate| {
@@ -433,7 +441,7 @@ impl L4Service<'_> {
                     estimate.time.low,
                     estimate.time.expected,
                     estimate.time.high,
-                    all_terminal.then_some(actual_wall),
+                    all_terminal.then_some(actual_time),
                 )
             }),
             cost_comparison: original_estimate.as_ref().and_then(|estimate| estimate.cost.as_ref()).map(|estimate| {
@@ -750,6 +758,7 @@ mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,
@@ -1189,7 +1198,8 @@ mod tests {
             assert_eq!(comparison.within_range, Some(true));
         }
         let time = usage.time_comparison.as_ref().expect("both runs carry an estimate");
-        assert_eq!((time.low, time.expected, time.high), (600 + 300, 600 + 600, 600 + 1200));
+        // One number is a range of half to one and a half times it (`#476`).
+        assert_eq!((time.low, time.expected, time.high), (300 + 300, 600 + 600, 900 + 1200));
         assert_eq!(time.actual, Some(1200));
         assert_eq!(time.actual_over_expected, Some(1.0), "two on-estimate runs are on estimate together");
         assert_eq!(time.within_range, Some(true));

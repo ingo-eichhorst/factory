@@ -1850,6 +1850,7 @@ mod tests {
 
     fn blocked_report(message: &str) -> TaskReport {
         TaskReport {
+            estimate_seconds: None,
             artifacts: Vec::new(),
             status: Some(RunStatus::Blocked),
             message: Some(message.into()),
@@ -2500,6 +2501,7 @@ mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,
@@ -3488,6 +3490,7 @@ mod tests {
                 .report(
                     &task.id,
                     TaskReport {
+                        estimate_seconds: None,
                         artifacts: Vec::new(),
                         status: Some(RunStatus::Done),
                         message: None,

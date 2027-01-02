@@ -18,12 +18,27 @@ impl TimeEstimateRange {
             high: seconds,
         }
     }
+    pub const MAX_SECONDS: u64 = 366 * 24 * 3600;
+
+    /// What one number means as a range (#476): give or take half of it. A
+    /// range with no width would call every run a miss.
+    pub fn about(seconds: u64) -> Self {
+        Self {
+            low: (seconds / 2).max(1).min(seconds),
+            expected: seconds,
+            high: seconds.saturating_add(seconds / 2),
+        }
+    }
     pub fn validate(self) -> std::result::Result<(), String> {
         if self.low == 0 {
             return Err("a task estimate must be at least one second".into());
         }
         if self.low > self.expected || self.expected > self.high {
             return Err("estimate time must be ordered low <= expected <= high".into());
+        }
+        // Past any real piece of work, and below what a date can be moved by.
+        if self.expected > Self::MAX_SECONDS || self.high > 2 * Self::MAX_SECONDS {
+            return Err("an estimate is at most a year".into());
         }
         Ok(())
     }
@@ -62,12 +77,82 @@ impl Estimate {
             cost: None,
         }
     }
+    /// See [`TimeEstimateRange::about`].
+    pub fn about(seconds: u64) -> Self {
+        Self {
+            time: TimeEstimateRange::about(seconds),
+            cost: None,
+        }
+    }
     pub fn validate(&self) -> std::result::Result<(), String> {
         self.time.validate()?;
         if let Some(cost) = self.cost {
             cost.validate()?;
         }
         Ok(())
+    }
+}
+
+/// Where an estimate came from (#476). `estimate_accuracy` can be split by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EstimateFrom {
+    /// Whoever made the task, or the definition it was made from, said so.
+    Given,
+    /// Finished work like it: the reference class of #168, or the task's own
+    /// runs when it has a schedule.
+    History,
+    /// The complexity table, because there was too little finished work.
+    Table,
+    /// The agent that does the work.
+    Agent,
+}
+
+impl EstimateFrom {
+    pub const ALL: [Self; 4] = [Self::Given, Self::History, Self::Table, Self::Agent];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Given => "given",
+            Self::History => "history",
+            Self::Table => "table",
+            Self::Agent => "agent",
+        }
+    }
+}
+
+/// An estimate's source, with what it rests on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EstimateOrigin {
+    pub from: EstimateFrom,
+    /// How many finished tasks or runs a `history` one rests on.
+    #[serde(default, skip_serializing_if = "is_zero_samples")]
+    pub samples: u32,
+    /// In words: "usually 50 min to 3 h, from 12 tasks".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// An agent said so and not a person. A scheduled task keeps the value a
+    /// person set; any other follows its own finished runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_agent: bool,
+    /// Filled in by the daemon on a task that was open without one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filled: bool,
+}
+
+fn is_zero_samples(n: &u32) -> bool {
+    *n == 0
+}
+
+impl EstimateOrigin {
+    pub fn given(by_agent: bool) -> Self {
+        Self {
+            from: EstimateFrom::Given,
+            samples: 0,
+            reason: None,
+            by_agent,
+            filled: false,
+        }
     }
 }
 
@@ -404,6 +489,10 @@ pub struct Task {
     pub estimate_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<Estimate>,
+    /// Where that estimate came from (#476). Absent on a task written before
+    /// this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_origin: Option<EstimateOrigin>,
     /// The most recent run's outcome, mirrored so a list does not have to read
     /// every run. `Run` is where it actually lives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -534,6 +623,14 @@ pub struct Task {
     /// which reads as no approval, exactly what those tasks had.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver: Option<String>,
+    /// Set on a standing agent's own work (`#476`), with the session that does
+    /// it and whether it waits for a person. Such a task is opened and closed
+    /// by that agent and never started by Factory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<crate::direct::DirectMark>,
+    /// The direct task the agent who created this one had open, by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_from: Option<String>,
 }
 
 impl Task {
@@ -541,6 +638,16 @@ impl Task {
         self.estimate
             .clone()
             .or_else(|| self.estimate_seconds.map(Estimate::point))
+    }
+
+    /// Whether a person settled this task's estimate. One from before the
+    /// source was recorded counts: somebody typed it.
+    pub fn estimate_is_a_persons(&self) -> bool {
+        self.effective_estimate().is_some()
+            && self
+                .estimate_origin
+                .as_ref()
+                .is_none_or(|o| o.from == EstimateFrom::Given && !o.by_agent)
     }
 
     /// `Blocked` because its newest run failed, rather than because an
@@ -622,6 +729,11 @@ pub struct NewTask {
     pub estimate_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<Estimate>,
+    /// Take the value finished work like this one proposes (#476):
+    /// `--estimate auto`, or the web form's proposal left as it stands.
+    /// Refused when there is too little finished work for one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub estimate_auto: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ack_timeout_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -651,12 +763,20 @@ pub struct NewTask {
     /// See `Task::deliver`. Only the owner may give it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deliver: Option<String>,
+    /// See `Task::created_from`. Never on the wire: the daemon knows which
+    /// session asks and what it has open.
+    #[serde(skip)]
+    pub created_from: Option<String>,
 }
 
 /// A partial update. `None` means "leave alone" throughout, so a store can
 /// apply one without reading the task first.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TaskPatch {
+    /// See `Task::direct`. For the daemon's own writes: an edit that carries
+    /// it has it taken out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<crate::direct::DirectMark>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -675,6 +795,12 @@ pub struct TaskPatch {
     pub estimate_seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<Estimate>,
+    /// Go back to what finished work proposes -- see `NewTask::estimate_auto`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub estimate_auto: bool,
+    /// The daemon's to say, whatever a caller sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_origin: Option<EstimateOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -713,6 +839,8 @@ pub struct TaskPatch {
     pub clear_timeout: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear_blocked_timeout: bool,
+    /// Refused since #476: a task always has an estimate. Kept so that an
+    /// older client hears why, rather than being ignored.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear_estimate: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -863,6 +991,10 @@ pub struct TaskReport {
     pub send_to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The agent's own estimate of the whole run, in seconds (#476). The
+    /// first one counts; the task's own value is kept beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_seconds: Option<u64>,
     /// The answers the question offers to pick from (`#463`). Valid only
     /// together with `status: blocked`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

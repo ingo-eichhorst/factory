@@ -5,7 +5,7 @@
 //! the turn-end handling that feed it are L4's (`occupancy.rs`). Standing sessions' uptime (#331) is L4's record of
 //! what it read from L3's `StandingAgentObservationsFact`; the slots a row holds are admission's own count.
 use crate::engine::Engine;
-use crate::occupancy::{plan_estimate, planned_firings, trim_to_window};
+use crate::occupancy::{planned_firings, trim_to_window};
 use chrono::{DateTime, Duration, Utc};
 use factory_core::agent::AgentSession;
 use factory_core::error::Result;
@@ -99,21 +99,16 @@ impl Engine {
                 ));
         }
 
-        // What a schedule says is coming, drawn as wide as the task's own
-        // history says it usually takes.
+        // What a schedule says is coming, drawn as wide as its estimate, which
+        // follows the task's own runs (#476).
         let mut planned: BTreeMap<(String, String), Vec<OccupancyPlan>> = BTreeMap::new();
         for task in &tasks {
             let firings = planned_firings(task, now, from, to);
             if firings.is_empty() {
                 continue;
             }
-            let historical = if task.estimate_seconds.is_some() {
-                (None, 0)
-            } else {
-                l4.historical_estimate_for(&task.id).await
-            };
-            let (estimate, samples, user_estimate) =
-                plan_estimate(task.estimate_seconds, historical);
+            let estimate = task.effective_estimate().map(|e| e.time.expected);
+            let origin = task.estimate_origin.as_ref();
             let scope = scope_of.get(task.id.as_str()).cloned().unwrap_or_default();
             planned
                 .entry((scope, task.agent.clone()))
@@ -123,8 +118,10 @@ impl Engine {
                     title: task.title.clone(),
                     at,
                     estimate_seconds: estimate,
-                    samples,
-                    user_estimate,
+                    samples: origin.map_or(0, |o| o.samples),
+                    user_estimate: estimate.is_some()
+                        && origin.is_none_or(|o| o.from == factory_core::task::EstimateFrom::Given),
+                    estimate_reason: origin.and_then(|o| o.reason.clone()),
                 }));
         }
 

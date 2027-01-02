@@ -77,6 +77,7 @@ export const FAIL_KIND_LABELS = {
   cancelled_by_person: "cancelled by a person",
   cancelled_by_agent: "cancelled by an agent",
   cancelled_with_parent: "cancelled with its workflow or bench",
+  no_result_reported: "no result reported",
 };
 
 export function words(id) {

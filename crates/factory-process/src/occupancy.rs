@@ -171,12 +171,16 @@ pub struct OccupancyPlan {
     pub at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_seconds: Option<u64>,
-    /// How many finished runs the historical estimate came from. Zero for a
-    /// user estimate, or when there is no estimate at all.
+    /// How many finished runs or tasks the estimate came from. Zero for one
+    /// somebody gave, or the table's.
     pub samples: u32,
-    /// True when the task's explicit estimate won over its run history.
+    /// True for an estimate somebody gave.
     #[serde(default)]
     pub user_estimate: bool,
+    /// Where the estimate came from, in words (#476): "usually 4 min to 9 min,
+    /// from 12 runs of its own".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
