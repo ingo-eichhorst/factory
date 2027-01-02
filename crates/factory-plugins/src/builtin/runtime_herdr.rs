@@ -1875,17 +1875,41 @@ fi
         }
     }
 
+    /// Suspends the `sleep` a shell started as process `pid`, and waits until
+    /// `ps` lists it so. Not before it is `sleep`: macOS loses a SIGSTOP that
+    /// reaches the shell's fork on its way there, and the job runs on.
+    #[cfg(unix)]
+    async fn suspend_sleep(pid: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let listed = std::process::Command::new("ps").args(["-o", "stat=,comm=", "-p", pid]).output().unwrap();
+            let listed = String::from_utf8_lossy(&listed.stdout).trim().to_string();
+            if listed.contains("sleep") {
+                if listed.starts_with('T') {
+                    return;
+                }
+                std::process::Command::new("kill").args(["-STOP", pid]).status().unwrap();
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "after 30 seconds ps does not list process {pid} as a stopped (T) sleep but as {listed:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_pane_with_anything_still_in_it_is_never_gone_and_never_cleared() {
         // A shell with a suspended job: what ctrl-z in a harness leaves.
         let mut shell = std::process::Command::new("sh")
-            .args(["-c", "sleep 60 & kill -STOP $!; echo $!; wait"])
+            .args(["-c", "sleep 60 & echo $!; wait"])
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         let mut job = String::new();
         std::io::BufRead::read_line(&mut std::io::BufReader::new(shell.stdout.take().unwrap()), &mut job).unwrap();
+        suspend_sleep(job.trim()).await;
         let resuming = r#"{"pane":{"agent_status":"unknown","agent_session":{"agent":"pi"},"pane_id":"pane1"}}"#;
         let seen = r#"{"pane":{"agent_status":"unknown","agent":"claude","pane_id":"pane1"}}"#;
         let me = std::process::id();
