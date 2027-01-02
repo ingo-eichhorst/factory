@@ -341,11 +341,13 @@ fn network(agent: &Declared, given: &Given) -> Vec<AccessRow> {
     ]
 }
 
+/// Run, time, host, refused, program.
+type Entry<'a> = (&'a str, DateTime<Utc>, &'a str, bool, Option<&'a str>);
+
 /// What the sandbox logs of one agent's runs say, each entry once: a log is
 /// read several times while its run goes on.
 struct Log<'a> {
-    /// Run, time, host, refused, program.
-    entries: BTreeSet<(&'a str, DateTime<Utc>, &'a str, bool, Option<&'a str>)>,
+    entries: BTreeSet<Entry<'a>>,
     runs: BTreeSet<&'a str>,
     span: Option<(DateTime<Utc>, DateTime<Utc>)>,
     /// What was wrong with the newest of them.
