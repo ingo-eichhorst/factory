@@ -312,6 +312,7 @@ impl Engine {
                 verify_tx,
                 verify_rx: std::sync::Mutex::new(Some(verify_rx)),
                 schedule_lock: tokio::sync::Mutex::new(()),
+                workspace_sweep: tokio::sync::Mutex::new(()),
                 admission_lock: tokio::sync::Mutex::new(()),
                 intake_receipt_lock: tokio::sync::Mutex::new(()),
                 capacity_release_tx,

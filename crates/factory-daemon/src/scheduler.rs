@@ -1,5 +1,13 @@
-//! Two loops on one timer: fire what is due, and notice which runs have gone
+//! Two loops on the same tick, each in a task of its own: one fires what is
+//! due, and the watchdog sweeps, supervises, and notices which runs have gone
 //! quiet.
+//!
+//! Apart, because every step of the watchdog waits for somebody else's answer
+//! -- a runtime, `git`, a harness -- and on a busy host that answer can take
+//! minutes, or never come. Firing waits for the store and nothing else, so a
+//! slot is not missed for it. What the two share is the store and two locks,
+//! `schedule_lock` and `admission_lock`: hold neither across a runtime or an
+//! unbounded `git`, or the loops are one again.
 
 use chrono::{DateTime, Utc};
 use factory_agents::dispatch::Assignments;
@@ -7,8 +15,8 @@ use factory_core::adapter::runtime::RuntimeStatus;
 use factory_core::run::{FailKind, Run, RunPatch, RunStatus, Trigger};
 use factory_core::task::{Task, TaskEntry};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use crate::engine::Engine;
 use crate::l4_service::L4Service;
@@ -30,20 +38,17 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
         timeout: factory.config.daemon.task_timeout_seconds,
         blocked: factory.config.daemon.blocked_timeout_seconds,
     };
-    let mut ticker = tokio::time::interval(tick);
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // How many ticks in a row each active run's session has read `Gone`.
-    let mut gone_streaks: HashMap<String, u32> = HashMap::new();
+    // Ends with this future: aborting the one aborts the other.
+    let mut watchdog = tokio::task::JoinSet::new();
+    watchdog.spawn({
+        let (engine, shutdown) = (engine.clone(), shutdown.clone());
+        async move { watch(&engine, shutdown, tick, defaults).await }
+    });
 
-    loop {
-        tokio::select! {
-            _ = ticker.tick() => {}
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() { return; }
-            }
-        }
-
+    let mut ticker = ticker(tick);
+    while next_tick(&mut ticker, &mut shutdown).await {
         // -- due tasks ---------------------------------------------------
+        let pass = Pass::begin("firing what is due", "due tasks", SLOW_PASS);
         match engine.l4_service().due_now().await {
             Ok(due) => {
                 for task in due {
@@ -104,6 +109,7 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
         // part waits as an ordinary Pending task until all of its declared
         // predecessors are Done; the status transition at dispatch keeps
         // the next tick from claiming it a second time.
+        pass.step("dependency-released tasks");
         match engine.l4_service().dependency_ready_tasks().await {
             Ok(tasks) => {
                 for task in tasks {
@@ -123,13 +129,30 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
         // -- tasks held on max_sessions (#179) --------------------------------
         // Queued onto the same capacity-release channel a run ending uses,
         // not run inline: one slow dispatch here would otherwise delay every
-        // due task this tick still has to fire, the timeout checks below,
-        // and supervise_agents, exactly what tokio::spawn-ing each due
-        // dispatch above already avoids. The backstop for a restart, a
+        // due task of the ticks after this one, exactly what tokio::spawn-ing
+        // each due dispatch above already avoids. The backstop for a restart, a
         // raised limit, or a wakeup the channel dropped; every ordinary
         // release reaches its waiting task immediately through that channel
         // on its own.
         engine.l4_service().enqueue_capacity_sweep();
+    }
+    watchdog.join_next().await;
+}
+
+/// The watchdog: one pass per tick, one after the other, so a pass never
+/// overlaps with itself however long it takes.
+async fn watch(
+    engine: &Engine,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    tick: Duration,
+    defaults: Patience,
+) {
+    // How many ticks in a row each active run's session has read `Gone`.
+    let mut gone_streaks: HashMap<String, u32> = HashMap::new();
+
+    let mut ticker = ticker(tick);
+    while next_tick(&mut ticker, &mut shutdown).await {
+        let pass = Pass::begin("the watchdog", "workspaces of closed tasks", SLOW_PASS);
         engine.l4_service().sweep_workspaces().await;
 
         // -- standing agents ---------------------------------------------
@@ -137,14 +160,18 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
         // there. A permanent agent that has said nothing all day is working
         // exactly as intended, and must never be caught by the run timeouts
         // below.
-        factory_agents::dispatch::Supervision::supervise(crate::commands::l3(&engine).port()).await;
+        pass.step("standing agents");
+        factory_agents::dispatch::Supervision::supervise(crate::commands::l3(engine).port()).await;
         // What L3 just observed about the standing agents' sessions, into the liveness record.
+        pass.step("the record of the standing agents");
         engine.l4_service().sample_standing_agents().await;
         // What the runtime says the working agents are doing. Nothing else
         // keeps this: herdr answers "now" and forgets.
+        pass.step("what the runs are doing");
         engine.l4_service().record_run_liveness().await;
 
         // -- runs that stopped talking -----------------------------------
+        pass.step("runs out of time");
         let active = match engine.l4_service().active_runs().await {
             Ok(runs) => runs,
             Err(e) => {
@@ -156,6 +183,7 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
         let still_active: HashSet<String> = active.iter().map(|run| run.id.clone()).collect();
         gone_streaks.retain(|id, _| still_active.contains(id));
         for run in active {
+            pass.step("runs out of time");
             let now = Utc::now();
             if engine
                 .l4_service()
@@ -170,6 +198,7 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
             // so a pane that is still coming up is not mistaken for a corpse.
             // Applies to a `Blocked` run too -- a block is honest only as long
             // as the session it names is actually still there.
+            pass.step("runs whose session is gone");
             let age = (now - run.started_at).num_seconds();
             // A verifying run's agent is finished; its session going away
             // (a `shell` pane that exits) says nothing about the gates the
@@ -187,6 +216,104 @@ pub async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::Receiver
                     )
                     .await;
             }
+        }
+    }
+}
+
+fn ticker(tick: Duration) -> tokio::time::Interval {
+    let mut ticker = tokio::time::interval(tick);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker
+}
+
+/// Wait for the next tick; `false` once the daemon is stopping.
+async fn next_tick(ticker: &mut tokio::time::Interval, shutdown: &mut tokio::sync::watch::Receiver<bool>) -> bool {
+    tokio::select! {
+        _ = ticker.tick() => true,
+        changed = shutdown.changed() => changed.is_ok() && !*shutdown.borrow(),
+    }
+}
+
+/// How long a pass of either loop may take before the log says so.
+pub(crate) const SLOW_PASS: Duration = Duration::from_secs(60);
+
+/// One pass of a loop, and where its time goes. One that takes longer than
+/// `limit` is logged when it is over, with its slowest step -- and already
+/// when the limit runs out, with the step it is in: a step that never comes
+/// back never ends its pass.
+pub(crate) struct Pass {
+    of: &'static str,
+    limit: Duration,
+    pub(crate) began: Instant,
+    pub(crate) steps: Arc<Mutex<Steps>>,
+    alarm: tokio::task::JoinHandle<()>,
+}
+
+pub(crate) struct Steps {
+    now: &'static str,
+    pub(crate) since: Instant,
+    /// What the steps before it took, by name: one that is taken once per run
+    /// counts as one.
+    took: Vec<(&'static str, Duration)>,
+}
+
+impl Steps {
+    fn enter(&mut self, next: &'static str) {
+        let took = self.since.elapsed();
+        match self.took.iter_mut().find(|(step, _)| *step == self.now) {
+            Some((_, total)) => *total += took,
+            None => self.took.push((self.now, took)),
+        }
+        (self.now, self.since) = (next, Instant::now());
+    }
+}
+
+pub(crate) fn held(steps: &Mutex<Steps>) -> MutexGuard<'_, Steps> {
+    steps.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Pass {
+    pub(crate) fn begin(of: &'static str, first: &'static str, limit: Duration) -> Self {
+        let began = Instant::now();
+        let steps = Arc::new(Mutex::new(Steps { now: first, since: began, took: Vec::new() }));
+        let alarm = tokio::spawn({
+            let steps = steps.clone();
+            async move {
+                tokio::time::sleep(limit).await;
+                let (step, since) = { let steps = held(&steps); (steps.now, steps.since) };
+                tracing::warn!(
+                    step,
+                    step_secs = since.elapsed().as_secs(),
+                    "scheduler: a pass of {of} is still going after {}s",
+                    began.elapsed().as_secs()
+                );
+            }
+        });
+        Self { of, limit, began, steps, alarm }
+    }
+
+    pub(crate) fn step(&self, next: &'static str) {
+        held(&self.steps).enter(next);
+    }
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        self.alarm.abort();
+        let took = self.began.elapsed();
+        if took <= self.limit {
+            return;
+        }
+        let mut steps = held(&self.steps);
+        steps.enter("");
+        if let Some((step, longest)) = steps.took.iter().max_by_key(|(_, took)| *took) {
+            tracing::warn!(
+                slowest_step = step,
+                step_secs = longest.as_secs(),
+                "scheduler: a pass of {} took {}s",
+                self.of,
+                took.as_secs()
+            );
         }
     }
 }

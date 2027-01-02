@@ -3,7 +3,7 @@
 //! stuck in, a task whose slot has come gets its run.
 
 use crate::engine::{Due, Engine};
-use crate::scheduler;
+use crate::scheduler::{self, held, Pass, SLOW_PASS};
 use async_trait::async_trait;
 use chrono::Utc;
 use factory_core::adapter::runtime::{AgentRuntime, RuntimeEventStream, RuntimeStatus, StartRequest};
@@ -279,20 +279,28 @@ async fn a_due_task_fires_while_the_workspace_sweep_waits_for_git() {
     let mut rig = Rig::new().await;
     let hourly = rig.hourly().await;
     let tree = rig.closed_with_a_worktree().await;
-    // `git status` asks this hook what changed, and waits for its answer.
-    let (asked, hook) = (rig.scope.join(".git/asked"), rig.scope.join(".git/slow-disk"));
-    std::fs::write(&hook, format!("#!/bin/sh\n: > '{0}'\nwhile [ -e '{0}' ]; do sleep 0.1; done\nexit 1\n", asked.display())).unwrap();
+    // `git status` asks this hook what changed, and waits for its answer --
+    // twice, when the first is no. It ends with the test's repository.
+    let [asked, answer, hook] = ["asked", "answer", "slow-disk"].map(|name| rig.scope.join(".git").join(name));
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n: > '{0}'\nwhile [ -e '{0}' ] && [ ! -e '{1}' ]; do sleep 0.1; done\nexit 1\n",
+            asked.display(),
+            answer.display()
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     git(&rig.scope, &["config", "core.fsmonitor", hook.to_str().unwrap()]).await;
     rig.run_the_loops();
     until("git to ask its hook", || async { asked.exists() }).await;
 
     rig.fires(&hourly).await;
-    assert!(tree.exists() && asked.exists(), "git is still at it");
+    assert!(tree.exists(), "git is still at it");
 
     // And once git answers, the tree goes: a slow sweep is late, not lost.
-    git(&rig.scope, &["config", "--unset", "core.fsmonitor"]).await;
-    std::fs::remove_file(&asked).unwrap();
+    std::fs::write(&answer, "").unwrap();
     until("the worktree to be released", || async { !tree.exists() }).await;
 }
 
@@ -318,4 +326,88 @@ async fn a_due_task_fires_while_a_task_somebody_closes_waits_for_the_sweep() {
     let closed: Option<Response> = if closing.is_finished() { closing.await.ok() } else { closing.abort(); None };
     assert!(!matches!(closed, Some(Response::Error { .. })), "{closed:?}");
     assert_eq!(rig.engine.l4.store.get(&unwanted.id).await.unwrap().unwrap().status, TaskStatus::Cancelled);
+}
+
+/// The loops no longer take turns, so a run can end while its task is looked
+/// at: a slot that came while the run was going must not fire in between, and
+/// again after the retry.
+#[tokio::test]
+async fn a_failed_run_is_not_due_until_its_retry_is_settled() {
+    let rig = Rig::new().await;
+    let hourly = rig.hourly().await;
+    let retry = factory_core::task::RetryPolicy::Backoff { max_attempts: 1, backoff_seconds: 600 };
+    rig.engine.l4.store.update(&hourly.id, &TaskPatch { retry: Some(retry), ..Default::default() }).await.unwrap();
+    let run = rig.start(&hourly).await;
+    let missed = Utc::now() - chrono::Duration::seconds(1);
+    rig.engine.l4.store.update(&hourly.id, &TaskPatch { next_run_at: Some(missed), ..Default::default() }).await.unwrap();
+
+    // The loop is in the middle of firing something.
+    let firing = rig.engine.l4.schedule_lock.lock().await;
+    let failing = tokio::spawn({
+        let (engine, id) = (rig.engine.clone(), run.id.clone());
+        async move { engine.l4_service().fail_run(&id, FailKind::SessionGone, "gone").await }
+    });
+    until("the run to have failed", || async { rig.runs(&hourly).await[0].status.is_terminal() }).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(rig.engine.l4_service().due_now().await.unwrap().is_empty(), "its slot would fire now and after the retry");
+    drop(firing);
+    failing.await.unwrap();
+
+    let task = rig.engine.l4.store.get(&hourly.id).await.unwrap().unwrap();
+    assert_eq!(task.pending_retry.map(|retry| retry.resume_at), Some(missed));
+    assert!(task.next_run_at.unwrap() > Utc::now() + chrono::Duration::seconds(500), "the retry, and then the slot");
+}
+
+fn text(log: &crate::outbox_tests::Log) -> String {
+    String::from_utf8(log.0.lock().unwrap().clone()).unwrap()
+}
+
+/// Everything logged on this thread while `_here` lives.
+fn listen() -> (crate::outbox_tests::Log, (tracing::Dispatch, tracing::subscriber::DefaultGuard)) {
+    let log = crate::outbox_tests::Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    // See `outbox_tests` for why a second one has to exist.
+    let second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    (log, (second, tracing::subscriber::set_default(subscriber)))
+}
+
+/// `pass` as if its present step had taken `secs`.
+fn spend(pass: &mut Pass, secs: u64) {
+    pass.began -= Duration::from_secs(secs);
+    held(&pass.steps).since -= Duration::from_secs(secs);
+}
+
+#[tokio::test]
+async fn a_slow_pass_is_logged_with_its_slowest_step() {
+    let (log, _here) = listen();
+    let mut pass = Pass::begin("the watchdog", "quick", SLOW_PASS);
+    for _ in 0..3 {
+        pass.step("taken once per run");
+        spend(&mut pass, 30);
+        pass.step("quick");
+    }
+    pass.step("the longest at a stretch");
+    spend(&mut pass, 60);
+    drop(pass);
+    let said = text(&log);
+    assert!(said.contains("a pass of the watchdog took 150s"), "{said}");
+    assert!(said.contains(r#"slowest_step="taken once per run" step_secs=90"#), "{said}");
+}
+
+#[tokio::test]
+async fn a_pass_that_hangs_is_logged_while_it_hangs_and_a_quick_one_never() {
+    let (log, _here) = listen();
+    let quick = Pass::begin("firing what is due", "due tasks", Duration::from_secs(60));
+    quick.step("dependency-released tasks");
+    drop(quick);
+    assert_eq!(text(&log), "");
+
+    let _hangs = {
+        let pass = Pass::begin("the watchdog", "workspaces of closed tasks", Duration::from_millis(50));
+        pass.step("standing agents");
+        pass
+    };
+    until("the log to say where it hangs", || async { text(&log).contains(r#"step="standing agents""#) }).await;
+    assert!(text(&log).contains("a pass of the watchdog is still going"), "{}", text(&log));
 }

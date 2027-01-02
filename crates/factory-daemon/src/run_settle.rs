@@ -683,8 +683,15 @@ impl L4Service<'_> {
             // which is why the wakeup goes here and not there (`#179`).
             self.enqueue_capacity_release(&task.scope, &run.agent);
         }
-        self.mirror_to_task(&run).await;
-        self.settle_retry(&run).await;
+        {
+            // One step for the loop that fires due tasks. In between, the task
+            // is blocked on its failure with the `next_run_at` it had, and a
+            // slot that came while the run was going would fire there -- and
+            // once more when the retry queued for it is over.
+            let _slot = self.state.schedule_lock.lock().await;
+            self.mirror_to_task(&run).await;
+            self.settle_retry(&run).await;
+        }
         // An orchestrator's decision run that ended without deciding leaves
         // its question with the owner (`escalation.rs`).
         self.settle_decision(&run).await;

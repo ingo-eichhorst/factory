@@ -1059,7 +1059,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             for s in entries.iter() {
                 let why = match s.reason.as_deref() {
                     Some("still_active") => "the previous run was still going",
-                    Some("not_running") => "nothing was running to fire them",
+                    Some("not_running") => "the daemon was down, asleep or behind",
                     _ => "no reason recorded",
                 };
                 *by_reason.entry(why).or_default() += s.count;
@@ -2584,7 +2584,7 @@ mod tests {
         assert!(
             r.attention[0]
                 .reason
-                .ends_with("never fired: nothing was running to fire them"),
+                .ends_with("never fired: the daemon was down, asleep or behind"),
             "{}",
             r.attention[0].reason
         );
@@ -2770,7 +2770,7 @@ mod tests {
             e.reason
         );
         assert!(
-            e.reason.contains("2 as nothing was running to fire them"),
+            e.reason.contains("2 as the daemon was down, asleep or behind"),
             "{}",
             e.reason
         );
