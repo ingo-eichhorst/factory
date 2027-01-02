@@ -141,7 +141,7 @@ pub fn parse_duration(text: &str) -> std::result::Result<u64, String> {
     Ok(total)
 }
 
-fn span(time: &TimeEstimateRange) -> String {
+pub(crate) fn span(time: &TimeEstimateRange) -> String {
     if words(time.low) == words(time.high) {
         format!("usually {}", words(time.expected))
     } else {
@@ -164,6 +164,18 @@ pub async fn reference_class(
     agent: Option<&str>,
     at: DateTime<Utc>,
 ) -> Result<ReferenceEstimate> {
+    let (tasks, runs) = finished_like(store, canonical, scope, category, at).await?;
+    Ok(reference_estimate(scope, category, agent, at, &tasks, &runs, canonical))
+}
+
+/// The finished tasks a reference class is picked from, and their runs.
+async fn finished_like(
+    store: &dyn TaskStore,
+    canonical: &(dyn Fn(&str) -> String + Sync),
+    scope: &str,
+    category: &str,
+    at: DateTime<Utc>,
+) -> Result<(Vec<Task>, Vec<Run>)> {
     let target = canonical(scope);
     let from = at - chrono::Duration::days(intake::REFERENCE_WINDOW_DAYS);
     let (mut tasks, mut runs) = (Vec::new(), Vec::new());
@@ -184,7 +196,7 @@ pub async fn reference_class(
         runs.extend(own);
         tasks.push(task);
     }
-    Ok(reference_estimate(scope, category, agent, at, &tasks, &runs, canonical))
+    Ok((tasks, runs))
 }
 
 /// A scheduled task's estimate from its own finished runs: the median, between
@@ -283,9 +295,13 @@ pub async fn from_history(
             return Ok((Some(found), samples));
         }
     }
+    // Only this agent's own tasks. Intake widens a thin class to the whole
+    // scope, where somebody looks at the basis it names; here the value is
+    // taken as it is, and a script's seconds say nothing about a model.
     let category = control_plan::effective_category(subject.category);
-    let reference =
-        reference_class(store, canonical, subject.scope, category, Some(subject.agent), at).await?;
+    let (mut tasks, runs) = finished_like(store, canonical, subject.scope, category, at).await?;
+    tasks.retain(|task| task.agent == subject.agent);
+    let reference = reference_estimate(subject.scope, category, Some(subject.agent), at, &tasks, &runs, canonical);
     Ok((from_reference(&reference), reference.time_samples))
 }
 

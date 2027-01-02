@@ -43,6 +43,9 @@ use std::path::PathBuf;
 
 /// On a decision task: the ids of the owner messages it decides.
 pub(crate) const DECIDES_ITEMS: &str = "decides.items";
+/// A decision task carries one of these: the run whose question it decides,
+/// the owner messages it was given, or both.
+pub(crate) const DECISION_LABELS: [&str; 2] = [DECIDES_RUN, DECIDES_ITEMS];
 /// On one that was made for several updates at once.
 pub(crate) const DECIDES_BATCH: &str = "decides.batch";
 /// On the task that carries out what the owner decided: the owner message.
@@ -204,7 +207,7 @@ impl L4Service<'_> {
             Some(id) => self.state.store.get(id).await?,
             None => None,
         } {
-            if task.bench_origin.is_some() || task.labels.contains_key(DECIDES_ITEMS) || task.labels.contains_key(DECIDES_RUN) {
+            if task.bench_origin.is_some() || is_a_decision(&task) {
                 return Ok(false);
             }
             if item.is_answerable() {
@@ -268,6 +271,11 @@ impl L4Service<'_> {
         let root = self.wiring.snapshot().config.scope.map(|s| s.name);
         let tasks = self.state.store.list(&TaskFilter { scope: root, ..Default::default() }).await?;
         Ok(tasks.iter().any(|t| t.labels.contains_key(DECIDES_BATCH) && !t.is_settled()))
+    }
+
+    /// Whether the task `id` is the manager deciding something.
+    pub(crate) async fn is_decision_task(&self, id: &str) -> Result<bool> {
+        Ok(self.state.store.get(id).await?.is_some_and(|task| is_a_decision(&task)))
     }
 
     /// The messages of a turn that began or ended, in the journal.
@@ -618,7 +626,7 @@ impl L4Service<'_> {
     }
 
     async fn take_back(&self, decider: &Task, now: DateTime<Utc>) -> Result<()> {
-        if !decider.labels.contains_key(DECIDES_ITEMS) && !decider.labels.contains_key(DECIDES_RUN) {
+        if !is_a_decision(decider) {
             return Ok(());
         }
         let left = {
@@ -692,6 +700,7 @@ impl L4Service<'_> {
         let by = on.map_or_else(|| via.by.clone(), |channel| format!("{} on {channel}", via.by));
         message.state = State::Answered;
         message.settled_by = Some(by.clone());
+        message.answered_at = Some(now);
         message.due_at = None;
         self.state.outbox.store.write(vec![message.clone()]).await?;
         let mut data = facts(&message);
@@ -842,6 +851,10 @@ fn hand_over(message: &mut OwnerMessage, task_id: &str, now: DateTime<Utc>) {
     }
 }
 
+fn is_a_decision(task: &Task) -> bool {
+    DECISION_LABELS.iter().any(|label| task.labels.contains_key(*label))
+}
+
 fn labelled(task: &Task) -> Vec<String> {
     task.labels.get(DECIDES_ITEMS).map(|ids| ids.split(',').map(str::to_string).collect()).unwrap_or_default()
 }
@@ -860,10 +873,15 @@ fn one_of<'m>(handed: &'m [OwnerMessage], named: Option<&str>) -> Result<&'m Own
 }
 
 /// What the daily report and the metrics read of a decision: what it was
-/// about, and none of its words.
+/// about, and none of its words. `also_of` only where there is another scope
+/// with words in it: the reason may repeat them.
 fn record(message: &OwnerMessage) -> serde_json::Value {
     let item = &message.item;
-    serde_json::json!({ "id": message.id, "key": item.key, "kind": item.kind, "scope": item.scope, "task_id": item.task_id })
+    let mut record = serde_json::json!({ "id": message.id, "key": item.key, "kind": item.kind, "scope": item.scope, "task_id": item.task_id });
+    if !item.also_of.is_empty() {
+        record["also_of"] = serde_json::json!(item.also_of);
+    }
+    record
 }
 
 /// What the owner decided, in words: the options picked from what `item`

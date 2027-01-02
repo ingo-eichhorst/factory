@@ -16,6 +16,7 @@ factory-assurance = { path = "../factory-assurance" }
 factory-direction = { path = "../factory-direction" }
 anyhow.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true

@@ -310,10 +310,13 @@ impl ChannelQueue {
             // Here as well as when a bridge claims: without one nobody does.
             give_up(conn, now)?;
             let mut query = conn
-                .prepare("SELECT id, channel, state, queued_at, at, channel_id, error FROM channel_outgoing WHERE queued_at >= ?1 ORDER BY queued_at, rowid")
+                .prepare(
+                    "SELECT id, channel, state, queued_at, at, channel_id, error, claimed_at IS NOT NULL AND state = 'failed' AND error IN (?2, ?3) \
+                     FROM channel_outgoing WHERE queued_at >= ?1 ORDER BY queued_at, rowid",
+                )
                 .map_err(error)?;
             let rows = query
-                .query_map(params![stamp(now - Duration::days(KEEP_DAYS))], |row| {
+                .query_map(params![stamp(now - Duration::days(KEEP_DAYS)), WITHDRAWN, GIVEN_UP], |row| {
                     Ok(ChannelDelivery {
                         id: row.get(0)?,
                         channel: row.get(1)?,
@@ -322,6 +325,7 @@ impl ChannelQueue {
                         at: time(row.get(4)?)?,
                         channel_id: row.get(5)?,
                         error: row.get(6)?,
+                        may_have_gone: row.get(7)?,
                     })
                 })
                 .map_err(error)?;
@@ -548,12 +552,13 @@ mod tests {
         assert!(queue.withdraw("phone", &id, at(5)).await.unwrap());
         assert!(queue.withdraw("phone", &id, at(5)).await.unwrap(), "twice is no harm");
         assert_eq!(queue.claim("phone", "b1", false, at(5)).await.unwrap(), None);
-        assert_eq!(one(&queue, at(5)).await.error.as_deref(), Some(WITHDRAWN));
+        let back = one(&queue, at(5)).await;
+        assert_eq!((back.error.as_deref(), back.may_have_gone), (Some(WITHDRAWN), true), "the bridge had it for a while");
 
         // The bridge was slow rather than gone: it did go, and that is said.
         queue.report("phone", &id, DeliveryState::Sent, Some("guid".into()), None, at(6)).await.unwrap();
         let went = one(&queue, at(6)).await;
-        assert_eq!((went.state, went.error), (DeliveryState::Sent, None));
+        assert_eq!((went.state, went.error, went.may_have_gone), (DeliveryState::Sent, None, false));
         assert!(!queue.withdraw("phone", &id, at(7)).await.unwrap(), "it went already");
     }
 
@@ -563,7 +568,7 @@ mod tests {
         queue.put(new("hello"), at(0)).await.unwrap();
         assert_eq!(one(&queue, at(24 * 60)).await.state, DeliveryState::Queued);
         let late = one(&queue, at(24 * 60 + 1)).await;
-        assert_eq!((late.state, late.error.as_deref()), (DeliveryState::Failed, Some(GIVEN_UP)));
+        assert_eq!((late.state, late.error.as_deref(), late.may_have_gone), (DeliveryState::Failed, Some(GIVEN_UP), false));
         assert_eq!(queue.claim("phone", "b1", false, at(24 * 60 + 2)).await.unwrap(), None);
         queue.put(new("much later"), at(31 * 24 * 60)).await.unwrap();
         assert_eq!(queue.deliveries(at(31 * 24 * 60)).await.unwrap().len(), 1, "and dropped in the end");
@@ -577,7 +582,9 @@ mod tests {
         assert_eq!(queue.same_since("phone", &digest, at(0)).await.unwrap(), Some((id.clone(), at(0))));
         assert_eq!(queue.same_since("phone", &digest, at(1)).await.unwrap(), None);
         assert_eq!(queue.same_since("other", &digest, at(0)).await.unwrap(), None);
+        queue.claim("phone", "b1", false, at(1)).await.unwrap().unwrap();
         queue.report("phone", &id, DeliveryState::Failed, None, Some("exit status 1".into()), at(1)).await.unwrap();
+        assert!(!one(&queue, at(1)).await.may_have_gone, "the bridge says that it did not");
         assert_eq!(queue.same_since("phone", &digest, at(0)).await.unwrap(), None, "a failed one may be tried again");
     }
 

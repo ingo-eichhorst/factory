@@ -11,7 +11,7 @@ use factory_core::protocol::{Decision, StandingRules};
 use factory_core::task::TaskStatus;
 use factory_process::owner_messages::manager::short_id;
 use factory_process::owner_messages::{Outcome, Undecided, Why};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// [`ROUTES`] without quiet hours, and the manager first. A bundle of updates
 /// goes every hour, so that what the phone gets of them is no matter of the
@@ -898,4 +898,223 @@ async fn what_the_manager_and_the_owner_said_is_not_in_the_outboxs_journal_or_th
             assert!(at.is_none(), "{secret} is in {name}: {at:?}");
         }
     }
+}
+
+// =========================================================== the daily report
+
+/// [`MANAGED`] with a report to `channel`, due now: the last was a day ago.
+async fn reporting(channel: &str) -> Rig {
+    let sensitive = MANAGED.replace("sensitive: [secretive]", "sensitive: [secretive, private]");
+    let rig = managed_with(&format!("{sensitive}  daily_report: {{ channel: {channel}, at: \"07:30\" }}\n"));
+    rig.engine.send_daily_report(Utc::now() - Duration::days(1)).await.unwrap();
+    rig
+}
+
+/// What a report says under `title`.
+fn under<'r>(report: &'r str, title: &str) -> &'r str {
+    let (_, rest) = report.split_once(&format!("\n{title}\n")).unwrap_or_else(|| panic!("no {title} in\n{report}"));
+    rest.split("\n\n\n").next().unwrap_or_default().trim()
+}
+
+const NEEDS: &str = "WHAT NEEDS YOU";
+const DECIDED: &str = "WHAT THE MANAGER DECIDED FOR YOU";
+
+impl Rig {
+    /// The report of `days` from now, as the phone has it.
+    async fn report_in(&self, days: i64) -> String {
+        self.engine.send_daily_report(Utc::now() + Duration::days(days)).await.unwrap();
+        self.phone().into_iter().rfind(|text| text.contains(NEEDS)).expect("a report")
+    }
+
+    /// The manager's decision on the message `key` of `decider`.
+    async fn about(&self, decider: &Task, key: &str, mut decision: Decision) {
+        let id = self.message(key).await.id;
+        match &mut decision {
+            Decision::Escalate { item, .. } | Decision::Settle { item, .. } => *item = Some(id),
+            Decision::Answer { .. } => unreachable!("only a question is answered"),
+        }
+        self.decides(decider, decision).await.unwrap();
+    }
+}
+
+/// What the manager's prompt promises: "What you settle never reaches the
+/// owner's phone; the owner reads your reason in the daily report."
+#[tokio::test]
+async fn the_report_says_what_was_settled_and_why_and_counts_what_the_manager_still_has() {
+    let rig = reporting("phone").await;
+    let new = |key: &str, class| item(key, class, &clock("09:00"));
+    let mut items = vec![new("server:shop", Class::Update), new("slow:r1", Class::Report), new("slow:r2", Class::Report), new("server:mail", Class::Update)];
+    rig.pass(&items, &clock("09:00")).await;
+    rig.pass(&items, &clock("09:15")).await;
+    let decider = rig.decider().await;
+    assert!(decider.instructions.contains("the owner reads your reason in the daily report"), "{}", decider.instructions);
+    rig.about(&decider, "server:shop", settle(None, "It answers again.")).await;
+    rig.about(&decider, "slow:r1", settle(None, "It takes that long every Sunday.")).await;
+    rig.about(&decider, "slow:r2", escalate("It runs on the large machine.")).await;
+    items.push(new("server:old", Class::Question));
+    rig.pass(&items, &clock("09:20")).await;
+
+    let report = rig.report_in(0).await;
+    let decided = under(&report, DECIDED);
+    assert_eq!(decided.matches("• ").count(), 2, "{decided}");
+    for (title, why) in [("server:shop", "It answers again."), ("slow:r1", "It takes that long every Sunday.")] {
+        assert!(decided.contains(&format!("• title of {title} (demo)\n  Dealt with.\n  Why: {why}\n")), "{decided}");
+    }
+    // Of class `report` and settled: it is above, and for nobody a second time.
+    assert!(!report.contains("FOR THE RECORD") && report.matches("title of slow:r1").count() == 1, "{report}");
+    let needs = under(&report, NEEDS);
+    assert!(needs.starts_with("• title of slow:r2 (demo)\n") && needs.contains("Recommended: buy the larger plan"), "{needs}");
+    assert!(needs.ends_with("\n\n2 things are with the manager. What is not settled there comes to you.") && needs.matches("• ").count() == 1, "{needs}");
+    assert!(!report.contains("server:mail") && !report.contains("server:old") && !report.contains("Decide:"), "{report}");
+
+    // The next one: a decision is told once, what needs the owner until it is
+    // over, and nothing went back to the manager.
+    let next = rig.report_in(1).await;
+    assert_eq!(under(&next, DECIDED), "Nothing.");
+    assert!(under(&next, NEEDS).contains("title of slow:r2") && !next.contains("FOR THE RECORD"), "{next}");
+    rig.pass(&items, &clock("09:35")).await;
+    assert_eq!(rig.deciders().await.len(), 2, "the batch and the question");
+}
+
+#[tokio::test]
+async fn what_the_owner_answered_and_the_manager_carried_out_is_in_the_report_once() {
+    let rig = reporting("phone").await;
+    let items = [item("server:shop", Class::Question, &clock("09:00"))];
+    rig.pass(&items, &clock("09:00")).await;
+    rig.decides(&rig.decider().await, escalate("It is too small.")).await.unwrap();
+    rig.pass(&items, &clock("09:05")).await;
+    rig.says(&rig.message("server:shop").await.id, "switch it off", &[], false).await.unwrap();
+    let carried = rig.tasks().await.into_iter().find(|t| t.labels.contains_key(CARRIES_OUT)).unwrap();
+    let done = RunPatch { status: Some(RunStatus::Done), ended_at: Some(Utc::now()), result: Some("It is off.".into()), ..Default::default() };
+    rig.run(&carried, "carries", done).await;
+    // Its source goes on reporting it.
+    rig.pass(&items, &clock("09:10")).await;
+    assert!(rig.message("server:shop").await.is_open());
+
+    let report = rig.report_in(0).await;
+    assert_eq!(report.matches("title of server:shop").count(), 1, "{report}");
+    assert!(under(&report, "WHAT WAS FINISHED").contains("• Carry out: title of server:shop\n"), "{report}");
+    assert_eq!((under(&report, NEEDS), under(&report, DECIDED)), ("Nothing.", "Nothing."));
+}
+
+/// A run that failed stays failed. Where somebody has said what becomes of
+/// it, the report does not call it an open thing.
+#[tokio::test]
+async fn a_failure_the_manager_or_the_owner_dealt_with_is_not_open_in_the_report() {
+    let rig = reporting("phone").await;
+    let now = Utc::now();
+    let mut runs = Vec::new();
+    for title in ["Import", "Translate", "Shrink"] {
+        let task = rig.task("demo", title, |_| {}).await;
+        let run = rig.run(&task, title, RunPatch { status: Some(RunStatus::Running), ..Default::default() }).await;
+        rig.engine.l4_service().fail_run(&run.id, factory_core::run::FailKind::AgentFailed, "exit 1").await;
+        runs.push(format!("failed_exhausted:{}", run.id));
+    }
+    rig.look(now).await;
+    for (decider, decision) in [(0, settle(None, "The service was away.")), (1, escalate("It costs money."))] {
+        let id = rig.message(&runs[decider]).await.id;
+        let decider = rig.deciders().await.into_iter().find(|t| t.labels[DECIDES_ITEMS] == id).unwrap();
+        rig.decides(&decider, decision).await.unwrap();
+    }
+    rig.says(&rig.message(&runs[1]).await.id, "use the other one", &[], false).await.unwrap();
+    rig.look(now + Duration::minutes(1)).await;
+
+    let report = rig.report_in(0).await;
+    let stands = |title: &str| {
+        let (_, entry) = under(&report, "WHAT FAILED").split_once(&format!("• {title} (demo)\n")).unwrap();
+        entry.lines().nth(1).unwrap().trim().to_string()
+    };
+    assert_eq!(stands("Shrink"), "Not fixed, and no further run is planned.");
+    assert_eq!(stands("Import"), "The manager has dealt with it.");
+    assert_eq!(stands("Translate"), "You have decided what is to be done.");
+    assert_eq!(under(&report, NEEDS), "Nothing.\n\n1 thing is with the manager. What is not settled there comes to you.");
+}
+
+/// The owner was quicker, and the decision task failed on top of it.
+#[tokio::test]
+async fn a_decision_that_came_too_late_is_none_and_the_managers_own_failure_is_a_line() {
+    let rig = reporting("phone").await;
+    rig.pass(&[item("server:shop", Class::Question, &clock("09:00"))], &clock("09:00")).await;
+    let decider = rig.decider().await;
+    rig.says(&rig.message("server:shop").await.id, "switch it off", &[], false).await.unwrap();
+    assert!(rig.decides(&decider, settle(None, "I restarted it.")).await.unwrap().contains("dropped"));
+    rig.ends(&decider, RunStatus::Failed).await;
+    let report = rig.report_in(0).await;
+    assert_eq!(under(&report, DECIDED), "Nothing.\n\n1 run of the manager failed. What was left undecided came to you.");
+    assert_eq!(under(&report, "WHAT FAILED"), "Nothing.");
+    assert!(!report.contains("I restarted it.") && !report.contains("Decide:"), "{report}");
+}
+
+/// On a channel whose provider reads along. Of `private` the manager is told
+/// nothing either.
+#[tokio::test]
+async fn a_sensitive_or_excluded_scope_is_only_counted_in_the_report() {
+    let rig = reporting("spare").await;
+    let of = |key: &str, scope: &str, class| OwnerItem { scope: Some(scope.into()), ..item(key, class, &clock("09:00")) };
+    let quotes = OwnerItem { also_of: vec!["secretive".into()], ..of("date:key", "demo", Class::Update) };
+    let items = [of("server:vault", "secretive", Class::Update), quotes, of("server:shop", "demo", Class::Update), of("server:home", "private", Class::Question)];
+    rig.pass(&items, &clock("09:00")).await;
+    rig.pass(&items, &clock("09:15")).await;
+    let decider = rig.decider().await;
+    rig.about(&decider, "server:vault", settle(None, "Acme has paid.")).await;
+    rig.about(&decider, "date:key", settle(None, "Acme has the new key.")).await;
+    rig.about(&decider, "server:shop", settle(None, "It answers again.")).await;
+
+    rig.engine.send_daily_report(Utc::now()).await.unwrap();
+    let report = rig.spare().into_iter().rfind(|text| text.contains(NEEDS)).unwrap();
+    let decided = under(&report, DECIDED);
+    assert!(decided.contains("• title of server:shop (demo)\n  Dealt with.\n  Why: It answers again.\n") && decided.contains("• secretive: 2 decisions\n"), "{decided}");
+    assert!(under(&report, NEEDS).starts_with("• private: 1 thing is waiting\n"), "{report}");
+    for words in ["Acme", "server:vault", "date:key", "server:home"] {
+        assert!(!report.contains(words), "{words} in\n{report}");
+    }
+}
+
+/// A run that takes longer than its like is for the record. One of the
+/// manager's that decides something is not: what it was given is the owner's
+/// after `max_wait`.
+#[tokio::test]
+async fn a_decision_that_takes_long_is_nothing_for_the_owner() {
+    let rig = managed();
+    let of = |label: &str| BTreeMap::from([(label.to_string(), "x".to_string())]);
+    let (batch, question) = (of(DECIDES_ITEMS), of(crate::escalation::DECIDES_RUN));
+    for (title, labels) in [("Nightly import", BTreeMap::new()), ("Decide: 3 updates", batch), ("Decide: PR 2097", question)] {
+        // Nobody gave it an estimate, so its like is what its finished runs took.
+        let new = NewTask { title: title.into(), scope: Some("demo".into()), agent: Some("shell".into()), worktree: Some(false), labels, ..Default::default() };
+        let task = rig.engine.l4_service().create(new).await.unwrap();
+        let store = &rig.engine.l4.store;
+        for n in 0..factory_core::operations::MIN_HISTORY {
+            let run = rig.run(&task, &format!("{title} {n}"), Default::default()).await;
+            let quick = RunPatch { status: Some(RunStatus::Done), ended_at: Some(run.started_at), ..Default::default() };
+            store.update_run(&run.id, &quick).await.unwrap();
+        }
+        rig.run(&task, title, RunPatch { status: Some(RunStatus::Running), ..Default::default() }).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let found = rig.engine.owner_items(false, Utc::now()).await.items;
+    let old: Vec<&str> = found.iter().filter(|i| i.kind == "aging").map(|i| i.title.as_str()).collect();
+    assert_eq!(old, ["Nightly import"]);
+}
+
+/// What no run asked, with its ticks: the button is German as the text that
+/// names it, before a tick and after it.
+#[tokio::test]
+async fn the_buttons_of_what_the_manager_escalated_speak_the_outboxs_language() {
+    let rig = managed_with(&MANAGED.replace("notifications:\n", "notifications:\n  language: de\n"));
+    let items = [item("server:shop", Class::Question, &clock("09:00"))];
+    rig.pass(&items, &clock("09:00")).await;
+    let mut decision = escalate("Es kostet mehr.");
+    if let Decision::Escalate { choice, .. } = &mut decision {
+        *choice = Some(Choice { options: vec!["Neu starten".into(), "Größer kaufen".into()], multi: true, ..Default::default() });
+    }
+    rig.decides(&rig.decider().await, decision).await.unwrap();
+    rig.pass(&items, &clock("09:05")).await;
+    let asked = rig.bot.sent().into_iter().find(|c| c.button("☐ 1. Neu starten").is_some()).unwrap();
+    assert!(asked.text().contains("drück „Senden“") && asked.rows().last().unwrap().0 == "Senden: nichts davon", "{}", asked.text());
+
+    let _gateway = rig.serve();
+    let sends = rig.engine.l4.outbox.store.sends("phone", Utc::now() - Duration::days(1)).await.unwrap();
+    let sent_as = sends[0].channel_ids[0].parse().unwrap();
+    rig.bot.push(press(1, OWNER, &asked.button("☐ 1. Neu starten").unwrap(), sent_as));
+    wait_for("the tick", || rig.bot.calls().into_iter().find(|c| c.rows().last().is_some_and(|(label, _)| label == "Senden (1)"))).await;
 }

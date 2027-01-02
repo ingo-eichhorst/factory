@@ -33,8 +33,8 @@ pub(crate) fn harness_provider(engine: &Engine) -> crate::harness_health::Harnes
     }
 }
 
-pub(crate) fn role_provider(engine: &Engine) -> crate::l3_service::RoleProvider<'_> {
-    crate::l3_service::RoleProvider(engine.l3_service())
+pub(crate) fn service_provider(engine: &Engine) -> crate::l3_service::ServiceProvider<'_> {
+    crate::l3_service::ServiceProvider(engine.l3_service())
 }
 
 pub(crate) fn version_provider(engine: &Engine) -> crate::harness_health::VersionProvider {

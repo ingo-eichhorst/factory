@@ -4282,13 +4282,19 @@ impl Engine {
     /// config, or take it out, and make it hold from the next send on. The
     /// instance as it would be is checked first and nothing but that block
     /// moves, like a dashboard's. Taking out what is not there changes
-    /// nothing.
-    pub(crate) fn write_notifications(&self, notifications: Option<Notifications>) -> Result<()> {
+    /// nothing. With `replaces`, the version of the block the writer began
+    /// from, a block that somebody else has changed since is left alone --
+    /// also one that was edited in the file and is not in effect yet.
+    pub(crate) fn write_notifications(&self, notifications: Option<Notifications>, replaces: Option<&str>) -> Result<()> {
         let _edit = self
             .shared.configuration_edit
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let factory = self.factory_snapshot();
+        let in_effect = crate::outbox_page::version(factory.config.notifications.as_ref());
+        if replaces.is_some_and(|version| version != in_effect) {
+            return Err(bad("notifications: was changed by somebody else meanwhile; nothing was written"));
+        }
         let mut candidate = factory.clone();
         candidate.config.notifications = notifications.clone();
         candidate.config.validate()?;
@@ -4300,6 +4306,17 @@ impl Engine {
 
         let encoding = |error: serde_yaml_ng::Error| FactoryError::Other(anyhow::anyhow!("encoding notifications: {error}"));
         let key = Value::String("notifications".into());
+        if replaces.is_some() {
+            let written = document.get(&key).cloned().unwrap_or_default();
+            let written = serde_yaml_ng::from_value::<Option<Notifications>>(written).ok();
+            if written.as_ref().map(|block| crate::outbox_page::version(block.as_ref())) != Some(in_effect) {
+                return Err(bad(format!(
+                    "notifications: in {} is not the one in effect: the file was edited since the daemon started. Restart the daemon to use it, \
+                     then change it here; nothing was written",
+                    path.display()
+                )));
+            }
+        }
         let mut expected = document.clone();
         let block = mapping(&mut expected, "the document", &path)?;
         let was_there = block.contains_key(&key);

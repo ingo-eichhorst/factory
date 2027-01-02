@@ -414,7 +414,7 @@ impl L4Service<'_> {
             ));
         }
 
-        let agent_estimate = self.agents_estimate(&run, &report).await?;
+        let (agent_estimate, ask_for_estimate) = self.agents_estimate(&run, &report).await?;
 
         let artifacts = if report.artifacts.is_empty() {
             None
@@ -447,6 +447,7 @@ impl L4Service<'_> {
         let mut patch = RunPatch {
             artifacts,
             agent_estimate,
+            estimate_asked: ask_for_estimate.then_some(true),
             status: report.status,
             result: report.result,
             routed_to: report.send_to.clone(),
@@ -520,6 +521,11 @@ impl L4Service<'_> {
         };
         if review_report && report.status == Some(RunStatus::Done) {
             self.settle_review_task(&reporting_task, &updated).await?;
+        }
+        // Said as a refusal, because that is what an agent reads; what it
+        // reported is written down by now.
+        if ask_for_estimate {
+            return Err(FactoryError::BadRequest(crate::estimates::ASK_FOR_ESTIMATE.into()));
         }
         Ok(updated)
     }

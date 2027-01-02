@@ -30,6 +30,13 @@ pub(crate) fn told(run: &Run) -> Option<EstimateContext> {
     })
 }
 
+/// How long after its start a run that was asked for an estimate may still give one: later it is no longer a forecast.
+const ASKED_FOR: chrono::Duration = chrono::Duration::minutes(10);
+
+/// Said to an agent that took on work nobody has estimated. Its report counts all the same.
+pub(crate) const ASK_FOR_ESTIMATE: &str = "noted that you are working on it, but nobody has estimated this task yet: its value is \
+    only the table's. Say how long you expect it to take, now: report running again with --estimate, for example --estimate 40m";
+
 /// A patch that gives a task `found`.
 fn patch_of(found: Found) -> TaskPatch {
     TaskPatch {
@@ -104,31 +111,30 @@ impl L4Service<'_> {
         (Some(found.estimate), Some(found.origin))
     }
 
-    /// The agent's own estimate, off its report. With its first one it may say how long the work takes; where the task's value
-    /// is only the table's it has to, and is told so once. Once, because a run must never fail over its estimate.
-    pub(crate) async fn agents_estimate(&self, run: &Run, report: &TaskReport) -> Result<Option<Estimate>> {
+    /// The agent's own estimate, off its report, and whether it has to be asked for one. With its first report it may say how
+    /// long the work takes; where the task's value is only the table's it has to, and is told so once. The report is taken
+    /// either way: a run must never fail over its estimate, and one left unacknowledged would.
+    pub(crate) async fn agents_estimate(&self, run: &Run, report: &TaskReport) -> Result<(Option<Estimate>, bool)> {
         match report.estimate_seconds {
             Some(0) => Err(FactoryError::BadRequest("an estimate is at least one second".into())),
-            Some(_) if run.agent_estimate.is_some() => {
-                let note = "a later estimate was not taken: the first one is the one that is measured";
+            Some(seconds) => {
+                let over = report.status.is_some_and(RunStatus::is_terminal);
+                let asked = run.estimate_asked && Utc::now() - run.started_at <= ASKED_FOR;
+                let note = if run.agent_estimate.is_some() {
+                    "a later estimate was not taken: the first one is the one that is measured"
+                } else if over || !(run.status == RunStatus::Dispatching || asked) {
+                    "an estimate was not taken: it came after the first report, when it is no forecast any more"
+                } else {
+                    return Ok((Some(Estimate::about(seconds)), false));
+                };
                 self.entry(&run.task_id, TaskEntry::new("daemon", "estimate", note).in_run(&run.id)).await;
-                Ok(None)
+                Ok((None, false))
             }
-            Some(seconds) => Ok(Some(Estimate::about(seconds))),
             None => {
                 let from_table = run.estimate_origin.as_ref().is_some_and(|o| o.from == EstimateFrom::Table);
                 let first = run.status == RunStatus::Dispatching && report.status == Some(RunStatus::Running);
                 let thinks = self.wiring.registry().agent(&run.adapter).is_ok_and(|a| a.uses_model());
-                if !(from_table && first && thinks) || run.agent_estimate.is_some() || run.estimate_asked {
-                    return Ok(None);
-                }
-                let patch = RunPatch { estimate_asked: Some(true), ..Default::default() };
-                self.state.store.update_run(&run.id, &patch).await?;
-                Err(FactoryError::BadRequest(
-                    "nobody has estimated this task yet; its value is only the table's. Say how long you expect it to take \
-                     and report running again with --estimate, for example --estimate 40m"
-                        .into(),
-                ))
+                Ok((None, from_table && first && thinks && run.agent_estimate.is_none() && !run.estimate_asked))
             }
         }
     }
@@ -194,6 +200,11 @@ impl L4Service<'_> {
             };
             found.origin.filled = true;
             let reason = found.origin.reason.clone().unwrap_or_default();
+            // Looking finished work up took a moment, and the API is open: what somebody set meanwhile is theirs.
+            match store.get(&task.id).await {
+                Ok(Some(now)) if !now.status.is_terminal() && now.effective_estimate().is_none() => {}
+                _ => continue,
+            }
             match store.update(&task.id, &patch_of(found)).await {
                 Ok(updated) => {
                     filled += 1;

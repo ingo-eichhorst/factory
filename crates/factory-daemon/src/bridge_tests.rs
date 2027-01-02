@@ -100,6 +100,65 @@ async fn what_the_bridge_reports_is_what_the_message_says_and_read_ends_the_remi
     );
 }
 
+/// What the Notifications page and the metrics say of it later: when it first
+/// went, was read and answered, and that the bridge was late with one.
+#[tokio::test]
+async fn when_it_went_was_read_and_was_late_is_written_down_as_it_happens() {
+    let rig = rig(ROUTES);
+    const NOW: &str = "2026-11-02T09:00:00Z";
+    let (one, two) = (item("server:one:prod", Class::Urgent, NOW), item("server:two:prod", Class::Question, NOW));
+    let pass = |minutes: i64, items: Vec<om::OwnerItem>| {
+        let rig = &rig;
+        async move { rig.pass_at(&items, later(NOW, minutes)).await }
+    };
+    pass(0, vec![one.clone()]).await;
+    assert_eq!(rig.message("server:one").await.first_sent_at, None, "queued is not sent");
+    let message = rig.claim().await.message.unwrap();
+    rig.report(&message, DeliveryState::Sent, Some("guid-1")).await;
+    pass(1, vec![one.clone()]).await;
+    let sent = rig.message("server:one").await.first_sent_at;
+    assert!(sent.is_some());
+    rig.report(&message, DeliveryState::Read, Some("guid-1")).await;
+    pass(2, vec![one.clone(), two.clone()]).await;
+    let read = rig.message("server:one").await;
+    assert!(read.read_at.is_some() && read.first_sent_at == sent, "{read:?}");
+
+    // Nobody fetches the second.
+    for minutes in [11, 12, 13] {
+        pass(minutes, vec![one.clone(), two.clone()]).await;
+    }
+    let late = rig.message("server:two").await;
+    let Payload::OwnerMessage { sends, .. } = rig.owner(Request::OwnerMessage { id: late.id.clone() }).await else { panic!() };
+    let on = |channel: &str| sends.iter().find(|s| s.channel == channel).unwrap_or_else(|| panic!("{channel}: {sends:?}"));
+    assert_eq!(on("mac").late_at, Some(later(NOW, 12)));
+    assert_eq!((on("phone").instead_of.as_deref(), late.first_sent_at), (Some("mac"), Some(on("phone").at)));
+}
+
+/// A test on a channel with a bridge is not sent when it is asked for; the
+/// page asks what became of it.
+#[tokio::test]
+async fn a_test_says_later_what_became_of_it() {
+    let rig = rig(ROUTES);
+    let Payload::NotificationsTest { test } = rig.owner(Request::NotificationsTest { class: Class::Update, channel: Some("mac".into()) }).await else { panic!() };
+    let id = test.delivery.clone().expect("a queued test has a name");
+    let asked = || async {
+        let Payload::NotificationsTested { delivery } = rig.owner(Request::NotificationsTested { delivery: id.clone() }).await else { panic!() };
+        delivery.map(|d| d.state)
+    };
+    assert_eq!(asked().await, Some(DeliveryState::Queued));
+    let message = rig.claim().await.message.unwrap();
+    rig.report(&message, DeliveryState::Sent, Some("guid-1")).await;
+    assert_eq!(asked().await, Some(DeliveryState::Sent));
+    rig.report(&message, DeliveryState::Delivered, Some("guid-1")).await;
+    assert_eq!(asked().await, Some(DeliveryState::Delivered));
+    let Payload::NotificationsTested { delivery } = rig.owner(Request::NotificationsTested { delivery: "another".into() }).await else { panic!() };
+    assert_eq!(delivery, None);
+    // The page shows whether the bridge is there.
+    let Payload::Notifications { notifications } = rig.owner(Request::Notifications).await else { panic!() };
+    let bridge = |name: &str| notifications.channels.iter().find(|c| c.name == name).unwrap().bridge.clone();
+    assert!(bridge("mac").is_some() && bridge("phone").is_none());
+}
+
 #[tokio::test]
 async fn with_no_bridge_the_fallback_has_it_after_ten_minutes_and_it_arrives_once() {
     let rig = rig(ROUTES);
@@ -197,7 +256,7 @@ async fn another_channel_for_questions_is_used_from_the_next_look_on_without_a_r
     let mut block = view.notifications.unwrap();
     block.routes.question.channel = "phone".into();
     block.routes.question.fallback = None;
-    rig.owner(Request::NotificationsSet { notifications: Some(block) }).await;
+    rig.owner(Request::NotificationsSet { notifications: Some(block), replaces: None }).await;
 
     let third = item("server:c:prod", Class::Question, "2026-11-02T09:02:00Z");
     rig.pass(&[first, second, third], "2026-11-02T09:02:00Z").await;
@@ -248,7 +307,7 @@ async fn a_plain_notify_to_the_channel_is_queued_and_one_it_cannot_carry_is_refu
     assert!(matches!(rig.ask(send("hello again", vec![button]), None).await, Response::Error { .. }));
     assert_eq!(rig.carry(1).await, ["hello"]);
 
-    let Payload::NotificationsTest { test } = rig.owner(Request::NotificationsTest { class: Class::Question }).await else { panic!() };
+    let Payload::NotificationsTest { test } = rig.owner(Request::NotificationsTest { class: Class::Question, channel: None }).await else { panic!() };
     assert_eq!((test.sent, test.queued, test.error), (false, true, None));
 }
 
@@ -285,7 +344,7 @@ async fn the_bridges_requests_are_the_owners_and_a_channel_has_one_bridge() {
 async fn switched_off_nothing_of_it_is_left_for_the_bridge() {
     let rig = rig(ROUTES);
     rig.pass(&[item("server:a:prod", Class::Question, "2026-11-02T09:00:00Z")], "2026-11-02T09:00:00Z").await;
-    rig.owner(Request::NotificationsSet { notifications: None }).await;
+    rig.owner(Request::NotificationsSet { notifications: None, replaces: None }).await;
     assert_eq!(rig.claim().await.message, None);
     assert_eq!(rig.message("server:a").await.settled_by.as_deref(), Some("switched off"));
 }
@@ -709,6 +768,34 @@ async fn neither_the_journal_nor_the_log_says_what_went_over_the_bridge_or_came_
 #[test]
 fn the_rig_writes_to_nobody_real() {
     assert!(OWNER.ends_with("@example.com") && om::OWNER == "owner");
+}
+
+/// The line that says what an answer did is a send of its own and nobody's
+/// message: the report has neither it nor the question it settled, and what
+/// was put in for the report once.
+#[tokio::test]
+async fn the_daily_report_says_nothing_of_the_lines_that_went_back_and_a_note_once() {
+    let rig = calm(&format!("{ROUTES}  daily_report: {{ channel: mac, at: \"07:30\" }}\n"));
+    let now = Utc::now();
+    rig.engine.send_daily_report(now - Duration::days(2)).await.unwrap();
+    let task = rig.task("demo", "Tidy up", |_| {}).await;
+    rig.asks_with(&task, "Which of these?", Some(&several())).await;
+    rig.look_and_carry(1).await;
+    assert_eq!(rig.write("in-1", "1 3", None).await, ReplyOutcome::Taken);
+    let line = rig.line("guid-2").await;
+    assert!(line.contains("1 and 3 taken"));
+    rig.notify(None, "A fact for the morning", Some(Class::Report), None).await.unwrap();
+    assert!(rig.look_and_carry(3).await.is_empty(), "it waits for the report");
+
+    rig.engine.send_daily_report(now + Duration::days(1)).await.unwrap();
+    let report = rig.claim().await.message.unwrap();
+    assert!(report.text.contains("nothing needs you"), "{}", report.text);
+    assert_eq!(report.text.matches("A fact for the morning").count(), 1, "{}", report.text);
+    assert!(!report.text.contains("taken") && !report.text.contains("Which of these?"), "{}", report.text);
+    rig.report(&report, DeliveryState::Delivered, Some("guid-4")).await;
+    rig.engine.send_daily_report(now + Duration::days(1) + Duration::minutes(1)).await.unwrap();
+    assert!(!rig.message("notify:").await.is_open(), "and it is over with the report");
+    assert!(rig.look_and_carry(5).await.is_empty());
 }
 
 // With the manager behind it: what a reply to something nobody asked does.

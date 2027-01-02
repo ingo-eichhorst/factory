@@ -158,6 +158,12 @@ pub trait TaskStore: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// The runs with a usage snapshot, asked for at or after `since`, that
+    /// names this harness conversation (#467).
+    async fn runs_that_read(&self, _conversation: &str, _since: Option<chrono::DateTime<chrono::Utc>>) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
     /// Every run that overlaps the window, whatever task it belongs to --
     /// except a standing agent's own work (#476), so that no figure counts
     /// it without saying so. `direct_runs_between` has that.

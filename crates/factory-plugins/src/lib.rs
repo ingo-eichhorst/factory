@@ -7,6 +7,6 @@ pub mod manifest;
 pub mod proxy;
 pub mod registry;
 
-pub use builtin::{HarnessAgent, HerdrRuntime, KeywordKnowledge, SQLITE_SCHEMA_VERSION, ShellAgent, SqliteStore};
+pub use builtin::{HarnessAgent, HerdrObserver, HerdrRuntime, KeywordKnowledge, SQLITE_SCHEMA_VERSION, ShellAgent, SqliteStore};
 pub use manifest::{PluginManifest, discover, load};
 pub use registry::Registry;

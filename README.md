@@ -10,24 +10,26 @@ API, and a web UI.
 
 This is a prototype. It runs, and the parts that do not work yet say so.
 
-## The five seams
+## The six seams
 
-Everything Factory can be pointed at something else is one of five traits, and
+Everything Factory can be pointed at something else is one of six traits, and
 the daemon cannot tell a built-in implementation from a plugin:
 
 | Adapter | What it decides | Ships with |
 | --- | --- | --- |
 | **Agent** | how a harness is started, what a task sounds like to it, and how to check it starts | `claude-code`, `pi`, `codex`, `opencode`, `shell` |
 | **Agent runtime** | where agents actually run | `herdr` |
+| **Session observer** | who says what the agent sessions on this host are doing and using — it only looks; one for the instance, `daemon.session_observer` | `herdr`, and `none` to switch it off |
 | **Task store** | where tasks live — the CRUD contract, chosen per scope | `sqlite` |
 | **Interface** | how the outside reaches the daemon | `cli` (unix socket), `http` (REST + WebSocket + UI), `telegram` (mounted for each channel with an `inbound:` block, not listed under `daemon.interfaces`) |
 | **Knowledge provider** | how the knowledge vault is searched — read side only | `keyword` |
 
 The public compatibility paths are in `crates/factory-core/src/adapter/`.
-The Agent and runtime traits are owned by L3's `factory-agents`, and the
-TaskStore trait by L4's `factory-process`, and KnowledgeProvider by L5's
+The session observer's trait, `Observer`, is owned by L2's
+`factory-environment`, the Agent and runtime traits by L3's `factory-agents`,
+the TaskStore trait by L4's `factory-process`, and KnowledgeProvider by L5's
 `factory-assurance`; the Interface seam is owned by the outside-stack
-`factory-interfaces`. Core canonically re-exports all five. None knows
+`factory-interfaces`. Core canonically re-exports all six. None knows
 about sqlite, herdr, axum, or any other concrete choice.
 
 ## Quickstart
@@ -744,7 +746,8 @@ is refused, since those tasks would be handed to this agent.
 
 A rename never interrupts work. It is refused, saying which, while a run on
 the agent is in flight, or while one of its standing instances is starting,
-working, waiting on an answer or has a person at it. Otherwise its idle
+working, waiting on an answer, has a person at it, or is being stopped or
+restarted by somebody else. Otherwise its idle
 standing instances are stopped and brought up again under the new name
 (`demo/scratch`, `demo/scratch#2`), each keeping its number and any role
 somebody gave it; one a person stopped stays stopped, and the count and
@@ -1272,11 +1275,12 @@ whether a file is there. No value is opened, held, logged, or returned --
 
 A run can hand the owner its result -- a message and files -- through a
 **channel** (`#337`): one Factory-owned send path, the same for every
-harness, through the callback binary and its `FACTORY_TOKEN`. There are two
-kinds: a Telegram bot writing to one chat, described here, and Messages on
-this Mac, which needs [a bridge](#imessage-through-a-bridge-463). Channels are
-declared in the instance root's `.factory/config.yaml`, beside the secrets
-their tokens name:
+harness, through the callback binary and its `FACTORY_TOKEN`. There are three
+kinds: a Telegram bot writing to one chat, described here; a mail to one
+address ([below](#a-mail-address-as-a-channel-463)); and Messages on this Mac,
+which needs [a bridge](#imessage-through-a-bridge-463). Channels are declared
+in the instance root's `.factory/config.yaml`, beside the secrets their tokens
+name:
 
 ```yaml
 secrets:
@@ -1288,7 +1292,7 @@ secrets:
 
 channels:
   - name: owner-telegram
-    kind: telegram                   # or imessage
+    kind: telegram                   # or email, or imessage
     token: { secret: telegram-bot-token }
     chat: { from: env, name: FACTORY_OWNER_TELEGRAM_CHAT }
     # api: https://api.telegram.org  # optional: a self-hosted Bot API server
@@ -1377,6 +1381,42 @@ factory task create "Konferenz-Radar" --scope conferenz-radar \
 The daemon reads `--file` paths on the host. A run inside an OpenShell
 sandbox (`FACTORY_URL`) can send text, but its paths name nothing there, so
 its files are refused as outside its working directory.
+
+### A mail address as a channel (#463)
+
+A channel of kind `email` hands each text to one mail server, for one
+address. It only sends: an `inbound:` on it is refused.
+
+```yaml
+channels:
+  - name: owner-mail
+    kind: email
+    smtp: smtps://smtp.example.net:465       # or smtp://smtp.example.net:587, with STARTTLS
+    user: { from: env, name: FACTORY_MAIL_USER }
+    password: { secret: mail-password }      # always an entry of secrets:
+    from: { from: env, name: FACTORY_MAIL_FROM }
+    to: { from: env, name: FACTORY_OWNER_MAIL }
+    # sensitive: full                        # reduced by default
+```
+
+- **The server.** `smtps://` is TLS from the first byte. On `smtp://` the
+  connection must turn to TLS with STARTTLS before anything is said, or
+  nothing is sent; only a server on this machine (`127.0.0.1`, `localhost`,
+  `[::1]`) may do without. `user:` and `password:` go together, and both may
+  be left out for a server that asks for none. Only use a server that is the
+  sender's own: what it does with the mail after taking it is its own affair.
+- **What is in it.** The text as plain text, and for the daily report the
+  same as HTML beside it. The subject says what it is; of a text sent with
+  `factory notify owner-mail "..."` it is the first line. No files, no
+  buttons, and no reply comes back: a mail is answered in Factory.
+- **Sent once.** A mail the server took is not sent again when the connection
+  breaks afterwards. When it breaks between the last line and the server's
+  answer, nobody can know; Factory counts that one as sent, and says so
+  (`did not confirm it`) instead of risking a second one. Everything before
+  that is a failure, and is tried again.
+- The login and both addresses reach `curl` on its stdin, like a bot's token.
+  They are in no command line, journal, log or error, and a mail's text is in
+  none of them either.
 
 ### Taking messages in (#338)
 
@@ -1663,6 +1703,7 @@ notifications:
   rules:
     - match: { kind: failed_exhausted, scope: shop }
       class: urgent
+  daily_report: { channel: owner-mail, at: "07:30" }
 ```
 
 | Class | For what | Goes by default |
@@ -1716,7 +1757,7 @@ notifications:
   while its agent has not gone on yet. A task that came in on a channel still
   asks in its own conversation.
 - **What a channel may carry.** A channel has `sensitive: full` or `reduced`;
-  `reduced` is the default for Telegram. Of a scope named in `sensitive:` (and
+  `reduced` is the default for Telegram and for mail. Of a scope named in `sensitive:` (and
   those nested below it) a reduced channel carries only that something waits in it,
   and the link: no title, no text, no options. A reply to such a message, or to a
   list, is answered with the link; its words go to no agent.
@@ -1778,9 +1819,10 @@ does not decide in time. A message of class `urgent` goes to both at once.
   of it, and never stands in a list with others. Something to approve takes no
   `--option`: the owner approves and rejects it with 1 and 2.
 - **What it settles** never reaches a channel, even while its source goes on
-  reporting it: no message, no reminder. It stays in the Inbox as long as it
-  is true. What waits for a word, a question or an approval, cannot be
-  settled; it is answered or escalated.
+  reporting it: no message, no reminder. The owner reads the reason in the
+  daily report. It stays in the Inbox as long as it is true. What waits for a
+  word, a question or an approval, cannot be settled; it is answered or
+  escalated.
 - **After `max_wait`** the owner gets it, with one line that the manager did
   not decide: a question now, an update with its next bundle. The same happens at once when the decision task ends without a
   word about it. What the manager decides later is recorded and dropped.
@@ -1788,9 +1830,10 @@ does not decide in time. A message of class `urgent` goes to both at once.
   to the owner on the next look.
 - **Never the manager's:** a scope under `orchestrator.exclude`, here with the
   scopes nested below it; what somebody sent with `factory notify owner`; a
-  chat's question; benchmarks; its own decision tasks, and every question its
-  own agent asks in any task. Not a word of an excluded scope gets into a
-  decision task, which is stored and read by its model.
+  chat's question; benchmarks; its own decision tasks (that one of them takes
+  long is no news for the owner either), and every question its own agent asks
+  in any task. Not a word of an excluded scope gets into a decision task,
+  which is stored and read by its model.
 - **Nothing is asked twice.** An agent that puts its question in other words
   while nobody has answered gets it to the owner, and not to the manager
   again. A new attempt that asks the same as the one before goes on under the
@@ -1800,7 +1843,8 @@ does not decide in time. A message of class `urgent` goes to both at once.
 Every decision is a `decision` entry in the decision task's journal:
 `{ "decision": "answer" | "settle" | "escalate", "reason": "...", "items":
 [{ "id", "key", "kind", "scope", "task_id" }] }`, with `"stale": true` when it
-came too late.
+came too late. An item has `also_of` when its text holds words of other scopes
+too: the daily report counts it under one of those that is sensitive.
 
 #### Answering any message
 
@@ -1833,7 +1877,8 @@ comes back says what was done:
   [iMessage](#imessage-through-a-bridge-463)): a task that runs may not be
   undone. Words without a reply are never a decision.
 - On Telegram the options are **buttons** too, with ticks and Send where
-  several may be picked.
+  several may be picked. Send is in the block's `language:`, like the text
+  that says to press it.
 - Where nobody would carry it out, the message promises nothing, and a reply
   gets the link to where it can be done. So does a reply to a list, for it
   could mean anything in it.
@@ -1865,19 +1910,147 @@ A change takes effect with the next send, without a restart:
 factory notifications                       # the routes, with every default filled in
 factory notifications set --file new.yaml   # replaces the block; --off removes it
 factory notifications list [--all]          # what waits, what was sent, what failed
-factory notifications preview               # the next bundles, as they would read
+factory notifications preview               # the next bundles and the daily report, as they would read
 factory notifications test --class urgent   # a marked test, now
 ```
 
 `set` checks the whole instance first and writes only this block; the rest of
 the file stays as it is. Over HTTP: `GET` and `PUT /api/notifications` (`{"notifications":
-{...}}`, or `null` to remove it), `GET /api/owner-messages?open=true&limit=`,
-`GET /api/notifications/preview` and `POST /api/notifications/test`
-(`{"class": "urgent"}`). All of it is the owner's alone.
+{...}}`, or `null` to remove it), `GET /api/owner-messages?show=&class=&limit=`
+(`show` is `open`, `settled` or `all`; without it `?open=true` still answers
+as `factory notifications list` does), `GET /api/owner-messages/{id}` with
+every send of it, `GET /api/notifications/preview`, and `POST
+/api/notifications/test` (`{"class": "urgent"}`, and `"channel"` for another
+than the class's). A test on a channel with a bridge is answered with a
+`delivery`, and `GET /api/notifications/test/{delivery}` says what became of
+it. All of it is the owner's alone.
 
-**Not built yet** (#463 lists the steps): the daily report, so a `report`
-message is kept and listed but goes nowhere. The key is read and checked, and
-`factory notifications` says that nothing acts on it.
+A `GET` of the block has its `version`. A `PUT` that names it as `"replaces"`
+is refused when the block is another by then: changed by somebody else, or in
+the file since the daemon started. Without `replaces` the last one wins, as
+with `factory notifications set`.
+
+#### The daily report
+
+With `daily_report:` in the block the owner gets one
+message a day, at `at:` in the block's timezone, also after a quiet day: a
+missing one then means that something is wrong. It is made from Factory's own
+records, without a model and without asking anybody outside, in `language:`:
+
+1. what needs the owner, with the recommendation where there is one, and in
+   one line how much is still with the manager;
+2. what the orchestrator decided or settled, and why;
+3. what failed, and whether a later run of the same task succeeded;
+4. what was finished, by scope, and the pull requests the runs named.
+   Factory does not know whether one is merged, and says that;
+5. policy controls and goals whose state changed since the last report, and
+   the deadlines of the next 14 days;
+6. what the runs since the last report cost, and the month against its limits.
+
+Each section is short and counts the rest; every entry has its link.
+
+Where [the manager goes first](#the-manager-goes-first), what it settled is
+in 2. with its reason, once. What it escalated is in 1. until it is dealt
+with, whatever its class. What the owner answered is no need of theirs any
+more; the task that carries it out is under what was finished, or what
+failed. A failed run that either of them dealt with is still in 3., which
+says so instead of "not fixed". A decision that came too late is in none of
+them. The manager's own decision tasks are not in 3. and 4.: when some of
+them failed, a line in 2. says how many.
+
+The `report` messages are at the end, and a text from `factory notify` is settled
+with that; one of the Inbox stays there until its cause is gone, and is not
+in the next report again. One that a section above tells of already, such as
+a failed run, is not repeated there.
+
+- **Once a day.** When the daemon was down at the time, the report goes as
+  soon as it is up, or when the quiet hours end; after several days there is
+  one that reaches back to the last, at most a week. At its own time it goes
+  whatever the quiet hours say.
+- **When it does not go** it is tried again after 1, 5 and 15 minutes, each
+  time written anew, then given up until the next morning. The next one says
+  that the last did not arrive and covers its time too. One that was under
+  way when the daemon went down is not sent again; the next says that nobody
+  knows whether it arrived.
+- **Nothing waits for it.** It goes after whatever else was due, and beside
+  what comes then: a mail server that does not answer holds up the report for
+  some minutes, and no other message. Any other message that goes by mail does
+  hold up what comes after it for that long, four and a half minutes at most;
+  of what is due at once the urgent ones go first, and chats before mails.
+- **Through a bridge** (`kind: imessage`) it counts as sent when the bridge
+  says that it went, and its `report` messages are settled when it arrived.
+  One that the bridge could not send is tried again like any other. One that
+  no bridge took until the next is due is taken back, and that next one says
+  so; if a bridge had it in its hands before it fell silent, it says that
+  nobody knows.
+- **On a chat it is shorter.** There it has at most 8000 characters, which is
+  all a bridge takes at once and two messages on Telegram. On a day with more
+  than that every section shows fewer entries and counts the rest; what still
+  does not fit is left out, from the end, with a line in its place. What needs
+  the owner stays, and so do the `report` messages; those beyond 3000
+  characters wait for the next report. A mail has all of it.
+- **Of a sensitive scope** every section has how many and the link on a
+  reduced channel, no title and no amount; its cost is in no total either.
+- The first one comes at the next `at:` after the block got its
+  `daily_report:`. On a mail channel it is plain text and HTML without images
+  or anything loaded from elsewhere; on a chat it is the text.
+- Without `daily_report:` the `report` messages are kept and listed, and go
+  nowhere.
+
+#### The Notifications page
+
+**Dashboard > Notifications** shows the same and changes it, without the file.
+It is about the whole instance, whatever the rail has selected:
+
+- **Messages**: every message, by when it was first reported and the newest
+  first, with its state in words ("with the manager until 12:40", "goes at
+  18:00", "tried twice, next try 12:05: ..."). "Not sent" is only what reached
+  nobody: one that had arrived before the outbox was switched off, or whose
+  reminder failed, is still "Sent" or "Read", and says what came after it.
+  The filter shows one class, or only what is open or settled. A click opens
+  what happened to it, step by step, with a link to what it is about. A settled
+  message has lost its words, so the page says what it was about from its kind.
+  Questions are answered in the Inbox. Above the list stand the few numbers
+  that tell whether it works (see below).
+- **Next**: the bundles that wait, as they would read, and when they go. Below
+  them the next daily report as it would read now: its time, and on a mail
+  channel its subject and the mail as it looks, beside its plain text. The
+  mail is in a frame that may run nothing and open nothing, so its links work
+  in the mail alone. On a chat it is the text. When the last report did not
+  arrive, that stands above it.
+- **Settings**: the block as a form. What the block does not say is shown as
+  the default and is not written. Nothing is sent before **Save**, and a
+  refusal stands at the setting it is about, with everything you typed still
+  there. When somebody else changes the block while you type, the page says
+  what, and asks whose goes on; it never overwrites it. Channels are picked
+  from those the config file declares, each with what it can do and whether its
+  bridge is there. Each class and channel, and the daily report, has **Send a
+  test**, which says what came of it. Without a block the page offers one with
+  the defaults on a channel you pick.
+- **Standing rules**: the rules made from answers, where their file is, and a
+  button to withdraw each. They are made from an answer, not here.
+
+#### Whether it works
+
+On **Improvement > Metrics** of the company's own scope, while the block is
+there, and with `factory metrics --ids`:
+
+| Metric | What it says |
+|---|---|
+| `owner_messages_per_day.<class>` | messages of this class that reached a channel, per day, with the daily report or on their own; for `question` this is how often the owner was asked. A reminder is no second one, and the daily report itself is none |
+| `owner_manager_share` | of the messages the manager had first, the share it settled or answered |
+| `owner_questions_twice` | questions that came again as another message within seven days, in the same words about the same thing |
+| `owner_answer_time_p50` | the median time from the first send to the owner's answer, in seconds, nights included |
+| `owner_delivery_gaps` | sends that did not go as their route says: the fallback stood in, every try failed, or a bridge took longer than `fallback_after:`. And days without the daily report: every try failed, or Factory was down the whole day |
+
+They are worked out from the outbox's own rows, as counts and times: no
+title, text, recipient or answer leaves it. They cover 28 days, or `--window`.
+The rows are kept for 90 days and begin when the block was switched on, so a
+window that reaches further back has no value and says why, never a 0. A daily
+report that nobody confirmed is no gap, as with any other message, and
+switching the report off forgets which ones did not go. What they cannot tell:
+whether an arrived message was seen (on Telegram nobody knows), whether a
+question was worth asking, and what the owner asked in other words.
 
 ### iMessage, through a bridge (#463)
 
@@ -1929,7 +2102,7 @@ factory bridge imessage --channel owner-imessage
 - **When it does not work** there is an urgent message to the owner (`bridge:<channel>`),
   on the fallback: no bridge for 5 minutes while something waits, or for 15
   minutes at all; the database cannot be read; or Messages takes nothing. Only
-  a channel that a route names needs its bridge.
+  a channel that a route or the daily report names needs its bridge.
 - **What it shows** on its console is ids and states, never a word of a
   message or the recipient. The queue drops a text once it was sent or given
   up, and its rows after 30 days.
@@ -3163,7 +3336,7 @@ design §8 the same way a policy check does. `factory metrics` (or `GET
 | `reported.<source>.<metric>` | a scope's own domain data (Beleg coverage, unresolved transactions, booking lag, …), read from the JSON document the scope declared through `scope.metrics.source` | the declaring scope's own file, or its declared network dependency service over loopback (#333), read on request — see "A scope's own reported metrics" below (#278) |
 | `unit_cost` | API-equivalent USD spent per run ended `done` (failed and cancelled runs' cost included), trailing 28 days | each run's measured usage (`Run.usage`, #117) |
 | `tokens_per_run` | mean tokens of every type per finished run, trailing 28 days | each run's measured usage (`Run.usage`, #117) |
-| `cost_week` | known API-equivalent USD spent over runs *started* (not ended) in the trailing 7 days; no value if any run in the window is unknown, cost-unknown or partial | L4 `CostReport` fact port, the same read `factory cost`, Budget and `GET /api/costs` answer from (#164) |
+| `cost_week` | known API-equivalent USD spent over runs *started* (not ended), and by standing agents, in the trailing 7 days; no value if any of them in the window is unknown, cost-unknown or partial | L4 `CostReport` fact port, the same read `factory cost`, Budget and `GET /api/costs` answer from (#164) |
 | `estimate_accuracy` | share of finished runs with an `original_estimate` whose terminal wall time fell inside its `[low, high]`, trailing 28 days | each run's `original_estimate` and wall time (`Run.original_estimate`, #168) |
 | `estimate_accuracy.<given\|history\|table\|agent>` | the same, over the estimates from one source; `agent` is what the agent itself said when it took the work on | each run's `estimate_origin` and `agent_estimate` (#476) |
 | `ready_rate` | ready decisions over every intake decision event (ready, needs-info, wontfix, split), trailing 28 days | the task journal's intake decision events (#165) |
@@ -3983,7 +4156,9 @@ For the selected scope and everything below it, the tab lists every metric
 read by an applicable policy control's `check: metric`, by a quality measure
 bound in that subtree, or — when the selection is the instance root, whose
 goals they are — by a key result of the current cycle, plus every
-`reported.*` metric a scope in it declares in `scope.metrics`. A scope
+`reported.*` metric a scope in it declares in `scope.metrics`. The instance
+root also lists how the messages to the owner went, while there is an outbox
+(see "Whether it works"). A scope
 nothing measures lists nothing; one with two such metrics lists exactly two
 rows. With every scope selected in the rail, the tab lists the scope that
 sits on the instance root. Each row shows:
@@ -5537,16 +5712,35 @@ until the first ends or is cancelled.
 ### What a run used (#117)
 
 Every run records what it used — tokens by type, API-equivalent cost with the
-price table it was priced by, the model — as the **agent runtime** observed
-it. Factory is the process layer: it never reads a harness transcript, never
-learns a harness's file layout, and never talks to an observability tool
-directly. Usage reaches it through one door, `AgentRuntime::usage`, which
-answers in the versioned contract `factory_core::usage::SessionUsage`
-(schema 1, cumulative per harness session). A runtime with no source for it
-answers `None`.
+price table it was priced by, the model — as the **session observer** saw it.
+Factory never reads a harness transcript, never learns a harness's file
+layout, and never talks to an observability tool directly. Usage reaches it
+through one door, L2's `Observer` (#467), which answers in the versioned
+contract `factory_core::usage::SessionUsage` (schema 1, cumulative per harness
+session). L2 publishes the answer as the fact `SessionUsageFact`, and L3 and
+L4 read it there. An observer may also name a digest of its own record of a
+session; Factory keeps it with the run's readings.
 
-herdr answers through a plugin: whichever installed herdr plugin offers an
-action called `usage` (Irrlicht's) is invoked over herdr's socket API with the
+The observer answers four questions: `usage` of a session, the `sessions` on
+this host, how the AI `accounts` in use stand, and a session's tool `access`;
+`watch` is an early hint that one of them changed. Each answer is a value,
+"not supported", or an error with its reason, and an observer that is silent
+for five seconds has failed. Whatever is missing is *unknown* with that
+reason; no run fails for it, or waits longer than that. An observer hands over figures,
+states, ids and fixed codes, never what was said in a session, and its word
+is shown and kept as evidence but never authorises anything. Choose it in the
+root's `.factory/config.yaml`; a name nobody registered stops the daemon at
+startup, like `knowledge_provider`:
+
+```yaml
+daemon:
+  session_observer: herdr   # the default; `none` switches observing off
+```
+
+The built-in `herdr` observer lists sessions from herdr's own panes, and has
+no source for `accounts` and `access` yet. For usage it asks a plugin:
+whichever installed herdr plugin offers an action called `usage`
+(Irrlicht's) is invoked over herdr's socket API with the
 run's pane as `context.focused_pane_id` — the pane reaches the plugin as
 `HERDR_PANE_ID` — and its stdout is read back from the plugin command log.
 `herdr plugin action invoke` itself cannot be used: it has no pane argument
@@ -5559,8 +5753,9 @@ neither the harness's process nor its files. It is asked for its own account
 instead. Factory's per-run settings give a sandboxed `claude-code` run a
 status line, the documented place Claude Code hands out its session's running
 cost; the command behind it (`factory task usage-line`, which shows nothing)
-keeps that as a usage document in the sandbox, and the herdr runtime reads the
-file with `openshell sandbox exec` before the sandbox goes. So such a run has
+keeps that as a usage document in the sandbox, and L2 reads the file with
+`openshell sandbox exec` before the sandbox goes, whichever observer is
+chosen. So such a run has
 a cost, priced by `claude-code@<version>`, and no token counts: Claude Code
 gives a running total only of the money. It is the harness's own word from
 inside the sandbox, where the agent could write the file too, not an outside
@@ -5579,13 +5774,13 @@ difference between the baseline and the newest reading that answered — so a
 pane reused from an earlier run is never billed twice. Once a reading has seen
 the run end, a later one of the closed session changes nothing. Rules:
 
-- **Never a guessed number.** A count the runtime could not see is `?`, and a
-  total with one unknown part is unknown. A run whose runtime had no answer is
+- **Never a guessed number.** A count the observer could not see is `?`, and a
+  total with one unknown part is unknown. A run whose observer had no answer is
   `unknown` with the reason, never `$0.00`; so is an AI agent's run in whose
   pane no harness session was ever seen.
 - **A script is a measured zero.** The `shell` agent starts no model, so when
-  the runtime looked as its run ended and no reading ever saw a harness
-  session, the run used nothing: `$0.00`, marked `no_model`. A runtime that
+  the observer looked as its run ended and no reading ever saw a harness
+  session, the run used nothing: `$0.00`, marked `no_model`. An observer that
   could not look leaves it unknown. A harness the command starts itself is
   counted when a reading sees its session; one that came and went between two
   readings is missed. Spend counts a script's run; `unit_cost`,
@@ -5598,6 +5793,27 @@ the run end, a later one of the closed session changes nothing. Rules:
 - **Prices are snapshotted.** Every cost carries its `pricing_source`.
 - Subagents are listed apart from their parent in the contract and are added
   to it.
+
+**Standing agents are booked too (#467).** What a permanent or temporary agent
+uses outside any run is read every ten minutes while it is up and once more
+right before Factory ends its session, and kept as rows of its own: one per
+agent, provider account and hour. They stand in the same sums as the runs, by
+the time they were read — into the scope's and the provider's row, and as
+`<scope>/<agent> (standing)` or `(standing agents)` where a group means runs.
+`unit_cost`, `tokens_per_run` and every estimate stay about runs alone.
+
+- **Nothing is counted twice.** Use is counted per harness conversation. What
+  a run read of a conversation is the run's, and nothing of that conversation
+  is booked here while the run is open, so an agent that works on a run is in
+  the costs once.
+- **Nothing is made up.** What a conversation had used before booking began,
+  before its session was resumed or before anybody could look is not booked,
+  and the row says "at least". So does a session that ended without a last
+  reading, unless its conversation comes back and is read then.
+- **No answer is unknown, with the reason**, until a later reading answers;
+  cumulative figures make up for the gap then.
+- An agent whose harness starts no model is not asked. Sessions Factory did
+  not start are not booked.
 
 ```sh
 factory run show <run-id>        # the usage block
@@ -5617,9 +5833,12 @@ itself is gone (its workflow is unknown, never "standalone"). Both
 `factory cost` and `GET /api/costs` read the L4-owned `CostReport` fact port,
 the one path every consumer of spend -- CLI, HTTP, Budget and `cost_week` --
 calls. The plain schema lives in L0; aggregation lives in L4, with no second
-aggregate store. Sums are over the runs that knew the number, and beside them
-is how many did not: an unmeasured run is counted, never dropped and never
-free. The registry metrics `unit_cost`, `tokens_per_run`, `cost_week` and
+aggregate store. Sums are over the runs and standing agents that knew the
+number, and beside them is how many did not: an unmeasured one is counted,
+never dropped and never free. A row's `standing` says how many standing agents
+are in it, their part of the cost, and how many are unknown or a lower bound;
+a budget or `cost_week` with one of those is as incomplete as with an
+unmeasured run, so the month booking begins reads "at least". The registry metrics `unit_cost`, `tokens_per_run`, `cost_week` and
 `estimate_accuracy` (#168) read the same usage and run data (see "Goals").
 
 Each group's row also carries its own estimate-vs-actual (#168):
@@ -6600,7 +6819,7 @@ A hard **128-workspace cap per repository scope**, including retained and
 bench evidence, refuses new allocations rather than evicting live or unsaved
 work. Reuse remains available at the cap. Close and back up the retained work,
 or explicitly clean bench evidence, to free slots. Workspace commands do not
-change the five adapter traits; the broader crate-level ladder remains #193.
+change the adapter traits; the broader crate-level ladder remains #193.
 
 The real Codex/Claude owner-run resume gate above remains open; automated
 runtime doubles and shell integration do not substitute for that evidence.
@@ -6664,6 +6883,11 @@ channels:                    # optional: where a run can send the owner its resu
       users: [123456789]
       scope: assistant
       agent: assistant
+  - name: owner-mail           # a mail address, see "A mail address as a channel"
+    kind: email
+    smtp: smtps://smtp.example.net:465
+    from: { from: env, name: FACTORY_MAIL_FROM }
+    to: { from: env, name: FACTORY_OWNER_MAIL }
 
 scope:                       # optional: make the instance root a scope too
   id: cc23161d-82b9-4e75-8d88-e5195bc6d6e8
@@ -6995,7 +7219,7 @@ rather than read off who is running now. Missing, stale, or unattributable
 readings say so rather than rendering as zero. The same
 snapshots supply per-run plan share and `factory cost --by provider`; Factory
 records token and API-equivalent cost measurements only when the configured
-agent runtime supplies them.
+session observer supplies them.
 
 The host half of the page is read live on every request, from `sysctl` and
 `libc` rather than a subprocess per field: model, chip, cores, memory, OS,
@@ -7373,6 +7597,11 @@ lines of Python. Copy it. `examples/plugins/file-store/` is the same for the
 task-store seam -- tasks in one JSON file, and a refusal of everything that
 belongs in the instance's ledger store instead.
 
+There is no plugin kind for a session observer yet: the registry takes
+built-in ones only, and the `herdr` observer already asks a herdr plugin for
+its `usage` action. That action's JSON is the #117 contract; an optional
+`digest` per session names the observer's own record of it.
+
 A plugin may not take the name of an adapter that already exists; the registry
 refuses the collision rather than silently shadowing a built-in.
 
@@ -7404,9 +7633,11 @@ above), `POST /api/agents/harness` (`{id, harness, model, force}`, or `{id}`
 alone for the config's), `GET /api/harness-models?harness=`,
 `GET /api/agent-runtime`, `GET /api/environment`, `GET /api/infrastructure`,
 `GET /api/backup`, `POST /api/backup/run`, `POST /api/backup/verify?snapshot=`,
-`GET`/`PUT /api/notifications`, `GET /api/owner-messages?open=&limit=`,
+`GET`/`PUT /api/notifications`, `GET /api/owner-messages?show=&class=&limit=`,
+`GET /api/owner-messages/{id}`,
 `POST /api/owner-messages/{id}/answer`, `GET /api/rules`, `DELETE /api/rules/{id}`,
-`GET /api/notifications/preview` and `POST /api/notifications/test` (see
+`GET /api/notifications/preview`, `POST /api/notifications/test` and
+`GET /api/notifications/test/{delivery}` (see
 "Messages to the owner" above),
 `GET /api/knowledge?scope=&own=`,
 `GET /api/knowledge/search?q=&tags=&scope=&limit=`,
@@ -7553,7 +7784,8 @@ wrapping. The scope list stays beside the view under the header and scrolls
 by itself when it is long.
 
 The views are **Dashboard**, **Pages** (`#343`, see "Scope pages"), **Site
-plan**, **Activity** and **Inbox**, then those of each level. Switching between
+plan**, **Activity**, **Inbox** and **Notifications** (`#463`, see "The
+Notifications page"), then those of each level. Switching between
 them is a small registry: one container shown, one tab lit, and whatever that
 view needs to start or stop doing while it is not the one on screen. A view is
 shown as soon as the daemon has said what the instance and its scopes are; the
@@ -8065,12 +8297,20 @@ stay the same. Attachment authorization and task journaling still sit outside
 L2 and now go through the L3-to-L2 command port and L2's service, as
 described under Architecture.
 
+L2 also owns the session observer seam (#467): the `Observer` trait and the
+provider that turns its answers into the facts `SessionUsageFact`,
+`ObservedSessionsFact`, `AccountStandingsFact` and `SessionAccessFact`. It is
+the one place that decides what a missing, failing or silent observer means,
+and the one that reads a sandboxed session's own account.
+
 L3's `factory-agents` owns standing-agent state, role resolution, harness
-health, both agent adapter traits and the cumulative session-usage contract.
-The opaque session identifier is L0 vocabulary. Core's existing runtime,
+health and both agent adapter traits. The opaque session identifier and the
+cumulative session-usage contract are L0 vocabulary. Core's existing runtime,
 role, harness, agent and usage paths are canonical re-exports. Run usage
 snapshots, differences and provider-window allocation remain process code;
-they do not move into the runtime observer. Roles are still resolved from
+they do not move into the session observer. L3 publishes each standing
+agent's readings as `StandingAgentUsageFact`; L4 books them in a ledger of its
+own (`standing_usage`). Roles are still resolved from
 the live scope chain and checked by the one router authorization check.
 
 L3's live AgentFact provider owns declaration deduplication, synthesized
@@ -8366,9 +8606,9 @@ the command ladder between them are in place (#193); see Architecture.
 
     crates/factory-kernel    L0: pure shared vocabulary and every live fact schema (Level/Fact, nested statuses, grants and evidence); no other factory-* dependency
     crates/factory-infrastructure L1: backup, running environments, renewal behaviour and their SQLite stores
-    crates/factory-environment    L2: sandbox planning, secrets, dependencies and credential expiry store
-    crates/factory-agents         L3: standing agents, roles, harness health, agent/runtime seams, dispatch context, session usage, scope memory and skills
-    crates/factory-process        L4: tasks, runs, workflows, intake/ready, generic gates, usage, occupancy, TaskStore, run evidence/provenance store and the scope page store (#343)
+    crates/factory-environment    L2: sandbox planning, secrets, dependencies, credential expiry store and the session observer seam (#467)
+    crates/factory-agents         L3: standing agents, roles, harness health, agent/runtime seams, dispatch context, scope memory and skills
+    crates/factory-process        L4: tasks, runs, workflows, intake/ready, generic gates, usage of runs and standing agents, occupancy, TaskStore, run evidence/provenance store and the scope page store (#343)
     crates/factory-assurance      L5: plan/check/Quality, metrics, benchmarks/datasets, benchmark store/timer and knowledge/provider seam
     crates/factory-direction      L6: authored policy, goals/scenarios/budgets, reporting clock, policy export/report data, GoalsStore and policy receipt store
     crates/factory-composition    outside stack: instance config/scope loading and dashboard/site/Line page projections
@@ -8395,6 +8635,7 @@ the command ladder between them are in place (#193); see Architecture.
     ui/js/secrets-model.js                                       the Secrets tab's declared catalogue (#244), pure
     ui/js/dependencies-model.js                                  Dependencies' pure shaping logic
     ui/js/skills-model.js                                        the Inbox's proposed skill changes (#339), pure
+    ui/js/{notifications,notifications-model}.js                 the Notifications page (#463): messages, what goes next, the settings form, standing rules; and its pure half
     ui/js/{benchmarks,knowledge}.js                              L5's two tabs
     ui/js/knowledge-graph.js                                     the knowledge graph's pure layout, filter and tail logic
     ui/js/{backup,backup-model}.js                               the L1 Backup tab and its pure shaping logic

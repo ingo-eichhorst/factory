@@ -1,6 +1,7 @@
 //! Read-only L6 authored limits plus the typed L4 spend port, via HTTP.
 import { $, api, esc, state } from "./core.js";
-import { GROUPS, budgetUrl, budgetCard, spendRows, usd, uncertainty, burnDown } from "./budget-model.js";
+import { GROUPS, budgetUrl, budgetCard, isIdle, spendRows, usd, uncertainty, burnDown } from "./budget-model.js";
+import { spendWho } from "./usage-model.js";
 import { pageHelp, timeText, pageTabs, scopeLink } from "./ui.js";
 
 let asked = 0;
@@ -47,8 +48,8 @@ function rowHtml(raw, month) {
 
 function budgetTableHtml(budgets, month) {
   if (!budgets.length) return '<p class="empty">No configured scopes.</p>';
-  // A scope with neither a limit nor a run is said in one line (#415).
-  const idle = budgets.filter((c) => c.monthly_usd == null && !c.spent?.runs);
+  // A scope with neither a limit nor any spend is said in one line (#415).
+  const idle = budgets.filter(isIdle);
   const quiet = idle.length
     ? `<p class="sub budget-idle">No limit and no spend: ${idle.map((c) => scopeLink(c.scope)).join(", ")}</p>` : "";
   const busy = budgets.filter((c) => !idle.includes(c));
@@ -57,21 +58,21 @@ function budgetTableHtml(budgets, month) {
 }
 
 function spendTableHtml(rows) {
-  if (!rows.length) return '<p class="empty">No runs started in this month-to-date window.</p>';
-  const body = rows.map(r => `<tr><td>${group === "scope" && findScope(r.name) ? scopeLink(r.name) : esc(r.name)}</td><td>${r.runs}</td><td>${esc(r.cost)}</td><td>${esc(r.tokenText)}</td><td>${esc(r.uncertainty) || "—"}</td></tr>`).join("");
+  if (!rows.length) return '<p class="empty">No run started and no standing agent was read in this month-to-date window.</p>';
+  const body = rows.map(r => `<tr><td>${group === "scope" && findScope(r.name) ? scopeLink(r.name) : esc(r.name)}</td><td>${esc(r.who)}</td><td>${esc(r.cost)}</td><td>${esc(r.tokenText)}</td><td>${esc(r.uncertainty) || "—"}</td></tr>`).join("");
   return `<table><thead><tr><th>Group</th><th>Runs</th><th>USD</th><th>Tokens</th><th>Uncertainty</th></tr></thead><tbody>${body}</tbody></table>`;
 }
 
 function render(report) {
   const month = report.month;
   $("budget-month").innerHTML = `${esc(month.from.slice(0, 7))} UTC · as of ${timeText(month.as_of)}`;
-  pageHelp("budget", `<p>${esc("USD · UTC calendar months · runs assigned to their start day. Each limit covers its subtree. Parent and child rows overlap; never sum them. Month-end pace is a linear estimate, not a guarantee. Limits are hand-authored; this view is read-only.")}</p>`
+  pageHelp("budget", `<p>${esc("USD · UTC calendar months · runs assigned to their start day, standing agents to when they were read. Each limit covers its subtree. Parent and child rows overlap; never sum them. Month-end pace is a linear estimate, not a guarantee. Limits are hand-authored; this view is read-only.")}</p>`
     + `<p>Authored limits: <code>${esc(report.catalogue)}</code>. Missing means no limit; provider plan allowances are not budgets.</p>`);
   $("budget-findings").textContent = report.findings.join(" · ");
   $("budget-findings").hidden = report.findings.length === 0;
   $("budget-cards").innerHTML = budgetTableHtml(report.budgets, month);
   const total = report.spend.total;
-  $("budget-spend-note").textContent = `${state.scope || "Whole instance"} · ${total.runs} runs · ${usd(total.cost_usd)} known. ${uncertainty(total, report.spend.unattributed_runs)}`;
+  $("budget-spend-note").textContent = `${state.scope || "Whole instance"} · ${spendWho(total)} · ${usd(total.cost_usd)} known. ${uncertainty(total, report.spend.unattributed_runs)}`;
   const rows = spendRows(report.spend);
   $("budget-spend").innerHTML = spendTableHtml(rows);
   const over = report.budgets.filter((c) => c.assessment.state === "over").length;

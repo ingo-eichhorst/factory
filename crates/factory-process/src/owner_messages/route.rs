@@ -85,7 +85,7 @@ impl Clock {
     }
 
     /// The first moment after `after` whose wall clock shows `time`.
-    fn next(&self, time: NaiveTime, after: DateTime<Utc>) -> DateTime<Utc> {
+    pub(super) fn next(&self, time: NaiveTime, after: DateTime<Utc>) -> DateTime<Utc> {
         let today = after.with_timezone(&self.tz).date_naive();
         (0..4)
             .filter_map(|n| today.checked_add_days(Days::new(n)))
@@ -94,7 +94,18 @@ impl Clock {
             .unwrap_or(after)
     }
 
-    fn is_quiet(&self, at: DateTime<Utc>) -> bool {
+    /// The last moment, not after `now`, whose wall clock shows `time`, and
+    /// the date it shows with it.
+    pub(super) fn latest(&self, time: NaiveTime, now: DateTime<Utc>) -> (NaiveDate, DateTime<Utc>) {
+        let today = now.with_timezone(&self.tz).date_naive();
+        (0..4)
+            .filter_map(|n| today.checked_sub_days(Days::new(n)))
+            .map(|day| (day, self.moment(day, time)))
+            .find(|(_, at)| *at <= now)
+            .unwrap_or((today, now))
+    }
+
+    pub(super) fn is_quiet(&self, at: DateTime<Utc>) -> bool {
         let Some(QuietHours { from, until }) = self.quiet else { return false };
         let (from, until, shown) = (from.time(), until.time(), at.with_timezone(&self.tz).time());
         if from < until { from <= shown && shown < until } else { shown >= from || shown < until }
@@ -374,6 +385,7 @@ pub fn went(message: &mut OwnerMessage, channel: &str, told: bool, now: DateTime
     message.rounds += 1;
     message.attempts = 0;
     message.tried_at = Some(now);
+    message.first_sent_at.get_or_insert(now);
     message.last_sent_at = Some(now);
     message.channel = Some(channel.to_string());
     message.error = None;
@@ -418,6 +430,7 @@ pub fn reported(message: &mut OwnerMessage, send: &Send, told: bool, error: Opti
             // One that waits again says something else by now.
             if state == SendState::Read && message.sends > 0 && matches!(message.state, State::Sent | State::Delivered | State::Failed) {
                 message.state = State::Read;
+                message.read_at.get_or_insert(now);
             }
             if matches!(state, SendState::Delivered | SendState::Read) && way.is_some() && told && message.item.source == SOURCE_NOTIFY {
                 message.settle(State::Settled, "delivered", now);
@@ -442,7 +455,7 @@ fn bounced(message: &mut OwnerMessage, way: OnItsWay, error: &str, config: &Noti
                 if message.state != State::Answered {
                     message.state = State::Waiting;
                 }
-                message.last_sent_at = None;
+                (message.first_sent_at, message.last_sent_at) = (None, None);
                 message.channel = None;
             }
         }
@@ -473,6 +486,7 @@ pub fn did_not_go(message: &mut OwnerMessage, error: &str, now: DateTime<Utc>) {
         // try; otherwise it stays in the list as failed.
         message.attempts = 0;
         message.rounds += 1;
+        message.given_up.push(now);
         if message.state != State::Answered {
             message.state = State::Failed;
         }
@@ -871,6 +885,8 @@ mod tests {
             state,
             instead_of: None,
             delivery: Some(way.delivery),
+            late_at: None,
+            left_at: None,
             line: None,
         }
     }

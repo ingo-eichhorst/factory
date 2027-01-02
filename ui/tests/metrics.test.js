@@ -131,3 +131,9 @@ test("a failed read shows the daemon's message and draws nothing", async () => {
     state.scope = null;
   }
 });
+
+test("a metric nothing reads is the scope's own only where the scope declared it", () => {
+  assert.match(consumersHtml({ source: { kind: "built_in" }, consumers: [] }), />nothing reads it yet</);
+  assert.match(consumerList({ source: { kind: "built_in" }, consumers: [] }), />Nothing reads it yet\.</);
+  assert.match(consumersHtml({ source: { kind: "file" }, consumers: [] }), />declared by the scope; nothing reads it yet</);
+});

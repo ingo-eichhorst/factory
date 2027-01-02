@@ -66,7 +66,7 @@ impl Call {
     }
 
     /// Every button under the message, a row each: its label and its data.
-    fn rows(&self) -> Vec<(String, String)> {
+    pub(crate) fn rows(&self) -> Vec<(String, String)> {
         let markup: serde_json::Value = serde_json::from_str(&self.field("reply_markup").unwrap_or_default()).unwrap_or_default();
         let rows = markup["inline_keyboard"].as_array().cloned().unwrap_or_default();
         let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
@@ -809,6 +809,25 @@ async fn a_message_without_an_estimate_is_asked_how_long_it_may_take_and_starts_
     let (task, _) = rig.message_task(51).await;
     assert_eq!((task.estimate_seconds, task.instructions.as_str()), (Some(2400), "Und die Notizen"));
     assert_eq!(rig.tasks().await.len(), 2, "the answer is not a task of its own");
+}
+
+/// Two messages wait: a reply is about the one it replies to, a time on its own about the last one.
+#[tokio::test]
+async fn a_reply_with_a_time_starts_the_message_it_replies_to() {
+    let mut rig = rig();
+    rig.serve();
+    rig.bot.push(message(1, 50, OWNER, "Zuerst das hier"));
+    wait_for("the first question", || rig.bot.sent().into_iter().find(|c| c.replies_to() == Some(50))).await;
+    rig.bot.push(message(2, 51, OWNER, "Dann das"));
+    wait_for("the second question", || rig.bot.sent().into_iter().find(|c| c.replies_to() == Some(51))).await;
+    // The bot numbers its own messages from 1000, so that one asked about the first.
+    rig.bot.push(reply(3, 52, 1000, "3h"));
+    let (task, _) = rig.message_task(50).await;
+    assert_eq!((task.estimate_seconds, task.instructions.as_str()), (Some(10_800), "Zuerst das hier"));
+    assert_eq!(rig.tasks().await.len(), 1, "the other one still waits");
+    rig.bot.push(message(4, 53, OWNER, "40m"));
+    let (task, _) = rig.message_task(51).await;
+    assert_eq!((task.estimate_seconds, task.instructions.as_str()), (Some(2400), "Dann das"));
 }
 
 #[tokio::test]

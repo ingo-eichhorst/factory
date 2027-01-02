@@ -1,5 +1,5 @@
 //! The vocabulary every part of Factory shares: the domain, the event stream,
-//! the wire protocol, and the five adapter traits. Nothing here knows about
+//! the wire protocol, and the six adapter traits. Nothing here knows about
 //! sqlite, herdr, axum, or any other concrete choice.
 
 pub mod adapter;
@@ -20,6 +20,7 @@ pub use factory_process::estimates;
 pub mod config;
 pub mod conformance;
 pub mod control_plan;
+pub mod daily_report;
 pub mod dashboard;
 pub mod dataset;
 pub mod dependencies;

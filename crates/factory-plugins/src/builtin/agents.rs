@@ -444,7 +444,7 @@ const CLAUDE_TASK_RUN_DENIED: [&str; 2] = ["AskUserQuestion", "EnterPlanMode"];
 /// Inside an OpenShell sandbox it also sets the status line, whose command is
 /// the one documented place Claude Code hands out its session's running cost.
 /// Factory's keeps that in a file in the sandbox and shows nothing; see
-/// `AgentRuntime::usage`. On the host a person's own status line is left
+/// the session observer. On the host a person's own status line is left
 /// alone: the runtime observes the session from outside there.
 fn claude_turn_end_settings(ctx: &AgentContext) -> Option<String> {
     let binding = ctx.task.as_ref()?;

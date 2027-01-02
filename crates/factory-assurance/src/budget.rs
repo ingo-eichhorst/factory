@@ -87,7 +87,9 @@ pub fn assess(
         return out;
     }
     let missing = spend.runs_unknown.saturating_add(spend.runs_cost_unknown);
-    let incomplete = missing > 0 || spend.runs_partial > 0 || unattributed_runs > 0;
+    // A standing agent nobody could measure is spend as much as a run is (#467).
+    let standing = spend.standing.unknown.saturating_add(spend.standing.partial);
+    let incomplete = missing > 0 || spend.runs_partial > 0 || unattributed_runs > 0 || standing > 0;
     if spend.cost_usd > limit {
         out.state = State::Over;
         out.reason = format!(
@@ -100,7 +102,8 @@ pub fn assess(
             }
         );
     } else if incomplete {
-        out.reason = format!("${:.2} known; {missing} unmeasured, {} partial and {unattributed_runs} unattributed runs prevent a safe under-budget verdict", spend.cost_usd, spend.runs_partial);
+        let agents = if standing > 0 { format!(" and {standing} standing agents not fully measured") } else { String::new() };
+        out.reason = format!("${:.2} known; {missing} unmeasured, {} partial and {unattributed_runs} unattributed runs{agents} prevent a safe under-budget verdict", spend.cost_usd, spend.runs_partial);
     } else {
         out.state = State::Within;
         out.reason = format!(

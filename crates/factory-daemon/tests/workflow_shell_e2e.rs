@@ -3463,9 +3463,10 @@ fn telegram_messages_reach_the_shell_agent_files_go_both_ways_and_schedules_chan
     });
     assert_eq!(ignored["data"]["user"], 999);
 
-    // The owner: acknowledged within seconds, answered when the run ends.
+    // The owner: acknowledged within seconds, answered when the run ends. The
+    // estimate (`#476`) is the message's last word.
     let asked = Instant::now();
-    bot.push(message(2, 11, OWNER, "echo pong-from-shell"));
+    bot.push(message(2, 11, OWNER, "echo pong-from-shell ~1m"));
     wait_for("the acknowledgement", Duration::from_secs(10), || bot.answer_to(11, "answer here"));
     assert!(asked.elapsed() < Duration::from_secs(10), "acknowledged in {:?}", asked.elapsed());
     wait_for("the run's answer", Duration::from_secs(90), || bot.answer_to(11, "pong-from-shell"));
@@ -3475,12 +3476,12 @@ fn telegram_messages_reach_the_shell_agent_files_go_both_ways_and_schedules_chan
     bot.files.lock().unwrap().push(("DOC-1".into(), "documents/file_1.txt".into(), b"hello from the phone".to_vec()));
     bot.push(json!({ "update_id": 3, "message": { "message_id": 12, "date": 1_790_000_000,
         "from": { "id": OWNER }, "chat": { "id": CHAT, "type": "private" },
-        "caption": "cat .factory/channels/owner-telegram/inbox/*/3-0-note.txt",
+        "caption": "cat .factory/channels/owner-telegram/inbox/*/3-0-note.txt ~1m",
         "document": { "file_id": "DOC-1", "file_name": "note.txt", "mime_type": "text/plain", "file_size": 20 } } }));
     wait_for("the document's content in the answer", Duration::from_secs(90), || bot.answer_to(12, "hello from the phone"));
 
     // A file the run makes goes back as a document, under the task's approval.
-    bot.push(message(4, 13, OWNER, "mkdir -p out && printf 'E2E-REPORT-BODY' > out/report.md && \"$FACTORY_BIN\" notify owner-telegram 'Hier ist der Bericht' --file out/report.md && echo report-sent"));
+    bot.push(message(4, 13, OWNER, "mkdir -p out && printf 'E2E-REPORT-BODY' > out/report.md && \"$FACTORY_BIN\" notify owner-telegram 'Hier ist der Bericht' --file out/report.md && echo report-sent ~1m"));
     wait_for("the answer after the send", Duration::from_secs(90), || bot.answer_to(13, "report-sent"));
     let document = bot.calls.lock().unwrap().iter().find(|(p, _)| p.ends_with("/sendDocument")).cloned().expect("a document went");
     assert!(String::from_utf8_lossy(&document.1).contains("E2E-REPORT-BODY"));
@@ -3529,7 +3530,10 @@ fn telegram_messages_reach_the_shell_agent_files_go_both_ways_and_schedules_chan
     assert!(why.contains("already has its one getUpdates consumer on this host") && why.contains(&daemon.root.display().to_string()), "{why}");
     assert!(!why.contains(&token));
     // The first keeps taking messages in.
+    // Without an estimate nothing runs until the owner says one.
     bot.push(message(9, 17, OWNER, "echo still-here"));
+    wait_for("how long it may take", Duration::from_secs(15), || bot.answer_to(17, "How long may this take?"));
+    bot.push(message(10, 18, OWNER, "1m"));
     wait_for("the first daemon still answers", Duration::from_secs(90), || bot.answer_to(17, "still-here"));
 
     let journal = serde_json::to_string(&entries(&base, channels)).unwrap();

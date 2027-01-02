@@ -19,6 +19,7 @@ pub(crate) struct Ports<'a> {
     backup: factory_infrastructure::backup_facts::Provider<'a>,
     environments: factory_infrastructure::environment_facts::Provider<'a>,
     web_traffic: factory_infrastructure::web_analysis::Provider,
+    owner_messages: factory_process::owner_messages::counts::Provider,
 }
 
 macro_rules! capability {
@@ -96,6 +97,12 @@ impl<'a> MetricPorts for Ports<'a> {
         factory_infrastructure::web_analysis::Provider
     );
     capability!(
+        OwnerMessages,
+        owner_messages,
+        owner_messages,
+        factory_process::owner_messages::counts::Provider
+    );
+    capability!(
         Environments,
         environments,
         environments,
@@ -118,6 +125,7 @@ pub(crate) fn service(
             backup: BackupFact::provider(engine),
             environments: super::l1::environment_provider(engine),
             web_traffic: super::l1::web_traffic_provider(engine),
+            owner_messages: super::l4::owner_messages_provider(engine),
         },
         super::l5::provider(engine),
         scopes,

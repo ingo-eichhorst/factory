@@ -91,11 +91,15 @@ function sourceHtml(row, full = false) {
   return `${text.from ? `<div title="${esc(detail)}">${esc(text.from)}</div>` : ""}${via}${why}`;
 }
 
+/// A listed metric that nothing reads: a scope declared it, or Factory keeps
+/// it of its own accord.
+const unread = (row) => (row.source?.kind === "built_in" ? "nothing reads it yet" : "declared by the scope; nothing reads it yet");
+
 /// Who reads the metric, by name and worst verdict first. What each holds it
 /// to and why it says so is over the page, and so are the ones past the first
 /// few.
 export function consumersHtml(row) {
-  if (!row.consumers.length) return `<span class="sub">declared by the scope; nothing reads it yet</span>`;
+  if (!row.consumers.length) return `<span class="sub">${unread(row)}</span>`;
   const { lead, more } = leadConsumers(row.consumers);
   const items = lead.map((c) => {
     const where = [consumerKindLabel(c.kind), c.scope].filter(Boolean).join(" · ");
@@ -117,7 +121,7 @@ function consumerLink(c, name = consumerName(c)) {
 }
 
 export function consumerList(row) {
-  if (!row.consumers.length) return `<p class="sub">Declared by the scope; nothing reads it yet.</p>`;
+  if (!row.consumers.length) return `<p class="sub">${unread(row).replace(/^./, (c) => c.toUpperCase())}.</p>`;
   const items = row.consumers.map((c) => {
     const bounds = consumerBounds(c);
     const why = (c.reasons || []).join("; ");

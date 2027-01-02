@@ -245,7 +245,8 @@ pub struct ManagerFirst {
     pub batch: Option<Span>,
 }
 
-const DEFAULT_BATCH_SECONDS: u64 = 15 * 60;
+/// How long updates are collected for the manager when `batch` is left out.
+pub const DEFAULT_BATCH: &str = "15m";
 
 fn seconds(span: u64) -> chrono::Duration {
     chrono::Duration::seconds(span.min(i64::MAX as u64 / 2_000) as i64)
@@ -257,7 +258,7 @@ impl ManagerFirst {
     }
 
     pub fn batch(&self) -> chrono::Duration {
-        seconds(self.batch.as_ref().map_or(DEFAULT_BATCH_SECONDS.min(self.max_wait.seconds() / 2), Span::seconds))
+        seconds(self.batch.as_ref().map_or(span(DEFAULT_BATCH).seconds().min(self.max_wait.seconds() / 2), Span::seconds))
     }
 }
 
@@ -338,8 +339,7 @@ impl Notifications {
         }
     }
 
-    /// Where and when `class` goes, its default filled in for whatever its
-    /// route leaves out:
+    /// What a route of `class` comes to that names a channel and nothing else:
     ///
     /// | | send | quiet hours | repeat |
     /// |---|---|---|---|
@@ -347,24 +347,31 @@ impl Notifications {
     /// | question | now | respected | never |
     /// | update | 12:00 and 18:00 | respected | never |
     /// | report | with the daily report | respected | never |
-    pub fn route(&self, class: Class) -> Route {
-        let declared = self.declared(class);
-        // Without a route of its own a class borrows where a question goes,
-        // and not when.
-        let place = declared.unwrap_or(&self.routes.question);
-        let (send, quiet, repeat) = match class {
+    pub fn default_route(class: Class, channel: &str) -> Route {
+        let (send, quiet_hours, repeat) = match class {
             Class::Urgent => (SendTiming::Now, Quiet::Ignore, Some(Repeat { every: span("1h"), max: 3 })),
             Class::Question => (SendTiming::Now, Quiet::Respect, None),
             Class::Update => (noon_and_evening(), Quiet::Respect, None),
             Class::Report => (SendTiming::DailyReport, Quiet::Respect, None),
         };
+        Route { channel: channel.to_string(), fallback: None, fallback_after: span(DEFAULT_FALLBACK_AFTER), send, quiet_hours, repeat }
+    }
+
+    /// Where and when `class` goes, its default filled in for whatever its
+    /// route leaves out.
+    pub fn route(&self, class: Class) -> Route {
+        let declared = self.declared(class);
+        // Without a route of its own a class borrows where a question goes,
+        // and not when.
+        let place = declared.unwrap_or(&self.routes.question);
+        let default = Self::default_route(class, &place.channel);
         Route {
-            channel: place.channel.clone(),
             fallback: place.fallback.clone(),
-            fallback_after: place.fallback_after.clone().unwrap_or_else(|| span(DEFAULT_FALLBACK_AFTER)),
-            send: declared.and_then(|d| d.send.clone()).unwrap_or(send),
-            quiet_hours: declared.and_then(|d| d.quiet_hours).unwrap_or(quiet),
-            repeat: declared.and_then(|d| d.repeat.clone()).or(repeat).filter(|r| r.max > 0),
+            fallback_after: place.fallback_after.clone().unwrap_or(default.fallback_after),
+            send: declared.and_then(|d| d.send.clone()).unwrap_or(default.send),
+            quiet_hours: declared.and_then(|d| d.quiet_hours).unwrap_or(default.quiet_hours),
+            repeat: declared.and_then(|d| d.repeat.clone()).or(default.repeat).filter(|r| r.max > 0),
+            channel: default.channel,
         }
     }
 
@@ -378,13 +385,9 @@ impl Notifications {
 
     /// Parts of the block that are read and checked, and that nothing acts
     /// on yet: said wherever the block is shown, so a setting without an
-    /// effect never looks like one that has it.
+    /// effect never looks like one that has it. None at the moment.
     pub fn without_effect(&self) -> Vec<&'static str> {
-        let mut parts = Vec::new();
-        if self.daily_report.is_some() || Class::ALL.iter().any(|c| self.route(*c).send == SendTiming::DailyReport) {
-            parts.push("daily_report");
-        }
-        parts
+        Vec::new()
     }
 
     /// Why this block cannot be used, if it cannot. `channels` and `scopes`
@@ -590,7 +593,7 @@ daily_report: { channel: mail, at: "07:30" }
 
     #[test]
     fn what_nothing_acts_on_yet_is_said() {
-        assert_eq!(read(ISSUE).unwrap().without_effect(), ["daily_report"]);
+        assert!(read(ISSUE).unwrap().without_effect().is_empty());
         let plain = read("routes: { question: { channel: phone }, report: { channel: phone, send: { at: [\"07:00\"] } } }").unwrap();
         assert!(plain.without_effect().is_empty());
     }

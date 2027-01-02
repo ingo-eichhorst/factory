@@ -55,6 +55,9 @@ mod span;
 pub use span::{parse_span, Span};
 mod session;
 pub use session::SessionRef;
+pub mod session_observation;
+pub use session_observation::{AccountStandingsFact, Observed, ObservedSessionsFact, SessionAccessFact, SessionUsageFact, StandingAgentUsage, StandingAgentUsageFact};
+pub mod session_usage;
 mod scope;
 pub use scope::{resolve_scope, scope_ancestors, scope_subtree, ScopeIdentity, ScopeNode, ScopeTree};
 mod slug;
@@ -99,12 +102,14 @@ pub use facts::{RecoveryJournalFact, ScriptRecoveryAction, ScriptRecoveryFinish}
 pub use facts::{ReleaseBuildFact, ReleaseSbomFact};
 pub use spend::{
     CostGroupBy, CostReport, CostRow, DailySpend, FinishedSpend, SpendBasis, SpendFigure, SpendQuery,
-    TokenSums,
+    StandingSpend, TokenSums,
 };
 pub use workspace::{WorkspaceLifetime, WorkspaceSpec};
 pub mod renewals;
 mod channel_deliveries;
 pub use channel_deliveries::*;
+mod owner_messages;
+pub use owner_messages::*;
 pub use renewals::*;
 mod service_evidence;
 pub use ports::{Below, FactProvider, FactValue, Facts, People, Provide, Reader, Wired};

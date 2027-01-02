@@ -52,6 +52,11 @@ impl L4Spawner {
         });
     }
 
+    /// Book what standing agents used (`standing_usage`).
+    pub(crate) async fn book_standing_usage(&self, ask_live: bool) {
+        self.engine.l4_service().book_standing_usage(ask_live).await;
+    }
+
     /// Take a usage reading of `run` at `point` on a task of its own, off whatever request is waiting (a harness's
     /// turn-end hook, for instance).
     pub(crate) fn spawn_snapshot(&self, run: Run, point: factory_core::usage::SnapshotPoint) {

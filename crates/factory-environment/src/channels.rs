@@ -30,6 +30,20 @@
 //!       agent: assistant
 //! ```
 //!
+//! A channel of kind `email` (`#463`) hands a mail to one server, for one
+//! recipient, and takes nothing in. Its login and both addresses are
+//! references like the bot token's; what is special to mail is in `mail`.
+//!
+//! ```yaml
+//!   - name: owner-mail
+//!     kind: email
+//!     smtp: smtps://smtp.example.net:465
+//!     user: { from: env, name: FACTORY_MAIL_USER }
+//!     password: { secret: mail-password }
+//!     from: { from: env, name: FACTORY_MAIL_FROM }
+//!     to: { from: env, name: FACTORY_OWNER_MAIL }
+//! ```
+//!
 //! `kind: imessage` has no API the daemon could call: macOS lets only a
 //! program from the owner's own session use Messages. What is sent there
 //! waits in the channel's queue (`channel_queue`) until that program,
@@ -94,6 +108,8 @@ pub const ALLOWED_UPDATES: &str = r#"["message","callback_query"]"#;
 #[serde(rename_all = "kebab-case")]
 pub enum ChannelKind {
     Telegram,
+    /// A mail to one address, send only (`#463`).
+    Email,
     Imessage,
 }
 
@@ -101,6 +117,7 @@ impl ChannelKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Telegram => "telegram",
+            Self::Email => "email",
             Self::Imessage => "imessage",
         }
     }
@@ -109,8 +126,24 @@ impl ChannelKind {
     /// became of them, and which hands over what the owner writes back.
     pub fn has_bridge(self) -> bool {
         match self {
-            Self::Telegram => false,
+            Self::Telegram | Self::Email => false,
             Self::Imessage => true,
+        }
+    }
+
+    /// A message on it may come with files.
+    pub fn carries_files(self) -> bool {
+        match self {
+            Self::Telegram => true,
+            Self::Email | Self::Imessage => false,
+        }
+    }
+
+    /// Buttons can stand under a message on it.
+    pub fn has_buttons(self) -> bool {
+        match self {
+            Self::Telegram => true,
+            Self::Email | Self::Imessage => false,
         }
     }
 }
@@ -134,20 +167,33 @@ pub struct ChannelDecl {
     /// `--deliver <name>` name.
     pub name: String,
     pub kind: ChannelKind,
-    /// The bot token: `{ secret: <name> }`, an entry of `secrets:`. Never
-    /// written inline. `telegram` only, and required there.
+    /// `telegram`: the bot token, `{ secret: <name> }`, an entry of
+    /// `secrets:`. Never written inline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<ProviderCredential>,
-    /// The one chat this channel writes to: `{ secret: <name> }` or a
-    /// source written inline (`{ from: env, name: ... }`). `telegram` only,
-    /// and required there.
+    /// `telegram`: the one chat this channel writes to, `{ secret: <name> }`
+    /// or a source written inline (`{ from: env, name: ... }`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat: Option<ProviderCredential>,
     /// The one address this channel writes to, where that is not a chat of a
-    /// bot: for `imessage` a phone number or an Apple account's address.
-    /// Read like `chat`.
+    /// bot: for `email` a mail address, for `imessage` a phone number or an
+    /// Apple account's address. Given like `chat`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<ProviderCredential>,
+    /// `email`: the server, `smtps://host[:port]` or `smtp://host[:port]`.
+    /// The second is upgraded to TLS before the login or is not used at all;
+    /// only to a server on this machine it may stay plain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smtp: Option<String>,
+    /// `email`: the login, or neither for a server that asks for none. The
+    /// password is `{ secret: <name> }`, never written inline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<ProviderCredential>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<ProviderCredential>,
+    /// `email`: the address it is sent from, given like `to`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<ProviderCredential>,
     /// The Bot API's base URL. Absent is Telegram's own; a self-hosted
     /// `telegram-bot-api` server (or a test's fake one) otherwise. `https`,
     /// or `http` to a loopback address only: the token travels in the path.
@@ -165,15 +211,21 @@ pub struct ChannelDecl {
 }
 
 impl ChannelDecl {
-    /// What this channel carries of a sensitive scope. A chat with a
-    /// Telegram bot is not end-to-end encrypted, so unless the owner says
-    /// otherwise only the reduced form goes through it.
+    /// What this channel carries of a sensitive scope. Neither a chat with a
+    /// Telegram bot nor a mail is end-to-end encrypted, so unless the owner
+    /// says otherwise only the reduced form goes through them.
     pub fn sensitive(&self) -> Sensitive {
         self.sensitive.unwrap_or(match self.kind {
-            ChannelKind::Telegram => Sensitive::Reduced,
+            ChannelKind::Telegram | ChannelKind::Email => Sensitive::Reduced,
             // Encrypted from one end to the other.
             ChannelKind::Imessage => Sensitive::Full,
         })
+    }
+
+    /// Pressing a button under a message on this channel does something: the
+    /// gateway that takes its messages in answers it.
+    pub fn has_buttons(&self) -> bool {
+        self.kind.has_buttons() && self.inbound.is_some()
     }
 
     /// What the owner writes back on this channel reaches Factory.
@@ -263,6 +315,16 @@ fn is_channel_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+/// Whether `authority` (`host[:port]`) is this machine by a name or address
+/// that can be nothing else.
+pub(crate) fn is_this_machine(authority: &str) -> bool {
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
 /// Why `api` cannot be used, if it cannot: `https://host[:port][/path]`, or
 /// `http://` to `127.0.0.1`, `localhost` or `[::1]`. No credentials, query
 /// or fragment, so the only secret in the URL is the one Factory puts there.
@@ -275,13 +337,9 @@ fn api_problem(api: &str) -> Option<String> {
     if rest.contains(['?', '#', '@', ' ']) || api.chars().any(char::is_control) {
         return Some(format!("{api:?} carries credentials, a query or a fragment; give only scheme, host, port and path"));
     }
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => authority.split(':').next().unwrap_or_default(),
-    };
     match scheme {
         "https" => None,
-        "http" if matches!(host, "127.0.0.1" | "localhost" | "::1") => None,
+        "http" if is_this_machine(authority) => None,
         "http" => Some(format!(
             "{api:?} is plain http to a host that is not this machine; the bot token travels in the URL, so use https"
         )),
@@ -289,9 +347,42 @@ fn api_problem(api: &str) -> Option<String> {
     }
 }
 
+/// The keys `channel`'s kind cannot do without, and those that would be
+/// written in vain.
+fn kind_problem(channel: &ChannelDecl) -> Option<String> {
+    let (needs, takes): (&[&str], &[&str]) = match channel.kind {
+        ChannelKind::Telegram => (&["token", "chat"], &["api", "inbound"]),
+        ChannelKind::Email => (&["smtp", "from", "to"], &["user", "password"]),
+        ChannelKind::Imessage => (&["to"], &[]),
+    };
+    let given = [
+        ("token", channel.token.is_some()),
+        ("chat", channel.chat.is_some()),
+        ("to", channel.to.is_some()),
+        ("smtp", channel.smtp.is_some()),
+        ("user", channel.user.is_some()),
+        ("password", channel.password.is_some()),
+        ("from", channel.from.is_some()),
+        ("api", channel.api.is_some()),
+        ("inbound", channel.inbound.is_some()),
+    ];
+    let (name, kind) = (&channel.name, channel.kind.as_str());
+    given.into_iter().find_map(|(key, given)| match (given, needs.contains(&key), takes.contains(&key)) {
+        (false, true, _) => Some(format!("{name:?} has no {key}:, which a channel of kind {kind} needs")),
+        (true, false, false) if key == "inbound" && channel.kind == ChannelKind::Email => {
+            Some(format!("{name:?} has inbound:, and a channel of kind {kind} only sends"))
+        }
+        (true, false, false) => Some(format!("{name:?} has {key}:, which means nothing on a channel of kind {kind}")),
+        _ => None,
+    }).or_else(|| {
+        (channel.user.is_some() != channel.password.is_some())
+            .then(|| format!("{name:?} has one of user: and password:; a login needs both, and a server without one neither"))
+    })
+}
+
 /// The whole block, checked at load against the secrets catalogue: unique
-/// names, a token that is a declared secret, a chat that can be read, and
-/// an API base that does not leak the token.
+/// names, the keys of each channel's kind, a token that is a declared secret,
+/// a recipient that can be read, and a server that does not leak the login.
 pub fn validate(channels: &[ChannelDecl], secrets: &[SecretDecl]) -> Result<()> {
     let mut seen = BTreeSet::new();
     let declared = || {
@@ -313,45 +404,20 @@ pub fn validate(channels: &[ChannelDecl], secrets: &[SecretDecl]) -> Result<()> 
         if !seen.insert(channel.name.as_str()) {
             return refuse(format!("declares {:?} twice", channel.name));
         }
-        let given = [
-            ("token", channel.token.is_some()),
-            ("chat", channel.chat.is_some()),
-            ("to", channel.to.is_some()),
-            ("api", channel.api.is_some()),
-            ("inbound", channel.inbound.is_some()),
-        ];
-        let (needed, possible): (&[&str], &[&str]) = match channel.kind {
-            ChannelKind::Telegram => (&["token", "chat"], &["api", "inbound"]),
-            ChannelKind::Imessage => (&["to"], &[]),
-        };
-        let kind = channel.kind.as_str();
-        for (key, there) in given {
-            if needed.contains(&key) && !there {
-                return refuse(format!("{:?} has no {key}:, which a channel of kind {kind} needs", channel.name));
-            }
-            if there && !needed.contains(&key) && !possible.contains(&key) {
-                return refuse(format!("{:?} has {key}:, which means nothing on a channel of kind {kind}", channel.name));
-            }
+        if let Some(problem) = kind_problem(channel) {
+            return refuse(problem);
         }
-        match &channel.token {
-            None => {}
-            Some(ProviderCredential::Secret(name)) if crate::secrets::find(secrets, name).is_some() => {}
-            Some(ProviderCredential::Secret(name)) => {
-                return refuse(format!(
-                    "{:?} names the token {{ secret: {name} }}, which the instance root's secrets: does not declare (it declares: {})",
-                    channel.name,
-                    declared()
-                ))
-            }
-            Some(ProviderCredential::Source(_)) => {
-                return refuse(format!(
-                    "{:?} writes its token inline; a bot token is {{ secret: <name> }}, an entry of the instance root's secrets:",
-                    channel.name
-                ))
-            }
-        }
-        for (what, recipient) in [("chat", &channel.chat), ("to", &channel.to)] {
-            match recipient {
+        // A secret of its own is always an entry of the catalogue. Who it goes
+        // to, or as whom, may also be a source written here.
+        for (what, credential, own) in [
+            ("token", &channel.token, true),
+            ("password", &channel.password, true),
+            ("chat", &channel.chat, false),
+            ("to", &channel.to, false),
+            ("user", &channel.user, false),
+            ("from", &channel.from, false),
+        ] {
+            match credential {
                 Some(ProviderCredential::Secret(name)) if crate::secrets::find(secrets, name).is_none() => {
                     return refuse(format!(
                         "{:?} names the {what} {{ secret: {name} }}, which the instance root's secrets: does not declare (it declares: {})",
@@ -359,18 +425,27 @@ pub fn validate(channels: &[ChannelDecl], secrets: &[SecretDecl]) -> Result<()> 
                         declared()
                     ))
                 }
-                None | Some(ProviderCredential::Secret(_)) => {}
+                Some(ProviderCredential::Source(_)) if own => {
+                    return refuse(format!(
+                        "{:?} writes its {what} inline; a {what} is {{ secret: <name> }}, an entry of the instance root's secrets:",
+                        channel.name
+                    ))
+                }
                 Some(ProviderCredential::Source(source)) => {
                     if let Some(problem) = source.problems(&format!("the channel {:?}'s {what}", channel.name)).into_iter().next() {
                         return refuse(problem);
                     }
                 }
+                Some(ProviderCredential::Secret(_)) | None => {}
             }
         }
         if let Some(api) = &channel.api {
             if let Some(problem) = api_problem(api).or_else(|| (!api.contains("://")).then(|| format!("{api:?} is not a URL"))) {
                 return refuse(format!("{:?}'s api: {problem}", channel.name));
             }
+        }
+        if let Some(problem) = channel.smtp.as_deref().and_then(|smtp| crate::mail::Server::parse(smtp).err()) {
+            return refuse(format!("{:?}'s smtp: {problem}", channel.name));
         }
         if channel.note.as_deref().is_some_and(|n| n.contains(['\n', '\r'])) {
             return refuse(format!("{:?}'s note is one line", channel.name));
@@ -540,7 +615,7 @@ pub fn upload_name(name: &str) -> String {
 
 /// One `--config` value, double-quoted the way `curl` reads it. A line
 /// break cannot be in one at all: refused rather than escaped.
-fn quoted(value: &str) -> std::result::Result<String, String> {
+pub(crate) fn quoted(value: &str) -> std::result::Result<String, String> {
     if value.chars().any(|c| c.is_control()) {
         return Err("it contains a control character".into());
     }
@@ -666,6 +741,12 @@ pub struct Button {
 pub struct Outgoing {
     pub channel: String,
     pub text: String,
+    /// What a mail is called (`#463`). Without one it is the text's first
+    /// line, and a channel without subjects does not look.
+    pub subject: Option<String>,
+    /// The same message as HTML, for a mail; the text is always whole by
+    /// itself.
+    pub html: Option<String>,
     pub files: Vec<OutgoingFile>,
     /// The run it is sent from, for the repeat ledger; `None` is the owner.
     pub run: Option<String>,
@@ -686,6 +767,7 @@ impl std::fmt::Debug for Outgoing {
         f.debug_struct("Outgoing")
             .field("channel", &self.channel)
             .field("text", &self.text.len())
+            .field("html", &self.html.as_ref().map(String::len))
             .field("files", &self.files)
             .field("run", &self.run)
             .field("reply_to", &self.reply_to)
@@ -1075,6 +1157,10 @@ pub enum Receipt {
     /// Skipped: the same message went to this channel at `sent_at`, within
     /// `REPEAT_WINDOW_HOURS`.
     Repeat { id: String, sent_at: DateTime<Utc> },
+    /// The mail server had all of it, and the connection broke before it said
+    /// whether it takes it (`#463`). It may have arrived, so it counts as
+    /// sent and is not sent again; who reads this says that it is not sure.
+    Unconfirmed { id: String },
     /// Not gone yet: it waits for the channel's bridge (`#463`). `id` is the
     /// queue's, and `ChannelDeliveriesFact` says what becomes of it.
     Queued { id: String },
@@ -1153,7 +1239,7 @@ mod tests {
             assert!(e.contains(&expected), "{yaml}: {e}");
         }
         for (bad, expected) in [
-            ("- { name: a, kind: email, token: { secret: t }, chat: { secret: c } }", "email"),
+            ("- { name: a, kind: pager, token: { secret: t }, chat: { secret: c } }", "pager"),
             ("- { name: a, kind: telegram, token: { secret: t }, chat: { secret: c }, recipient: 42 }", "recipient"),
             ("- { name: a, kind: telegram, token: { secret: t, from: env }, chat: { secret: c } }", "not both"),
         ] {
@@ -1165,6 +1251,39 @@ mod tests {
             validate(&parse(&yaml), &secrets()).unwrap_or_else(|e| panic!("{api}: {e}"));
         }
         assert_eq!(parse(&format!("[{{ name: a, kind: telegram, {ok}, api: 'https://x.test/' }}]"))[0].api_base(), "https://x.test");
+    }
+
+    #[test]
+    fn a_mail_channel_names_its_server_its_login_and_both_addresses() {
+        let ok = "smtp: 'smtps://mail.example.net:465', user: { from: env, name: U }, password: { secret: telegram-bot-token }, \
+                  from: { from: env, name: F }, to: { secret: owner-chat }";
+        let channels = parse(&format!("[{{ name: m, kind: email, {ok} }}]"));
+        validate(&channels, &secrets()).unwrap();
+        assert_eq!((channels[0].kind, channels[0].sensitive()), (ChannelKind::Email, Sensitive::Reduced));
+        let can = |c: &ChannelDecl| (c.takes_replies(), c.has_buttons(), c.kind.carries_files(), c.kind.has_bridge());
+        assert_eq!(can(&channels[0]), (false, false, false, false), "a mail is read, and nothing comes back");
+        let again: Vec<ChannelDecl> = serde_yaml_ng::from_str(&serde_yaml_ng::to_string(&channels).unwrap()).unwrap();
+        assert_eq!(again, channels);
+        validate(&parse("[{ name: m, kind: email, smtp: 'smtp://localhost:25', from: { secret: owner-chat }, to: { secret: owner-chat } }]"), &secrets())
+            .unwrap_or_else(|e| panic!("a server here that asks for no login: {e}"));
+
+        let telegram = "token: { secret: telegram-bot-token }, chat: { secret: owner-chat }";
+        for (yaml, expected) in [
+            (format!("kind: email, {ok}, inbound: {{ users: [1], scope: s, agent: a }}"), "only sends"),
+            (format!("kind: email, {ok}, token: {{ secret: telegram-bot-token }}"), "has token:"),
+            (format!("kind: email, {ok}, api: 'https://x.test'"), "has api:"),
+            (format!("kind: email, {}", ok.replace("to: { secret: owner-chat }", "note: x")), "has no to:"),
+            (format!("kind: email, {}", ok.replace("user: { from: env, name: U },", "")), "needs both"),
+            (format!("kind: email, {}", ok.replace("{ secret: telegram-bot-token }", "{ from: env, name: P }")), "writes its password inline"),
+            (format!("kind: email, {}", ok.replace("owner-chat", "nope")), "names the to { secret: nope }"),
+            (format!("kind: email, {}", ok.replace("smtps://mail", "smtps://u:p@mail")), "credentials"),
+            (format!("kind: telegram, {telegram}, to: {{ secret: owner-chat }}"), "has to:"),
+            (format!("kind: telegram, {telegram}, smtp: 'smtps://mail.example.net'"), "has smtp:"),
+            ("kind: telegram, token: { secret: telegram-bot-token }".into(), "has no chat:"),
+        ] {
+            let e = validate(&parse(&format!("[{{ name: m, {yaml} }}]")), &secrets()).unwrap_err().to_string();
+            assert!(e.contains(expected), "{yaml}: {e}");
+        }
     }
 
     #[test]
@@ -1349,6 +1468,8 @@ mod tests {
         let base = Outgoing {
             channel: "c".into(),
             text: "ok".into(),
+            subject: None,
+            html: None,
             files: Vec::new(),
             run: None,
             task: None,

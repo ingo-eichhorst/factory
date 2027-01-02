@@ -1,7 +1,7 @@
 //! Cost per run (#117): taking usage snapshots, and reading them back.
 //!
-//! Usage comes from the agent runtime and nowhere else --
-//! `AgentRuntime::usage`, which herdr answers through a plugin. A run is
+//! Usage comes from L2's `SessionUsageFact` and nowhere else: what the session
+//! observer says (#467), or a sandboxed session's own account. A run is
 //! read three times: once its session is up and before it is handed the
 //! task (the baseline), at each turn the harness says ended, and as it ends,
 //! before its session is closed. Each reading is appended to the store,
@@ -32,6 +32,7 @@ use factory_core::usage::{
 use factory_core::usage::{CostGroupBy, CostReport, SpendQuery};
 
 use crate::l4_service::L4Service;
+use factory_kernel::SessionUsageFact;
 
 #[cfg(test)]
 use factory_process::measurements::{NO_ISSUE, NO_WORKFLOW};
@@ -58,8 +59,22 @@ fn already_stored(stored: Option<&RunUsage>, usage: &RunUsage) -> bool {
             .is_ok_and(|read_back| read_back == *stored)
 }
 
+/// L4's live provider of spend and run measurements, over its own stores.
+pub(crate) fn measurement_provider(
+    l4: &crate::state::L4State,
+    scopes: factory_kernel::ScopeTree,
+) -> factory_process::measurements::MeasurementProvider<'_> {
+    factory_process::measurements::MeasurementProvider::new(
+        l4.store.as_ref(),
+        &l4.workflows,
+        &l4.run_evidence,
+        &l4.standing_usage,
+        scopes,
+    )
+}
+
 impl L4Service<'_> {
-    /// Ask the run's runtime what its session has used, keep the answer (or
+    /// Ask what the run's session has used, keep the answer (or
     /// why there was none), and bring the run's derived `usage` up to date.
     /// A run with no session has nothing to ask about and gets no snapshot.
     pub(crate) async fn snapshot_usage(&self, run: &Run, point: SnapshotPoint) {
@@ -105,22 +120,16 @@ impl L4Service<'_> {
         if point == SnapshotPoint::RunEnd && sandboxed(session) {
             tokio::time::sleep(STATUS_LINE_LAG).await;
         }
-        let (usage, unknown) = match self.wiring.registry().runtime(&session.runtime) {
-            Err(e) => (None, Some(e.to_string())),
-            // A run's sandbox is made for it and takes its prompt at launch,
-            // so what is in there by now is already the run's own: the
-            // baseline is nothing used, not a reading taken a moment late.
-            Ok(_) if point == SnapshotPoint::Dispatch && sandboxed(session) => {
-                (Some(SessionUsage::nothing()), None)
-            }
-            Ok(runtime) => match runtime.usage(session).await {
-                Ok(Some(u)) => (Some(u), None),
-                Ok(None) => (
-                    None,
-                    Some(format!("the {} runtime has no source for usage", runtime.name())),
-                ),
+        // A run's sandbox is made for it and takes its prompt at launch, so
+        // what is in there by now is already the run's own: the baseline is
+        // nothing used, not a reading taken a moment late.
+        let (usage, unknown) = if point == SnapshotPoint::Dispatch && sandboxed(session) {
+            (Some(SessionUsage::nothing()), None)
+        } else {
+            match self.wiring.facts().get::<SessionUsageFact>(session).await {
+                Ok(SessionUsageFact(told)) => (told.value, told.unknown),
                 Err(e) => (None, Some(e.to_string())),
-            },
+            }
         };
         let snapshot = UsageSnapshot {
             run_id: run.id.clone(),
@@ -131,8 +140,8 @@ impl L4Service<'_> {
             usage,
             unknown,
         };
-        // Held across append, read and write-back, never across the runtime
-        // call above: two snapshots of one run finishing together must not
+        // Held across append, read and write-back, never across the question
+        // above: two snapshots of one run finishing together must not
         // leave the older sum written last.
         let _guard = self.state.usage_edit.lock().await;
         if let Err(e) = self.state.store.append_usage(&snapshot).await {
@@ -540,7 +549,7 @@ mod tests {
 
     type Answer = std::result::Result<Option<SessionUsage>, String>;
 
-    /// A runtime that answers `usage` from a script, one answer per call,
+    /// A runtime, and an observer that answers `usage` from a script, one answer per call,
     /// and `None` once the script runs out.
     struct MeteredRuntime {
         answers: Mutex<VecDeque<Answer>>,
@@ -577,6 +586,13 @@ mod tests {
         }
         async fn stop(&self, _: &SessionRef) -> Result<()> {
             Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl factory_core::adapter::Observer for MeteredRuntime {
+        fn name(&self) -> &str {
+            "metered"
         }
         async fn usage(&self, _: &SessionRef) -> Result<Option<SessionUsage>> {
             let answer = self.answers.lock().unwrap().pop_front();
@@ -615,6 +631,7 @@ mod tests {
                 active_seconds: None,
                 subagents: Vec::new(),
                 rate_limit: None,
+                digest: None,
                 unavailable: Default::default(),
             }],
         }
@@ -667,6 +684,7 @@ mod tests {
             // a real `caffeinate` on whatever machine runs them.
             daemon: DaemonConfig {
                 power_assertion: false,
+                session_observer: "metered".into(),
                 ..DaemonConfig::default()
             },
             scopes: vec![Scope {
@@ -678,14 +696,13 @@ mod tests {
             ..Default::default()
         };
         let mut registry = Registry::with_builtins();
-        registry.add_runtime(
-            Arc::new(MeteredRuntime {
-                answers: Mutex::new(answers.into()),
-                delays: Mutex::new(delays.into()),
-                meta,
-            }),
-            "test",
-        );
+        let metered = Arc::new(MeteredRuntime {
+            answers: Mutex::new(answers.into()),
+            delays: Mutex::new(delays.into()),
+            meta,
+        });
+        registry.add_runtime(metered.clone(), "test");
+        registry.add_observer(metered, "test");
         Arc::new(Engine::new(
             Factory { root, config },
             registry,
@@ -752,11 +769,19 @@ mod tests {
     async fn a_sandboxed_runs_whole_cost_is_its_own_even_when_it_resumed_a_conversation() {
         // One reading a run: a sandbox made for the run is not asked at
         // dispatch, where a quick harness could already have spent something.
+        let own = std::env::temp_dir().join(format!("factory-costs-sandbox-{}.json", uuid::Uuid::new_v4()));
+        let says = |used: SessionUsage| std::fs::write(&own, serde_json::to_string(&used).unwrap()).unwrap();
+        let sandbox = serde_json::json!({
+            "sandbox": "factory-aaaabbbb", "state_dir": "/tmp/x", "cwd": "/tmp/x", "download_dir": "/tmp/x/download",
+            "delete": ["true"], "usage_read": ["cat", &own],
+        });
+        // The observer would say something else, and is not asked.
         let engine = engine_with(
-            vec![Ok(Some(usage(5_000, 5.0))), Ok(Some(usage(1_000, 1.25)))],
+            vec![Ok(Some(usage(9_000, 90.0))); 4],
             Vec::new(),
-            [(crate::openshell::META_KEY.to_string(), "{}".to_string())].into(),
+            [(crate::openshell::META_KEY.to_string(), sandbox.to_string())].into(),
         );
+        says(usage(5_000, 5.0));
         let (task, first) = dispatched(&engine, None).await;
         let first = done(&engine, &task, &first).await;
         let u = first.usage.unwrap();
@@ -765,6 +790,7 @@ mod tests {
 
         // The next run picks the conversation up in a new sandbox, and its
         // account covers that run alone, so the $5 is not taken off again.
+        says(usage(1_000, 1.25));
         let (task, second) = dispatched(&engine, None).await;
         let resumed = RunPatch {
             continued_from: Some(first.id.clone()),
@@ -779,6 +805,7 @@ mod tests {
             .unwrap();
         let u = done(&engine, &task, &second).await.usage.unwrap();
         assert_eq!(u.cost_usd, Some(1.25), "{u:?}");
+        std::fs::remove_file(&own).ok();
     }
 
     #[tokio::test]
@@ -1197,14 +1224,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_runtime_with_no_usage_leaves_the_run_unknown_with_the_reason() {
+    async fn an_observer_with_no_usage_leaves_the_run_unknown_with_the_reason() {
         let engine = engine(vec![]);
         let (task, run) = dispatched(&engine, None).await;
         let ended = done(&engine, &task, &run).await;
         assert_eq!(ended.status, RunStatus::Done, "no usage never fails a run");
         let u = ended.usage.unwrap();
         assert_eq!(u.state, UsageState::Unknown);
-        assert!(u.reason.unwrap().contains("metered runtime has no source for usage"));
+        assert!(u.reason.unwrap().contains("the metered observer has no source for usage"));
         assert_eq!(u.snapshots, 2);
     }
 

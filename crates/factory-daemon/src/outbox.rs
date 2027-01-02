@@ -17,7 +17,7 @@
 //! back from the queue and goes to the fallback, so it arrives once.
 //!
 //! Nothing here knows a source by name. `factory notify owner` is the one
-//! other way in (`queue`).
+//! other way in (`queue`). The daily report is `outbox_report.rs`.
 //!
 //! Every step is journaled on `factory:outbox` with ids, keys, classes, sizes
 //! and SHA-256 hashes -- never a title, a text, an option, an answer or a
@@ -30,7 +30,7 @@ use chrono::{DateTime, Duration, Utc};
 use factory_agents::dispatch::Channels;
 use factory_core::error::{FactoryError, Result};
 use factory_core::protocol::{
-    BundlePreview, ChannelView, NotificationsPreview, NotificationsTested, NotificationsView, ReportPreview, RouteView,
+    BundlePreview, NotificationsPreview, ReportPreview,
 };
 use factory_core::task::TaskEntry;
 use factory_environment::channels::{self as ch, ChannelDecl, Outgoing, Receipt, Sensitive};
@@ -48,10 +48,12 @@ use std::collections::{BTreeMap, BTreeSet};
 const ANSWER_ENTRIES: u32 = 50;
 /// How far back a send may reach that a bridge still reports on.
 const FOLLOWED_DAYS: i64 = 14;
+/// No longer than this is waited for a bridge, in seconds: a year.
+const MAX_WAIT: u64 = 365 * 86_400;
 /// How many messages `factory notifications list` shows unless told.
 const LISTED: u32 = 100;
 
-/// L4's outbox state: the two tables, and what keeps two writers apart.
+/// L4's outbox state: its tables, and what keeps two writers apart.
 pub(crate) struct Outbox {
     pub(crate) store: OwnerMessageStore,
     /// One pass at a time, sends included.
@@ -65,6 +67,9 @@ pub(crate) struct Outbox {
     follow: tokio::sync::Mutex<()>,
     /// One reply at a time, so that the same one is not taken twice.
     replies: tokio::sync::Mutex<()>,
+    /// Held while the daily report's row is read, changed and written back,
+    /// and like `edit` never while the report is being sent.
+    pub(crate) report: tokio::sync::Mutex<()>,
     /// Something was put in, or the routes were changed: look now.
     wake: tokio::sync::Notify,
     /// One writer of the orchestrator's policy file at a time.
@@ -79,6 +84,7 @@ impl Outbox {
             edit: Default::default(),
             follow: Default::default(),
             replies: Default::default(),
+            report: Default::default(),
             wake: Default::default(),
             policy: Default::default(),
         }
@@ -104,8 +110,8 @@ pub(crate) fn lineage(scopes: &ScopeTree, scope: &str) -> Vec<String> {
 pub(crate) struct Setup {
     pub(crate) config: Notifications,
     pub(crate) channels: Vec<ChannelDecl>,
-    scopes: ScopeTree,
-    sensitive: Vec<String>,
+    pub(crate) scopes: ScopeTree,
+    pub(crate) sensitive: Vec<String>,
     /// What the orchestrator is kept out of; `None` without one.
     kept_out: Option<Vec<String>>,
 }
@@ -116,6 +122,11 @@ impl Setup {
         scope.map(|name| lineage(&self.scopes, name)).unwrap_or_default()
     }
 
+    /// The scopes whose words a reduced channel does not carry.
+    pub(crate) fn sensitive(&self) -> &[String] {
+        &self.sensitive
+    }
+
     fn class_for(&self, item: &OwnerItem) -> Class {
         route::class_for(item, &self.config.rules, &self.lineage(item.scope.as_deref()))
     }
@@ -123,8 +134,12 @@ impl Setup {
     /// Whether `channel` may say of `message` only that it is there.
     pub(crate) fn reduced(&self, message: &OwnerMessage, channel: Option<&ChannelDecl>) -> bool {
         let mut scopes = message.item.scope.iter().chain(&message.item.also_of);
-        channel.is_none_or(|c| c.sensitive() == Sensitive::Reduced)
-            && scopes.any(|s| self.lineage(Some(s)).iter().any(|s| self.sensitive.contains(s)))
+        scopes.any(|s| self.counts_only(Some(s), channel))
+    }
+
+    /// Whether `channel` may say of `scope` only that there is something.
+    pub(crate) fn counts_only(&self, scope: Option<&str>, channel: Option<&ChannelDecl>) -> bool {
+        channel.is_none_or(|c| c.sensitive() == Sensitive::Reduced) && self.lineage(scope).iter().any(|s| self.sensitive.contains(s))
     }
 
     /// Whether the orchestrator carries out what the owner says about `item`.
@@ -145,15 +160,17 @@ impl Setup {
     }
 
     /// The frame for a send on `name`.
-    fn frame<'a>(&'a self, channel: Option<&ChannelDecl>, buttons: bool, instead_of: Option<&'a str>) -> Frame<'a> {
+    pub(crate) fn frame<'a>(&'a self, channel: Option<&ChannelDecl>, buttons: bool, instead_of: Option<&'a str>) -> Frame<'a> {
         Frame { takes_replies: channel.is_some_and(ChannelDecl::takes_replies), buttons, instead_of, ..Frame::new(&self.config) }
     }
 
-    /// `members` as one text for `channel`, and the buttons under it.
-    fn written(&self, shape: Shape, members: &[&OwnerMessage], name: &str, instead_of: Option<&str>) -> (String, Vec<ch::Button>) {
+    /// `members` as one send on `name`: the text, what a mail with it is
+    /// called, and the buttons under it.
+    fn written(&self, shape: Shape, members: &[&OwnerMessage], name: &str, instead_of: Option<&str>) -> Written {
         let channel = ch::find(&self.channels, name);
         let shown: Vec<Shown<'_>> = members.iter().map(|m| Shown { message: m, reduced: self.reduced(m, channel) }).collect();
-        match (shape, shown.as_slice()) {
+        let subject = render::subject(&shown, &self.frame(channel, false, instead_of));
+        let (text, buttons) = match (shape, shown.as_slice()) {
             (Shape::Single, [one]) => {
                 let item = &one.message.item;
                 let carries_out = self.carries_out(item);
@@ -167,13 +184,38 @@ impl Setup {
                 // messages in; without one it would do nothing.
                 let pressed = !one.reduced && channel.is_some_and(|c| c.inbound.is_some());
                 let buttons = match (about, &item.choice) {
-                    (Some(about), Some(choice)) if pressed => crate::escalation::buttons(about, choice, &[]),
+                    (Some(about), Some(choice)) if pressed => crate::escalation::buttons(about, choice, &[], self.config.language),
                     _ => Vec::new(),
                 };
                 (render::single(*one, &Frame { carries_out, ..self.frame(channel, !buttons.is_empty(), instead_of) }), buttons)
             }
             _ => (render::list(&shown, &self.frame(channel, false, instead_of)), Vec::new()),
-        }
+        };
+        Written { text, subject, buttons }
+    }
+}
+
+/// One send as it reads on its channel.
+struct Written {
+    text: String,
+    subject: String,
+    buttons: Vec<ch::Button>,
+}
+
+/// `text` for `channel`, and nothing with it. `nonce` names the send: the
+/// same one again is not sent twice.
+pub(crate) fn plain(channel: &str, text: String, nonce: String) -> Outgoing {
+    Outgoing {
+        channel: channel.to_string(),
+        text,
+        subject: None,
+        html: None,
+        files: Vec::new(),
+        run: None,
+        task: None,
+        reply_to: None,
+        buttons: Vec::new(),
+        nonce: Some(nonce),
     }
 }
 
@@ -201,7 +243,7 @@ impl L4Service<'_> {
         Some(Setup { config, channels: snapshot.config.channels.clone(), scopes: snapshot.scope_tree(), sensitive, kept_out })
     }
 
-    fn no_outbox() -> FactoryError {
+    pub(crate) fn no_outbox() -> FactoryError {
         FactoryError::BadRequest(
             "there is no outbox: the instance root's .factory/config.yaml has no notifications: block. \
              Write one with `factory notifications set --file <yaml>`"
@@ -236,11 +278,20 @@ impl L4Service<'_> {
     pub(crate) async fn outbox_pass(&self, gathered: Gathered, now: DateTime<Utc>) -> Result<Vec<String>> {
         let Some(setup) = self.setup() else { return Ok(Vec::new()) };
         let _pass = self.state.outbox.pass.lock().await;
+        self.state.outbox.store.turned_on(now).await?;
         self.follow_deliveries(&setup, now).await?;
         let (open, turns) = self.bring_up_to_date(&setup, &gathered, now).await?;
         let start = self.ask(turns).await;
         let by_id: BTreeMap<&str, &OwnerMessage> = open.iter().map(|m| (m.id.as_str(), m)).collect();
-        for batch in route::batches(&open, &setup.config, now) {
+        // A mail server may take minutes to say no, and whatever is behind it
+        // waits: what is urgent goes first, and of that what goes by chat.
+        let mut batches = route::batches(&open, &setup.config, now);
+        batches.sort_by_key(|batch| {
+            let is_urgent = batch.ids.iter().filter_map(|id| by_id.get(id.as_str())).any(|m| m.class == Class::Urgent);
+            let is_mail = ch::find(&setup.channels, &batch.channel).is_some_and(|c| c.kind == ch::ChannelKind::Email);
+            (!is_urgent, is_mail)
+        });
+        for batch in batches {
             let members: Vec<&OwnerMessage> = batch.ids.iter().filter_map(|id| by_id.get(id.as_str()).copied()).collect();
             // What cannot be written down may be sent again: the next pass
             // finds it due, and the channel's own repeat check drops it.
@@ -273,6 +324,9 @@ impl L4Service<'_> {
                     continue;
                 }
                 let went = moved && state != SendState::Failed && matches!(send.state, SendState::Queued | SendState::Failed);
+                if !matches!(state, SendState::Queued | SendState::Failed) {
+                    send.left_at.get_or_insert(delivery.at);
+                }
                 send.state = state;
                 if named {
                     send.channel_ids = ids;
@@ -357,7 +411,7 @@ impl L4Service<'_> {
             self.state.outbox.store.write(rows).await?;
         }
         if let Some(send) = self.state.outbox.store.send(&way.send).await?.filter(|s| s.delivery.as_ref() == Some(&way.delivery)) {
-            self.state.outbox.store.record_send(Send { state: SendState::Failed, ..send }).await?;
+            self.state.outbox.store.record_send(Send { state: SendState::Failed, left_at: Some(now), ..send }).await?;
         }
         let data = serde_json::json!({ "channel": way.channel });
         self.outbox_entry("owner_message_recalled", format!("a message was taken back from the bridge of {}", way.channel), data).await;
@@ -392,9 +446,10 @@ impl L4Service<'_> {
         let mut changes = sync::sync(&known, gathered, &|item| setup.class_for(item), now);
         for change in &mut changes {
             if let Change::Settled(message) = change {
-                if let Some(by) = self.answered_by(message).await {
+                if let Some((by, at)) = self.answered_by(message).await {
                     message.state = State::Answered;
                     message.settled_by = Some(by);
+                    message.answered_at.get_or_insert(at);
                 }
             }
         }
@@ -452,10 +507,10 @@ impl L4Service<'_> {
         self.outbox_entry(kind, said, data).await;
     }
 
-    /// Who answered what `message` asked, when that is why its source no
-    /// longer reports it. The name and the way only: the reason beside an
+    /// Who answered what `message` asked, and when, if that is why its source
+    /// no longer reports it. The name and the way only: the reason beside an
     /// answer is somebody's words.
-    async fn answered_by(&self, message: &OwnerMessage) -> Option<String> {
+    async fn answered_by(&self, message: &OwnerMessage) -> Option<(String, DateTime<Utc>)> {
         let run = message.item.run_id.as_deref()?;
         let entries = self.state.store.run_entries(run, ANSWER_ENTRIES).await.ok()?;
         let answer = entries
@@ -467,10 +522,11 @@ impl L4Service<'_> {
         // An approval's entry has its reason as its text.
         let reason = said("reason").or((answer.kind != crate::operations::ANSWER_KIND).then_some(answer.message.as_str()));
         let on = reason.and_then(|r| r.strip_prefix("replied on ").or_else(|| r.strip_prefix("chose on ")));
-        Some(match on {
+        let by = match on {
             Some(channel) => format!("{by} on {channel}"),
             None => by.to_string(),
-        })
+        };
+        Some((by, answer.at))
     }
 
     // ================================================================= sends
@@ -496,7 +552,7 @@ impl L4Service<'_> {
             .chain(batch.fallback.as_deref().map(|f| (f, Some(batch.channel.as_str()))));
         let mut why = String::new();
         for (channel, instead_of) in tries {
-            let (text, buttons) = setup.written(batch.shape, members, channel, instead_of);
+            let Written { text, subject, buttons } = setup.written(batch.shape, members, channel, instead_of);
             let id = route::send_id(channel, members);
             let mut data = serde_json::json!({
                 "channel": channel,
@@ -508,7 +564,7 @@ impl L4Service<'_> {
             if let Some(other) = instead_of {
                 data["instead_of"] = other.into();
             }
-            let receipt = self.deliver(channel, text, buttons, id.clone()).await;
+            let receipt = self.hand_down(Outgoing { subject: Some(subject), buttons, ..plain(channel, text, id.clone()) }).await;
             let mut send = Send {
                 id,
                 channel: channel.to_string(),
@@ -521,6 +577,8 @@ impl L4Service<'_> {
                 state: SendState::Sent,
                 instead_of: instead_of.map(str::to_string),
                 delivery: None,
+                late_at: None,
+                left_at: None,
                 line: None,
             };
             match receipt {
@@ -528,6 +586,7 @@ impl L4Service<'_> {
                 // message that is on its way without one is never heard of.
                 Ok(Receipt::Queued { id: delivery }) => {
                     (send.state, send.delivery) = (SendState::Queued, Some(delivery.clone()));
+                    send.late_at = members.first().map(|m| now + Duration::seconds(setup.config.route(m.class).fallback_after.seconds().min(MAX_WAIT) as i64));
                     let way = OnItsWay {
                         send: send.id.clone(),
                         delivery,
@@ -545,13 +604,27 @@ impl L4Service<'_> {
                 Ok(receipt) => {
                     // A repeat is a send of before the daemon went down: it
                     // arrived, and nobody could write so.
-                    let numbers = match receipt {
-                        Receipt::Sent { messages, .. } => messages,
-                        Receipt::Repeat { .. } | Receipt::Queued { .. } => Vec::new(),
+                    let (numbers, unsure) = match receipt {
+                        Receipt::Sent { messages, .. } => (messages, None),
+                        Receipt::Repeat { .. } | Receipt::Queued { .. } => (Vec::new(), None),
+                        // Sent again it could arrive twice. It counts, and
+                        // the message says what is known of it.
+                        Receipt::Unconfirmed { .. } => {
+                            send.state = SendState::Unconfirmed;
+                            data["unconfirmed"] = true.into();
+                            (Vec::new(), Some(format!("{channel} did not confirm it; it may not have arrived")))
+                        }
                     };
                     send.channel_ids = numbers.iter().map(i64::to_string).collect();
                     let told = |m: &OwnerMessage| !setup.reduced(m, ch::find(&setup.channels, channel));
-                    self.after_send(setup, members, now, |m| route::went(m, channel, told(m), now)).await?;
+                    self.after_send(setup, members, now, |m| {
+                        route::went(m, channel, told(m), now);
+                        if unsure.is_some() && m.settled_at.is_some() {
+                            m.settled_by = Some("sent, not confirmed".into());
+                        }
+                        m.error = unsure.clone();
+                    })
+                    .await?;
                     self.state.outbox.store.record_send(send).await?;
                     self.outbox_entry("owner_message_sent", format!("{} message(s) sent to {channel}", members.len()), data).await;
                     self.remember_question(setup, batch, members, channel, &numbers).await?;
@@ -571,23 +644,18 @@ impl L4Service<'_> {
 
     /// Hand one text down to its channel.
     pub(crate) async fn deliver(&self, channel: &str, text: String, buttons: Vec<ch::Button>, nonce: String) -> Result<Receipt> {
-        let outgoing = Outgoing {
-            channel: channel.to_string(),
-            text,
-            files: Vec::new(),
-            run: None,
-            task: None,
-            reply_to: None,
-            buttons,
-            nonce: Some(nonce),
-        };
+        self.hand_down(Outgoing { buttons, ..plain(channel, text, nonce) }).await
+    }
+
+    /// The same for a send with more to it than a text.
+    pub(crate) async fn hand_down(&self, outgoing: Outgoing) -> Result<Receipt> {
         self.wiring.l3().port().deliver(outgoing).await
     }
 
     /// Write down what became of `members`, on the rows as they are now. One
     /// whose text was replaced while it was on its way (`queue`) has not been
     /// said yet, and stays as it is: waiting.
-    async fn after_send(&self, setup: &Setup, members: &[&OwnerMessage], now: DateTime<Utc>, what: impl Fn(&mut OwnerMessage)) -> Result<()> {
+    pub(crate) async fn after_send(&self, setup: &Setup, members: &[&OwnerMessage], now: DateTime<Utc>, what: impl Fn(&mut OwnerMessage)) -> Result<()> {
         let _edit = self.state.outbox.edit.lock().await;
         let sent: BTreeMap<&str, &str> = members.iter().map(|m| (m.id.as_str(), m.digest.as_str())).collect();
         let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
@@ -671,29 +739,9 @@ impl L4Service<'_> {
         self.state.outbox.store.list(open_only, limit.unwrap_or(LISTED)).await
     }
 
-    /// `Request::Notifications`.
-    pub(crate) fn notifications(&self) -> NotificationsView {
-        let channels = self.wiring.snapshot().config.channels;
-        let setup = self.setup();
-        NotificationsView {
-            routes: setup.iter().flat_map(|s| Class::ALL.map(|class| RouteView { class, route: s.config.route(class) })).collect(),
-            channels: channels
-                .iter()
-                .map(|c| ChannelView {
-                    name: c.name.clone(),
-                    kind: c.kind.as_str().into(),
-                    inbound: c.takes_replies(),
-                    sensitive: c.sensitive(),
-                })
-                .collect(),
-            sensitive: setup.as_ref().map(|s| s.sensitive.clone()).unwrap_or_default(),
-            without_effect: setup.iter().flat_map(|s| s.config.without_effect()).map(str::to_string).collect(),
-            notifications: setup.map(|s| s.config),
-        }
-    }
-
     /// `Request::NotificationsPreview`: the next bundles as they would read
-    /// if they went as things stand.
+    /// if they went as things stand. The report is `daily_report.rs`'s to
+    /// write; without a `daily_report:` there is none, and that is said.
     pub(crate) async fn notifications_preview(&self, now: DateTime<Utc>) -> Result<NotificationsPreview> {
         let setup = self.setup().ok_or_else(Self::no_outbox)?;
         let open = self.state.outbox.store.known(now).await?;
@@ -706,41 +754,22 @@ impl L4Service<'_> {
                     .iter()
                     .map(|batch| {
                         let of = |id: &String| members.iter().find(|m| m.id == *id);
-                        setup.written(batch.shape, &batch.ids.iter().filter_map(of).collect::<Vec<_>>(), &batch.channel, None).0
+                        setup.written(batch.shape, &batch.ids.iter().filter_map(of).collect::<Vec<_>>(), &batch.channel, None).text
                     })
                     .collect();
                 BundlePreview { class: next.class, at: next.at, channel: next.channel, messages: next.ids.len(), texts }
             })
             .collect();
-        // The seam for the report itself (`#463`, step 5): until it is there
-        // its messages are kept and listed, and that is said.
         let waiting = open.iter().filter(|m| setup.config.route(m.class).send == SendTiming::DailyReport).count();
         let report = ReportPreview {
             built: false,
-            note: Some(format!("there is no daily report yet; {waiting} message(s) are kept for it and listed by `factory notifications list`")),
+            note: Some(format!(
+                "there is no daily report: the block has no daily_report:; {waiting} message(s) are kept for it and listed by `factory notifications list`"
+            )),
+            waiting,
             ..Default::default()
         };
         Ok(NotificationsPreview { at: now, bundles, report })
-    }
-
-    /// `Request::NotificationsTest`: say on the channel of `class` that this
-    /// is a test. Now, whatever the hour: somebody is waiting for it.
-    pub(crate) async fn notifications_test(&self, class: Class) -> Result<NotificationsTested> {
-        let setup = self.setup().ok_or_else(Self::no_outbox)?;
-        let channel = setup.config.route(class).channel;
-        let text = render::test(class, &setup.frame(ch::find(&setup.channels, &channel), false, None));
-        let receipt = self.deliver(&channel, text, Vec::new(), uuid::Uuid::new_v4().to_string()).await;
-        let queued = matches!(receipt, Ok(Receipt::Queued { .. }));
-        let error = receipt.err().map(|e| e.to_string());
-        let sent = error.is_none() && !queued;
-        let (kind, said) = match (sent, queued) {
-            (true, _) => ("owner_message_sent", "a test went to"),
-            (_, true) => ("owner_message_handed", "a test was handed to the bridge of"),
-            _ => ("owner_message_failed", "a test did not go to"),
-        };
-        let data = serde_json::json!({ "channel": channel, "class": class, "test": true });
-        self.outbox_entry(kind, format!("{said} {channel}"), data).await;
-        Ok(NotificationsTested { class, channel, sent, queued, error })
     }
 
     /// The block was written, or taken out (`configuration.rs`), by `by`:
@@ -759,6 +788,7 @@ impl L4Service<'_> {
             again.retain_mut(|m| route::try_again(m));
             self.state.outbox.store.write(again).await?;
         }
+        self.report_again().await?;
         self.state.outbox.wake.notify_one();
         Ok(())
     }
@@ -767,6 +797,7 @@ impl L4Service<'_> {
     /// an earlier one left open is settled; with nothing left, nothing is
     /// written.
     pub(crate) async fn outbox_off(&self, now: DateTime<Utc>) -> Result<()> {
+        self.report_off(now).await?;
         let _edit = self.state.outbox.edit.lock().await;
         let mut open = self.state.outbox.store.known(now).await?;
         open.retain(OwnerMessage::is_open);
@@ -781,6 +812,6 @@ impl L4Service<'_> {
         for way in ways {
             self.wiring.l3().port().withdraw(&way.channel, &way.delivery).await?;
         }
-        Ok(())
+        self.state.outbox.store.turned_off().await
     }
 }

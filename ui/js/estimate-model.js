@@ -60,10 +60,19 @@ export function originText(origin) {
 /// so that saving another field does not turn the estimate into one somebody gave.
 export function readEstimate(boxes, before, editing) {
   const text = (v) => String(v ?? "").trim();
-  const range = ["low", "high"].some((k) => text(boxes[k]));
-  const same = before && ["expected", "low", "high", "costLow", "cost", "costHigh"].every((k) => text(boxes[k]) === text(before[k]));
+  const untouched = (...keys) => before && keys.every((k) => text(boxes[k]) === text(before[k]));
+  const same = untouched("expected", "low", "high", "costLow", "cost", "costHigh");
   const nothing = { estimate_seconds: null, estimate: null };
-  if (same && text(boxes.expected)) return editing ? nothing : { ...nothing, estimate_auto: true };
+  // A finished task from before every task had one is edited without one.
+  if (same && editing) return nothing;
+  if (same && text(boxes.expected)) return { ...nothing, estimate_auto: true };
+  // Somebody corrects the time and never opened the range behind it: the range
+  // was the old value's, and the daemon makes one around the new. So was a
+  // proposal's cost; a task's own stays.
+  boxes = { ...boxes };
+  if (!untouched("expected") && untouched("low", "high")) boxes.low = boxes.high = "";
+  if (!editing && !untouched("expected") && untouched("costLow", "cost", "costHigh")) boxes.costLow = boxes.cost = boxes.costHigh = "";
+  const range = ["low", "high"].some((k) => text(boxes[k]));
   if (!text(boxes.expected)) {
     throw new Error("Say how long this will take, such as 40m: every task has an estimate.");
   }

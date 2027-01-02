@@ -98,6 +98,11 @@ async fn a_task_somebody_asks_for_is_refused_without_an_estimate_and_the_answer_
     };
     let Payload::EstimateProposal { proposal } = ask(&engine, query(None)).await.unwrap() else { panic!() };
     assert_eq!((proposal.samples, proposal.estimate.unwrap().time.expected), (5, 1));
+    // That another agent was quick says nothing about this one.
+    let scripts = NewTask { agent: Some("script".into()), ..new("for the script") };
+    let refused = ask(&engine, Request::TaskCreate(scripts.clone())).await.unwrap_err();
+    assert!(refused.contains("The table says") && !refused.contains("from 5 tasks"), "{refused}");
+    assert_eq!(from(&engine.l4_service().create(scripts).await.unwrap()), EstimateFrom::Table);
 
     let auto = NewTask { estimate_auto: true, ..new("auto") };
     let Payload::Task { task } = ask(&engine, Request::TaskCreate(auto)).await.unwrap() else { panic!() };
@@ -298,13 +303,28 @@ async fn an_agent_confirms_a_table_value_with_its_own_and_both_are_kept() {
 #[tokio::test]
 async fn a_run_never_fails_over_its_estimate() {
     let engine = engine();
-    // Asked once. An agent that does not understand may go on without.
+    // Asked once. An agent that does not understand may go on without, or not answer at all: the report that was refused
+    // counts, so no watchdog takes the run for one nobody took on.
     let run = dispatched(&engine, "stubborn", "thinker", "pi").await;
     reported(&engine, &run, None).await.unwrap_err();
+    assert_eq!(engine.l4.store.get_run(&run.id).await.unwrap().unwrap().status, RunStatus::Running);
     assert_eq!(reported(&engine, &run, None).await.unwrap().status, RunStatus::Running);
     // A script has nothing to say, and is never asked.
     let run = dispatched(&engine, "script", "script", "shell").await;
     assert_eq!(reported(&engine, &run, None).await.unwrap().status, RunStatus::Running);
+}
+
+/// A forecast is made before the work, so one that comes with the result is none.
+#[tokio::test]
+async fn an_estimate_after_the_first_report_is_not_taken() {
+    let engine = engine();
+    let given = engine.l4_service().create(NewTask { estimate_seconds: Some(600), ..new("given") }).await.unwrap();
+    let run = run_of(&engine, &given, "pi").await;
+    assert_eq!(reported(&engine, &run, None).await.unwrap().agent_estimate, None, "nobody asks where there is a value");
+    let late = reported(&engine, &run, Some(3000)).await.unwrap();
+    assert_eq!(late.agent_estimate, None);
+    let journal = engine.l4.store.entries(&given.id, 50).await.unwrap();
+    assert!(journal.iter().any(|e| e.kind == "estimate" && e.message.contains("after the first report")), "and says so");
 }
 
 #[tokio::test]
