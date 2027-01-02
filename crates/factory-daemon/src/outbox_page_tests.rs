@@ -8,7 +8,7 @@ use crate::outbox_tests::{item, rig, rig_changed, rig_with, Rig};
 use chrono::{DateTime, Duration, Utc};
 use factory_process::operations::Action;
 use factory_process::owner_messages::manager::{Outcome, Undecided};
-use factory_process::owner_messages::{report, Class, State};
+use factory_process::owner_messages::{report, Class, OwnerMessage, State};
 use serde_json::{json, Value};
 
 /// No quiet hours and no set times: what is due is due at any hour, so these
@@ -176,9 +176,9 @@ async fn the_messages_are_newest_first_by_page_and_one_has_all_that_was_sent_of_
 async fn a_message_the_manager_had_stands_where_it_was_reported() {
     let rig = rig(ROUTES);
     rig.pass(&[item("meanwhile", Class::Urgent, "2026-11-02T09:30:00Z")], "2026-11-02T09:30:00Z").await;
-    let mut escalated = rig.message("meanwhile").await;
-    (escalated.id, escalated.item.key, escalated.created_at) = ("escalated".into(), "escalated".into(), "2026-11-02T09:00:00Z".parse().unwrap());
-    escalated.give_to_manager(escalated.created_at);
+    let first: DateTime<Utc> = "2026-11-02T09:00:00Z".parse().unwrap();
+    let mut escalated = OwnerMessage::new(item("escalated", Class::Question, "2026-11-02T09:00:00Z"), Class::Question, first);
+    escalated.give_to_manager(first);
     let over: DateTime<Utc> = "2026-11-02T10:00:00Z".parse().unwrap();
     escalated.end_turn(Outcome::Undecided { at: over, because: Undecided::TimeUp }, over);
     rig.engine.l4.outbox.store.write(vec![escalated]).await.unwrap();

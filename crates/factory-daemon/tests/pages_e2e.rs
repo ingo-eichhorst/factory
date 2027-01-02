@@ -593,7 +593,8 @@ fn the_notifications_page_changes_where_messages_go_and_loses_nothing_that_was_t
 
     let mut ui = open_view(&chrome, &daemon, "all/dash/notifications", "document.querySelector('.notif-off [data-do=start]')");
     // As the keyboard and the mouse do it: the events the browser sends.
-    let press = |ui: &mut Browser, what: &str| ui.evaluate(&format!("document.querySelector({what:?}).click()"));
+    // A button that is pressed has the focus, as it has with either of them.
+    let press = |ui: &mut Browser, what: &str| ui.evaluate(&format!("(() => {{ const el = document.querySelector({what:?}); el.focus(); el.click(); }})()"));
     let type_in = |ui: &mut Browser, id: &str, text: &str| {
         ui.evaluate(&format!(
             "(() => {{ const el = document.getElementById({id:?}); el.focus(); el.value = {text:?}; el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', {{ bubbles: true }})); }})()"
