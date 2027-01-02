@@ -196,7 +196,7 @@ What is kept of it is the declaration's choice:
 
 `times` is for an agent whose subjects are nobody's business: title, progress,
 question and result are dropped before anything is stored, journaled, published
-or logged, and what remains is "Direct work", when it began and ended, and how
+or logged, and what remains is the title "Work", when it began and ended, and how
 long it took. `off` keeps nothing, and the agent is not told of `factory work`.
 The setting is read on every call; the stricter of what held when the task was
 opened and what holds now counts. An agent that is already running learns of a

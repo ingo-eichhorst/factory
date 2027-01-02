@@ -412,6 +412,11 @@ mod tests {
         assert_eq!((report.total.runs, report.total.estimated_runs), (0, 0), "no dispatched run, and no estimate of one");
         assert_eq!(((report.daily[0].spent.cost_usd * 100.0).round(), report.daily[0].spent.direct.tasks), (320.0, 1));
 
+        let Response::Ok { data: Payload::TaskUsage { usage } } = engine.handle_request(Request::TaskUsage { id: task.clone() }).await else { panic!() };
+        assert_eq!((usage.total.direct.tasks, usage.total.runs, (usage.total.cost_usd * 100.0).round()), (1, 0, 200.0));
+        let time = usage.time_comparison.unwrap();
+        assert_eq!(time.actual, run_of(&engine, &task).await.direct.unwrap().worked_seconds, "working time, not time on the clock");
+
         let alone = Request::Costs { group_by: CostGroupBy::Agent, from: None, to: None, scope: None, direct: true };
         let Response::Ok { data: Payload::Costs { report } } = engine.handle_request(alone).await else { panic!() };
         assert_eq!(((report.total.cost_usd * 100.0).round(), report.total.standing.agents, report.rows.len()), (200.0, 0, 1));

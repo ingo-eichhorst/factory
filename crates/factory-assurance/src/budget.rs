@@ -88,7 +88,9 @@ pub fn assess(
     }
     let missing = spend.runs_unknown.saturating_add(spend.runs_cost_unknown);
     // A standing agent nobody could measure is spend as much as a run is (#467).
-    let standing = spend.standing.unknown.saturating_add(spend.standing.partial);
+    // What a task of its own (#476) used without anybody being able to say is
+    // among its own use, so only a lower bound leaves something out.
+    let standing = spend.standing.unknown.saturating_add(spend.standing.partial).saturating_add(spend.direct.partial);
     let incomplete = missing > 0 || spend.runs_partial > 0 || unattributed_runs > 0 || standing > 0;
     if spend.cost_usd > limit {
         out.state = State::Over;

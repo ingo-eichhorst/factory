@@ -34,11 +34,11 @@ export function spendRows(report) {
     const tokens = row.tokens || {};
     const tokenTotal = [tokens.input, tokens.output, tokens.cache_read, tokens.cache_write]
       .reduce((sum, count) => sum + (count || 0), 0);
-    const { runs, agents, all, unknown, costUnknown } = spendCounts(row);
+    const { runs, agents, tasks, all, unknown, costed } = spendCounts(row);
     return { ...row,
-      who: agents ? `${runs} + ${agents} standing` : `${runs}`,
+      who: [`${runs}`, tasks && `${tasks} direct`, agents && `${agents} standing`].filter(Boolean).join(" + "),
       name: row.label ? `${row.label} (${row.key})` : row.key,
-      cost: all > 0 && unknown + costUnknown >= all
+      cost: all > 0 && costed <= 0
         ? "unknown" : `${usd(row.cost_usd)} known`,
       tokenText: all > 0 && unknown >= all && !(agents && tokenTotal)
         ? "unknown" : `${tokenTotal.toLocaleString("en-US")} known`,
