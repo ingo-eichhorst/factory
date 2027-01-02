@@ -150,7 +150,8 @@ mod tests {
     fn they_say_what_became_of_the_tasks_and_how_much_work_had_one() {
         use RuntimeStatus::{Idle, Working};
         let changes = [
-            seen("a/b/keeper", Working, 0), seen("a/b/keeper", Idle, 60),
+            // It did nothing while the forgotten one was open.
+            seen("a/b/keeper", Idle, -210), seen("a/b/keeper", Working, 0), seen("a/b/keeper", Idle, 60),
             seen("a/b/keeper#2", Working, 0), seen("a/b/keeper#2", Idle, 20),
             seen("other/quiet", Working, 0), seen("other/quiet", Idle, 50),
             seen("run:x", Working, 0),
