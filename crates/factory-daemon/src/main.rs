@@ -95,6 +95,7 @@ mod resume;
 mod roles;
 mod scenarios;
 mod signposts;
+mod standing_usage;
 mod scheduler;
 mod secrets;
 mod service_observations;
@@ -373,6 +374,9 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     registry
         .knowledge(&factory.config.daemon.knowledge_provider)
         .context("daemon.knowledge_provider names a knowledge provider that is not registered")?;
+    registry
+        .observer(&factory.config.daemon.session_observer)
+        .context("daemon.session_observer names a session observer that is not registered")?;
 
     // A scope that names an engine nobody registered has to be a refusal now,
     // in front of whoever started the daemon. Falling back to the default
@@ -420,9 +424,11 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     let channel_ledger = factory_environment::channel_ledger::ChannelLedger::open(&factory.database_path())?;
     let channel_queue = factory_environment::channel_queue::ChannelQueue::open(&factory.database_path())?;
     let owner_messages = factory_process::owner_messages::store::OwnerMessageStore::open(&factory.database_path())?;
+    let standing_usage = factory_process::standing_usage::store::StandingUsageStore::open(&factory.database_path())?;
     let engine = Arc::new(
         Engine::new(factory.clone(), registry, store, factory_bin(), interface_names)
             .with_workflow_store(workflow_store)
+            .with_standing_usage_store(standing_usage)
             .with_bench_store(bench_store)
             .with_policy_store(policy_store)
             .with_suggestion_store(suggestion_store)
@@ -565,6 +571,9 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     // holds up the next message and nothing else. Without `notifications:` it
     // only waits.
     let owner_messages = tokio::spawn(owner_items::run(engine.clone(), shutdown_rx.clone()));
+    // What permanent agents use (`#467`). Its own loop, so that asking every
+    // session now and then is never the scheduler's to wait for.
+    let standing = tokio::spawn(standing_usage::run(engine.l4_spawner(), shutdown_rx.clone()));
 
     engine.shared.bus.publish(Event::DaemonStarted {
         at: chrono::Utc::now(),
@@ -611,6 +620,8 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     important_dates.abort();
     curation.abort();
     owner_messages.abort();
+    // After everything that can end a session of a standing agent.
+    standing_usage::finish(&engine.l4_spawner(), standing).await;
     engine.shared.registry.shutdown().await;
     Ok(())
 }

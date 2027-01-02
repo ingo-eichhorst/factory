@@ -393,13 +393,48 @@ port!(
     l3::liveness_provider
 );
 port!(
+    StandingAgentUsageFact,
+    crate::l3_service::ServiceProvider<'a>,
+    (u64, bool),
+    StandingAgentUsageFact,
+    l3::service_provider
+);
+port!(
+    SessionUsageFact,
+    factory_environment::observer::Provider,
+    factory_core::task::SessionRef,
+    SessionUsageFact,
+    l2::observer_provider
+);
+port!(
+    ObservedSessionsFact,
+    factory_environment::observer::Provider,
+    (),
+    ObservedSessionsFact,
+    l2::observer_provider
+);
+port!(
+    AccountStandingsFact,
+    factory_environment::observer::Provider,
+    (),
+    AccountStandingsFact,
+    l2::observer_provider
+);
+port!(
+    SessionAccessFact,
+    factory_environment::observer::Provider,
+    factory_core::task::SessionRef,
+    SessionAccessFact,
+    l2::observer_provider
+);
+port!(
     SessionStatusFact,
     factory_agents::runtime::StatusProvider<'a>,
     factory_kernel::SessionRef,
     SessionStatusFact,
     l3::session_status_provider
 );
-port!(EffectiveRoleFact, crate::l3_service::RoleProvider<'a>, (String, String), EffectiveRoleFact, l3::role_provider);
+port!(EffectiveRoleFact, crate::l3_service::ServiceProvider<'a>, (String, String), EffectiveRoleFact, l3::service_provider);
 port!(ScopeMemory, factory_agents::memory::Provider, String, ScopeMemory, l3::memory_provider);
 port!(
     HarnessVersionFact,
@@ -882,6 +917,11 @@ mod tests {
         registered::<EffectiveRoleFact>();
         registered::<StandingAgentObservationsFact>();
         registered::<StandingAgentActionsFact>();
+        registered::<StandingAgentUsageFact>();
+        registered::<SessionUsageFact>();
+        registered::<ObservedSessionsFact>();
+        registered::<AccountStandingsFact>();
+        registered::<SessionAccessFact>();
         registered::<SessionStatusFact>();
         registered::<HarnessVersionFact>();
         registered::<ScopeMemory>();

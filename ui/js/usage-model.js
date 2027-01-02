@@ -132,21 +132,51 @@ export function runUsageView(usage) {
   };
 }
 
+/// Who is in a row's sums: its runs, and the standing agents booked beside
+/// them (#467), whose own counters sit in `standing`.
+export function spendCounts(row) {
+  const standing = row?.standing || {};
+  const runs = row?.runs || 0;
+  const agents = standing.agents || 0;
+  const unknown = (row?.runs_unknown || 0) + (standing.unknown || 0);
+  const costUnknown = row?.runs_cost_unknown || 0;
+  const partial = (row?.runs_partial || 0) + (standing.partial || 0);
+  return { runs, agents, all: runs + agents, unknown, costUnknown, partial, costed: runs + agents - unknown - costUnknown };
+}
+
+/// `3 runs`, `2 standing agents`, or both.
+export function spendWho(row) {
+  const { runs, agents } = spendCounts(row);
+  const many = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
+  return [runs || !agents ? many(runs, "run") : null, agents ? many(agents, "standing agent") : null].filter(Boolean).join(" and ");
+}
+
+/// What the standing agents' part of a sum is missing, as notes.
+export function standingNotes(row) {
+  const standing = row?.standing || {};
+  const notes = [];
+  if (standing.unknown) notes.push(`${standing.unknown} standing unmeasured`);
+  if (standing.partial) notes.push(`${standing.partial} standing partial`);
+  return notes;
+}
+
 /// One line for a task's sum over its runs (`GET /api/tasks/{id}/usage`'s
-/// `total`), saying how many runs are not fully in it. `null` with no runs.
+/// `total`), or a cost report's, saying how much is not fully in it. `null`
+/// with nobody in it.
 export function taskUsageLine(total) {
-  if (!total || !total.runs) return null;
-  const runs = `${total.runs} run${total.runs === 1 ? "" : "s"}`;
+  const counts = spendCounts(total);
+  if (!counts.all) return null;
+  const runs = spendWho(total);
   const missing = [];
   if (total.runs_unknown) missing.push(`${total.runs_unknown} unmeasured`);
   if (total.runs_cost_unknown) missing.push(`${total.runs_cost_unknown} without a cost`);
   if (total.runs_partial) missing.push(`${total.runs_partial} partial`);
+  missing.push(...standingNotes(total));
   const tokens = total.tokens || {};
   const sum = (tokens.input || 0) + (tokens.output || 0) + (tokens.cache_read || 0) + (tokens.cache_write || 0);
-  if (total.runs_unknown === total.runs) return `All ${runs}: usage unknown`;
-  // A sum over no costed run is not $0.00.
-  const costed = total.runs - (total.runs_unknown || 0) - (total.runs_cost_unknown || 0);
-  return `All ${runs}: ${fmtTokens(sum)} tokens · ${costed ? fmtUsd(total.cost_usd) : "?"}${missing.length ? ` (not in the sum: ${missing.join(", ")})` : ""}`;
+  if (counts.unknown === counts.all && !sum) return `All ${runs}: usage unknown`;
+  // A sum over nothing costed is not $0.00.
+  return `All ${runs}: ${fmtTokens(sum)} tokens · ${counts.costed ? fmtUsd(total.cost_usd) : "?"}${missing.length ? ` (not in the sum: ${missing.join(", ")})` : ""}`;
 }
 
 /// A row's (or a report's own `total`'s) cost figure alone -- the same
@@ -163,10 +193,10 @@ export function taskUsageLine(total) {
 /// still partial reads the same figure `taskUsageLine` would sum, prefixed
 /// `≥` -- a lower bound, not the whole story.
 export function costFigure(row) {
-  if (!row?.runs) return { text: "—", hasCost: false };
-  if (row.runs_unknown === row.runs) return { text: "unknown", hasCost: false };
-  const costed = row.runs - (row.runs_unknown || 0) - (row.runs_cost_unknown || 0);
+  const { all, unknown, costUnknown, partial, costed } = spendCounts(row);
+  if (!all) return { text: "—", hasCost: false };
+  if (unknown === all) return { text: "unknown", hasCost: false };
   if (costed === 0) return { text: "?", hasCost: false };
-  const bounded = (row.runs_unknown || 0) > 0 || (row.runs_cost_unknown || 0) > 0 || (row.runs_partial || 0) > 0;
+  const bounded = unknown > 0 || costUnknown > 0 || partial > 0;
   return { text: `${bounded ? "≥ " : ""}${fmtUsd(row.cost_usd)}`, hasCost: true };
 }

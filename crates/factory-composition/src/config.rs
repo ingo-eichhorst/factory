@@ -1166,6 +1166,12 @@ pub struct DaemonConfig {
     /// scoped search only narrows the pages it may answer.
     #[serde(default = "default_knowledge_provider")]
     pub knowledge_provider: String,
+    /// Who says what the agent sessions on this host are doing and using
+    /// (#467): a session observer by name, or `none` to switch it off. What a
+    /// run used is unknown then, and nothing else changes. One for the whole
+    /// instance, since there is one host.
+    #[serde(default = "default_session_observer")]
+    pub session_observer: String,
     /// Interfaces the daemon mounts at startup.
     #[serde(default = "default_interfaces")]
     pub interfaces: Vec<InterfaceConfig>,
@@ -1367,6 +1373,9 @@ fn default_store() -> String {
 fn default_knowledge_provider() -> String {
     "keyword".into()
 }
+fn default_session_observer() -> String {
+    "herdr".into()
+}
 fn default_tick() -> u64 {
     5
 }
@@ -1416,6 +1425,7 @@ impl Default for DaemonConfig {
         Self {
             task_store: default_store(),
             knowledge_provider: default_knowledge_provider(),
+            session_observer: default_session_observer(),
             interfaces: default_interfaces(),
             tick_seconds: default_tick(),
             task_timeout_seconds: default_task_timeout(),
@@ -1610,6 +1620,17 @@ impl Infrastructure {
             .iter()
             .find(|p| p.harnesses.iter().any(|h| h == &agent.harness))
             .map(|p| (p, ProviderVia::Harness))
+    }
+
+    /// The name of the provider account an agent's use is on when it runs on
+    /// `harness`: its declaration's own, or the one that lists the harness.
+    pub fn provider_account(&self, declared: Option<&ScopeAgent>, harness: &str) -> Option<String> {
+        let declared = declared.map(|agent| ScopeAgent { harness: harness.to_string(), ..agent.clone() });
+        declared
+            .as_ref()
+            .and_then(|agent| self.provider_for(agent).map(|(provider, _)| provider))
+            .or_else(|| self.providers.iter().find(|p| p.harnesses.iter().any(|h| h == harness)))
+            .map(|provider| provider.name.clone())
     }
 
     /// The load-time refusals that concern the provider list alone:

@@ -293,6 +293,9 @@ impl Engine {
                 changes: Default::default(),
                 standing_cursor: Default::default(),
                 actions_cursor: Default::default(),
+                standing_usage_cursor: Default::default(),
+                standing_usage: factory_process::standing_usage::store::StandingUsageStore::in_memory()
+                    .expect("an in-memory standing usage store should open"),
                 workflows: crate::workflows::WorkflowStore::in_memory()
                     .expect("an in-memory workflow store should open"),
                 workflow_edit: tokio::sync::Mutex::new(()),
@@ -2515,6 +2518,7 @@ mod tests {
                             resets_at: Some(resets_at.clone()),
                         }],
                     }),
+                    digest: None,
                     unavailable: Default::default(),
                 }],
             }),

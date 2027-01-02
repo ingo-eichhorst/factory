@@ -263,6 +263,11 @@ fn old_agent_and_runtime_paths_are_canonical_l3_and_l0_types() {
     let old: Option<&dyn factory_core::adapter::AgentRuntime> = None;
     let canonical: Option<&dyn factory_agents::runtime::AgentRuntime> = old;
     assert!(canonical.is_none());
+    let old: Option<&dyn factory_core::adapter::Observer> = None;
+    let canonical: Option<&dyn factory_environment::observer::Observer> = old;
+    assert!(canonical.is_none());
+    let moved: factory_kernel::session_usage::SessionUsage = usage;
+    assert!(moved.sessions.is_empty());
 }
 
 #[test]

@@ -149,6 +149,13 @@ pub struct AgentSession {
     /// start has none until something is said in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// The conversation this session was started on, when it was brought
+    /// back on one. What that had used before is not this session's (#467).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<String>,
+    /// The AI account its harness was on when this session was started (#467).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_account: Option<String>,
     pub started_at: DateTime<Utc>,
     pub last_seen_at: DateTime<Utc>,
 }
@@ -291,6 +298,8 @@ impl AgentSession {
             stopped_by: None,
             stopped_at: None,
             conversation: None,
+            resumed: None,
+            provider_account: None,
             declared: true,
             error: None,
             started_at: now,
@@ -318,6 +327,8 @@ pub enum KeptUp {
     Blocked,
     /// A person has its terminal open in Factory or typed at it a moment ago.
     Attached,
+    /// Its agent was scaled up again while it was being taken away.
+    Wanted,
 }
 
 impl KeptUp {
@@ -326,6 +337,7 @@ impl KeptUp {
             Self::Working => "working",
             Self::Blocked => "blocked",
             Self::Attached => "attached",
+            Self::Wanted => "wanted",
         }
     }
 
@@ -334,6 +346,7 @@ impl KeptUp {
             Self::Working => "it is working",
             Self::Blocked => "it is waiting on an answer",
             Self::Attached => "a person is attached to it",
+            Self::Wanted => "its agent was scaled up again",
         }
     }
 }

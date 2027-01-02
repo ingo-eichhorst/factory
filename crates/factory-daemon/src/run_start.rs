@@ -256,19 +256,7 @@ impl L4Service<'_> {
         // sitting at an HTTP 400 on its first turn.
         self.wiring.l3().port().preflight(&task.scope, &agent_name, &adapter_name).await?;
         let factory = self.wiring.snapshot();
-        let provider_account = declaration
-            .as_ref()
-            .and_then(|declared| factory.config.infrastructure.provider_for(declared))
-            .map(|(provider, _)| provider.name.clone())
-            .or_else(|| {
-                factory
-                    .config
-                    .infrastructure
-                    .providers
-                    .iter()
-                    .find(|provider| provider.harnesses.iter().any(|harness| harness == &adapter_name))
-                    .map(|provider| provider.name.clone())
-            });
+        let provider_account = factory.config.infrastructure.provider_account(declaration.as_ref(), &adapter_name);
         let scope_path = factory.scope_path(&task.scope)?;
         if !scope_path.is_dir() {
             return Err(FactoryError::BadRequest(format!(

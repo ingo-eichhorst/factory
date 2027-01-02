@@ -75,13 +75,14 @@ impl L3Service<'_> {
     }
 }
 
-/// L3's provider for `EffectiveRoleFact`: the role an agent runs under right now.
-pub(crate) struct RoleProvider<'a>(pub(crate) L3Service<'a>);
-impl factory_kernel::FactProvider for RoleProvider<'_> {
+/// The provider of what L3's service works out when it is asked: the role an agent runs under right now, and
+/// what standing agents used (#467).
+pub(crate) struct ServiceProvider<'a>(pub(crate) L3Service<'a>);
+impl factory_kernel::FactProvider for ServiceProvider<'_> {
     type Level = factory_kernel::L3;
 }
 #[async_trait::async_trait]
-impl factory_kernel::Provide<factory_kernel::EffectiveRoleFact> for RoleProvider<'_> {
+impl factory_kernel::Provide<factory_kernel::EffectiveRoleFact> for ServiceProvider<'_> {
     type Query = (String, String);
     type Value = factory_kernel::EffectiveRoleFact;
     type Error = factory_core::error::FactoryError;
@@ -100,6 +101,8 @@ impl factory_kernel::Provide<factory_kernel::EffectiveRoleFact> for RoleProvider
 pub(crate) struct LivenessLog {
     inner: std::sync::Mutex<(u64, std::collections::VecDeque<(u64, factory_kernel::StandingAgentObservation)>)>,
     actions: std::sync::Mutex<(u64, std::collections::VecDeque<(u64, factory_kernel::StandingAgentAction)>)>,
+    /// The last reading of each session L3 ended or found gone (#467), read the same way for the cost ledger.
+    last_usage: std::sync::Mutex<(u64, std::collections::VecDeque<(u64, factory_kernel::StandingAgentUsage)>)>,
 }
 
 /// More than a busy day of ticks; a reader away for longer than this misses only the oldest observations.
@@ -147,6 +150,25 @@ impl LivenessLog {
         let guard = self.actions.lock().unwrap_or_else(|p| p.into_inner());
         let asked = guard.1.iter().filter(|(seq, _)| *seq > cursor).map(|(_, a)| a.clone()).collect();
         (asked, guard.0)
+    }
+}
+
+impl LivenessLog {
+    pub(crate) fn push_last_usage(&self, reading: factory_kernel::StandingAgentUsage) {
+        let mut guard = self.last_usage.lock().unwrap_or_else(|p| p.into_inner());
+        guard.0 += 1;
+        let seq = guard.0;
+        guard.1.push_back((seq, reading));
+        while guard.1.len() > ACTION_LOG_CAPACITY {
+            guard.1.pop_front();
+        }
+    }
+
+    /// Every last reading after `cursor`, and the cursor to read from next.
+    pub(crate) fn last_usage_since(&self, cursor: u64) -> (Vec<factory_kernel::StandingAgentUsage>, u64) {
+        let guard = self.last_usage.lock().unwrap_or_else(|p| p.into_inner());
+        let read = guard.1.iter().filter(|(seq, _)| *seq > cursor).map(|(_, r)| r.clone()).collect();
+        (read, guard.0)
     }
 }
 
@@ -288,6 +310,21 @@ impl factory_kernel::Provide<factory_kernel::StandingAgentActionsFact> for Liven
     async fn get(&self, cursor: &u64) -> factory_core::error::Result<Self::Value> {
         let (actions, next) = self.0.actions_since(*cursor);
         Ok(factory_kernel::StandingAgentActionsFact { actions, next })
+    }
+}
+
+#[async_trait::async_trait]
+impl factory_kernel::Provide<factory_kernel::StandingAgentUsageFact> for ServiceProvider<'_> {
+    type Query = (u64, bool);
+    type Value = factory_kernel::StandingAgentUsageFact;
+    type Error = factory_core::error::FactoryError;
+    async fn get(&self, (cursor, ask_live): &(u64, bool)) -> factory_core::error::Result<Self::Value> {
+        let live = if *ask_live { self.0.live_usage().await } else { Vec::new() };
+        // After the live ones, so a session ended while they were read is in here as well.
+        let (mut readings, next) = self.0.state.liveness.last_usage_since(*cursor);
+        readings.extend(live);
+        readings.sort_by_key(|reading| reading.at);
+        Ok(factory_kernel::StandingAgentUsageFact { readings, next })
     }
 }
 

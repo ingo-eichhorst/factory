@@ -1,4 +1,6 @@
 //! L6 Budget shaping only. Verdicts belong to the daemon; no price guesses.
+import { spendCounts, standingNotes } from "./usage-model.js";
+
 export const GROUPS = [
   ["scope", "Scope"], ["agent", "Agent"], ["issue", "Issue"],
   ["workflow", "Workflow"], ["provider", "Provider account"],
@@ -21,6 +23,8 @@ export function uncertainty(row, unattributed = 0) {
   if (row.runs_partial) notes.push(`${row.runs_partial} partial`);
   if (row.runs_cost_unknown) notes.push(`${row.runs_cost_unknown} without USD cost`);
   if (row.runs_tokens_incomplete) notes.push(`${row.runs_tokens_incomplete} with incomplete tokens`);
+  notes.push(...standingNotes(row));
+  if (row.standing?.tokens_incomplete) notes.push(`${row.standing.tokens_incomplete} standing with incomplete tokens`);
   if (unattributed) notes.push(`${unattributed} unattributed (scope unknown)`);
   return notes.join(" · ");
 }
@@ -30,25 +34,32 @@ export function spendRows(report) {
     const tokens = row.tokens || {};
     const tokenTotal = [tokens.input, tokens.output, tokens.cache_read, tokens.cache_write]
       .reduce((sum, count) => sum + (count || 0), 0);
+    const { runs, agents, all, unknown, costUnknown } = spendCounts(row);
     return { ...row,
+      who: agents ? `${runs} + ${agents} standing` : `${runs}`,
       name: row.label ? `${row.label} (${row.key})` : row.key,
-      cost: row.runs > 0 && row.runs_unknown + row.runs_cost_unknown >= row.runs
+      cost: all > 0 && unknown + costUnknown >= all
         ? "unknown" : `${usd(row.cost_usd)} known`,
-      tokenText: row.runs > 0 && row.runs_unknown >= row.runs
+      tokenText: all > 0 && unknown >= all && !(agents && tokenTotal)
         ? "unknown" : `${tokenTotal.toLocaleString("en-US")} known`,
       uncertainty: uncertainty(row),
     };
   });
 }
 
+/// A scope with no limit in which nobody ran and no standing agent was read.
+export function isIdle(raw) {
+  return raw.monthly_usd == null && !spendCounts(raw.spent).all;
+}
+
 export function budgetCard(card) {
   const a = card.assessment;
   const spent = card.spent || {};
-  const runs = spent.runs || 0;
   // Nothing measured is "unknown", never a known $0.00; part measured says so.
-  const unmeasured = (spent.runs_unknown || 0) + (spent.runs_cost_unknown || 0);
-  const spentText = runs > 0 && unmeasured >= runs ? "unknown"
-    : unmeasured || spent.runs_partial ? `${usd(spent.cost_usd)} known` : usd(spent.cost_usd);
+  const { all, unknown, costUnknown, partial } = spendCounts(spent);
+  const unmeasured = unknown + costUnknown;
+  const spentText = all > 0 && unmeasured >= all ? "unknown"
+    : unmeasured || partial ? `${usd(spent.cost_usd)} known` : usd(spent.cost_usd);
   return { ...card,
     spentText,
     spentNote: uncertainty(spent, card.unattributed_runs),

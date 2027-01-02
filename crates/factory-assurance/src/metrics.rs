@@ -377,7 +377,7 @@ fn time_to_recover_p50_def() -> MetricDef {
 /// The cost metrics' shared source (#117): each run's usage, measured by
 /// the agent runtime and mirrored on the run.
 const USAGE_SOURCE: &str =
-    "each run's usage (Run.usage, from AgentRuntime::usage snapshots) over runs that ended in the trailing 28 days \
+    "each run's usage (Run.usage, from the session observer's snapshots) over runs that ended in the trailing 28 days \
      (usage::usage_metric over TaskStore::runs_between)";
 
 fn unit_cost_def() -> MetricDef {
@@ -414,11 +414,11 @@ fn cost_week_def() -> MetricDef {
     fixed(
         "cost_week",
         "Cost per week",
-        "Known API-equivalent USD spent over runs started in the trailing 7 days -- \
-         Engine::spend's own window (runs started, not ended), not unit_cost/tokens_per_run's \
-         rule. No value, with a reason naming the known sum and the counts, when any run in the \
-         window is unknown, cost-unknown or partial: a lower bound must never read as the whole \
-         truth.",
+        "Known API-equivalent USD spent over runs started, and by standing agents, in the \
+         trailing 7 days -- Engine::spend's own window (runs started, not ended), not \
+         unit_cost/tokens_per_run's rule. No value, with a reason naming the known sum and the \
+         counts, when any run or standing agent in the window is unknown, cost-unknown or \
+         partial: a lower bound must never read as the whole truth.",
         Unit::Usd,
         Better::Lower,
         "Engine::spend over runs started in the trailing 7 days (TaskStore::runs_between)",

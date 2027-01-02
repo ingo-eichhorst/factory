@@ -1106,8 +1106,8 @@ impl<'a, P: Ports> Service<'a, P> {
         })
     }
 
-    /// `cost_week` (#164): `spend`'s own known sum over runs
-    /// started in the trailing window -- `window`'s own days when given, 7
+    /// `cost_week` (#164): `spend`'s own known sum over runs started, and
+    /// what standing agents used (#467), in the trailing window -- `window`'s own days when given, 7
     /// otherwise, an unnormalised sum either way (`throughput_week`'s own
     /// rule for an explicit window). `spend`, not the `needs_runs`
     /// prefetch: there is exactly one path to a spend figure, and this is
@@ -1143,7 +1143,8 @@ impl<'a, P: Ports> Service<'a, P> {
         } else {
             0
         };
-        if unmeasured > 0 || lower_bound > 0 || unattributed > 0 {
+        let standing = total.standing.unknown + total.standing.partial;
+        if unmeasured > 0 || lower_bound > 0 || unattributed > 0 || standing > 0 {
             let known_runs = total
                 .runs
                 .saturating_sub(unmeasured)
@@ -1154,7 +1155,8 @@ impl<'a, P: Ports> Service<'a, P> {
                 as_of: now,
                 reason: Some(format!(
                     "${:.2} known over {known_runs} of {} runs started in the trailing {days} days; \
-                     {unmeasured} unmeasured, {lower_bound} a lower bound, {unattributed} unattributed -- see factory cost --since {days}d",
+                     {unmeasured} unmeasured, {lower_bound} a lower bound, {unattributed} unattributed, \
+                     {standing} standing agents not fully measured -- see factory cost --since {days}d",
                     total.cost_usd, total.runs,
                 )),
             });

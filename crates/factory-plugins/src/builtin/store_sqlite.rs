@@ -1119,6 +1119,21 @@ impl TaskStore for SqliteStore {
         .await
     }
 
+    async fn runs_that_read(&self, conversation: &str, since: Option<DateTime<Utc>>) -> Result<Vec<String>> {
+        // As serde writes it into `data`. `at` first: it spares reading the
+        // document of every snapshot that is too old to matter.
+        let named = format!("\"session_id\":{}", serde_json::to_string(conversation).map_err(adapter_err)?);
+        let since = since.map(|at| at.to_rfc3339()).unwrap_or_default();
+        self.with_conn(move |conn| {
+            let mut stmt = conn
+                .prepare("SELECT run_id FROM run_usage WHERE at >= ?1 AND instr(data, ?2) > 0 GROUP BY run_id ORDER BY MIN(seq)")
+                .map_err(adapter_err)?;
+            let ids = stmt.query_map(params![since, named], |row| row.get(0)).map_err(adapter_err)?;
+            ids.collect::<std::result::Result<Vec<String>, _>>().map_err(adapter_err)
+        })
+        .await
+    }
+
     async fn append_status(&self, change: &StatusChange) -> Result<()> {
         let (subject, scope, agent) = (
             change.subject.clone(),
