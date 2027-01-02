@@ -148,11 +148,12 @@ fn from_exception(e: &Exception, question: Option<&Question>) -> Option<OwnerIte
         ExceptionKind::Aging => (format!("aging:{run}"), named.to_string(), task_href()),
         ExceptionKind::SuspectedStuck => (format!("suspected_stuck:{run}"), named.to_string(), task_href()),
         ExceptionKind::ScheduleLate => (format!("schedule_late:{task}:{}", slot(e.slot.unwrap_or(e.since))), named.to_string(), task_href()),
-        // By the day and not by the slot: the queue looks a day back, so for
-        // a task that passes over every other slot the first one it still
-        // sees moves along, and each step would be news.
+        // By the day the newest gap was recorded: the entry stays until the
+        // schedule works again (#492), and one that missed slots on another
+        // day is news. By the day and not by the gap, as a task may pass over
+        // every other slot.
         ExceptionKind::ScheduleMissed => {
-            (format!("schedule_missed:{task}:{}", e.slot.unwrap_or(e.since).format("%Y-%m-%d")), named.to_string(), task_href())
+            (format!("schedule_missed:{task}:{}", e.since.format("%Y-%m-%d")), named.to_string(), task_href())
         }
         ExceptionKind::LivenessLost => (format!("liveness_lost:{whose}"), format!("Agent {agent}"), agent_href()),
         ExceptionKind::HarnessUnhealthy => (format!("harness_unhealthy:{named}"), format!("Harness {agent}"), inbox_href(None)),
@@ -644,7 +645,7 @@ mod tests {
             ("aging", json!({ "run_id": "r1" }), "aging:r1"),
             ("suspected_stuck", json!({ "run_id": "r1" }), "suspected_stuck:r1"),
             ("schedule_late", json!({ "slot": "2026-11-02T08:30:00Z" }), "schedule_late:t1:2026-11-02T08:30Z"),
-            ("schedule_missed", json!({ "slot": "2026-11-02T08:30:00Z" }), "schedule_missed:t1:2026-11-02"),
+            ("schedule_missed", json!({ "slot": "2026-10-30T08:30:00Z", "since": "2026-11-02T08:30:00Z" }), "schedule_missed:t1:2026-11-02"),
             ("liveness_lost", json!({ "agent": "lead" }), "liveness_lost:demo/lead"),
             ("harness_unhealthy", json!({ "agent": "codex", "title": "codex-bin", "scope": null }), "harness_unhealthy:codex-bin"),
             ("sandbox_not_ready", json!({ "agent": "lead" }), "sandbox_not_ready:demo/lead"),

@@ -28,6 +28,13 @@ use std::sync::{Arc, Mutex};
 /// the operating history it was meant to recover.
 pub const SCHEMA_VERSION: i64 = 4;
 
+/// The rows `slot_gap_entries` reads, which an index of their own finds: they
+/// are few, and may be as old as the journal. The query has to say it word for
+/// word as the index does. The `CASE` keeps a row that is no JSON out of both,
+/// where `json_extract` alone would fail the index, and with it the start.
+const SLOT_GAP_ROWS: &str =
+    "CASE WHEN json_valid(data) THEN json_extract(data, '$.kind') END IN ('schedule_skipped', 'slots_seen')";
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS tasks (
     id          TEXT PRIMARY KEY,
@@ -254,6 +261,10 @@ impl SqliteStore {
         }
 
         conn.execute_batch(SCHEMA).map_err(adapter_err)?;
+        conn.execute_batch(&format!(
+            "CREATE INDEX IF NOT EXISTS entries_slot_gaps ON task_entries(seq) WHERE {SLOT_GAP_ROWS}"
+        ))
+        .map_err(adapter_err)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(adapter_err)?;
         Ok(())
@@ -1130,6 +1141,42 @@ impl TaskStore for SqliteStore {
         .await
     }
 
+    async fn slot_gap_entries(&self) -> Result<Vec<(String, TaskEntry)>> {
+        self.with_conn(move |conn| {
+            let sql = format!("SELECT task_id, data FROM task_entries WHERE {SLOT_GAP_ROWS} ORDER BY seq ASC");
+            let mut stmt = conn.prepare(&sql).map_err(adapter_err)?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(adapter_err)?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (task_id, data) = row.map_err(adapter_err)?;
+                out.push((task_id, decode(data)?));
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    /// Newest first, and no further than the first one that was kept.
+    async fn last_kept_slot(&self, task_id: &str, on_time: chrono::Duration) -> Result<Option<DateTime<Utc>>> {
+        let task_id = task_id.to_string();
+        self.with_conn(move |conn| {
+            let mut stmt = conn
+                .prepare("SELECT data FROM runs WHERE task_id = ?1 AND status = 'done' ORDER BY attempt DESC")
+                .map_err(adapter_err)?;
+            let rows = stmt.query_map(params![task_id], |r| r.get::<_, String>(0)).map_err(adapter_err)?;
+            for row in rows {
+                let run: Run = decode(row.map_err(adapter_err)?)?;
+                if let Some(slot) = factory_core::slot_gaps::last_kept_slot([&run], on_time) {
+                    return Ok(Some(slot));
+                }
+            }
+            Ok(None)
+        })
+        .await
+    }
+
     async fn runs_between(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Vec<Run>> {
         self.with_conn(move |conn| runs_in(conn, from, to, false)).await
     }
@@ -1877,6 +1924,52 @@ mod tests {
             "only the named kinds, only inside the window, oldest first"
         );
         assert!(store.entries_of_kinds(&[], now - chrono::Duration::days(1)).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn slot_gaps_are_found_by_their_own_index_however_old_they_are() {
+        use factory_core::slot_gaps::{SEEN_KIND, SKIPPED_KIND};
+        let store = SqliteStore::in_memory().unwrap();
+        let old = |kind: &str| TaskEntry { at: Utc::now() - chrono::Duration::days(400), ..TaskEntry::new("scheduler", kind, kind) };
+        for (task, kind) in [("a", SKIPPED_KIND), ("a", "transcript"), ("b", SKIPPED_KIND), ("a", SEEN_KIND)] {
+            store.append_entry(task, &old(kind)).await.unwrap();
+        }
+        let plan = store
+            .with_conn(|conn| {
+                // A row nobody can read must fail neither the index nor the query.
+                conn.execute("INSERT INTO task_entries (task_id, at, data) VALUES ('a', '', 'not json')", []).map_err(adapter_err)?;
+                conn.query_row(&format!("EXPLAIN QUERY PLAN SELECT data FROM task_entries WHERE {SLOT_GAP_ROWS} ORDER BY seq"), [], |r| r.get::<_, String>(3))
+                    .map_err(adapter_err)
+            })
+            .await
+            .unwrap();
+        assert!(plan.contains("entries_slot_gaps"), "{plan}");
+        let found: Vec<_> = store.slot_gap_entries().await.unwrap().into_iter().map(|(task, e)| (task, e.kind)).collect();
+        assert_eq!(found, [("a".into(), SKIPPED_KIND.to_string()), ("b".into(), SKIPPED_KIND.into()), ("a".into(), SEEN_KIND.into())]);
+    }
+
+    #[tokio::test]
+    async fn the_last_kept_slot_is_found_behind_any_number_of_runs_that_kept_none() {
+        let store = SqliteStore::in_memory().unwrap();
+        let on_time = chrono::Duration::seconds(120);
+        let run = async |task: &str, late: i64, status| {
+            let at = Utc::now();
+            let new = NewRun { scheduled_for: Some(at - chrono::Duration::seconds(late)), ..sample_new_run(task) };
+            let run = store.create_run(&new).await.unwrap();
+            store.update_run(&run.id, &RunPatch { status: Some(status), ended_at: Some(at), ..Default::default() }).await.unwrap();
+            new.scheduled_for.unwrap()
+        };
+        store.create(&sample_task("t")).await.unwrap();
+        store.create(&sample_task("other")).await.unwrap();
+        run("t", 5, RunStatus::Done).await;
+        let kept = run("t", 5, RunStatus::Done).await;
+        assert_eq!(store.last_kept_slot("t", on_time).await.unwrap(), Some(kept), "the newest of them");
+        for _ in 0..20 {
+            run("t", 5, RunStatus::Failed).await;
+            run("t", 600, RunStatus::Done).await;
+        }
+        assert_eq!(store.last_kept_slot("t", on_time).await.unwrap(), Some(kept));
+        assert_eq!(store.last_kept_slot("other", on_time).await.unwrap(), None);
     }
 
     #[tokio::test]

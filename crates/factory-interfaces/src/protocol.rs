@@ -443,6 +443,18 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slot: Option<chrono::DateTime<chrono::Utc>>,
     },
+    /// `#492`: the owner has seen that this task missed slots. Its entry goes
+    /// from the attention queue and comes back only for a new gap; journaled
+    /// as `slots_seen`. `through`, when given, is the `since` of the entry the
+    /// caller was looking at: a gap recorded after it stays.
+    #[serde(rename = "task.slots_seen")]
+    TaskSlotsSeen {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        through: Option<chrono::DateTime<chrono::Utc>>,
+    },
     #[serde(rename = "task.report")]
     TaskReport { id: String, report: TaskReport },
     #[serde(rename = "task.attach")]
@@ -1922,6 +1934,7 @@ impl Request {
             Request::TaskClose { .. } |
             Request::TaskReopen { .. } |
             Request::TaskSkipNext { .. } |
+            Request::TaskSlotsSeen { .. } |
             Request::TaskReport { .. } |
             Request::Notify { .. } |
             Request::NotifyOwner { .. } |

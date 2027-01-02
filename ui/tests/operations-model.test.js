@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import {
   STAGES,
   actionReady,
+  workedNow,
   actionRequest,
   canBeRule,
   agingByScope,
@@ -31,6 +32,7 @@ import {
   jitter,
   kindLabel,
   logScale,
+  missedText,
   multipleGeometry,
   MULTIPLES,
   readSeen,
@@ -49,6 +51,7 @@ import {
   capGroups,
   groupByReason,
   reasonKey,
+  entryOf,
 } from "../js/operations-model.js";
 
 // A real `GET /api/operations?window=7d` answer, captured from a throwaway
@@ -147,6 +150,11 @@ test("each action goes to its slice-2 route with the reason in the body", () => 
   assert.deepEqual(actionRequest("skip_next", row, {}), { path: "/api/tasks/t%201/skip-next", method: "POST", body: { slot: "2026-09-26T00:00:00Z" } },
     "the slot the person was shown, so a schedule that moved on is refused");
   assert.deepEqual(actionRequest("skip_next", { task_id: "t" }, { reason: "x" }).body, { reason: "x" });
+  const missed = { task_id: "t 1", since: "2026-09-25T06:35:00Z" };
+  assert.deepEqual(actionRequest("mark_seen", missed, { reason: "moved" }),
+    { path: "/api/tasks/t%201/slots-seen", method: "POST", body: { reason: "moved", through: "2026-09-25T06:35:00Z" } }, "only what was shown");
+  assert.deepEqual(actionRequest("mark_seen", { task_id: "t", skipped_at: missed.since }, {}).body, { through: missed.since }, "and the same from the schedule's row");
+  assert.deepEqual(actionRequest("mark_seen", { task_id: "t" }, {}).body, {});
   assert.deepEqual(actionRequest("pause_schedule", row, { reason: "freeze" }), { path: "/api/tasks/t%201", method: "PATCH", body: { schedule_paused: true, reason: "freeze" } });
   assert.deepEqual(actionRequest("resume_schedule", row, {}).body, { schedule_paused: false });
   assert.deepEqual(actionRequest("answer", row, { text: "yes", reason: "asked" }), { path: "/api/tasks/t%201/answer", method: "POST", body: { text: "yes", reason: "asked" } });
@@ -324,6 +332,19 @@ test("the CFD stacks cumulative finished, then in progress, then waiting", () =>
   assert.equal(cfdGeometry(REPORT.health.current.days).stacks.length, 7);
 });
 
+test("an act in the Inbox lands on the row it was pressed in", () => {
+  const since = "2026-09-25T06:35:00Z";
+  const a = { kind: "schedule_missed", task_id: "a", since };
+  const b = { kind: "schedule_missed", task_id: "b", since };
+  const late = { kind: "schedule_late", task_id: "b", since };
+  const run = { kind: "blocked", task_id: "b", run_id: "r1", since };
+  const items = [{ kind: "harness_unhealthy", title: "x", since }, a, late, b, run];
+  for (const row of items) assert.equal(entryOf(items, { run: row.run_id, key: exceptionKey(row) }), row, row.kind);
+  assert.equal(entryOf(items, { run: "r1", key: "drawn before its reason changed" }), run, "a run is itself whatever its key");
+  assert.equal(entryOf(items, { key: exceptionKey({ ...a, since: "2026-09-26T06:35:00Z" }) }), undefined, "gone, so nothing is pressed");
+  assert.equal(entryOf(items, undefined), undefined);
+});
+
 // --------------------------------------------------------------- schedules
 
 test("schedules sort late, missed, paused, then by next slot, with the zone named", () => {
@@ -334,6 +355,25 @@ test("schedules sort late, missed, paused, then by next slot, with the zone name
   assert.equal(rows[0].next, "2026-09-26 00:00 UTC");
   assert.deepEqual(scheduleActions({ state: "paused" }), ["resume_schedule"]);
   assert.deepEqual(scheduleActions({ state: "late" }), ["run_now", "skip_next", "pause_schedule"]);
+  assert.deepEqual(scheduleActions({ state: "missed" }), ["run_now", "mark_seen", "skip_next", "pause_schedule"]);
+});
+
+test("what a schedule missed is said with its last slot, over or not", () => {
+  const time = (iso) => `at ${iso.slice(11, 16)}`;
+  const missed = { count: 5, first: "2026-09-25T02:00:00Z", last: "2026-09-25T06:00:00Z" };
+  assert.equal(missedText(missed, time), "5 slots missed, the last at 06:00");
+  assert.equal(missedText({ ...missed, count: 1 }, time), "1 slot missed, at 06:00");
+  assert.equal(missedText(undefined, time), "");
+});
+
+test("a dot stands at the time its run worked, which stops while it is blocked", () => {
+  assert.equal(workedNow({ stage: "running", age_s: 9000, worked_s: 3600 }, 60), 3660);
+  assert.equal(workedNow({ stage: "blocked", age_s: 9000, worked_s: 3600 }, 60), 3600);
+  assert.equal(workedNow({ stage: "queued", age_s: 30 }, 60), 90, "no run yet: only its age is known");
+  const waited = { run_id: "a", title: "a", stage: "blocked", age_s: 90000, worked_s: 600 };
+  const works = { run_id: "b", title: "b", stage: "running", age_s: 1200, worked_s: 1200 };
+  const { dots } = agingGeometry([waited, works], null, 0, { width: 100, height: 200 });
+  assert.ok(dots[0].cy > dots[1].cy, "a day of waiting does not put it above the one that worked longer");
 });
 
 test("blocked workflow nodes are read off the task list and narrowed by the rail", () => {

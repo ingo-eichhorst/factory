@@ -316,6 +316,7 @@ pub(super) fn router(engine: Arc<Engine>) -> Router {
         .route("/api/tasks/{id}/reopen", post(reopen_task))
         .route("/api/tasks/{id}/answer", post(answer_task))
         .route("/api/tasks/{id}/skip-next", post(skip_next_task))
+        .route("/api/tasks/{id}/slots-seen", post(slots_seen))
         .route("/api/tasks/{id}/report", post(report_task))
         .route("/api/tasks/{id}/suggest", post(suggest_task))
         .route("/api/tasks/{id}/entries", get(task_entries))
@@ -2524,6 +2525,33 @@ async fn skip_next_task(
     }
 }
 
+#[derive(serde::Deserialize, Default)]
+struct SeenBody {
+    #[serde(default)]
+    reason: Option<String>,
+    /// The `since` of the entry the caller was shown; see `Request::TaskSlotsSeen`.
+    #[serde(default)]
+    through: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// `POST /api/tasks/{id}/slots-seen` -- its missed slots have been seen.
+/// Body `{reason?, through?}`, or none at all.
+async fn slots_seen(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> AxumResponse {
+    let parsed = if body.iter().all(u8::is_ascii_whitespace) {
+        Ok(SeenBody::default())
+    } else {
+        serde_json::from_slice::<SeenBody>(&body).map_err(|e| format!("not a slots-seen body: {e}"))
+    };
+    match parsed {
+        Ok(b) => run(&engine, Request::TaskSlotsSeen { id, reason: b.reason, through: b.through }).await,
+        Err(why) => refused(why),
+    }
+}
+
 /// `POST /api/tasks/{id}/report` -- `report.token` is the caller as well as
 /// the proof that the run is its own, so the report is the agent's, held to
 /// its role, and never the owner's.
@@ -4456,6 +4484,12 @@ pub(crate) mod tests {
         let (code, body) =
             call(addr, "POST", "/api/tasks/nope/skip-next", true, r#"{"reason":"r","slot":"2026-09-25T09:00:00Z"}"#).await;
         assert_eq!(code, 404, "{body}");
+        for body in ["", r#"{"reason":"r","through":"2026-09-25T09:00:00Z"}"#] {
+            let (code, body) = call(addr, "POST", "/api/tasks/nope/slots-seen", true, body).await;
+            assert_eq!(code, 404, "{body}");
+        }
+        let (code, body) = call(addr, "POST", "/api/tasks/nope/slots-seen", true, r#"{"through":"soon"}"#).await;
+        assert!(code == 400 && body.contains("not a slots-seen body"), "{code} {body}");
         let (_, body) = call(addr, "POST", "/api/tasks/nope/cancel", true, r#"{"reason":"r","run_id":"r1"}"#).await;
         assert!(body.contains("no run to cancel"), "a cancel naming its run reaches the engine: {body}");
         let (code, _) = call(addr, "POST", "/api/tasks/nope/cancel", true, r#"{"run_id":5}"#).await;

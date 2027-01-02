@@ -261,6 +261,12 @@ impl Engine {
                     task: self.l4_service().skip_next(&id, slot, &asked).await?,
                 })
             }
+            Request::TaskSlotsSeen { id, reason, through } => {
+                let asked = crate::operations::Asked::new(caller, reason);
+                Ok(Payload::Task {
+                    task: self.l4_service().slots_seen(&id, through, &asked).await?,
+                })
+            }
             Request::TaskDelete { id } => {
                 // A confirmed security report is CRA evidence (`#170`):
                 // checked before anything else touches the run or the row,

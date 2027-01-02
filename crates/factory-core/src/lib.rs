@@ -54,6 +54,7 @@ pub mod renewals;
 pub mod role;
 pub mod run;
 pub mod scenario;
+pub use factory_process::slot_gaps;
 pub mod secrets;
 pub mod task;
 pub mod usage;

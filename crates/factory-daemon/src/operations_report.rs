@@ -108,37 +108,29 @@ impl Engine {
         }
 
         // Answers and who asked for a run are read over both health
-        // windows; slots only over the lookback. One query for all three,
-        // from the earlier of the two. Only the owner's answers are
+        // windows. Only the owner's answers are
         // interventions, and only an agent's run requests are left out of
         // them -- see "intervention" in `factory_core::operations`.
         let asks_from = now - Duration::days(2 * window.days());
-        let missed_from = now - Duration::hours(MISSED_LOOKBACK_HOURS);
-        let journal = self
-            .l4.store
-            .entries_of_kinds(&["schedule_skipped", ANSWER_KIND, RUN_REQUESTED_KIND], asks_from.min(missed_from))
+        let store = &*self.l4.store;
+        let journal = store
+            .entries_of_kinds(&[ANSWER_KIND, RUN_REQUESTED_KIND], asks_from)
             .await?;
-        let mut skipped = Vec::new();
         let mut answers = Vec::new();
         let mut agent_runs = BTreeSet::new();
         for (task_id, entry) in journal.into_iter().filter(|(t, _)| in_scope(t)) {
             match entry.kind.as_str() {
-                ANSWER_KIND if entry.at > asks_from && entry.source == "owner" => answers.push(entry.at),
-                RUN_REQUESTED_KIND if entry.at > asks_from && entry.source == "agent" => {
+                ANSWER_KIND if entry.source == "owner" => answers.push(entry.at),
+                RUN_REQUESTED_KIND if entry.source == "agent" => {
                     let queued = entry.data.as_ref().and_then(|d| d.get("queued_at")).cloned();
                     if let Some(at) = queued.and_then(|v| serde_json::from_value::<DateTime<Utc>>(v).ok()) {
                         agent_runs.insert((task_id, at));
                     }
                 }
-                "schedule_skipped" if entry.at > missed_from => {
-                    if let Some(slots) = skipped_slots(task_id, &entry) {
-                        skipped.push(slots);
-                    }
-                }
                 _ => {}
             }
         }
-
+        let gaps = slot_gaps_on_record(store, &runs, now - history, snapshot.config.daemon.tick_seconds).await?;
 
         // Every scope's own `max_sessions` (`#179`), root included --
         // discovery already folds the root's own `scope:` block into
@@ -163,13 +155,12 @@ impl Engine {
             choices,
             answered,
             last_progress,
-            skipped,
+            gaps,
             signposts: Vec::new(),
             answers,
             agent_runs,
-            // Two ticks: a slot the next tick is about to fire is not late
-            // -- what the model's own default means, at this instance's tick.
-            late_after_seconds: Some(2 * capacity.tick_seconds as i64),
+            // What the model's own default means, at this instance's tick.
+            late_after_seconds: Some(late_after(capacity.tick_seconds).num_seconds()),
             harnesses: self.l3.harness.rows(&[], snapshot.config.daemon.harness_health.repair_script.as_deref()),
             sandboxes: self.sandbox_attention(&snapshot, &tasks),
         };

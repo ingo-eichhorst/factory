@@ -2125,6 +2125,14 @@ enum TaskCmd {
         #[arg(long)]
         reason: Option<String>,
     },
+    /// Say that you have seen the slots a scheduled task missed: the entry
+    /// leaves the list of problems and comes back only for a new gap. The
+    /// owner's alone. Journaled with who said so, and why if you say.
+    SlotsSeen {
+        id: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Delete a task.
     Delete { id: Option<String> },
     /// The task's journal.
@@ -6395,6 +6403,7 @@ fn action_str(a: ops::Action) -> &'static str {
         ops::Action::Answer => "answer",
         ops::Action::RunNow => "run now",
         ops::Action::SkipNext => "skip next",
+        ops::Action::MarkSeen => "mark as seen",
         ops::Action::PauseSchedule => "pause schedule",
         ops::Action::ResumeSchedule => "resume schedule",
         ops::Action::Approve => "approve",
@@ -6590,6 +6599,9 @@ fn stats_text(report: &OperationsReport) -> String {
             secs(item.age_s),
             pace
         ));
+        if let Some(note) = &item.note {
+            out.push_str(&format!("      {note}\n"));
+        }
     }
 
     let h = &report.health;
@@ -6615,6 +6627,7 @@ fn stats_text(report: &OperationsReport) -> String {
         figure(&c.interventions_per_100, |v| format!("{v:.1} ({} in all)", c.interventions)),
         was(&p.interventions_per_100, &|v| format!("{v:.1}")),
     ));
+    out.push_str(&row("missed slots", c.missed_slots.to_string(), p.missed_slots.to_string()));
     if !c.fail_by_kind.is_empty() || c.unclassified > 0 {
         let mut kinds: Vec<String> = c
             .fail_by_kind
@@ -6641,7 +6654,11 @@ fn stats_text(report: &OperationsReport) -> String {
                 row.schedule,
                 row.timezone.as_deref().unwrap_or("UTC"),
                 row.next_run_at.map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_else(|| "--".into()),
-                if row.skipped > 0 { format!("  ({} slot(s) passed over)", row.skipped) } else { String::new() },
+                row.missed.map_or_else(String::new, |m| format!(
+                    "  ({} slot(s) missed in {days}d, the last at {})",
+                    m.count,
+                    m.last.format("%Y-%m-%d %H:%M UTC"),
+                )),
             ));
         }
     }
@@ -7632,6 +7649,14 @@ async fn task(json: bool, client: &Client, cmd: TaskCmd) -> Result<()> {
                     Some(next) => format!("skipped; next firing at {}", next.to_rfc3339()),
                     None => "skipped".to_string(),
                 }),
+                _ => None,
+            })
+        }
+
+        TaskCmd::SlotsSeen { id, reason } => {
+            let payload = client.send(Request::TaskSlotsSeen { id: need_id(id)?, reason, through: None }).await?;
+            print(&payload, json, |p| match p {
+                Payload::Task { .. } => Some("seen; a new gap is shown again".into()),
                 _ => None,
             })
         }
@@ -11453,6 +11478,10 @@ mod tests {
         match parse(&["task", "cancel", "t1"]).command {
             Command::Task(TaskCmd::Cancel { reason: None, .. }) => {}
             _ => panic!("cancel"),
+        }
+        match parse(&["task", "slots-seen", "t1", "--reason", "the host was being moved"]).command {
+            Command::Task(TaskCmd::SlotsSeen { id: Some(id), reason: Some(_) }) => assert_eq!(id, "t1"),
+            _ => panic!("slots-seen"),
         }
         match parse(&["task", "skip-next", "t1", "--reason", "holiday"]).command {
             Command::Task(TaskCmd::SkipNext { id: Some(id), reason: Some(_) }) => assert_eq!(id, "t1"),

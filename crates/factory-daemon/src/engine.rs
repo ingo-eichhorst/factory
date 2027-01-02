@@ -158,8 +158,11 @@ pub(crate) enum SkipReason {
     /// the slot came round. A task with no capacity limit never sees this --
     /// its run either starts at once or `StillActive` already explains it.
     Queued,
-    /// Nothing was running: the daemon was not there to fire it.
-    NotRunning,
+    /// The daemon was not there to fire it: it started after the slot.
+    DaemonDown,
+    /// The daemon had started before the slot and did not get to it in time:
+    /// its loop was held up, or the host was asleep.
+    DaemonBehind,
 }
 
 /// When an attempt due at `due` could first have been dispatched: not
@@ -186,8 +189,9 @@ pub(crate) fn dispatchable_from(
 /// `Engine::skip_reason`'s rule, apart from the store: the newest run was
 /// open at `first` (started by then, not yet ended), already queued for but
 /// not yet started at `first` (`#179`: it was waiting for a capacity slot),
-/// or neither.
-pub(crate) fn skip_reason_of(newest: Option<&Run>, first: chrono::DateTime<Utc>) -> SkipReason {
+/// or neither -- and then the daemon's own start says whether it was there
+/// (`#492`).
+pub(crate) fn skip_reason_of(newest: Option<&Run>, first: chrono::DateTime<Utc>, booted_at: chrono::DateTime<Utc>) -> SkipReason {
     match newest {
         Some(run) if run.started_at <= first && run.ended_at.is_none_or(|end| end >= first) => {
             SkipReason::StillActive
@@ -195,7 +199,8 @@ pub(crate) fn skip_reason_of(newest: Option<&Run>, first: chrono::DateTime<Utc>)
         Some(run) if run.queued_at.is_some_and(|q| q <= first) && first < run.started_at => {
             SkipReason::Queued
         }
-        _ => SkipReason::NotRunning,
+        _ if booted_at > first => SkipReason::DaemonDown,
+        _ => SkipReason::DaemonBehind,
     }
 }
 
@@ -204,16 +209,13 @@ impl SkipReason {
         match self {
             Self::StillActive => "still_active",
             Self::Queued => "queued",
-            Self::NotRunning => "not_running",
+            Self::DaemonDown => "daemon_down",
+            Self::DaemonBehind => "daemon_behind",
         }
     }
 
     pub(crate) fn describe(self) -> &'static str {
-        match self {
-            Self::StillActive => "the previous run was still going",
-            Self::Queued => "it was already queued, waiting for a capacity slot",
-            Self::NotRunning => "nothing was running it: the daemon was down, asleep or behind",
-        }
+        factory_process::slot_gaps::reason_words(Some(self.as_str()))
     }
 }
 
@@ -4802,7 +4804,8 @@ mod tests {
         assert_eq!(skipped.len(), 1, "one entry for the whole gap, not one per slot: {entries:?}");
         let data = skipped[0].data.as_ref().unwrap();
         assert_eq!(data["count"], 3);
-        assert_eq!(data["reason"], "not_running");
+        assert_eq!(data["reason"], "daemon_down", "this daemon started after them");
+        assert_eq!(data["daemon_started_at"], serde_json::json!(engine.shared.booted_at));
         assert_eq!(
             data["first"].as_str().unwrap().parse::<chrono::DateTime<Utc>>().unwrap(),
             slot + chrono::Duration::seconds(60)
@@ -4875,12 +4878,16 @@ mod tests {
             direct: None,
         };
         let first = t0 + chrono::Duration::minutes(5);
-        assert_eq!(skip_reason_of(Some(&run), first), SkipReason::StillActive);
+        // Up since long before the slot, and started a minute after it.
+        let (up, later) = (t0 - chrono::Duration::days(1), first + chrono::Duration::minutes(1));
+        assert_eq!(skip_reason_of(Some(&run), first, up), SkipReason::StillActive);
         run.ended_at = Some(t0 + chrono::Duration::minutes(2));
-        assert_eq!(skip_reason_of(Some(&run), first), SkipReason::NotRunning);
+        assert_eq!(skip_reason_of(Some(&run), first, up), SkipReason::DaemonBehind);
+        assert_eq!(skip_reason_of(Some(&run), first, later), SkipReason::DaemonDown);
         run.ended_at = None;
-        assert_eq!(skip_reason_of(Some(&run), first), SkipReason::StillActive);
-        assert_eq!(skip_reason_of(None, first), SkipReason::NotRunning);
+        assert_eq!(skip_reason_of(Some(&run), first, later), SkipReason::StillActive);
+        assert_eq!(skip_reason_of(None, first, up), SkipReason::DaemonBehind);
+        assert_eq!(skip_reason_of(None, first, later), SkipReason::DaemonDown);
     }
 
     /// `#179`: a slot that passed while its run was already queued but held
@@ -4941,8 +4948,8 @@ mod tests {
             direct: None,
         };
         let first = t0 + chrono::Duration::minutes(5);
-        assert_eq!(skip_reason_of(Some(&run), first), SkipReason::Queued);
-        assert_eq!(SkipReason::Queued.describe(), "it was already queued, waiting for a capacity slot");
+        assert_eq!(skip_reason_of(Some(&run), first, t0), SkipReason::Queued);
+        assert_eq!(SkipReason::Queued.describe(), "a run was already queued, waiting for a capacity slot");
     }
 
     #[tokio::test]

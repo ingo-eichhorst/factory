@@ -340,6 +340,8 @@ fn possible(item: &OwnerItem) -> Vec<String> {
             Action::Answer => Some("answer its question: factory decision answer \"<the answer>\" --reason \"<why>\"".into()),
             Action::Approve => Some("approve or reject it: the owner's alone, so escalate it with what you recommend".into()),
             Action::AcceptRework => Some("accept the rework: the owner's alone, so escalate it with what you recommend".into()),
+            // The owner's own word about what they have looked at.
+            Action::MarkSeen => None,
             Action::Reject => None,
         })
         .collect()
