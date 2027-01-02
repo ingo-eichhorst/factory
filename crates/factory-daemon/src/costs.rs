@@ -62,15 +62,16 @@ fn already_stored(stored: Option<&RunUsage>, usage: &RunUsage) -> bool {
 /// L4's live provider of spend and run measurements, over its own stores.
 pub(crate) fn measurement_provider(
     l4: &crate::state::L4State,
-    scopes: factory_kernel::ScopeTree,
+    factory: &factory_core::config::Factory,
 ) -> factory_process::measurements::MeasurementProvider<'_> {
     factory_process::measurements::MeasurementProvider::new(
         l4.store.as_ref(),
         &l4.workflows,
         &l4.run_evidence,
         &l4.standing_usage,
-        scopes,
+        factory.scope_tree(),
     )
+    .tracking(crate::direct::tracked_agents(factory))
 }
 
 impl L4Service<'_> {

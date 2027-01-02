@@ -756,6 +756,50 @@ fn environment_def(name: &str, env: &str) -> Option<MetricDef> {
     ))
 }
 
+fn direct_accuracy_def() -> MetricDef {
+    fixed(
+        "estimate_accuracy.direct",
+        "Estimate accuracy (direct work)",
+        "The share of tasks a permanent agent opened for work in its own conversation, and ended itself in the trailing 28 \
+         days, whose working time fell within its estimate's low-high range. Waiting for an answer is not working time. In \
+         no other estimate accuracy.",
+        Unit::Ratio,
+        Better::Higher,
+        "each direct run's original_estimate and worked_seconds (direct_figures::read over TaskStore::direct_runs_between)",
+    )
+}
+
+fn tracked_work_share_def() -> MetricDef {
+    fixed(
+        "tracked_work_share",
+        "Tracked work",
+        "How much of the time permanent agents worked in their own conversations in the trailing 28 days belongs to a task. \
+         Work of two minutes or less without one is an answer and counts on neither side, and agents whose work is not to \
+         be kept (track_work: off) are left out.",
+        Unit::Ratio,
+        Better::Higher,
+        "the liveness record of permanent agents' sessions against their direct runs (direct_figures::read)",
+    )
+}
+
+/// The figures about runs, which are all about dispatched ones. Said in each
+/// description, because a permanent agent's own work (#476) is a run as well.
+const ABOUT_DISPATCHED_RUNS: &[&str] = &[
+    "throughput_week", "first_pass_yield", "scrap_rate", "agent_hours", "blocked_hours", "cycle_time_p50", "cycle_time_p85",
+    "queue_wait_p95", "fail_rate", "rework_rate", "gate_fail_rate", "review_reject_rate", "time_to_recover_p50", "unit_cost",
+    "tokens_per_run", "estimate_accuracy", "estimate_accuracy.given", "estimate_accuracy.history", "estimate_accuracy.table",
+    "estimate_accuracy.agent",
+];
+
+fn saying_whether_direct(mut def: MetricDef) -> MetricDef {
+    if ABOUT_DISPATCHED_RUNS.contains(&def.id.as_str()) {
+        def.description.push_str(" Direct work of permanent agents is not in it.");
+    } else if def.id == "cost_week" {
+        def.description.push_str(" Direct work of permanent agents is in it.");
+    }
+    def
+}
+
 /// The metric names every environment has, `availability.<env>` and so on.
 pub const ENVIRONMENT_METRICS: [&str; 8] = [
     "availability",
@@ -811,9 +855,10 @@ pub fn registry() -> Vec<MetricDef> {
             .filter_map(|m| environment_def(m, "<env>")),
     );
     defs.extend(ESTIMATE_SOURCES.map(|(source, words)| estimate_accuracy_by_def(source, words)));
+    defs.extend([direct_accuracy_def(), tracked_work_share_def()]);
     defs.extend(crate::owner_message_metrics::registry());
     defs.sort_by(|a, b| a.id.cmp(&b.id));
-    defs
+    defs.into_iter().map(saying_whether_direct).collect()
 }
 
 /// Why [`resolve`] refused a [`MetricId`].
@@ -861,6 +906,8 @@ pub fn resolve(id: &MetricId) -> std::result::Result<MetricDef, MetricError> {
         ["tokens_per_run"] => tokens_per_run_def(),
         ["cost_week"] => cost_week_def(),
         ["estimate_accuracy"] => estimate_accuracy_def(),
+        ["estimate_accuracy", "direct"] => direct_accuracy_def(),
+        ["tracked_work_share"] => tracked_work_share_def(),
         ["estimate_accuracy", source] => match ESTIMATE_SOURCES.iter().find(|(name, _)| name == source) {
             Some((name, words)) => estimate_accuracy_by_def(name, words),
             None => return Err(MetricError::Unknown(id.clone())),
@@ -893,7 +940,7 @@ pub fn resolve(id: &MetricId) -> std::result::Result<MetricDef, MetricError> {
             None => return Err(MetricError::Unknown(id.clone())),
         },
     };
-    Ok(def)
+    Ok(saying_whether_direct(def))
 }
 
 // ================================================================ computed
@@ -1327,6 +1374,25 @@ mod tests {
             resolve(&MetricId::new(format!("estimate_accuracy.{source}")).unwrap()).unwrap();
         }
         assert!(resolve(&MetricId::new("estimate_accuracy.guess").unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_figure_about_runs_says_whether_direct_work_is_in_it() {
+        let registry = registry();
+        for id in ABOUT_DISPATCHED_RUNS {
+            let def = registry.iter().find(|def| def.id == *id).unwrap_or_else(|| panic!("{id} is no metric"));
+            assert!(def.description.ends_with("is not in it."), "{id}: {}", def.description);
+            assert_eq!(resolve(&MetricId::new(*id).unwrap()).unwrap().description, def.description, "{id}");
+        }
+        // One that reads runs and is not listed has to be looked at.
+        let runs = registry.iter().filter(|def| def.source.contains("runs_between") && !def.source.contains("direct_runs"));
+        for def in runs {
+            assert!(def.description.contains("irect work of permanent agents"), "{} does not say", def.id);
+        }
+        for id in ["estimate_accuracy.direct", "tracked_work_share"] {
+            let def = resolve(&MetricId::new(id).unwrap()).unwrap();
+            assert_eq!((def.unit, def.better, def.coverage), (Unit::Ratio, Better::Higher, MetricCoverage::ScopeAware));
+        }
     }
 
     #[test]

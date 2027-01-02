@@ -25,9 +25,11 @@ impl Engine {
             // No event of its own: every fact it reads changes through
             // `TaskUpdated`, `RunUpdated`, `TaskEntry` or `AgentUpdated`
             // already, and a viewer re-reads on those.
-            Request::Operations { scope, window, detail } => Ok(Payload::Operations {
-                report: Box::new(self.operations_report(scope.as_deref(), window, detail).await?),
-            }),
+            Request::Operations { scope, window, detail } => {
+                let mut report = self.operations_report(scope.as_deref(), window, detail).await?;
+                report.direct = self.l4_service().direct_figures(scope.as_deref(), window.days(), report.generated_at).await?;
+                Ok(Payload::Operations { report: Box::new(report) })
+            }
             Request::RunScreen { id } => {
                 let run = self.l4_service().require_run(&id).await?;
                 match self.run_screen(&run).await? {

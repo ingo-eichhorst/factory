@@ -116,6 +116,13 @@ impl DirectRun {
     }
 }
 
+/// The scope and the agent a standing session's id names: `<scope>/<name>`, or
+/// `<scope>/<name>#<n>`. A name has neither a `/` nor a `#` in it.
+pub fn whose(subject: &str) -> (&str, &str) {
+    let agent = subject.rsplit_once('#').map_or(subject, |(agent, _)| agent);
+    agent.rsplit_once('/').unwrap_or(("", agent))
+}
+
 /// What a task carries to say that it is direct work, and whether it waits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectMark {

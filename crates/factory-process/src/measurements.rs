@@ -45,6 +45,9 @@ pub struct MeasurementProvider<'a> {
     evidence: &'a RunEvidenceStore,
     standing: &'a StandingUsageStore,
     pub(crate) scopes: ScopeTree,
+    /// The standing agents, by scope and name, that are to open tasks for their
+    /// own work (#476), as they are declared now.
+    pub(crate) tracked: std::collections::BTreeSet<(String, String)>,
 }
 impl<'a> MeasurementProvider<'a> {
     pub fn new(
@@ -60,7 +63,12 @@ impl<'a> MeasurementProvider<'a> {
             evidence,
             standing,
             scopes,
+            tracked: Default::default(),
         }
+    }
+
+    pub fn tracking(self, tracked: std::collections::BTreeSet<(String, String)>) -> Self {
+        Self { tracked, ..self }
     }
 }
 impl factory_kernel::FactProvider for MeasurementProvider<'_> {

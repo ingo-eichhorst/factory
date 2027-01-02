@@ -49,5 +49,5 @@ pub(super) fn owner_messages_provider(engine: &Engine) -> factory_process::owner
 pub(super) fn measurement_provider(
     engine: &Engine,
 ) -> factory_process::measurements::MeasurementProvider<'_> {
-    crate::costs::measurement_provider(&engine.l4, engine.factory_snapshot().scope_tree())
+    crate::costs::measurement_provider(&engine.l4, &engine.factory_snapshot())
 }
