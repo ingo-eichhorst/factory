@@ -788,7 +788,7 @@ impl Engine {
             ));
         }
         self.l4_service().start_despite(task, hold, crate::operations::Asked::new(caller, reason)).await?;
-        self.l4_service().enqueue_capacity_release(&task.scope, &task.agent);
+        self.l4_service().enqueue_waiting_task(&task.id);
         Ok(Payload::Ok)
     }
 }

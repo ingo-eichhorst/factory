@@ -105,7 +105,7 @@ export function nowLine(t, column) {
   if (column === "waiting") {
     if (t.slot_wait?.budget) return { tone: "wait", html: `Held by the budget of ${esc(t.slot_wait.budget.scope)} since ${ago(t.slot_wait.since)}` };
     const account = t.slot_wait?.account;
-    if (account) return { tone: "wait", html: `Waits until ${timeText(account.until)}: ${esc(account.account)} at ${account.used_percent} %`, title: notStartedNote(t) };
+    if (account) return { tone: "wait", html: `Waits until ${timeText(account.until)}: ${esc(account.account)} at ${Math.round(account.used_percent)} %`, title: notStartedNote(t) };
     if (s) return { tone: "wait", html: esc(s.text) };
     // Standing instances hold every slot, so no slot opens until somebody acts.
     if (t.slot_wait?.stuck) return { tone: "fault", html: `No slot will open by itself: ${esc(t.slot_wait.stuck)}`, title: t.slot_wait.stuck };

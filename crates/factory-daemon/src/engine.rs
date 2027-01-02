@@ -86,6 +86,8 @@ impl Due {
 pub(crate) enum CapacityEvent {
     /// A run ending: try to admit whatever is waiting on this (scope, agent).
     Release(String, String),
+    /// A person started this waiting task anyway: try it, whatever its status.
+    Task(String),
     /// The scheduler tick's own sweep: try every waiting task, for a
     /// restart, a raised limit, or a `Release` this channel dropped.
     Sweep,
@@ -1267,9 +1269,11 @@ impl Engine {
         let engine = self.clone();
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
+                let l4 = engine.l4_service();
                 match event {
-                    CapacityEvent::Release(scope, agent) => engine.l4_service().release_waiting(&scope, &agent).await,
-                    CapacityEvent::Sweep => engine.l4_service().recheck_capacity().await,
+                    CapacityEvent::Release(scope, agent) => l4.release_waiting(&scope, &agent).await,
+                    CapacityEvent::Task(id) => l4.try_waiting(&id).await,
+                    CapacityEvent::Sweep => l4.recheck_capacity().await,
                 }
             }
         });

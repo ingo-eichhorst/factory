@@ -351,7 +351,7 @@ async fn a_due_task_waits_for_the_reset_says_why_and_starts_after_it() {
     let hold = AccountHold {
         account: "plan".into(),
         window_minutes: Some(300),
-        used_percent: 100,
+        used_percent: 100.0,
         until: reset,
         old_at: wait.account.as_ref().unwrap().old_at,
     };
@@ -484,7 +484,7 @@ async fn without_an_observer_the_last_limits_a_run_was_told_count() {
             .account
             .unwrap()
             .used_percent,
-        97
+        97.0
     );
     assert!(rig.active(&first).await.is_some(), "what runs goes on");
     let row = rig.plan().await;
@@ -626,7 +626,7 @@ async fn what_was_started_meanwhile_is_not_made_to_wait_again() {
     let hold = AccountHold {
         account: "plan".into(),
         window_minutes: Some(300),
-        used_percent: 100,
+        used_percent: 100.0,
         until: in_minutes(60),
         old_at: in_minutes(300),
     };
@@ -712,6 +712,44 @@ async fn a_retry_that_was_held_does_not_bring_a_passed_slot_back() {
     let next = stored.next_run_at.unwrap();
     assert!(next > Utc::now());
     assert_eq!(stored.pending_retry.unwrap().resume_at, next);
+
+    // One that is still to come stays where it was.
+    let ahead = in_minutes(7);
+    let retry = PendingRetry {
+        attempts: 1,
+        resume_at: ahead,
+    };
+    let due = TaskPatch {
+        next_run_at: Some(in_minutes(-1)),
+        pending_retry: Some(retry),
+        ..Default::default()
+    };
+    rig.engine.l4.store.update(&task.id, &due).await.unwrap();
+    rig.engine
+        .l4_service()
+        .pass_held_slots(&task.id, &hold)
+        .await;
+    let stored = rig.stored(&task).await;
+    assert_eq!(stored.next_run_at, Some(ahead));
+    assert_eq!(stored.pending_retry.unwrap().resume_at, ahead);
+    assert_eq!(rig.said(&task, "account_slots_passed").await.len(), 1);
+}
+
+/// Blocked, it waits for a person, and no wait is left that would keep them
+/// from running it.
+#[tokio::test]
+async fn a_held_task_that_cannot_start_after_the_wait_waits_for_nothing_else() {
+    let rig = rig(&waits());
+    let reset = Utc::now() + TimeDelta::seconds(2);
+    rig.observer_says(100.0, reset);
+    let task = rig.task("worker").await;
+    assert!(rig.start(&task).await.is_none());
+    std::fs::remove_dir_all(rig.root.join("demo")).unwrap();
+    tokio::time::sleep((reset - Utc::now()).to_std().unwrap_or_default()).await;
+    rig.sweep().await;
+    let stored = rig.stored(&task).await;
+    assert_eq!(stored.status, TaskStatus::Blocked);
+    assert_eq!(stored.slot_wait, None);
 }
 
 /// A review of a run that is going, and what the owner decided.

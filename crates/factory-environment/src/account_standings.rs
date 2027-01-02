@@ -54,15 +54,16 @@ fn could_name_an_account(text: &str) -> bool {
 }
 
 /// A reason, with every word in it that could name an account left out.
-/// An address is one word. A number may be written in groups, so neighbours
-/// without a letter between them are one.
+/// An address is one word. A number may be written in groups and with a label
+/// at its first, so neighbours that hold digits are one.
 fn without_names(reason: &str) -> String {
     let mut kept: Vec<String> = Vec::new();
     let mut group: Vec<&str> = Vec::new();
     let mut words = reason.split_whitespace().peekable();
     while let Some(word) = words.next() {
         group.push(word);
-        let figures = |word: &str| !word.chars().any(char::is_alphabetic);
+        let digits = |word: &str| word.chars().any(|c| c.is_ascii_digit());
+        let figures = |word: &str| digits(word) || !word.chars().any(char::is_alphabetic);
         if figures(word) && words.peek().is_some_and(|next| figures(next)) {
             continue;
         }
@@ -98,7 +99,12 @@ mod tests {
             "0b9d7c1e-52aa-4c3f-9a77-1f0e8b6d2c34",
         ];
         // Written in groups it is one number still.
-        let grouped = ["4711 0815 42", "47 11 / 08 15 42"];
+        let grouped = [
+            "4711 0815 42",
+            "47 11 / 08 15 42",
+            "id=4711 0815",
+            "no:47 1108a",
+        ];
         for name in grouped {
             let reason = format!("no login for {name} within 5 seconds");
             assert_eq!(without_names(&reason), "no login for … within 5 seconds");

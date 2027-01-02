@@ -13,7 +13,7 @@ use factory_kernel::session_observation::AccountStanding;
 use factory_kernel::session_usage::{RateLimitWindow, SessionUsage};
 use factory_kernel::{
     old_after, AccountHold, AccountReadings, AccountReadingsFact, AccountWindow, FactProvider,
-    FactoryError, Provide, Result, WindowState, L4,
+    FactoryError, Provide, Result, WindowState, L4, OLD_AFTER,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -90,7 +90,7 @@ pub fn full(
             Some(AccountHold {
                 account: account.to_string(),
                 window_minutes: window.window_minutes,
-                used_percent: used.round() as u32,
+                used_percent: used,
                 until: window.resets_at?,
                 old_at: window.read_at? + old_after(window.window_minutes),
             })
@@ -121,7 +121,9 @@ impl LastLimits {
     /// What one answer about a session's use says of `account`, which the
     /// session's own `harness` is on. Another harness started inside it may be
     /// on another account, and a limit the observer is not sure of is not
-    /// known. `asked` stands in when it does not say when it was read.
+    /// known. An adapter of a plugin may go by a name the observer does not
+    /// know, so a session that is the only one counts as its own. `asked`
+    /// stands in when it does not say when it was read.
     pub fn note(
         &mut self,
         account: &str,
@@ -131,10 +133,11 @@ impl LastLimits {
     ) {
         let read_at = usage.sampled_at.unwrap_or(asked);
         let sure = |quality: &Option<String>| quality.as_ref().is_none_or(|q| q == "confirmed");
+        let alone = usage.sessions.len() == 1;
         let told = usage
             .sessions
             .iter()
-            .filter(|session| session.adapter.as_ref().is_none_or(|seen| seen == harness))
+            .filter(|session| alone || session.adapter.as_ref().is_none_or(|seen| seen == harness))
             .filter_map(|session| session.rate_limit.as_ref())
             .filter(|limit| sure(&limit.attribution_quality));
         for window in told.flat_map(|limit| &limit.windows) {
@@ -310,8 +313,8 @@ impl Provide<AccountReadingsFact> for Provider<'_> {
 
 /// Several sessions tell of one account, and one that sat idle repeats what it
 /// heard long ago. A later reset is the next window. Within one window use only
-/// grows, so the highest stands. Neither holds against a reading that is old by
-/// the time of the new one.
+/// grows, so the highest stands. Neither holds against one that nobody said
+/// again for so long that the plan may have changed.
 fn replaces(new: &AccountWindow, before: &AccountWindow) -> bool {
     let (Some(resets), Some(reset)) = (new.resets_at, before.resets_at) else {
         return true;
@@ -319,7 +322,7 @@ fn replaces(new: &AccountWindow, before: &AccountWindow) -> bool {
     let (Some(read), Some(was_read)) = (new.read_at, before.read_at) else {
         return true;
     };
-    if read - was_read >= old_after(new.window_minutes) {
+    if read - was_read >= OLD_AFTER {
         return true;
     }
     if (resets - reset).abs() > SAME_RESET {
@@ -518,6 +521,11 @@ mod tests {
             session("pi", "guessed", 90.0),
         ];
         assert_eq!(after(&[usage(&others)]), []);
+        assert_eq!(
+            after(&[usage(&others[..1])]),
+            [(300, 100.0, 60, 0)],
+            "a plugin's own name for what it starts"
+        );
         let [a, b] = others;
         assert_eq!(after(&[usage(&[a, own, b])]), [(300, 20.0, 60, 0)]);
     }
@@ -572,11 +580,11 @@ mod tests {
         );
         let over = usage(210, &[(300, 99.0, 200)]);
         assert_eq!(after(&[over]), [], "it was over when it was read");
-        let changed = usage(1_450, &[(10_080, 10.0, 9_000)]);
+        let changed = usage(310, &[(10_080, 10.0, 9_000)]);
         assert_eq!(
             after(&[busy, changed])[1],
-            (10_080, 10.0, 9_000, 1_450),
-            "the higher one is old by then"
+            (10_080, 10.0, 9_000, 310),
+            "nobody said the higher one again for five hours"
         );
     }
 

@@ -223,6 +223,8 @@ impl L4Service<'_> {
                                 }),
                                 clear_closure: true,
                                 clear_pending_retry: true,
+                                // It waits for a person now, who can run it.
+                                clear_slot_wait: true,
                                 ..Default::default()
                             },
                         )
@@ -1014,7 +1016,7 @@ impl L4Service<'_> {
     }
     /// Start a waiting task as it is now. It may have been closed or started
     /// since the list of them was read, and then it waits for nothing.
-    async fn try_waiting(&self, task_id: &str) {
+    pub(crate) async fn try_waiting(&self, task_id: &str) {
         let Ok(Some(task)) = self.state.store.get(task_id).await else { return };
         let Some(wait) = task.slot_wait else { return };
         let continue_from = match &wait.continue_from {

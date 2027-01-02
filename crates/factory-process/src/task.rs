@@ -332,7 +332,7 @@ pub struct TaskFailure {
 /// attempt) -- or the task is cancelled, closed, deleted, or moved to a
 /// different agent or scope, none of which leave the original wait still
 /// meaningful.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SlotWait {
     /// The agent name the limit was declared on -- the bare adapter name for
     /// a task with no declaration, held only by its scope's own cap.

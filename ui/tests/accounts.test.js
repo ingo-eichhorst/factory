@@ -63,7 +63,7 @@ test("the section says what it cannot know, and keeps the rows beside an error",
 });
 
 test("a task that waits for a reset says why and until when, and a person can start it anyway", () => {
-  const account = { account: "example-plan", window_minutes: 300, used_percent: 97, until: "2027-01-02T12:00:00Z" };
+  const account = { account: "example-plan", window_minutes: 300, used_percent: 97.2, until: "2027-01-02T12:00:00Z" };
   const task = { id: "t1", status: "pending", slot_wait: { agent: "builder", scope: "demo", since: AT, account } };
   const note = notStartedNote(task);
   for (const part of ["example-plan is at 97 % of its 5 hours", "starts by itself after the reset on 2 Jan", "anyway"]) assert.ok(note.includes(part), note);
@@ -77,7 +77,7 @@ test("a task that waits for a reset says why and until when, and a person can st
 });
 
 test("the card of a held retry and of a held part names the account", () => {
-  const account = { account: "example-plan", window_minutes: 300, used_percent: 97, until: "2027-01-02T12:00:00Z" };
+  const account = { account: "example-plan", window_minutes: 300, used_percent: 97.2, until: "2027-01-02T12:00:00Z" };
   const held = { id: "t1", status: "pending", slot_wait: { agent: "builder", scope: "demo", since: AT, account } };
   const retry = { failure: { kind: "session_gone", attempt: 1 }, pending_retry: { attempts: 1, resume_at: AT } };
   for (const task of [held, { ...held, ...retry }, { ...held, depends_on: ["t0"] }]) {

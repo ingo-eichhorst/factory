@@ -332,7 +332,7 @@ mod tests {
             "at": "2027-01-02T10:00:00Z", "observer": "stub",
             "accounts": [
                 { "name": "example-plan", "agents": [{ "scope": "demo", "agent": "builder", "harness": "h" }],
-                  "wait": { "at_percent": 95.0, "waiting": 2, "full": { "account": "example-plan", "window_minutes": 300, "used_percent": 97, "until": "2027-01-02T12:00:00Z", "old_at": "2027-01-02T14:58:00Z" } },
+                  "wait": { "at_percent": 95.0, "waiting": 2, "full": { "account": "example-plan", "window_minutes": 300, "used_percent": 97.2, "until": "2027-01-02T12:00:00Z", "old_at": "2027-01-02T14:58:00Z" } },
                   "windows": [
                     { "window_minutes": 300, "used_percent": 97.2, "resets_at": "2027-01-02T12:00:00Z", "read_at": "2027-01-02T09:58:00Z", "state": "current", "from": "usage" },
                     { "window_minutes": 10080, "used_percent": 41.6, "resets_at": "2027-01-05T12:00:00Z", "read_at": "2027-01-01T10:00:00Z", "state": "old", "from": "usage" }] },

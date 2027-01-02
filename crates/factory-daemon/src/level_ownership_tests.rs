@@ -234,7 +234,7 @@ const PAGE_BASELINE: &[(&str, &str, usize)] = &[
     ("daily_report.rs", "services", 5),
     ("doctor.rs", "reach", 2),
     ("engine.rs", "reach", 22),
-    ("engine.rs", "services", 9),
+    ("engine.rs", "services", 8),
     ("environments/promotion.rs", "reach", 6),
     ("environments/promotion.rs", "services", 3),
     ("environments/recovery.rs", "reach", 3),

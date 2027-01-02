@@ -2421,7 +2421,8 @@ now, it is what runs and standing agents here were last told, and the page says
 which of the two it is. Only sessions of the agent's own harness count, and only
 limits the observer is sure belong to them. Within a window use only grows, so
 of several readings of one window the highest stands: a session that sat idle
-repeats what it heard long ago. A reading is called **old** after a seventh of
+repeats what it heard long ago. A lower one counts once nobody has said the
+higher one for five hours. A reading is called **old** after a seventh of
 its window and not before five hours, so after a day for a week, and one from
 before the window's reset says so. What nobody said is unknown, never 0 %.
 
@@ -2450,9 +2451,9 @@ then the task starts already, unless somebody heard a newer figure.
   going, a question on its way to the owner and what the owner decided, and an
   answer that resumes a conversation.
 - Nothing waits for a figure that is unknown, old or from before a reset, and
-  nothing for an observer that fails. If a provider resets a window early, the
-  last figure still stands until somebody hears the new one or it gets old:
-  start a run anyway.
+  nothing for an observer that fails. If a provider resets a window early or the
+  plan is changed, what runs were last told may stand for hours, because a lower
+  figure could also be an idle session's: start a run anyway.
 - After a restart Factory knows what runs were told and what tasks wait for
   already. What only a standing agent was told is unknown until it says it again.
 - The slots of a schedule that pass meanwhile become the one run after the wait.

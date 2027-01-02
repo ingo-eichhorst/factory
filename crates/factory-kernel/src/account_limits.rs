@@ -66,14 +66,13 @@ impl AccountWindow {
 }
 
 /// A window that holds new runs back, and until when.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountHold {
     /// The name `infrastructure.providers` gives the account.
     pub account: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_minutes: Option<u32>,
-    /// In whole percent, to be read by people.
-    pub used_percent: u32,
+    pub used_percent: f64,
     /// When the window is reset.
     pub until: DateTime<Utc>,
     /// When the reading it rests on is old, and holds nothing any more unless
@@ -83,7 +82,7 @@ pub struct AccountHold {
 
 impl AccountHold {
     pub fn used(&self) -> String {
-        format!("{} %", self.used_percent)
+        format!("{:.0} %", self.used_percent)
     }
 
     /// When new runs start again, in words: at the reset, or before it when
@@ -102,7 +101,7 @@ impl AccountHold {
     pub fn window(&self) -> AccountWindow {
         AccountWindow {
             window_minutes: self.window_minutes,
-            used_percent: Some(f64::from(self.used_percent)),
+            used_percent: Some(self.used_percent),
             resets_at: Some(self.until),
             read_at: Some(self.old_at - old_after(self.window_minutes)),
         }
@@ -205,7 +204,7 @@ mod tests {
         let hold = |until: i64, old_at: i64| AccountHold {
             account: "plan".into(),
             window_minutes: Some(10_080),
-            used_percent: 97,
+            used_percent: 97.0,
             until: now + TimeDelta::hours(until),
             old_at: now + TimeDelta::hours(old_at),
         };

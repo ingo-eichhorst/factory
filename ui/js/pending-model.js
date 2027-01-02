@@ -56,7 +56,7 @@ export function notStarted(tasks, now) {
 
 /// "The AI account x is at 97 % of its 5 hours": why new runs wait (#470).
 export function accountWords(account) {
-  return `The AI account ${account.account} is at ${account.used_percent} % of its ${windowName(account.window_minutes)}`;
+  return `The AI account ${account.account} is at ${Math.round(account.used_percent)} % of its ${windowName(account.window_minutes)}`;
 }
 
 /// "5 hours", "7 days", "90 minutes": how long a window of a plan is.

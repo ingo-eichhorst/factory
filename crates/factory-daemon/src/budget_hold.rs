@@ -342,10 +342,21 @@ impl L4Service<'_> {
             return;
         };
         let now = Utc::now();
-        let (Some(every), Some(first)) = (&task.schedule, task.next_run_at.filter(|at| *at <= now))
+        let (Some(every), Some(mut first)) =
+            (&task.schedule, task.next_run_at.filter(|at| *at <= now))
         else {
             return;
         };
+        if let Some(retry) = &task.pending_retry {
+            // The moment of the retry is no slot of the schedule. The slot it
+            // stands in front of is, and that one may be still to come.
+            first = retry.resume_at;
+            if first > now {
+                let patch = TaskPatch { next_run_at: Some(first), ..Default::default() };
+                let _ = self.state.store.update(&task.id, &patch).await;
+                return;
+            }
+        }
         let later = schedule::skipped_between(every, first, now);
         let count = 1 + later.as_ref().map_or(0, |skipped| skipped.count);
         let passed = match &later {
