@@ -126,6 +126,7 @@ async fn measurement_spend_is_live_scope_canonical_and_keeps_unattributed_runs()
         to: Some(measurement_at(3600)),
         group_by: CostGroupBy::Scope,
         basis: SpendBasis::Finished,
+        ..Default::default()
     };
     let scoped = reader.get::<CostReport, _>(&provider, &q).await.unwrap();
     assert_eq!(scoped.scope.as_deref(), Some("engineering"));
@@ -483,6 +484,7 @@ async fn measurement_store_read_failure_is_an_error_not_a_zero_fact() {
         to: Some(measurement_at(60)),
         group_by: factory_kernel::CostGroupBy::Scope,
         basis: factory_kernel::SpendBasis::Started,
+        ..Default::default()
     };
     assert!(Facts::<People>::new()
         .get::<factory_kernel::CostReport, _>(&provider, &query)

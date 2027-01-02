@@ -325,6 +325,7 @@ impl<'a, P: Ports> Service<'a, P> {
                             ),
                             to: Some(now),
                             group_by: factory_kernel::CostGroupBy::Scope,
+                            ..Default::default()
                         },
                     )
                     .await?,
@@ -1167,7 +1168,7 @@ impl<'a, P: Ports> Service<'a, P> {
         } else {
             0
         };
-        let standing = total.standing.unknown + total.standing.partial;
+        let standing = total.standing.unknown + total.standing.partial + total.direct.partial;
         if unmeasured > 0 || lower_bound > 0 || unattributed > 0 || standing > 0 {
             let known_runs = total
                 .runs

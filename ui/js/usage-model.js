@@ -134,7 +134,8 @@ export function runUsageView(usage) {
 
 /// Who is in a row's sums: its runs, and beside them the standing agents (#467)
 /// and the tasks those opened for their own work (#476), whose own counters sit
-/// in `standing` and `direct`.
+/// in `standing` and `direct`. What such a task used without a reading of its
+/// own (`unread`) is among the agents', so no sum is short by it.
 export function spendCounts(row) {
   const standing = row?.standing || {};
   const direct = row?.direct || {};
@@ -142,10 +143,11 @@ export function spendCounts(row) {
   const agents = standing.agents || 0;
   const tasks = direct.tasks || 0;
   const all = runs + agents + tasks;
-  const unknown = (row?.runs_unknown || 0) + (standing.unknown || 0) + (direct.unknown || 0);
+  const unknown = (row?.runs_unknown || 0) + (standing.unknown || 0);
+  const unread = direct.unknown || 0;
   const costUnknown = row?.runs_cost_unknown || 0;
   const partial = (row?.runs_partial || 0) + (standing.partial || 0) + (direct.partial || 0);
-  return { runs, agents, tasks, all, unknown, costUnknown, partial, costed: all - unknown - costUnknown };
+  return { runs, agents, tasks, all, unknown, unread, costUnknown, partial, costed: all - unknown - unread - costUnknown };
 }
 
 /// `3 runs`, `2 standing agents`, `4 direct tasks`, or what of it there is.
@@ -159,7 +161,10 @@ export function spendWho(row) {
 /// What the standing agents' part of a sum is missing, as notes.
 export function standingNotes(row) {
   const standing = row?.standing || {};
+  const direct = row?.direct || {};
   const notes = [];
+  if (direct.unknown) notes.push(`${direct.unknown} direct not measured on their own`);
+  if (direct.partial) notes.push(`${direct.partial} direct partial`);
   if (standing.unknown) notes.push(`${standing.unknown} standing unmeasured`);
   if (standing.partial) notes.push(`${standing.partial} standing partial`);
   return notes;
@@ -179,7 +184,7 @@ export function taskUsageLine(total) {
   missing.push(...standingNotes(total));
   const tokens = total.tokens || {};
   const sum = (tokens.input || 0) + (tokens.output || 0) + (tokens.cache_read || 0) + (tokens.cache_write || 0);
-  if (counts.unknown === counts.all && !sum) return `All ${runs}: usage unknown`;
+  if (counts.unknown + counts.unread === counts.all && !sum) return `All ${runs}: usage unknown`;
   // A sum over nothing costed is not $0.00.
   return `All ${runs}: ${fmtTokens(sum)} tokens · ${counts.costed ? fmtUsd(total.cost_usd) : "?"}${missing.length ? ` (not in the sum: ${missing.join(", ")})` : ""}`;
 }
@@ -198,9 +203,9 @@ export function taskUsageLine(total) {
 /// still partial reads the same figure `taskUsageLine` would sum, prefixed
 /// `≥` -- a lower bound, not the whole story.
 export function costFigure(row) {
-  const { all, unknown, costUnknown, partial, costed } = spendCounts(row);
+  const { all, unknown, unread, costUnknown, partial, costed } = spendCounts(row);
   if (!all) return { text: "—", hasCost: false };
-  if (unknown === all) return { text: "unknown", hasCost: false };
+  if (unknown + unread === all) return { text: "unknown", hasCost: false };
   if (costed === 0) return { text: "?", hasCost: false };
   const bounded = unknown > 0 || costUnknown > 0 || partial > 0;
   return { text: `${bounded ? "≥ " : ""}${fmtUsd(row.cost_usd)}`, hasCost: true };
