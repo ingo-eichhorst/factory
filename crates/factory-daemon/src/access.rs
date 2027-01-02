@@ -414,6 +414,8 @@ impl Engine {
             // list too, and the L4 fact `#157`'s clock will read -- open the
             // same way `IntakeBoard` is.
             | Request::IntakeSecurityReports { .. }
+            // What finished work proposes (`#476`): read off tasks and runs.
+            | Request::EstimatePropose { .. }
             | Request::TaskGet { .. }
             | Request::TaskList(_)
             | Request::TaskEntries { .. }
@@ -2021,6 +2023,7 @@ mod tests {
     async fn task_in(engine: &Engine, id: &str, scope: &str, agent: &str) -> Task {
         let now = Utc::now();
         let task = Task {
+            estimate_origin: None,
             after: None,
             after_condition: None,
             id: id.into(),
@@ -2119,6 +2122,7 @@ mod tests {
 
     fn report() -> TaskReport {
         TaskReport {
+            estimate_seconds: None,
             artifacts: Vec::new(),
             status: Some(RunStatus::Running),
             message: Some("working".into()),

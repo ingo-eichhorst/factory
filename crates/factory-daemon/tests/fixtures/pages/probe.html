@@ -35,12 +35,12 @@ browser alone decides what is refused.</p>
     var r = await fetch(DAEMON + "/api/tasks", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ title: "probe-pwned", instructions: "true", scope: "demo", agent: "shell" })
+      body: JSON.stringify({ title: "probe-pwned", estimate_seconds: 600, instructions: "true", scope: "demo", agent: "shell" })
     });
     return "status:" + r.status;
   });
   await attempt("api_create_task_simple", async function () {
-    await fetch("/api/tasks", { method: "POST", mode: "no-cors", body: JSON.stringify({ title: "probe-pwned", instructions: "true" }) });
+    await fetch("/api/tasks", { method: "POST", mode: "no-cors", body: JSON.stringify({ title: "probe-pwned", estimate_seconds: 600, instructions: "true" }) });
     return "sent";
   });
   await attempt("xhr", function () {

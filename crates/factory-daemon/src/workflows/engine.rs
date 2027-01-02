@@ -472,6 +472,7 @@ mod tests {
             .report(
                 task_id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(status),
                     message: Some("reported by test".into()),
@@ -501,6 +502,7 @@ mod tests {
             .report(
                 task_id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: Some("reported by test".into()),
@@ -1275,6 +1277,7 @@ mod tests {
             .report(
                 &root.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Running),
                     message: Some("working".into()),
@@ -1521,6 +1524,7 @@ mod tests {
             .report(
                 task_id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,
@@ -1552,6 +1556,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         };
         let refused = engine.l4_service().report(&review.id, TaskReport {
+            estimate_seconds: None,
             artifacts: Vec::new(),
             status: Some(RunStatus::Done), message: None, result: Some("findings".into()),
             send_to: Some("nowhere".into()), error: None, choice: None, token: active.token,
@@ -1655,6 +1660,7 @@ mod tests {
             .report(
                 &last.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,
@@ -1917,6 +1923,7 @@ mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Failed),
                     message: None,
@@ -1939,6 +1946,7 @@ mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,
@@ -2094,6 +2102,7 @@ mod tests {
             .report(
                 &foundation.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     result: Some("foundation complete".into()),
@@ -2122,6 +2131,7 @@ mod tests {
             .report(
                 &surface.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     result: Some("surface complete".into()),
@@ -2154,6 +2164,7 @@ mod tests {
             .report(
                 &surface.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     result: Some("combined check fixed".into()),
@@ -2409,6 +2420,7 @@ mod tests {
             .report(
                 task_id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,
@@ -2909,6 +2921,7 @@ mod tests {
             .report(
                 task_id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,

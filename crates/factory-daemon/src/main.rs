@@ -59,6 +59,9 @@ mod interfaces;
 mod metrics;
 mod metrics_page;
 mod escalation;
+mod estimates;
+#[cfg(test)]
+mod estimates_tests;
 mod notify;
 mod occupancy;
 mod occupancy_page;
@@ -509,6 +512,11 @@ async fn run(root: Option<PathBuf>) -> anyhow::Result<()> {
     // Tasks stored as `failed` before `#122` go to blocked before anything
     // reads them -- the scheduler, a workflow's node overlay, the board.
     engine.l4_service().migrate_failed_tasks().await;
+    // `#476`: the tasks that were open without an estimate get one. On the
+    // side, because looking up finished work for each takes a moment; a task
+    // dispatched before its turn is given one there.
+    let filling = engine.clone();
+    tokio::spawn(async move { filling.l4_service().fill_open_estimates().await });
 
     // Reconcile persisted workflow decisions only after runtimes and standing
     // agents are available. Recovery reuses task ids recorded before a crash.

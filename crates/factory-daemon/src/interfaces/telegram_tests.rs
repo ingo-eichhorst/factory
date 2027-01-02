@@ -480,6 +480,7 @@ impl Rig {
 
     async fn report(&self, task: &Task, run_token: &str, status: RunStatus, message: Option<&str>, result: Option<&str>) {
         let report = TaskReport {
+            estimate_seconds: None,
             artifacts: Vec::new(),
             status: Some(status),
             message: message.map(str::to_string),
@@ -502,7 +503,7 @@ impl Rig {
 async fn a_poll_takes_an_allowed_message_and_its_file_and_keeps_nothing_of_a_strangers() {
     let rig = rig();
     rig.bot.file("DOC-1", "documents/file_7.pdf", b"%PDF-1.4 the owner's report");
-    rig.bot.push(message(1, 10, OWNER, "hallo"));
+    rig.bot.push(message(1, 10, OWNER, "hallo ~20m"));
     rig.bot.push(message(2, 11, STRANGER, "STRANGER-SECRET"));
     rig.bot.push(serde_json::json!({ "update_id": 3, "message": {
         "message_id": 12, "date": 1_790_000_000, "from": { "id": OWNER }, "chat": { "id": CHAT }, "caption": "lies das",
@@ -515,7 +516,7 @@ async fn a_poll_takes_an_allowed_message_and_its_file_and_keeps_nothing_of_a_str
     let batch = rig.poll("gateway-a", None).await.unwrap();
     assert_eq!(batch.next_offset, Some(6));
     assert_eq!(batch.items.len(), 5);
-    assert!(matches!(&batch.items[0], ch::Inbound::Message { text, from: OWNER, message: 10, .. } if text == "hallo"));
+    assert!(matches!(&batch.items[0], ch::Inbound::Message { text, from: OWNER, message: 10, .. } if text == "hallo ~20m"));
     assert!(matches!(&batch.items[1], ch::Inbound::Ignored { from: Some(STRANGER), .. }));
     let ch::Inbound::Message { files, text, .. } = &batch.items[2] else { panic!("{:?}", batch.items[2]) };
     assert_eq!(text, "lies das");
@@ -633,6 +634,7 @@ async fn only_the_owner_answers_a_message_or_puts_buttons_under_one_and_an_answe
     // A run, even one approved for this channel, sends its result -- not
     // answers, and not buttons.
     let task = match rig.ask(Request::TaskCreate(NewTask {
+        estimate_seconds: Some(600),
         title: "approved".into(),
         scope: Some("demo".into()),
         agent: Some("shell".into()),
@@ -670,6 +672,7 @@ async fn only_the_owner_answers_a_message_or_puts_buttons_under_one_and_an_answe
 async fn a_schedule_change_is_journaled_as_whoever_asked_and_restating_it_is_not() {
     let rig = rig();
     let task = match rig.ask(Request::TaskCreate(NewTask {
+        estimate_seconds: Some(600),
         title: "Konferenz-Radar".into(),
         scope: Some("demo".into()),
         agent: Some("shell".into()),
@@ -706,7 +709,7 @@ async fn a_message_is_acknowledged_at_once_answered_when_its_run_reports_and_a_s
     let mut rig = rig();
     rig.serve();
     rig.bot.push(message(1, 50, STRANGER, "let me in"));
-    rig.bot.push(message(2, 51, OWNER, "Wie wird das Wetter morgen?"));
+    rig.bot.push(message(2, 51, OWNER, "Wie wird das Wetter morgen? ~20m"));
 
     let ack = wait_for("the acknowledgement", || rig.bot.sent().into_iter().find(|c| c.replies_to() == Some(51))).await;
     assert!(ack.text().contains("I'll answer here"), "{}", ack.text());
@@ -746,7 +749,7 @@ async fn a_document_reaches_the_run_as_a_path_and_a_file_the_run_makes_goes_back
     rig.bot.file("DOC-9", "documents/file_9.txt", b"Notizen vom Montag");
     rig.serve();
     rig.bot.push(serde_json::json!({ "update_id": 1, "message": {
-        "message_id": 60, "date": 1_790_000_000, "from": { "id": OWNER }, "chat": { "id": CHAT }, "caption": "Fass das zusammen",
+        "message_id": 60, "date": 1_790_000_000, "from": { "id": OWNER }, "chat": { "id": CHAT }, "caption": "~20m Fass das zusammen",
         "document": { "file_id": "DOC-9", "file_name": "notizen.txt", "mime_type": "text/plain", "file_size": 18 } } }));
     let (task, run_token) = rig.message_task(60).await;
     let path = task
@@ -780,10 +783,39 @@ async fn a_document_reaches_the_run_as_a_path_and_a_file_the_run_makes_goes_back
     wait_for("the answer", || rig.bot.sent().into_iter().find(|c| c.text() == "Erledigt, siehe Datei.")).await;
 }
 
+/// No task without an estimate (#476): a message that does not say how long it may take is asked, and starts nothing.
+#[tokio::test]
+async fn a_message_without_an_estimate_is_asked_how_long_it_may_take_and_starts_on_the_answer() {
+    let mut rig = rig();
+    rig.serve();
+    rig.bot.push(message(1, 50, OWNER, "Räum den Posteingang auf"));
+    let asked = wait_for("the question", || rig.bot.sent().into_iter().find(|c| c.replies_to() == Some(50))).await;
+    assert!(asked.text().starts_with("How long may this take?"), "{}", asked.text());
+    assert!(rig.tasks().await.is_empty(), "nothing was started");
+    let hour = asked.button("1 h").expect("a length to tap");
+
+    rig.bot.push(press(2, OWNER, &hour, 1001));
+    let (task, _) = rig.message_task(50).await;
+    assert_eq!((task.estimate_seconds, task.instructions.as_str()), (Some(3600), "Räum den Posteingang auf"));
+    assert_eq!(task.estimate_origin.unwrap().from, factory_core::task::EstimateFrom::Given);
+    // The same button again: already answered.
+    rig.bot.push(press(3, OWNER, &hour, 1001));
+    wait_for("the expiry", || rig.bot.sent().into_iter().find(|c| c.text().contains("expired or was already answered"))).await;
+
+    // Or said in words, as the next message.
+    rig.bot.push(message(4, 51, OWNER, "Und die Notizen"));
+    wait_for("the second question", || rig.bot.sent().into_iter().find(|c| c.replies_to() == Some(51))).await;
+    rig.bot.push(message(5, 52, OWNER, "40m"));
+    let (task, _) = rig.message_task(51).await;
+    assert_eq!((task.estimate_seconds, task.instructions.as_str()), (Some(2400), "Und die Notizen"));
+    assert_eq!(rig.tasks().await.len(), 2, "the answer is not a task of its own");
+}
+
 #[tokio::test]
 async fn jobs_run_now_and_a_confirmed_reschedule_go_through_the_one_handler_as_the_owner() {
     let mut rig = rig();
     let radar = match rig.ask(Request::TaskCreate(NewTask {
+        estimate_seconds: Some(600),
         title: "Konferenz-Radar".into(),
         scope: Some("demo".into()),
         agent: Some("shell".into()),
@@ -841,6 +873,7 @@ async fn jobs_run_now_and_a_confirmed_reschedule_go_through_the_one_handler_as_t
 async fn a_task_the_assistant_proposes_is_offered_as_a_button_and_runs_only_on_a_yes() {
     let mut rig = rig();
     let radar = match rig.ask(Request::TaskCreate(NewTask {
+        estimate_seconds: Some(600),
         title: "Konferenz-Radar".into(),
         scope: Some("demo".into()),
         agent: Some("shell".into()),
@@ -851,7 +884,7 @@ async fn a_task_the_assistant_proposes_is_offered_as_a_button_and_runs_only_on_a
         other => panic!("{other:?}"),
     };
     rig.serve();
-    rig.bot.push(message(1, 80, OWNER, "Lass den Konferenz-Radar jetzt laufen"));
+    rig.bot.push(message(1, 80, OWNER, "Lass den Konferenz-Radar jetzt laufen ~20m"));
     let (task, run_token) = rig.message_task(80).await;
     rig.report_done(&task, &run_token, "Mache ich, sobald du bestätigst.\n/run Konferenz-Radar").await;
     wait_for("the answer, without the command", || rig.bot.sent().into_iter().find(|c| c.text() == "Mache ich, sobald du bestätigst.")).await;
@@ -896,7 +929,7 @@ async fn a_gateway_that_finds_its_token_held_says_so_once_and_starts_no_task() {
 async fn a_run_that_blocks_is_passed_on_once_and_answered_when_it_ends() {
     let mut rig = rig();
     rig.serve();
-    rig.bot.push(message(1, 95, OWNER, "Buch mir einen Tisch"));
+    rig.bot.push(message(1, 95, OWNER, "Buch mir einen Tisch ~20m"));
     let (task, run_token) = rig.message_task(95).await;
     wait_for("the acknowledgement", || rig.bot.sent().into_iter().find(|c| c.replies_to() == Some(95))).await;
     rig.report(&task, &run_token, RunStatus::Blocked, Some("Welches Restaurant?"), None).await;
@@ -1014,6 +1047,7 @@ impl Rig {
     async fn asks(&self, task: &Task, run_token: &str, question: &str, choice: Choice) -> (Call, i64) {
         let before = self.bot.sent().len();
         let report = TaskReport {
+            estimate_seconds: None,
             artifacts: Vec::new(),
             status: Some(RunStatus::Blocked),
             message: Some(question.into()),
@@ -1254,7 +1288,7 @@ async fn a_pick_for_a_gone_session_starts_a_new_attempt() {
 async fn a_reply_to_a_message_that_asked_nothing_is_a_message_like_any_other() {
     let mut rig = rig_escalating();
     rig.serve();
-    rig.bot.push(reply(1, 700, 42, "und morgen?"));
+    rig.bot.push(reply(1, 700, 42, "und morgen? ~20m"));
     let (task, _) = rig.message_task(700).await;
     assert!(task.instructions.contains("und morgen?"), "{}", task.instructions);
 }
@@ -1263,7 +1297,7 @@ async fn a_reply_to_a_message_that_asked_nothing_is_a_message_like_any_other() {
 async fn a_chat_tasks_question_goes_into_its_own_thread_once() {
     let mut rig = rig_escalating();
     rig.serve();
-    rig.bot.push(message(1, 95, OWNER, "Buch mir einen Tisch"));
+    rig.bot.push(message(1, 95, OWNER, "Buch mir einen Tisch ~20m"));
     let (task, run_token) = rig.message_task(95).await;
     wait_for("the acknowledgement", || rig.bot.sent().into_iter().find(|c| c.replies_to() == Some(95))).await;
     rig.report(&task, &run_token, RunStatus::Blocked, Some("Welches Restaurant?"), None).await;

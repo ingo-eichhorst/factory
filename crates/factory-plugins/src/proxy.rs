@@ -315,6 +315,7 @@ mod tests {
             callback_url: None, guides_dir: "/tmp/guides".into(), identity_token: None,
             role: None, policy_frameworks: vec![], goal: None, quality: vec![],
             task: Some(TaskBinding {
+                estimate: None,
                 task: (&task).try_into().unwrap(), run_id: "r2".into(), attempt: 2,
                 token: "test-token".into(), worktree_branch: Some("task/t1".into()), worktree_root: None,
                 resumed_session: Some("conversation".into()), upstream: vec![UpstreamOutput {

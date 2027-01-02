@@ -110,7 +110,7 @@ use factory_agents::agent::{AgentSession, AgentState, Lifetime};
 use factory_assurance::metrics::MetricId;
 use factory_process::choice::{self, Choice};
 use factory_process::run::{FailKind, Run, RunStatus, Trigger};
-use factory_process::task::{Schedule, Task, TaskEntry, TaskStatus};
+use factory_process::task::{Estimate, EstimateFrom, Schedule, Task, TaskEntry, TaskStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -623,8 +623,21 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
         .map(|(s, c)| (s.clone(), age_percentiles(c)))
         .collect();
     let basis_for = |run: &Run, task: Option<&Task>| -> (PaceBasis, Option<AgePercentiles>) {
-        if let Some(estimate) = task.and_then(Task::effective_estimate) {
-            return (PaceBasis::Estimate, Some(estimate_lines(&estimate.time)));
+        // What the agent said about this run, then what somebody said about
+        // the task. A value the daemon filled in (#476) says less than the
+        // finished runs below, and only stands in where there are too few.
+        let filled = task.is_some_and(|t| {
+            t.estimate_origin.as_ref().is_some_and(|o| {
+                matches!(o.from, EstimateFrom::History | EstimateFrom::Table)
+            })
+        });
+        let estimate = task.and_then(Task::effective_estimate);
+        let lines = |e: &Estimate| (PaceBasis::Estimate, Some(estimate_lines(&e.time)));
+        if let Some(own) = &run.agent_estimate {
+            return lines(own);
+        }
+        if let Some(estimate) = estimate.as_ref().filter(|_| !filled) {
+            return lines(estimate);
         }
         if let Some(lines) = task_cycles
             .get(run.task_id.as_str())
@@ -637,7 +650,7 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
             .and_then(|c| age_percentiles(c))
         {
             Some(lines) => (PaceBasis::Agent, Some(lines)),
-            None => (PaceBasis::NotEnoughHistory, None),
+            None => estimate.as_ref().map_or((PaceBasis::NotEnoughHistory, None), lines),
         }
     };
 
@@ -1661,6 +1674,7 @@ mod tests {
 
     fn task(id: &str, scope: &str) -> Task {
         Task {
+            estimate_origin: None,
             after: None,
             after_condition: None,
             id: id.into(),
@@ -1747,6 +1761,9 @@ mod tests {
             resume_context: None,
             resumed_session: None,
             original_estimate: None,
+            estimate_origin: None,
+            agent_estimate: None,
+            estimate_asked: false,
             provider_account: None,
             re_estimate: None,
             result: None,

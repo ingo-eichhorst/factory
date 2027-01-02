@@ -331,6 +331,19 @@ pub enum Request {
     },
     #[serde(rename = "task.create")]
     TaskCreate(NewTask),
+    /// What finished work like this proposes as an estimate (#476): for a task
+    /// that exists, or for one about to be made in `scope` by `agent`.
+    #[serde(rename = "estimate.propose")]
+    EstimatePropose {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        category: Option<String>,
+    },
     #[serde(rename = "task.get")]
     TaskGet { id: String },
     #[serde(rename = "task.list")]
@@ -1838,6 +1851,7 @@ impl Request {
             Request::EscalationPick { .. } |
             Request::DecisionResolve { .. } |
             Request::TaskCreate(..) |
+            Request::EstimatePropose { .. } |
             Request::TaskGet { .. } |
             Request::TaskList(..) |
             Request::TaskUpdate { .. } |
@@ -2039,6 +2053,9 @@ pub enum Payload {
     },
     Tasks {
         tasks: Vec<Task>,
+    },
+    EstimateProposal {
+        proposal: factory_process::estimates::EstimateProposal,
     },
     Workflow {
         workflow: WorkflowDefinition,

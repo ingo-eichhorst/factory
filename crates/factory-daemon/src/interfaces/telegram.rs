@@ -20,12 +20,14 @@
 //!   yes. `/intake <text>` hands a request to intake, as `chat` from
 //!   provider `telegram`.
 //! - Anything else is a task for the inbound scope's agent, approved to
-//!   answer on this channel (`deliver`). It is acknowledged at once and
+//!   answer on this channel (`deliver`). Like every task it needs an estimate
+//!   (`#476`): `~40m` as its first or last word. Without one nothing is
+//!   started; the answer proposes a value, and one tap takes it. It is acknowledged at once and
 //!   answered when its run ends, however long that takes -- the run's own
 //!   timeouts are the only clock. Waiting answers survive a restart: the
 //!   task carries the message it answers, and a label once it was answered.
 //!
-//! What is pending a confirmation lives only in memory, for ten minutes: a
+//! What is pending a confirmation or an estimate lives only in memory, for ten minutes: a
 //! restart forgets it, and a button pressed after that says it expired.
 //!
 //! What is ticked under a question with several answers (`#463`) lives in
@@ -39,6 +41,8 @@ use factory_core::error::{FactoryError, Result};
 use factory_core::intake::{NewIntake, SourceKind};
 use factory_core::protocol::{Envelope, InboundKind, InboundRecord, Payload, Request, Response};
 use factory_core::task::{CronSchedule, NewTask, Schedule, Task, TaskFilter, TaskPatch, TaskStatus};
+use factory_process::estimates;
+use factory_process::task::TimeEstimateRange;
 use factory_environment::channels::{self as ch, Button, InboundDecl, Language, ReceivedFile};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -113,6 +117,8 @@ impl Interface<Engine> for TelegramInterface {
 struct State {
     /// Questions waiting for a yes, oldest first.
     proposals: Vec<Proposal>,
+    /// Messages waiting to hear how long they may take, oldest first.
+    unsized_messages: Vec<Unsized>,
     /// Tasks a message became, by id, and the message each answers.
     awaiting: HashMap<String, Awaiting>,
     /// What is ticked under a question, by its message, oldest first.
@@ -142,6 +148,57 @@ struct Proposal {
     /// The message the question answers.
     message: i64,
     at: Instant,
+}
+
+/// A message that did not say how long its work may take (`#476`).
+#[derive(Debug, Clone)]
+struct Unsized {
+    id: String,
+    update: i64,
+    message: i64,
+    text: String,
+    files: Vec<ReceivedFile>,
+    refused: Vec<String>,
+    at: Instant,
+}
+
+/// How long the work may take, as a tap or a message says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Length {
+    Seconds(u64),
+    /// What finished work like it proposes.
+    Proposed,
+}
+
+/// The button under "how long may this take?": `len:<id>:<seconds or auto>`.
+const LENGTH_BUTTON: &str = "len";
+/// Offered when there is too little finished work for a proposal.
+const LENGTHS: [u64; 3] = [15 * 60, 3600, 3 * 3600];
+
+/// `~40m`: an estimate inside a message.
+fn marked_length(word: &str) -> Option<u64> {
+    estimates::parse_duration(word.strip_prefix('~')?).ok().filter(|s| *s > 0)
+}
+
+/// A message without its estimate, and the estimate: its first or last word.
+fn split_length(text: &str) -> (String, Option<u64>) {
+    let text = text.trim();
+    if let Some((rest, last)) = text.rsplit_once(char::is_whitespace) {
+        if let Some(seconds) = marked_length(last) {
+            return (rest.trim_end().to_string(), Some(seconds));
+        }
+    }
+    if let Some((first, rest)) = text.split_once(char::is_whitespace) {
+        if let Some(seconds) = marked_length(first) {
+            return (rest.trim_start().to_string(), Some(seconds));
+        }
+    }
+    (text.to_string(), None)
+}
+
+/// A message that is only a time answers "how long may this take?".
+fn only_length(text: &str) -> Option<u64> {
+    estimates::parse_duration(text.trim().trim_start_matches('~')).ok().filter(|s| *s > 0)
 }
 
 /// What a message asks for, when it is one of the gateway's own commands.
@@ -306,12 +363,14 @@ impl Words {
     }
     fn help(&self) -> String {
         self.pick(
-            "Write to me as you would to the assistant; documents, photos and voice notes are passed on.\n\n\
+            "Write to me as you would to the assistant; documents, photos and voice notes are passed on. Say how long it may take \
+             with ~40m at the end.\n\n\
              /jobs – scheduled and running tasks\n\
              /run <task> – run a task now\n\
              /schedule <task> <minute> <hour> <day> <month> <weekday> [timezone] – reschedule it, after you confirm\n\
              /intake <text> – hand a request to Factory's intake",
-            "Schreib mir wie dem Assistenten; Dokumente, Fotos und Sprachnachrichten werden weitergegeben.\n\n\
+            "Schreib mir wie dem Assistenten; Dokumente, Fotos und Sprachnachrichten werden weitergegeben. Wie lange es dauern \
+             darf, sagst du mit ~40m am Ende.\n\n\
              /jobs – geplante und laufende Aufgaben\n\
              /run <Aufgabe> – eine Aufgabe jetzt starten\n\
              /schedule <Aufgabe> <Minute> <Stunde> <Tag> <Monat> <Wochentag> [Zeitzone] – neu planen, nach deiner Bestätigung\n\
@@ -342,6 +401,25 @@ impl Words {
                     format!("Reschedule “{title}” ({}) to {plan}? Next run: {when}.", short_id(task))
                 }
             }
+        }
+    }
+    /// Why nothing was started, and what would be (`#476`).
+    fn how_long(&self, usual: Option<&TimeEstimateRange>, samples: u32) -> String {
+        let usual = match usual {
+            Some(t) if self.de() => format!(
+                " Ähnliches dauert meist {} bis {} (aus {samples} Aufgaben).",
+                estimates::words(t.low),
+                estimates::words(t.high)
+            ),
+            Some(t) => {
+                format!(" Work like this usually takes {} to {} (from {samples} tasks).", estimates::words(t.low), estimates::words(t.high))
+            }
+            None => String::new(),
+        };
+        if self.de() {
+            format!("Wie lange darf das dauern? Noch läuft nichts.{usual} Tippe eine Zeit an oder schreib sie, zum Beispiel 40m.")
+        } else {
+            format!("How long may this take? Nothing is running yet.{usual} Tap a time or write it, for example 40m.")
         }
     }
     fn expired(&self) -> String {
@@ -621,6 +699,7 @@ impl Gateway {
                 match verdict {
                     "ok" => self.decide(id, true, message).await,
                     "no" => self.decide(id, false, message).await,
+                    LENGTH_BUTTON => self.length_pressed(id, message).await,
                     crate::escalation::ANSWER_BUTTON => self.choose(id, message).await,
                     crate::escalation::TICK_BUTTON => self.tick(id, message).await,
                     _ => self.say(message, self.words.expired(), Vec::new()).await,
@@ -642,6 +721,12 @@ impl Gateway {
                         }
                     }
                 }
+                if let Some(seconds) = only_length(&text).filter(|_| files.is_empty()) {
+                    let newest = self.state.lock().unwrap().unsized_messages.last().map(|u| u.id.clone());
+                    if let Some(id) = newest {
+                        return self.sized(&id, Length::Seconds(seconds), Some(message)).await;
+                    }
+                }
                 match command(&text) {
                     Some(Command::Help) => self.say(Some(message), self.words.help(), Vec::new()).await,
                     Some(Command::Jobs) => self.jobs(message).await,
@@ -653,7 +738,22 @@ impl Gateway {
                         let said = if refused.is_empty() { self.words.nothing() } else { self.words.not_taken(&refused) };
                         self.say(Some(message), said, Vec::new()).await;
                     }
-                    None => self.converse(update, message, &text, &files, &refused).await,
+                    None => {
+                        let (text, length) = split_length(&text);
+                        let asked = Unsized {
+                            id: uuid::Uuid::new_v4().simple().to_string()[..12].to_string(),
+                            update,
+                            message,
+                            text,
+                            files,
+                            refused,
+                            at: Instant::now(),
+                        };
+                        match length {
+                            Some(seconds) => self.converse(&asked, Length::Seconds(seconds)).await,
+                            None => self.ask_length(asked).await,
+                        }
+                    }
                 }
             }
         }
@@ -827,16 +927,80 @@ impl Gateway {
         self.say(Some(message), said, Vec::new()).await;
     }
 
+    /// Taken in before a restart, and not yet confirmed to Telegram: already
+    /// a task, not a second one.
+    async fn already_a_task(&self, update: i64) -> bool {
+        let Ok(tasks) = self.tasks(Some(&self.inbound.scope)).await else { return false };
+        let mine = |t: &&Task| t.labels.get(ch::LABEL_CHANNEL) == Some(&self.channel);
+        tasks.iter().filter(mine).any(|t| t.labels.get(ch::LABEL_UPDATE) == Some(&update.to_string()))
+    }
+
+    /// A message without an estimate starts nothing: ask for one, with what
+    /// finished work proposes as the first button.
+    async fn ask_length(&self, asked: Unsized) {
+        if self.already_a_task(asked.update).await {
+            return;
+        }
+        let request = Request::EstimatePropose {
+            task: None,
+            scope: Some(self.inbound.scope.clone()),
+            agent: Some(self.inbound.agent.clone()),
+            category: None,
+        };
+        let proposal = match self.ask(request).await {
+            Ok(Payload::EstimateProposal { proposal }) => Some(proposal),
+            _ => None,
+        };
+        let usual = proposal.as_ref().and_then(|p| p.estimate.as_ref()).map(|e| e.time);
+        let button = |text: String, value: String| Button { text, data: format!("{LENGTH_BUTTON}:{}:{value}", asked.id), row: false };
+        let buttons = match &usual {
+            Some(time) => vec![button(estimates::words(time.expected), "auto".into())],
+            None => LENGTHS.iter().map(|s| button(estimates::words(*s), s.to_string())).collect(),
+        };
+        let said = self.words.how_long(usual.as_ref(), proposal.map_or(0, |p| p.samples));
+        let message = asked.message;
+        {
+            let mut state = self.state.lock().unwrap();
+            state.unsized_messages.retain(|u| u.at.elapsed() < PROPOSAL_TTL);
+            if state.unsized_messages.len() >= 20 {
+                state.unsized_messages.remove(0);
+            }
+            state.unsized_messages.push(asked);
+        }
+        self.say(Some(message), said, buttons).await;
+    }
+
+    async fn length_pressed(&self, pressed: &str, message: Option<i64>) {
+        let (id, value) = pressed.split_once(':').unwrap_or((pressed, ""));
+        match value {
+            "auto" => self.sized(id, Length::Proposed, message).await,
+            _ => match value.parse() {
+                Ok(seconds) => self.sized(id, Length::Seconds(seconds), message).await,
+                Err(_) => self.say(message, self.words.expired(), Vec::new()).await,
+            },
+        }
+    }
+
+    /// The waiting message `id` now has its estimate: start it.
+    async fn sized(&self, id: &str, length: Length, message: Option<i64>) {
+        let asked = {
+            let mut state = self.state.lock().unwrap();
+            state.unsized_messages.retain(|u| u.at.elapsed() < PROPOSAL_TTL);
+            state.unsized_messages.iter().position(|u| u.id == id).map(|at| state.unsized_messages.remove(at))
+        };
+        match asked {
+            Some(asked) => self.converse(&asked, length).await,
+            None => self.say(message, self.words.expired(), Vec::new()).await,
+        }
+    }
+
     /// A message for the assistant: a task, run now, acknowledged now, and
     /// answered when its run ends.
-    async fn converse(&self, update: i64, message: i64, text: &str, files: &[ReceivedFile], refused: &[String]) {
-        // Taken in before a restart, and not yet confirmed to Telegram:
-        // already a task, not a second one.
-        if let Ok(tasks) = self.tasks(Some(&self.inbound.scope)).await {
-            let mine = |t: &&Task| t.labels.get(ch::LABEL_CHANNEL) == Some(&self.channel);
-            if tasks.iter().filter(mine).any(|t| t.labels.get(ch::LABEL_UPDATE) == Some(&update.to_string())) {
-                return;
-            }
+    async fn converse(&self, asked: &Unsized, length: Length) {
+        let Unsized { update, message, text, files, refused, .. } = asked;
+        let (update, message) = (*update, *message);
+        if self.already_a_task(update).await {
+            return;
         }
         let labels = BTreeMap::from([
             (ch::LABEL_CHANNEL.to_string(), self.channel.clone()),
@@ -851,6 +1015,11 @@ impl Gateway {
             worktree: Some(false),
             deliver: Some(self.channel.clone()),
             labels,
+            estimate_seconds: match length {
+                Length::Seconds(seconds) => Some(seconds),
+                Length::Proposed => None,
+            },
+            estimate_auto: length == Length::Proposed,
             ..Default::default()
         };
         let task = match self.ask(Request::TaskCreate(new)).await {
@@ -1190,6 +1359,24 @@ mod tests {
         assert_eq!(proposal_line("`/schedule radar 0 8 * * 5 Europe/Berlin`").1, Some(Command::Schedule("radar 0 8 * * 5 Europe/Berlin".into())));
         assert_eq!(proposal_line("Nur eine Antwort.").1, None);
         assert_eq!(proposal_line("Siehe\n/intake das nicht").1, None);
+    }
+
+    #[test]
+    fn a_message_says_how_long_it_may_take_with_its_first_or_last_word() {
+        for (text, rest, seconds) in [
+            ("check the mail ~40m", "check the mail", Some(2400)),
+            ("~1h30m check the mail", "check the mail", Some(5400)),
+            ("check the ~40m mail", "check the ~40m mail", None),
+            ("about 40m of work", "about 40m of work", None),
+            ("wait ~5", "wait", Some(5)),
+            ("~", "~", None),
+        ] {
+            assert_eq!(split_length(text), (rest.to_string(), seconds), "{text}");
+        }
+        assert_eq!(only_length("~40m"), Some(2400));
+        assert_eq!(only_length("1 h"), Some(3600));
+        assert_eq!(only_length("call me in 40m"), None);
+        assert_eq!(only_length("0"), None);
     }
 
     #[test]

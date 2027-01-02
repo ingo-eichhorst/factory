@@ -991,6 +991,7 @@ mod tests {
     fn sample_task() -> Task {
         let now = chrono::Utc::now();
         Task {
+            estimate_origin: None,
             after: None,
             after_condition: None,
             id: "t1".into(),
@@ -1050,6 +1051,7 @@ mod tests {
             callback_url: None,
             guides_dir: fresh_guides_dir(),
             task: Some(TaskBinding {
+                estimate: None,
                 task: (&sample_task()).try_into().unwrap(),
                 run_id: "r1".into(),
                 attempt: 1,

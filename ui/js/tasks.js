@@ -9,6 +9,7 @@ import { openEdit } from "./task-form.js";
 import { scheduleLabel, scheduleWords } from "./schedule.js";
 import { describeWorkflowOrigin } from "./workflows.js";
 import { entryKindLabel, entryTone } from "./operations-model.js";
+import { originText } from "./estimate-model.js";
 import { estimateComparisonView, newestRead, runUsageView, taskUsageLine } from "./usage-model.js";
 import { boardColumn, matchesFilter, closedAt, standing, taskActions, relationLabel, failKindLabel, CLOSE_REASONS, closeBody } from "./task-model.js";
 import { agentLink, confirmDialog, fold, menu, onMenu, refLinks, relPath, scopeLink, setHtml, shortId, timeText } from "./ui.js";
@@ -491,7 +492,7 @@ function detailsHtml(t, r) {
   const rows = [["Id", shortId(t.id)], ["Scope", scopeLink(t.scope)], ["Agent", `${agentLink(t.scope, t.agent)} on ${esc(t.runtime)}`],
     ["Schedule", `${esc(scheduleLabel(t.schedule))}${t.schedule_paused ? " (paused)" : ""}`]];
   if (t.next_run_at && !t.schedule_paused) rows.push(["Next run", timeText(t.next_run_at)]);
-  if (t.estimate?.time) rows.push(["Estimate", `${shortSpan(t.estimate.time.low)}–${shortSpan(t.estimate.time.high)} (expected ${shortSpan(t.estimate.time.expected)})`]);
+  if (t.estimate?.time) rows.push(["Estimate", `${shortSpan(t.estimate.time.low)}–${shortSpan(t.estimate.time.high)} (expected ${shortSpan(t.estimate.time.expected)})${t.estimate_origin ? ` · ${originText(t.estimate_origin)}` : ""}`]);
   else if (t.estimate_seconds) rows.push(["Estimate", shortSpan(t.estimate_seconds)]);
   if (t.ack_timeout_seconds) rows.push(["Acknowledge within", `${t.ack_timeout_seconds}s`]);
   if (t.timeout_seconds) rows.push(["Run timeout", `${t.timeout_seconds}s`]);

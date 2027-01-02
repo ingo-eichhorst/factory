@@ -22,7 +22,6 @@ use crate::l4_spawner::L4Spawner;
 use crate::operations::Asked;
 use chrono::{DateTime, Utc};
 use factory_core::config::Factory;
-use factory_core::control_plan;
 use factory_core::intake::{
     self, AgentOption, Decision, DecisionRecord, Intake, IntakeBoard, IntakeSource, IntakeStage, NewIntake,
     RouteOptions, SourceKind, Verdict, WorkflowOption, TRIAGE_LABEL,
@@ -683,14 +682,8 @@ impl L4Service<'_> {
     }
 
     /// `#168`'s reference class for `scope`+`category` (narrowed to `agent`
-    /// when that alone clears the minimum), gathered from the store the same
-    /// way `#117`'s own first-turn cohort is (`record_re_estimate` in
-    /// `costs.rs`): a cheap pre-filter over the task list -- `Done`, not a
-    /// triage bookkeeping task, the same effective category, the same exact
-    /// canonical scope -- then each survivor's own runs.
-    /// `factory_core::intake::reference_estimate` does the actual sample
-    /// selection, exclusions and percentiles; everything here only fetches
-    /// what it needs and re-checks nothing.
+    /// when that alone clears the minimum) -- the same one every task without
+    /// an estimate takes its own from (`#476`).
     async fn reference_estimate_for(
         &self,
         scope: &str,
@@ -699,30 +692,8 @@ impl L4Service<'_> {
         at: DateTime<Utc>,
     ) -> Result<intake::ReferenceEstimate> {
         let snapshot = self.wiring.snapshot();
-        let target = snapshot.canonical_scope_name(scope);
-        let tasks = self.state.store.list(&TaskFilter::default()).await?;
-        let mut sample_tasks = Vec::new();
-        let mut sample_runs = Vec::new();
-        for task in tasks {
-            if task.status != TaskStatus::Done {
-                continue;
-            }
-            if task.labels.contains_key(TRIAGE_LABEL) {
-                continue;
-            }
-            if snapshot.canonical_scope_name(&task.scope) != target {
-                continue;
-            }
-            if control_plan::effective_category(task.category.as_deref()) != category {
-                continue;
-            }
-            let Ok(runs) = self.state.store.runs(&task.id, u32::MAX).await else { continue };
-            sample_runs.extend(runs);
-            sample_tasks.push(task);
-        }
-        Ok(intake::reference_estimate(scope, category, agent, at, &sample_tasks, &sample_runs, |s| {
-            snapshot.canonical_scope_name(s)
-        }))
+        let canonical = |name: &str| snapshot.canonical_scope_name(name);
+        factory_process::estimates::reference_class(self.state.store.as_ref(), &canonical, scope, category, agent, at).await
     }
 
     /// `Request::IntakeDecide`.
@@ -781,6 +752,7 @@ impl L4Service<'_> {
                     agent: Some(agent.clone()),
                     labels: Some(labels),
                     estimate_seconds: task_estimate.as_ref().map(|e| e.time.expected),
+                    estimate_origin: task_estimate.as_ref().map(|_| intake::estimate_origin(&triage)),
                     estimate: task_estimate,
                     category: Some(triage.assessment.category.clone()),
                     ..Default::default()
@@ -1845,6 +1817,7 @@ mod tests {
             .report(
                 &task.id,
                 TaskReport {
+                    estimate_seconds: None,
                     artifacts: Vec::new(),
                     status: Some(RunStatus::Done),
                     message: None,

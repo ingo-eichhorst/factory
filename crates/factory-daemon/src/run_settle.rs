@@ -411,6 +411,8 @@ impl L4Service<'_> {
             ));
         }
 
+        let agent_estimate = self.agents_estimate(&run, &report).await?;
+
         let artifacts = if report.artifacts.is_empty() {
             None
         } else {
@@ -441,6 +443,7 @@ impl L4Service<'_> {
 
         let mut patch = RunPatch {
             artifacts,
+            agent_estimate,
             status: report.status,
             result: report.result,
             routed_to: report.send_to.clone(),
@@ -684,6 +687,7 @@ impl L4Service<'_> {
             self.enqueue_capacity_release(&task.scope, &run.agent);
         }
         self.mirror_to_task(&run).await;
+        self.follow_own_runs(&run).await;
         self.settle_retry(&run).await;
         // An orchestrator's decision run that ended without deciding leaves
         // its question with the owner (`escalation.rs`).

@@ -21,6 +21,7 @@
 //! - `operations_report.rs` (the Operations tab) and `site.rs` (the site page): **pages**. They compose
 //!   L4's tasks and runs with L2/L3 state (sandbox attention, the roster, the repository walk) and own
 //!   no state. `operations.rs` keeps the task commands (skip, close, reopen, answer), which are L4's.
+use factory_process::estimates::{EstimateProposal, EstimateRule};
 use crate::facts::Wiring;
 use crate::state::L4State;
 use chrono::Utc;
@@ -261,16 +262,39 @@ impl crate::l4_service::L4Service<'_> {
     }
 }
 
+/// What Factory makes itself is never refused for want of an estimate (#476).
+const FILLED: EstimateRule = EstimateRule::Filled { complexity: factory_process::estimates::ORDINARY };
+/// The same for a review or a decision, which the table has as small work.
+const FILLED_SMALL: EstimateRule = EstimateRule::Filled { complexity: factory_process::estimates::SMALL };
+
 /// Task creation: every way a task is born goes through the L4 creation command (`commands::process`).
 impl L4Service<'_> {
+    /// Factory's own: an estimate it lacks is filled in (#476).
     pub async fn create(&self, new: NewTask) -> Result<Task> {
-        self.create_task(new, None, None, None, None, false).await
+        self.create_task(new, None, None, None, None, false, FILLED).await
     }
 
-    /// [`Self::create`] with an id somebody has written down already, so that
-    /// what was to be made is known even if the daemon stops in between.
-    pub(crate) async fn create_named(&self, new: NewTask, id: String) -> Result<Task> {
-        self.create_task(new, None, None, Some(id), None, false).await
+    /// What somebody asked for, through any interface. Refused without an
+    /// estimate, with the value finished work proposes (#476).
+    pub(crate) async fn create_asked(&self, new: NewTask, by_agent: bool) -> Result<Task> {
+        let rule = EstimateRule::Required { by_agent };
+        self.create_task(new, None, None, None, None, false, rule).await
+    }
+
+    /// Something to be decided, a small piece of work. `id` when somebody has
+    /// written one down already, so that what was to be made is known even if
+    /// the daemon stops in between.
+    pub(crate) async fn create_decision(&self, new: NewTask, id: Option<String>) -> Result<Task> {
+        self.create_task(new, None, None, id, None, false, FILLED_SMALL).await
+    }
+
+    /// What finished work proposes for `new`, before it exists.
+    pub(crate) async fn propose_estimate(&self, new: &NewTask) -> Result<EstimateProposal> {
+        let observer = crate::commands::CreationObserver(self.wiring.bus().clone());
+        let snapshot = self.wiring.snapshot();
+        crate::commands::process_with(self.state.store.as_ref(), self.wiring.registry(), &snapshot, &observer)
+            .propose(new)
+            .await
     }
 
     /// A task born inside the intake gate (`#119`): `TaskStatus::Intake`
@@ -285,7 +309,7 @@ impl L4Service<'_> {
                 "an intake item has no schedule; release it first, then schedule the task".into(),
             ));
         }
-        self.create_task(new, None, None, None, Some(intake), false).await
+        self.create_task(new, None, None, None, Some(intake), false, FILLED).await
     }
 
     pub(crate) async fn create_workflow_task(
@@ -294,7 +318,7 @@ impl L4Service<'_> {
         origin: WorkflowOrigin,
         id: String,
     ) -> Result<Task> {
-        self.create_task(new, Some(origin), None, Some(id), None, false).await
+        self.create_task(new, Some(origin), None, Some(id), None, false, FILLED).await
     }
 
     pub(crate) async fn create_bench_task(
@@ -303,7 +327,7 @@ impl L4Service<'_> {
         origin: factory_core::bench::BenchOrigin,
         id: String,
     ) -> Result<Task> {
-        self.create_task(new, None, Some(origin), Some(id), None, false).await
+        self.create_task(new, None, Some(origin), Some(id), None, false, FILLED).await
     }
 
     pub(crate) async fn create_review_task(
@@ -312,9 +336,10 @@ impl L4Service<'_> {
         origin: Option<WorkflowOrigin>,
         id: String,
     ) -> Result<Task> {
-        self.create_task(new, origin, None, Some(id), None, true).await
+        self.create_task(new, origin, None, Some(id), None, true, FILLED_SMALL).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn create_task(
         &self,
         new: NewTask,
@@ -323,6 +348,7 @@ impl L4Service<'_> {
         id: Option<String>,
         intake: Option<factory_core::intake::Intake>,
         internal_review: bool,
+        rule: EstimateRule,
     ) -> Result<Task> {
         let observer = crate::commands::CreationObserver(self.wiring.bus().clone());
         let snapshot = self.wiring.snapshot();
@@ -333,7 +359,7 @@ impl L4Service<'_> {
             &observer,
         );
         let receipt = process
-            .create_extended(new, workflow_origin, bench_origin.map(Into::into), id, intake, internal_review)
+            .create_extended(new, workflow_origin, bench_origin.map(Into::into), id, intake, internal_review, rule)
             .await?;
         self.require(&receipt.id).await
     }

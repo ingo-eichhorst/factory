@@ -217,6 +217,7 @@ impl Rig {
             scope: Some(scope.into()),
             agent: Some("shell".into()),
             worktree: Some(false),
+            estimate_seconds: Some(600),
             ..Default::default()
         };
         change(&mut new);
@@ -981,7 +982,7 @@ async fn without_the_block_there_is_no_outbox_and_nothing_is_sent_or_written() {
     assert!(rig.notify(None, "hello", None, None).await.unwrap_err().contains("no notifications: block"));
     let plain = Request::Notify { channel: "owner".into(), text: "hello".into(), files: Vec::new(), reply_to: None, buttons: Vec::new() };
     assert!(matches!(rig.ask(plain, None).await, Response::Error { message, .. } if message.contains("no channel \"owner\"")));
-    let deliver = NewTask { title: "t".into(), scope: Some("demo".into()), agent: Some("shell".into()), deliver: Some("owner".into()), ..Default::default() };
+    let deliver = NewTask { title: "t".into(), scope: Some("demo".into()), agent: Some("shell".into()), deliver: Some("owner".into()), estimate_seconds: Some(600), ..Default::default() };
     assert!(matches!(rig.ask(Request::TaskCreate(deliver), None).await, Response::Error { message, .. } if message.contains("--deliver")));
     match rig.owner(Request::Notifications).await {
         Payload::Notifications { notifications } => assert!(notifications.notifications.is_none() && notifications.channels.len() == 2),

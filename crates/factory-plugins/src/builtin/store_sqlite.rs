@@ -464,9 +464,8 @@ impl TaskStore for SqliteStore {
             if let Some(v) = patch.after_condition {
                 task.after_condition = Some(v);
             }
-            if patch.clear_estimate {
-                task.estimate_seconds = None;
-                task.estimate = None;
+            if let Some(v) = patch.estimate_origin {
+                task.estimate_origin = Some(v);
             }
             if let Some(v) = patch.estimate_seconds {
                 task.estimate_seconds = Some(v);
@@ -657,6 +656,9 @@ impl TaskStore for SqliteStore {
                 resume_context: None,
                 resumed_session: None,
                 original_estimate: None,
+                estimate_origin: None,
+                agent_estimate: None,
+                estimate_asked: false,
                 provider_account: None,
                 re_estimate: None,
                 result: None,
@@ -750,6 +752,15 @@ impl TaskStore for SqliteStore {
             }
             if let Some(v) = patch.original_estimate {
                 run.original_estimate = Some(v);
+            }
+            if let Some(v) = patch.estimate_origin {
+                run.estimate_origin = Some(v);
+            }
+            if let Some(v) = patch.agent_estimate {
+                run.agent_estimate = Some(v);
+            }
+            if let Some(v) = patch.estimate_asked {
+                run.estimate_asked = v;
             }
             if let Some(v) = patch.provider_account {
                 run.provider_account = Some(v);
@@ -1240,6 +1251,7 @@ mod tests {
     fn sample_task(id: &str) -> Task {
         let now = Utc::now();
         Task {
+            estimate_origin: None,
             after: None,
             after_condition: None,
             id: id.to_string(),
@@ -1543,7 +1555,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tasks_estimate_round_trips_and_clears() {
+    async fn a_tasks_estimate_round_trips_and_cannot_be_cleared() {
         let store = SqliteStore::in_memory().unwrap();
         store.create(&sample_task("t1")).await.unwrap();
 
@@ -1575,22 +1587,37 @@ mod tests {
         assert_eq!(estimated.estimate_seconds, Some(1200));
         assert_eq!(estimated.estimate, Some(range));
 
-        let cleared = store
-            .update(
-                "t1",
-                &TaskPatch {
-                    clear_estimate: true,
+        // Every task has an estimate (#476): an older client that sends the
+        // clearing field changes nothing.
+        let kept = store
+            .update("t1", &TaskPatch { clear_estimate: true, ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(kept.estimate_seconds, Some(1200));
+
+        // Where a value came from is kept with it, on the task and the run.
+        let origin = factory_core::task::EstimateOrigin::given(true);
+        store
+            .update("t1", &TaskPatch { estimate_origin: Some(origin.clone()), ..Default::default() })
+            .await
+            .unwrap();
+        assert_eq!(store.get("t1").await.unwrap().unwrap().estimate_origin, Some(origin.clone()));
+        let run = store.create_run(&sample_new_run("t1")).await.unwrap();
+        let own = factory_core::task::Estimate::about(60);
+        store
+            .update_run(
+                &run.id,
+                &RunPatch {
+                    estimate_origin: Some(origin.clone()),
+                    agent_estimate: Some(own.clone()),
+                    estimate_asked: Some(true),
                     ..Default::default()
                 },
             )
             .await
             .unwrap();
-        assert_eq!(cleared.estimate_seconds, None);
-        assert_eq!(cleared.estimate, None);
-        assert_eq!(
-            store.get("t1").await.unwrap().unwrap().estimate_seconds,
-            None
-        );
+        let run = store.get_run(&run.id).await.unwrap().unwrap();
+        assert_eq!((run.estimate_origin, run.agent_estimate, run.estimate_asked), (Some(origin), Some(own), true));
     }
 
     // The three operations facts ride in the JSON row, with no column of

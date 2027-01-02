@@ -349,7 +349,7 @@ fn shell_task(base: &str, title: &str, instructions: &str) -> Value {
     let created = call(
         "POST",
         &format!("{base}/api/tasks"),
-        Some(&json!({"title": title, "instructions": instructions, "scope": "demo", "agent": "shell", "worktree": false})),
+        Some(&json!({"title": title, "estimate_seconds": 600, "instructions": instructions, "scope": "demo", "agent": "shell", "worktree": false})),
     );
     let id = created["task"]["id"].as_str().unwrap().to_string();
     call("POST", &format!("{base}/api/tasks/{id}/run"), Some(&json!({})));

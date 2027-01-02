@@ -1351,6 +1351,27 @@ impl EstimateBasis {
     }
 }
 
+/// Where a released item's estimate came from, in the words every task uses
+/// (#476). One without a basis predates #168: its assessor said it.
+pub fn estimate_origin(triage: &Triage) -> crate::task::EstimateOrigin {
+    use crate::task::{EstimateFrom, EstimateOrigin};
+    let Some(basis) = &triage.estimate_basis else {
+        return EstimateOrigin::given(true);
+    };
+    let (from, samples) = match basis.source {
+        EstimateSource::Assessor => return EstimateOrigin::given(true),
+        EstimateSource::ReferenceClass => (EstimateFrom::History, basis.time_samples),
+        EstimateSource::ComplexityTable => (EstimateFrom::Table, 0),
+    };
+    EstimateOrigin {
+        from,
+        samples,
+        reason: Some(basis.describe()),
+        by_agent: false,
+        filled: false,
+    }
+}
+
 /// [`evaluate`]'s estimate and its basis, by precedence: the assessor's own
 /// range first, then the reference class (whenever its time dimension
 /// cleared the minimum), then the complexity table. Complexity 9-10 with no
@@ -5769,6 +5790,9 @@ mod tests {
                 resume_context: None,
                 resumed_session: None,
                 original_estimate: None,
+                estimate_origin: None,
+                agent_estimate: None,
+                estimate_asked: false,
                 provider_account: None,
                 re_estimate: None,
                 result: None,
