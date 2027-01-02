@@ -275,6 +275,10 @@ pub enum Request {
         asked: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        /// `#463`: make the answer a standing rule as well, written into the
+        /// orchestrator's policy file (`Request::Rules`). The owner's alone.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        always: bool,
     },
     /// A reply, on `channel`, to the channel message `message` -- answering
     /// the question it carried (`daemon.escalation`) as `task.answer`
@@ -302,7 +306,8 @@ pub enum Request {
     /// A press under a question that takes several answers (`#463`):
     /// `picked` are the options ticked after it. Without `send` the buttons
     /// of `message` are drawn again with those ticks, and nothing is
-    /// answered; with it they are `run`'s answer. The owner's gateway's alone.
+    /// answered; with it they are `run`'s answer. To draw them again `run` may
+    /// be an owner message no run asked about. The owner's gateway's alone.
     #[serde(rename = "escalation.pick")]
     EscalationPick {
         channel: String,
@@ -315,7 +320,10 @@ pub enum Request {
     },
     /// The orchestrator's decision on the question its decision task `id`
     /// was made for (`daemon.orchestrator`): answer it on the owner's
-    /// behalf, or escalate it to the owner. Once per decision task.
+    /// behalf, or escalate it to the owner. Once per decision task. With
+    /// `notifications.manager_first` (`#463`) a decision task may hold
+    /// several owner messages, and any of them may be settled; then once per
+    /// message, which the decision names.
     #[serde(rename = "decision.resolve")]
     DecisionResolve {
         id: String,
@@ -508,6 +516,30 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
+    /// `#463`: the owner's word on the owner message `id`, whole or its first
+    /// characters. A run's question is answered as [`Request::TaskAnswer`]
+    /// does. Anything else becomes one task for the orchestrator, which
+    /// carries out what was decided, and nothing more is sent about it.
+    /// `picked` are options the message offers, from 0. `always` makes it a
+    /// standing rule as well. The owner's alone, like the two below.
+    #[serde(rename = "owner_message.answer")]
+    OwnerMessageAnswer {
+        id: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        picked: Vec<usize>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        always: bool,
+    },
+    /// `#463`: the owner's standing rules, as they stand in the
+    /// orchestrator's policy file.
+    #[serde(rename = "rules")]
+    Rules,
+    /// Take the standing rule `id` -- whole, or its first characters -- out
+    /// of that file. Nothing else in it moves.
+    #[serde(rename = "rule.withdraw")]
+    RuleWithdraw { id: String },
     /// `#338`: one `getUpdates` for a channel's bot token -- what came in,
     /// sorted against its `inbound:` allowlist, with an allowed message's
     /// files saved. A bot token has exactly one consumer: the first to poll
@@ -1823,6 +1855,9 @@ impl Request {
             Request::NotificationsPreview |
             Request::NotificationsTest { .. } |
             Request::OwnerMessages { .. } |
+            Request::OwnerMessageAnswer { .. } |
+            Request::Rules |
+            Request::RuleWithdraw { .. } |
             Request::ChannelRecord { .. } |
             Request::ChannelReply { .. } |
             Request::MemoryWrite { .. } |
@@ -2156,6 +2191,10 @@ pub enum Payload {
     },
     OwnerMessages {
         messages: Vec<factory_process::owner_messages::OwnerMessage>,
+    },
+    /// The answer to `Request::Rules` and `Request::RuleWithdraw` (`#463`).
+    Rules {
+        rules: StandingRules,
     },
     /// The answer to `Request::ChannelPoll` (`#338`).
     ChannelUpdates {
@@ -3245,7 +3284,22 @@ pub struct NotificationsTested {
     pub error: Option<String>,
 }
 
-/// What an orchestrator decided about a blocked run's question.
+/// The owner's standing rules, and where one can be made (`#463`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StandingRules {
+    /// The file they are in. `None` without an orchestrator that has a
+    /// policy: then there is nowhere to write one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
+    /// The scopes an answer makes no rule in: the file is read by the
+    /// orchestrator's model, which is not to see theirs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_out: Vec<String>,
+    pub rules: Vec<factory_process::owner_messages::rules::StandingRule>,
+}
+
+/// What an orchestrator decided about a blocked run's question, or about
+/// another thing that was waiting for the owner (`#463`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Decision {
@@ -3270,6 +3324,27 @@ pub enum Decision {
         options: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         choice: Option<factory_process::choice::Choice>,
+        /// Which owner message, whole or its first characters. Needed only
+        /// where the decision task holds several.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<String>,
+        /// What the orchestrator did to settle it itself, why only the owner
+        /// can decide it, and what it would do. With `manager_first` an
+        /// escalation without one of them is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tried: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<factory_process::owner_messages::Why>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recommend: Option<String>,
+    },
+    /// It is dealt with, `reason` says how: the owner is sent nothing about
+    /// it for as long as its source still reports it. Not for a question or
+    /// an approval that is still waiting for a word.
+    Settle {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<String>,
     },
 }
 

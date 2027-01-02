@@ -100,6 +100,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("notify.rs", L4),
     ("escalation.rs", L4),
     ("outbox.rs", L4), // every message to the owner (#463): L4Service over its own two tables
+    ("outbox_manager.rs", L4), // the orchestrator's turn before the owner's (#463): the outbox's rows, the decision tasks and the policy file's standing rules
     ("owner_reply.rs", L4), // what the owner answers on a channel (#463): L4Service over the outbox's tables and the run's own handlers
     ("owner_items.rs", Wiring), // what the outbox says: L4 attention and intake with L1 environments and backup, L3 skills, the dates and the L6 clock
     ("pages.rs", L4), // `#343`: page publish, rollback and content -- L4Service over its own page store

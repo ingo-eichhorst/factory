@@ -284,13 +284,7 @@ impl Waiting {
     /// options. Whoever shows a question passes it back with a pick, since
     /// "1 and 3" means nothing under another question.
     pub fn key(&self) -> String {
-        let mut hash = Sha256::new();
-        hash.update(self.question.as_bytes());
-        for option in self.choice.iter().flat_map(|c| &c.options) {
-            hash.update([0]);
-            hash.update(option.as_bytes());
-        }
-        hash.finalize()[..4].iter().map(|b| format!("{b:02x}")).collect()
+        short_name(&self.question, self.choice.as_ref())
     }
 
     /// `picked` as an answer to this question -- what it offers, and which of
@@ -316,6 +310,25 @@ impl Waiting {
         };
         entry.at >= self.since || same()
     }
+}
+
+fn short_name(question: &str, choice: Option<&Choice>) -> String {
+    let mut hash = Sha256::new();
+    hash.update(question.as_bytes());
+    for option in choice.iter().flat_map(|c| &c.options) {
+        hash.update([0]);
+        hash.update(option.as_bytes());
+    }
+    hash.finalize()[..4].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The short name of the question `entries` leave open as its agent asked
+/// it. Unlike [`Waiting::key`] it stays the same when an orchestrator hands
+/// the question on with options of its own: what is offered is another
+/// matter then, and the question is not.
+pub fn question_key(entries: &[TaskEntry]) -> Option<String> {
+    let asked = open_question(entries)?;
+    Some(short_name(&asked.message, Choice::of(asked.data.as_ref()).as_ref()))
 }
 
 /// The entry that asks the question `entries` -- one run's journal, oldest
@@ -610,6 +623,20 @@ mod tests {
             assert_eq!(open.escalated, None);
             assert!(!open.is_about(&sent), "a button under the first question does not answer this one");
         }
+    }
+
+    /// What a message about it goes by: the agent's question stays what it is
+    /// when an orchestrator offers something else under it.
+    #[test]
+    fn an_escalation_with_other_options_is_still_the_agents_question() {
+        let asked = entry(0, "agent", "blocked", "which ones?", Some(json!({ "choice": abc() })));
+        let own = json!({ "reason": "yours to weigh", "choice": one(&["Ship it", "Wait"]) });
+        let escalated = [asked.clone(), entry(1, "agent", ESCALATED_KIND, "", Some(own))];
+        let before = question_key(std::slice::from_ref(&asked));
+        assert_eq!(before, Some(waiting(std::slice::from_ref(&asked)).unwrap().key()));
+        assert_eq!(question_key(&escalated), before);
+        assert_ne!(Some(waiting(&escalated).unwrap().key()), before, "a pick under it is another matter");
+        assert_eq!(question_key(&[asked, entry(1, "owner", "answer", "", None)]), None);
     }
 
     #[test]

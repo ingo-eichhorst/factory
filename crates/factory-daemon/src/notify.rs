@@ -534,6 +534,7 @@ fn item_for(sender: &Sender, text: String, class: Class, key: Option<String>, no
         recommendation: None,
         tried: None,
         why_owner: None,
+        also_of: Vec::new(),
     }
 }
 

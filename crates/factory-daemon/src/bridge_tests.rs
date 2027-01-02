@@ -636,7 +636,7 @@ async fn what_has_no_question_says_where_it_is_dealt_with() {
     assert!(rig.carry(2).await.iter().any(|t| t.contains("2 updates")));
     assert_eq!(rig.write("in-1", "restart it", Some("guid-1")).await, ReplyOutcome::Taken);
     let line = rig.line("guid-8").await;
-    assert_eq!(line, "That cannot be answered here yet; open it in Factory: https://factory.example.net/#demo/proc/environments");
+    assert_eq!(line, "That cannot be answered here; open it in Factory: https://factory.example.net/#demo/proc/environments");
     let sends = rig.engine.l4.outbox.store.sends("mac", now - Duration::days(1)).await.unwrap();
     let list = sends.iter().find(|s| s.message_ids.len() == 2).unwrap();
     assert_eq!(rig.write("in-2", "1", Some(&list.channel_ids[0])).await, ReplyOutcome::Taken);
@@ -710,3 +710,7 @@ async fn neither_the_journal_nor_the_log_says_what_went_over_the_bridge_or_came_
 fn the_rig_writes_to_nobody_real() {
     assert!(OWNER.ends_with("@example.com") && om::OWNER == "owner");
 }
+
+// With the manager behind it: what a reply to something nobody asked does.
+#[path = "owner_reply_tests.rs"]
+mod manager;

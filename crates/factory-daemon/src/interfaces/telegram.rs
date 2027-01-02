@@ -928,11 +928,28 @@ impl Gateway {
         true
     }
 
-    /// A question's button: `<run id>:<option>`.
+    /// What was done with a press under a message no run had asked about
+    /// (`#463`): what its numbers do in a reply. `None` for a run's question.
+    async fn pressed(&self, about: &str, message: i64, picked: &[usize]) -> Option<String> {
+        use crate::owner_reply::OwnerReply;
+        match Box::pin(self.engine.owner_press(&self.channel, about, message, picked)).await {
+            Ok(None) => None,
+            Ok(Some(OwnerReply::Done { line, .. } | OwnerReply::Taken { line, .. } | OwnerReply::AskBack { line, .. })) => Some(line),
+            Ok(Some(OwnerReply::NotAnAnswer)) => Some(self.words.expired()),
+            Err(e) => Some(self.words.failed(&e.to_string())),
+        }
+    }
+
+    /// A question's button: `<run id>:<option>`, or `<owner message>:<option>`.
     async fn choose(&self, pressed: &str, message: Option<i64>) {
         let Some((run, option)) = pressed.rsplit_once(':').and_then(|(run, n)| Some((run, n.parse().ok()?))) else {
             return self.say(message, self.words.expired(), Vec::new()).await;
         };
+        if let Some(under) = message {
+            if let Some(line) = self.pressed(run, under, &[option]).await {
+                return self.say(message, line, Vec::new()).await;
+            }
+        }
         let request = Request::EscalationChoose { channel: self.channel.clone(), run: run.to_string(), option, message };
         let said = match self.ask(request).await {
             Ok(Payload::Text { text }) => format!("✓ {text}"),
@@ -965,6 +982,9 @@ impl Gateway {
                 None => picked.push(option),
             }
             picked.sort_unstable();
+        } else if let Some(line) = self.pressed(&press.run, message, &picked).await {
+            self.state.lock().unwrap().ticks.retain(|(m, _)| *m != message);
+            return self.say(Some(message), line, Vec::new()).await;
         }
         let request = Request::EscalationPick {
             channel: self.channel.clone(),

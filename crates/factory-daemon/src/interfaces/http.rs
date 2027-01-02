@@ -153,6 +153,9 @@ pub(super) fn router(engine: Arc<Engine>) -> Router {
         .route("/api/notifications/preview", get(notifications_preview))
         .route("/api/notifications/test", post(notifications_test))
         .route("/api/owner-messages", get(owner_messages))
+        .route("/api/owner-messages/{id}/answer", post(owner_message_answer))
+        .route("/api/rules", get(rules))
+        .route("/api/rules/{id}", delete(rule_withdraw))
         .route("/api/infrastructure", get(infrastructure))
         .route("/api/environments", get(environments))
         .route("/api/web-analysis", get(web_analysis))
@@ -708,6 +711,32 @@ struct OwnerMessagesQuery {
 
 async fn owner_messages(State(engine): State<Arc<Engine>>, Query(q): Query<OwnerMessagesQuery>) -> AxumResponse {
     run(&engine, Request::OwnerMessages { open_only: q.open, limit: q.limit }).await
+}
+
+/// `POST /api/owner-messages/{id}/answer`'s body: `{"text": "..."}` or
+/// `{"picked": [0, 2]}` with any text as a note, and `"always": true` to make
+/// it a standing rule.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerMessageAnswerBody {
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    picked: Vec<usize>,
+    #[serde(default)]
+    always: bool,
+}
+
+async fn owner_message_answer(State(engine): State<Arc<Engine>>, Path(id): Path<String>, Json(body): Json<OwnerMessageAnswerBody>) -> AxumResponse {
+    run(&engine, Request::OwnerMessageAnswer { id, text: body.text, picked: body.picked, always: body.always }).await
+}
+
+async fn rules(State(engine): State<Arc<Engine>>) -> AxumResponse {
+    run(&engine, Request::Rules).await
+}
+
+async fn rule_withdraw(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> AxumResponse {
+    run(&engine, Request::RuleWithdraw { id }).await
 }
 
 async fn host_power_mode(State(engine): State<Arc<Engine>>) -> AxumResponse {
@@ -2996,6 +3025,9 @@ struct TaskAnswerBody {
     asked: Option<String>,
     #[serde(default)]
     reason: Option<String>,
+    /// Make it a standing rule as well (`#463`).
+    #[serde(default)]
+    always: bool,
 }
 
 /// `POST /api/tasks/{id}/answer` -- answer the question a task is waiting
@@ -3006,7 +3038,8 @@ async fn answer_task(
     Path(id): Path<String>,
     Json(body): Json<TaskAnswerBody>,
 ) -> AxumResponse {
-    run(&engine, Request::TaskAnswer { id, text: body.text, picked: body.picked, asked: body.asked, reason: body.reason }).await
+    let TaskAnswerBody { text, picked, asked, reason, always } = body;
+    run(&engine, Request::TaskAnswer { id, text, picked, asked, reason, always }).await
 }
 
 /// Why a socket was closed: its login ended. The page shows the login rather

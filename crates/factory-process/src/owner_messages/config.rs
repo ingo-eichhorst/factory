@@ -233,11 +233,32 @@ pub struct Rule {
     pub class: Class,
 }
 
-/// How long the orchestrator has before the owner is asked anyway.
+/// The orchestrator has every message first that is not urgent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManagerFirst {
+    /// How long it has before the owner is told anyway.
     pub max_wait: Span,
+    /// How long updates and reports are collected before they are handed to
+    /// it together. 15 minutes, or half of a shorter `max_wait`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<Span>,
+}
+
+const DEFAULT_BATCH_SECONDS: u64 = 15 * 60;
+
+fn seconds(span: u64) -> chrono::Duration {
+    chrono::Duration::seconds(span.min(i64::MAX as u64 / 2_000) as i64)
+}
+
+impl ManagerFirst {
+    pub fn max_wait(&self) -> chrono::Duration {
+        seconds(self.max_wait.seconds())
+    }
+
+    pub fn batch(&self) -> chrono::Duration {
+        seconds(self.batch.as_ref().map_or(DEFAULT_BATCH_SECONDS.min(self.max_wait.seconds() / 2), Span::seconds))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,9 +381,6 @@ impl Notifications {
     /// effect never looks like one that has it.
     pub fn without_effect(&self) -> Vec<&'static str> {
         let mut parts = Vec::new();
-        if self.manager_first.is_some() {
-            parts.push("manager_first");
-        }
         if self.daily_report.is_some() || Class::ALL.iter().any(|c| self.route(*c).send == SendTiming::DailyReport) {
             parts.push("daily_report");
         }
@@ -440,6 +458,14 @@ impl Notifications {
         }
         if let Some(report) = &self.daily_report {
             is_channel("daily_report", &report.channel)?;
+        }
+        if let Some(first) = &self.manager_first {
+            if first.max_wait.seconds() < 60 {
+                return Err("manager_first.max_wait is at least one minute".into());
+            }
+            if first.batch.as_ref().is_some_and(|b| b.seconds() >= first.max_wait.seconds()) {
+                return Err("manager_first.batch must be shorter than max_wait: otherwise every update reaches the owner before the orchestrator has seen it".into());
+            }
         }
         Ok(())
     }
@@ -546,6 +572,9 @@ daily_report: { channel: mail, at: "07:30" }
             (format!("{route}\nrules: [{{ match: {{}}, class: urgent }}]"), "match: is empty"),
             (format!("{route}\nrules: [{{ match: {{ kind: aging }}, class: loud }}]"), "loud"),
             (format!("{route}\ndaily_report: {{ channel: pager, at: \"07:30\" }}"), "daily_report names the channel"),
+            (format!("{route}\nmanager_first: {{ max_wait: 30s }}"), "at least one minute"),
+            (format!("{route}\nmanager_first: {{ max_wait: 30m, batch: 30m }}"), "shorter than max_wait"),
+            (format!("{route}\nmanager_first: {{}}"), "max_wait"),
         ] {
             let said = check(&yaml).expect_err(&yaml);
             assert!(said.contains(says), "{yaml}\nsaid: {said}\nnot: {says}");
@@ -554,8 +583,14 @@ daily_report: { channel: mail, at: "07:30" }
     }
 
     #[test]
+    fn updates_are_collected_for_a_quarter_of_an_hour_or_half_of_a_shorter_wait() {
+        let batch = |first: &str| read(&format!("routes: {{ question: {{ channel: phone }} }}\nmanager_first: {first}")).unwrap().manager_first.unwrap().batch().num_minutes();
+        assert_eq!((batch("{ max_wait: 2h }"), batch("{ max_wait: 10m }"), batch("{ max_wait: 2h, batch: 1h }")), (15, 5, 60));
+    }
+
+    #[test]
     fn what_nothing_acts_on_yet_is_said() {
-        assert_eq!(read(ISSUE).unwrap().without_effect(), ["manager_first", "daily_report"]);
+        assert_eq!(read(ISSUE).unwrap().without_effect(), ["daily_report"]);
         let plain = read("routes: { question: { channel: phone }, report: { channel: phone, send: { at: [\"07:00\"] } } }").unwrap();
         assert!(plain.without_effect().is_empty());
     }
