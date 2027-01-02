@@ -1215,10 +1215,11 @@ impl L4Service<'_> {
         if !task.knowledge_hints {
             return None;
         }
-        let (root, name, scopes) = {
+        let (root, name, scopes, kept) = {
             let factory = self.wiring.snapshot();
             let scopes = factory.scope_tree().scopes;
-            (factory.root, factory.config.daemon.knowledge_provider, scopes)
+            let kept = factory.kept_from(Some(&task.scope));
+            (factory.root, factory.config.daemon.knowledge_provider, scopes, kept)
         };
         let query = factory_core::adapter::KnowledgeQuery {
             text: format!("{}\n{}", task.title, task.instructions),
@@ -1231,6 +1232,12 @@ impl L4Service<'_> {
             Ok(provider) => factory_core::adapter::knowledge::search_scoped(provider.as_ref(), &root, scopes, query).await,
             Err(e) => Err(e),
         };
+        // A scope's search covers those below it, and a private one of them
+        // is not for an agent from outside.
+        let searched = searched.map(|mut hits| {
+            hits.retain(|hit| !hit.scope.as_ref().is_some_and(|s| kept.contains(s)));
+            hits
+        });
         let entry = match &searched {
             Ok(hits) if hits.is_empty() => {
                 TaskEntry::new("daemon", "knowledge", format!("no knowledge page matched ({name})"))

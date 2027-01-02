@@ -236,10 +236,11 @@ impl L4Service<'_> {
         let snapshot = self.wiring.snapshot();
         let config = snapshot.config.notifications.clone()?;
         // Unless the block says otherwise, what the orchestrator is kept out
-        // of is not for a channel's provider to read either.
+        // of, private scopes among it, is not for a channel's provider to
+        // read either.
         let orchestrator = snapshot.config.daemon.orchestrator.as_ref();
-        let sensitive = config.sensitive.clone().unwrap_or_else(|| orchestrator.map(|o| o.exclude.clone()).unwrap_or_default());
-        let kept_out = orchestrator.filter(|o| o.enabled).map(|o| o.exclude.clone());
+        let sensitive = config.sensitive.clone().unwrap_or_else(|| snapshot.kept_from_orchestrator());
+        let kept_out = orchestrator.filter(|o| o.enabled).map(|_| snapshot.kept_from_orchestrator());
         Some(Setup { config, channels: snapshot.config.channels.clone(), scopes: snapshot.scope_tree(), sensitive, kept_out })
     }
 

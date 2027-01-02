@@ -605,7 +605,8 @@ rather than ignored, and so is an agent given a role the instance never defined
     dashboard.edit
 
 Reading is not among them, because reading is open to every agent: one that
-cannot see the board cannot coordinate with anyone.
+cannot see the board cannot coordinate with anyone. The one thing kept out of
+it is a [private scope](#private-scopes).
 
 `worker`, `foreman` and `triager` ship written in that same vocabulary — a
 worker is `[task.edit, task.report, task.attach, run.input, intake.assess,
@@ -707,6 +708,49 @@ role that quietly does not exist is only noticed once an agent is refused.
 A role that disappears from a chain — somebody edited a parent's file — is
 refused at load for every agent declared with it, and `authorize` refuses an
 agent still holding it, naming the scope.
+
+### Private scopes
+
+Some of a company's work is not for all of its agents: the books, a client's
+case, the owner's mail. Such a scope says so itself:
+
+```yaml
+# company/finance/.factory/config.yaml
+scope:
+  id: 5d2e…
+  name: finance
+  private: true       # its own agents and the owner, and nobody else
+```
+
+It holds for that scope and every scope below it, against every agent from
+outside, whatever its role: `grants: ["*"]` with `reach: subtree` on the
+instance root reaches everything *except* what is private. An agent in the
+private scope, or below it, reads and acts as it did before, and so does the
+owner. An agent in another private scope is outside this one.
+
+- **Acting is refused**, with a message that names the scope: on its tasks,
+  runs, agents, workflows, suggestions, datasets, sign-offs and key results,
+  and on a task elsewhere that would wait for one of its tasks.
+- **Reading about it is refused** the same way, and an answer about many scopes
+  (the task list, the journal, costs, occupancy, the knowledge search, the event
+  stream) comes without its rows. `policy export` is one text, so it is refused
+  until it names a scope that holds no private one.
+- **The roster still lists it**: that it exists, its agents, their harness and
+  whether they are up. Not what they work on, their errors or their terminals.
+- **Sums stay sums.** A count over the whole instance counts the private work too.
+- **Factory hands nothing out of it either**: the orchestrator never gets its
+  questions, as if it stood in `daemon.orchestrator.exclude`, a channel with
+  `sensitive: reduced` says nothing of it unless `notifications.sensitive` is
+  set, and its pages are never knowledge hints for a task elsewhere.
+- **One exception:** `agent.restart` from the instance's root scope. A harness is
+  installed once for the whole host, and bringing every standing agent onto the
+  new one reads nothing of what they do.
+
+Like a role, this bounds an agent that goes through Factory. It is not a wall:
+every agent runs as the same user of the same machine, so what a scope's files
+say is protected by [a sandbox](#sandboxes) or by not being there. Discovery
+runs at startup, so a scope becomes private with the next restart; a Factory
+from before the setting ignores it without a word.
 
 > **This is not a security boundary.** Every agent runs as the owner of the
 > instance and can reach the same socket, so an agent that simply leaves the

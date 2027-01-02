@@ -2666,8 +2666,9 @@ async fn main() -> Result<()> {
                 } => {
                     let mut out = String::new();
                     for s in scopes {
+                        let private = if s.private { " · private" } else { "" };
                         out.push_str(&format!(
-                            "{}  {}\n              id {} · default {} on {}\n",
+                            "{}  {}\n              id {} · default {} on {}{private}\n",
                             s.name, s.path, s.id, s.default_agent, s.runtime
                         ));
                         for a in &s.agents {

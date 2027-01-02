@@ -265,6 +265,7 @@ impl L4Service<'_> {
             || task.labels.contains_key(DECIDES_ITEMS)
             || task.labels.contains_key(ch::LABEL_CHANNEL)
             || orchestrator.exclude.contains(&task.scope)
+            || snapshot.kept_from_orchestrator().contains(&snapshot.canonical_scope_name(&task.scope))
         {
             return Ok(Err(None));
         }
