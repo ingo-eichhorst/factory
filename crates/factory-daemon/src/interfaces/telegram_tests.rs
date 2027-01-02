@@ -66,7 +66,7 @@ impl Call {
     }
 
     /// Every button under the message, a row each: its label and its data.
-    fn rows(&self) -> Vec<(String, String)> {
+    pub(crate) fn rows(&self) -> Vec<(String, String)> {
         let markup: serde_json::Value = serde_json::from_str(&self.field("reply_markup").unwrap_or_default()).unwrap_or_default();
         let rows = markup["inline_keyboard"].as_array().cloned().unwrap_or_default();
         let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();

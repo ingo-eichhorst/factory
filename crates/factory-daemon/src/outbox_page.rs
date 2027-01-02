@@ -94,8 +94,11 @@ impl L4Service<'_> {
             _ => None,
         };
         let queued = delivery.is_some();
-        let error = receipt.err().map(|e| e.to_string());
-        let sent = error.is_none() && !queued;
+        let sent = receipt.is_ok() && !queued;
+        let error = match receipt {
+            Ok(Receipt::Unconfirmed { .. }) => Some("the channel did not confirm it; look whether it arrived".to_string()),
+            receipt => receipt.err().map(|e| e.to_string()),
+        };
         let (kind, said) = match (sent, queued) {
             (true, _) => ("owner_message_sent", "a test went to"),
             (_, true) => ("owner_message_handed", "a test was handed to the bridge of"),

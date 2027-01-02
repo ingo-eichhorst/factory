@@ -19,6 +19,7 @@
 //! - [`render`]: the words;
 //! - [`replies`]: what a reply on a channel answers, and the line back;
 //! - [`counts`]: how the messages went, in numbers, for the metrics;
+//! - [`report`]: when the daily report goes, and what became of the last;
 //! - [`store`]: the tables.
 //!
 //! The daemon's `owner_items.rs` gathers the items across the levels, and
@@ -29,6 +30,7 @@ pub mod counts;
 pub mod manager;
 pub mod render;
 pub mod replies;
+pub mod report;
 pub mod route;
 pub mod rules;
 pub mod store;
@@ -445,6 +447,9 @@ pub enum SendState {
     /// In the queue of the channel's bridge.
     Queued,
     Sent,
+    /// The channel had all of it and did not say whether it takes it. It
+    /// counts as sent.
+    Unconfirmed,
     /// Only a channel with a bridge gets further than `Sent`.
     Delivered,
     Read,

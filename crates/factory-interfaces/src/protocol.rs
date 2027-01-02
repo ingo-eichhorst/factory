@@ -3213,6 +3213,10 @@ pub struct Notified {
     pub class: Option<factory_process::owner_messages::Class>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// It was sent, and the channel did not say that it took it: a mail
+    /// whose server broke off after the last line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unconfirmed: bool,
 }
 
 /// An optional field that has to be there: `null` is an answer, and no field
@@ -3339,8 +3343,9 @@ pub struct BundlePreview {
     pub texts: Vec<String>,
 }
 
-/// The daily report in the preview. `built: false` with a `note` until there
-/// is one; then `text`, when it goes, and where.
+/// The daily report in the preview: as it would read now, when it goes, and
+/// where. `built: false` with a `note` when the block has no `daily_report:`;
+/// with one, a `note` says what became of the last when it did not arrive.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReportPreview {
     pub built: bool,
@@ -3351,7 +3356,12 @@ pub struct ReportPreview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// The same as a web page, for a mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
 }
 
 /// What became of a test.

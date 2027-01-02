@@ -436,12 +436,22 @@ impl Engine {
 
     /// The attention queue's items, and the credentials it speaks of.
     async fn owner_items_of_operations(&self, now: DateTime<Utc>) -> Result<(Vec<OwnerItem>, BTreeSet<(String, String, String)>)> {
-        let report = self.operations_report(None, HealthWindow::Week, false).await?;
+        let mut report = self.operations_report(None, HealthWindow::Week, false).await?;
+        let l4 = self.l4_service();
+        // A decision that takes long ends with `max_wait` at the latest, and
+        // what it is about is the owner's then: that is what they hear.
+        let mut slow_decisions = BTreeSet::new();
+        for task in report.attention.iter().filter(|e| e.kind == ExceptionKind::Aging).filter_map(|e| e.task_id.as_ref()) {
+            if l4.is_decision_task(task).await? {
+                slow_decisions.insert(task.clone());
+            }
+        }
+        report.attention.retain(|e| e.kind != ExceptionKind::Aging || !e.task_id.as_ref().is_some_and(|t| slow_decisions.contains(t)));
         let mut turns = BTreeMap::new();
         let may_ask = [ExceptionKind::Blocked, ExceptionKind::FailedExhausted];
         for e in report.attention.iter().filter(|e| may_ask.contains(&e.kind) && e.actions.contains(&Action::Answer)) {
             let Some(run) = &e.run_id else { continue };
-            turns.insert(run.clone(), self.l4_service().asking(run, now).await?);
+            turns.insert(run.clone(), l4.asking(run, now).await?);
         }
         let suffix = factory_environment::openshell::instance_suffix(&self.factory_snapshot().config.instance.id);
         let credentials = report
@@ -488,6 +498,9 @@ pub(crate) async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::R
     let mut bus = engine.shared.bus.subscribe();
     let mut looked: Option<Instant> = None;
     let mut off = false;
+    // The daily report, one at a time and beside everything else: its mail
+    // server may take minutes to answer. It ends with this.
+    let mut report = tokio::task::JoinSet::new();
     loop {
         let now = Utc::now();
         let done = if engine.factory_snapshot().config.notifications.is_some() {
@@ -497,7 +510,21 @@ pub(crate) async fn run(engine: Arc<Engine>, mut shutdown: tokio::sync::watch::R
                 looked = Some(Instant::now());
             }
             let gathered = engine.owner_items(slow, now).await;
-            engine.l4_service().outbox_pass(gathered, now).await.map(|decisions| {
+            let passed = engine.l4_service().outbox_pass(gathered, now).await;
+            while let Some(ended) = report.try_join_next() {
+                match ended {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => tracing::warn!("the daily report: {e}"),
+                    Err(e) => tracing::warn!("the daily report: {e}"),
+                }
+            }
+            // After the pass: what was just settled does not need the owner,
+            // and what is urgent is on its way already.
+            if report.is_empty() {
+                let engine = engine.clone();
+                report.spawn(async move { engine.send_daily_report(Utc::now()).await });
+            }
+            passed.map(|decisions| {
                 // The orchestrator's decision tasks: dispatching one takes a
                 // while, and nothing here waits for it.
                 for task in decisions {

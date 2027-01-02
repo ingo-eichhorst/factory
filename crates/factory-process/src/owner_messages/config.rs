@@ -385,13 +385,9 @@ impl Notifications {
 
     /// Parts of the block that are read and checked, and that nothing acts
     /// on yet: said wherever the block is shown, so a setting without an
-    /// effect never looks like one that has it.
+    /// effect never looks like one that has it. None at the moment.
     pub fn without_effect(&self) -> Vec<&'static str> {
-        let mut parts = Vec::new();
-        if self.daily_report.is_some() || Class::ALL.iter().any(|c| self.route(*c).send == SendTiming::DailyReport) {
-            parts.push("daily_report");
-        }
-        parts
+        Vec::new()
     }
 
     /// Why this block cannot be used, if it cannot. `channels` and `scopes`
@@ -597,7 +593,7 @@ daily_report: { channel: mail, at: "07:30" }
 
     #[test]
     fn what_nothing_acts_on_yet_is_said() {
-        assert_eq!(read(ISSUE).unwrap().without_effect(), ["daily_report"]);
+        assert!(read(ISSUE).unwrap().without_effect().is_empty());
         let plain = read("routes: { question: { channel: phone }, report: { channel: phone, send: { at: [\"07:00\"] } } }").unwrap();
         assert!(plain.without_effect().is_empty());
     }
