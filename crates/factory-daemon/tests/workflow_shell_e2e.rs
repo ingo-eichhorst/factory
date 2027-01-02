@@ -2216,7 +2216,7 @@ fn a_runs_session_is_observed_live_and_one_started_by_hand_is_unassigned() {
         &post(
             &format!("{base}/api/tasks"),
             &json!({
-                "title": "Sort the shelves", "scope": "demo", "agent": "shell", "worktree": false,
+                "estimate_seconds": 60, "title": "Sort the shelves", "scope": "demo", "agent": "shell", "worktree": false,
                 "instructions": format!("until [ -e '{}' ]; do sleep 0.2; done; echo sorted", may_end.display()),
             }),
         ),

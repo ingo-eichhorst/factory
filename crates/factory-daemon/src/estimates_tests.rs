@@ -77,7 +77,7 @@ async fn a_task_somebody_asks_for_is_refused_without_an_estimate_and_the_answer_
     assert!(refused.contains("--estimate") && refused.contains("estimate_seconds"), "names the option: {refused}");
     assert!(refused.contains("The table says 45 min to 2 h") && refused.contains("--estimate 83m"), "and a value: {refused}");
     let auto = NewTask { estimate_auto: true, ..new("auto without history") };
-    assert!(ask(&engine, Request::TaskCreate(auto)).await.unwrap_err().contains("0 finished tasks"));
+    assert!(ask(&engine, Request::TaskCreate(auto)).await.unwrap_err().contains("no finished task like this"));
     assert!(engine.l4.store.list(&Default::default()).await.unwrap().is_empty(), "nothing was stored");
 
     // Five finished tasks like it are enough for a proposal.
