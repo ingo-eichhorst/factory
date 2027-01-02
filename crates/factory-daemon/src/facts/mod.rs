@@ -554,6 +554,13 @@ port!(
     l4::measurement_provider
 );
 port!(
+    BudgetHoldsFact,
+    factory_process::budget_hold::Provider<'a>,
+    BudgetHoldsQuery,
+    BudgetHoldsFact,
+    l4::budget_holds_provider
+);
+port!(
     OwnerMessagesFact,
     factory_process::owner_messages::counts::Provider,
     factory_process::owner_messages::counts::Span,
@@ -782,6 +789,9 @@ mod tests {
             <CostReport as Port>::Provider<'static>,
         ) -> factory_process::measurements::MeasurementProvider<'static> = |provider| provider;
         let _: fn(
+            <BudgetHoldsFact as Port>::Provider<'static>,
+        ) -> factory_process::budget_hold::Provider<'static> = |provider| provider;
+        let _: fn(
             <AttestedRun as Port>::Provider<'static>,
         ) -> factory_process::measurements::MeasurementProvider<'static> = |provider| provider;
         let _: fn(
@@ -950,6 +960,7 @@ mod tests {
         registered::<AttestedRun>();
         registered::<ArtifactProvenance>();
         registered::<CostReport>();
+        registered::<BudgetHoldsFact>();
         registered::<ConfirmedSecurityReport>();
         registered::<GateFact>();
         registered::<KnowledgeTags>();

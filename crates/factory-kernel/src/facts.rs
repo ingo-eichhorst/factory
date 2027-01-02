@@ -3,7 +3,7 @@
 //! and behavior. Provide defines live ports; Below enforces reader direction.
 
 use crate::fact_vocabulary::*;
-use crate::{ArtifactProvenance, CostReport, ProductionFact, ProcessMetricFact, BenchResolutionFact, MetricValuesFact, CheckEvaluationFact, CheckComparisonFact, CompiledPlanFact, WorkflowBlueprintFact, SandboxServiceEvidenceFact, ChannelDeliveriesFact, OwnerMessagesFact};
+use crate::{ArtifactProvenance, BudgetHoldsFact, CostReport, ProductionFact, ProcessMetricFact, BenchResolutionFact, MetricValuesFact, CheckEvaluationFact, CheckComparisonFact, CompiledPlanFact, WorkflowBlueprintFact, SandboxServiceEvidenceFact, ChannelDeliveriesFact, OwnerMessagesFact};
 use crate::{WorkflowPreviewFact, WorkflowTargetsFact};
 use crate::ScopeMemory;
 use crate::{AccountStandingsFact, GrantUseFact, ObservedSessionsFact, SessionAccessFact, SessionUsageFact, StandingAgentUsageFact};
@@ -74,6 +74,10 @@ impl Fact for ArtifactProvenance {
 }
 
 impl Fact for CostReport {
+    type Producer = L4;
+}
+
+impl Fact for BudgetHoldsFact {
     type Producer = L4;
 }
 
@@ -1181,6 +1185,13 @@ pub const FACT_CATALOGUE: &[FactCatalogueEntry] = &[
         readers: &["L6 Budget, policy, Scenarios and cost metrics", "People router"],
         lives_in_kernel: true,
         note: "single live spend read with explicit unknown/partial counts (#164)",
+    },
+    FactCatalogueEntry {
+        fact: "BudgetHoldsFact",
+        producer: "L4",
+        readers: &["L6 Budget"],
+        lives_in_kernel: true,
+        note: "what L4 does about a budget that holds: who waits, since a person released it or not (#471)",
     },
     FactCatalogueEntry {
         fact: "ArtifactProvenance",

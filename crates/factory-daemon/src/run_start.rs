@@ -15,11 +15,12 @@ use factory_core::error::{FactoryError, Result};
 use factory_core::event::Event;
 use factory_core::run::{BlockSource, FailKind, NewRun, Run, RunPatch, RunStatus, Trigger};
 use factory_core::task::{
-    SlotWait, Task, TaskEntry, TaskFailure, TaskPatch, TaskStatus,
+    BudgetWait, SlotWait, Task, TaskEntry, TaskFailure, TaskPatch, TaskStatus,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::budget_hold::BudgetAsked;
 use crate::engine::{feedback_round_title, ContinueOutcome, Due};
 use crate::l4_service::L4Service;
 use factory_agents::dispatch::{Assignments, Environments};
@@ -63,10 +64,13 @@ impl L4Service<'_> {
         continue_from: Option<Run>,
         extra_upstream: Vec<UpstreamOutput>,
     ) {
+        let continued = continue_from.as_ref().map(|run| run.id.clone());
+        let mut closure = None;
         // However it was asked for, an item still in intake is not started --
         // and not failed either, which is what a dispatch error below would
         // do to it (`#119`).
         if let Ok(Some(task)) = self.state.store.get(task_id).await {
+            closure = task.closure.clone();
             if task.status == TaskStatus::Intake {
                 self.entry(
                     task_id,
@@ -119,7 +123,7 @@ impl L4Service<'_> {
             Err(ref held @ FactoryError::CapacityHeld { ref agent, ref stuck, .. }) => {
                 let reason = held.to_string();
                 if let Ok(Some(task)) = self.state.store.get(task_id).await {
-                    let this_wait = task.slot_wait.filter(|w| w.agent == *agent && w.scope == task.scope);
+                    let this_wait = task.slot_wait.filter(|w| w.budget.is_none() && w.agent == *agent && w.scope == task.scope);
                     // The tick sweep re-tries every waiting task every few
                     // seconds; only the first hold is worth an info line.
                     if this_wait.as_ref().is_some_and(|w| w.stuck == *stuck) {
@@ -135,6 +139,8 @@ impl L4Service<'_> {
                             scheduled_for: due.scheduled_for,
                             since,
                             stuck: stuck.clone(),
+                            budget: None,
+                            continue_from: continued,
                         };
                         // Forced to `Pending` even from `Blocked` (a
                         // scheduled task that exhausted its retries, tried
@@ -164,6 +170,13 @@ impl L4Service<'_> {
                     }
                 }
                 self.record_workflow_task_state(task_id).await;
+                return;
+            }
+            // Held by a budget (`#471`): the same wait, for another reason.
+            Err(ref held @ FactoryError::BudgetHeld { ref budget, ref scope, until }) => {
+                let budget = BudgetWait { id: budget.clone(), scope: scope.clone(), until };
+                let asked = BudgetAsked { trigger, due, continue_from: continued, closure };
+                self.wait_for_budget(task_id, asked, budget, held.to_string()).await;
                 return;
             }
             Err(e) => {
@@ -245,6 +258,13 @@ impl L4Service<'_> {
             self.wiring.resolve_agent(&task.scope, &task.agent)?;
         let agent = self.wiring.registry().agent(&adapter_name)?;
         let runtime = self.wiring.registry().runtime(&task.runtime)?;
+        // `#471`: a budget is asked at admission, below. A task that waits for
+        // one already is tried again on every tick, so it is asked here first,
+        // before everything else a dispatch looks up.
+        let asks_budget = extra_upstream.is_empty();
+        if asks_budget && task.slot_wait.as_ref().is_some_and(|wait| wait.budget.is_some()) {
+            self.budget_gate(&task).await?;
+        }
         // Before anything else exists (`#131`): a harness that does not
         // start blocks the task here, with no run row and no session, rather
         // than dispatching into a pane nobody answers and failing it as an
@@ -405,6 +425,12 @@ impl L4Service<'_> {
                 && self.state.store.runs(task_id, 1).await?.first().is_some_and(|latest| latest.workflow_round >= feedback_round) {
                 return Err(FactoryError::DispatchSuperseded("this feedback round already has an attempt".into()));
             }
+            // `#471`: no new run while a budget holds. One that only waited for
+            // its approval exists already and goes on, and whoever brings a note
+            // along asked before giving it up, because a wait keeps none.
+            if !resumed && asks_budget {
+                self.budget_gate(&admitted_task).await?;
+            }
             let agent_max = declaration.as_ref().and_then(|d| d.max_sessions);
             let cap = self.capacity_for(&task.scope, &agent_name, agent_max).await?;
             if cap.held() {
@@ -434,6 +460,9 @@ impl L4Service<'_> {
                 clear_slot_wait: true,
                 ..Default::default()
             }).await?;
+        }
+        if let Some(budget) = task.slot_wait.as_ref().and_then(|wait| wait.budget.as_ref()) {
+            self.pass_held_slots(task_id, budget).await;
         }
         let mut initial_patch = RunPatch {
             original_estimate: task.effective_estimate(),
@@ -958,13 +987,22 @@ impl L4Service<'_> {
     /// made, so the order tried is the order admitted.
     pub(crate) async fn release_waiting(&self, scope: &str, agent: &str) {
         for task in self.waiting_tasks().await {
-            let Some(wait) = task.slot_wait.clone() else { continue };
-            if wait.scope != scope && wait.agent != agent {
-                continue;
+            if task.slot_wait.as_ref().is_some_and(|wait| wait.scope == scope || wait.agent == agent) {
+                self.try_waiting(&task.id).await;
             }
-            let due = Due { queued_at: wait.queued_at, scheduled_for: wait.scheduled_for };
-            self.start_run_due(&task.id, wait.trigger, due).await;
         }
+    }
+    /// Start a waiting task as it is now. It may have been closed or started
+    /// since the list of them was read, and then it waits for nothing.
+    async fn try_waiting(&self, task_id: &str) {
+        let Ok(Some(task)) = self.state.store.get(task_id).await else { return };
+        let Some(wait) = task.slot_wait else { return };
+        let continue_from = match &wait.continue_from {
+            Some(run) => self.state.store.get_run(run).await.ok().flatten(),
+            None => None,
+        };
+        let due = Due { queued_at: wait.queued_at, scheduled_for: wait.scheduled_for };
+        self.start_run_due_inner(task_id, wait.trigger, due, continue_from, Vec::new()).await;
     }
     /// The scheduler tick's sweep, next to `recheck_harnesses`: try every
     /// waiting task, not just the ones a specific release names. Covers what
@@ -973,9 +1011,7 @@ impl L4Service<'_> {
     /// were already waiting, and a wakeup this channel dropped.
     pub(crate) async fn recheck_capacity(&self) {
         for task in self.waiting_tasks().await {
-            let Some(wait) = task.slot_wait.clone() else { continue };
-            let due = Due { queued_at: wait.queued_at, scheduled_for: wait.scheduled_for };
-            self.start_run_due(&task.id, wait.trigger, due).await;
+            self.try_waiting(&task.id).await;
         }
     }
     pub(crate) fn run_lifecycle_lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {

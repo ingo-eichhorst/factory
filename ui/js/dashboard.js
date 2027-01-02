@@ -790,6 +790,7 @@ function onTheLine(tasks, prod, everFinished) {
     partial = today.partial ? ` Today is only ${partialWords(today)} old — more may still land before it ends.` : "";
   }
 
+  const held = waiting.waiting.filter((t) => t.slot_wait?.budget).length;
   return `<section class="dcard">
     <h3>On the line${hint(`Work holding an agent and work not started are the In flight and Due figures, split out. Due work is what the scheduler will fire. Nothing starts a manual task on its own: run it with factory task run <id> or its Run button.${partial}`)}<span class="r">now</span></h3>
     ${stnGroup("Holding an agent")}
@@ -799,7 +800,8 @@ function onTheLine(tasks, prod, everFinished) {
     ${stnRow("Due", waiting.due.length, pending || 1, "st-queued")}
     ${stnRow("Scheduled later", waiting.later.length, pending || 1, "st-queued")}
     ${stnRow("Manual, not run", waiting.manual.length, pending || 1, "st-queued", "Nothing starts these on its own.")}
-    ${stnRow("Waiting for a slot", waiting.waiting.length, pending || 1, "st-queued")}
+    ${stnRow("Waiting for a slot", waiting.waiting.length - held, pending || 1, "st-queued")}
+    ${held ? stnRow("Held by a budget", held, pending || 1, "st-queued") : ""}
     ${stnGroup(`Left the line today${today && everFinished ? ` · ${today.finished} finished` : ""}`)}
     ${todayRows}
   </section>`;

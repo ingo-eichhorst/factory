@@ -9,7 +9,7 @@
 
 use super::config::Language;
 use super::render::Words;
-use super::{OwnerItem, OwnerMessage, SOURCE_BRIDGE, SOURCE_NOTIFY};
+use super::{OwnerItem, OwnerMessage, SOURCE_BRIDGE, SOURCE_BUDGET, SOURCE_NOTIFY};
 use crate::choice::{parse_reply, Choice, Reply};
 use crate::operations::Action;
 
@@ -51,7 +51,7 @@ impl Asks {
             Self::Approval
         } else if item.actions.contains(&Action::AcceptRework) {
             Self::Rework
-        } else if [SOURCE_NOTIFY, SOURCE_BRIDGE].contains(&item.source.as_str()) {
+        } else if [SOURCE_NOTIFY, SOURCE_BRIDGE, SOURCE_BUDGET].contains(&item.source.as_str()) {
             Self::Nothing
         } else {
             Self::Decision(item.choice.clone())
@@ -303,7 +303,7 @@ mod tests {
         assert!(offered.is_answered_by("2") && !offered.is_answered_by("leave it"), "words on their own are for whoever");
         assert_eq!((offered.read("2"), offered.read("3")), (Answer::Picked(vec![1]), Answer::Unclear));
         assert_eq!(offered.read("neither, call me"), Answer::Words("neither, call me".into()));
-        for source in [SOURCE_NOTIFY, SOURCE_BRIDGE] {
+        for source in [SOURCE_NOTIFY, SOURCE_BRIDGE, SOURCE_BUDGET] {
             let mut theirs = down.clone();
             theirs.source = source.into();
             assert_eq!(Asks::of(&theirs), Asks::Nothing);

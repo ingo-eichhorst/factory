@@ -57,6 +57,7 @@ impl L4Port<'_> {
     }
 
     /// Dispatch a run of the task, carrying extra upstream notes (the ask question rides in this way).
+    /// A budget that holds refuses it here: the dispatch does not ask for one with notes (`#471`).
     pub(crate) async fn dispatch_with(
         &self,
         task_id: &str,
@@ -65,6 +66,7 @@ impl L4Port<'_> {
         continue_from: Option<Run>,
         extra_upstream: Vec<UpstreamOutput>,
     ) -> Result<Run> {
+        self.0.budget_gate(&self.0.require(task_id).await?).await?;
         Box::pin(self.0.dispatch_with(task_id, trigger, due, continue_from, extra_upstream)).await
     }
 

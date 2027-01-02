@@ -98,6 +98,15 @@ pub(crate) fn copy_input_error(error: &FactoryError) -> FactoryError {
             max: *max,
             stuck: stuck.clone(),
         },
+        FactoryError::BudgetHeld {
+            budget,
+            scope,
+            until,
+        } => FactoryError::BudgetHeld {
+            budget: budget.clone(),
+            scope: scope.clone(),
+            until: *until,
+        },
         FactoryError::DispatchSuperseded(message) => {
             FactoryError::DispatchSuperseded(message.clone())
         }

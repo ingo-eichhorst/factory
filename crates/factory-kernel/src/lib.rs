@@ -103,8 +103,8 @@ pub use facts::{
 pub use facts::{RecoveryJournalFact, ScriptRecoveryAction, ScriptRecoveryFinish};
 pub use facts::{ReleaseBuildFact, ReleaseSbomFact};
 pub use spend::{
-    CostGroupBy, CostReport, CostRow, DailySpend, FinishedSpend, SpendBasis, SpendFigure, SpendQuery,
-    StandingSpend, TokenSums,
+    BudgetHold, BudgetHoldsFact, BudgetHoldsQuery, BudgetLimit, BudgetRelease, CostGroupBy, CostReport, CostRow,
+    DailySpend, FinishedSpend, Month, SpendBasis, SpendFigure, SpendPrice, SpendQuery, StandingSpend, TokenSums,
 };
 pub use workspace::{WorkspaceLifetime, WorkspaceSpec};
 pub mod renewals;

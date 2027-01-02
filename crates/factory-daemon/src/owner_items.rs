@@ -23,6 +23,7 @@ use factory_core::event::Event;
 use factory_core::operations::{Action, Exception, ExceptionKind, HealthWindow, Severity};
 use factory_core::protocol::ProposalState;
 use factory_core::run::{RunStatus, Trigger};
+use factory_direction::budget::Reached;
 use factory_direction::reporting_clock::{ClockDeadlineState, ReportingClock};
 use factory_infrastructure::backup_store::Recorded;
 use factory_infrastructure::environments::{EnvStatus, EnvironmentCard, Tier};
@@ -285,6 +286,39 @@ fn from_environments(cards: &[EnvironmentCard], now: DateTime<Utc>, tz: Tz) -> V
         .collect()
 }
 
+/// The budgets that reached a step (`#471`): the highest one of each, and the
+/// month is in the key, so that every step is said once a month. Work that is
+/// held back is a question: the owner can let it go on.
+fn from_budgets(reached: &[Reached], now: DateTime<Utc>, tz: Tz) -> Vec<OwnerItem> {
+    let mut items = Vec::new();
+    for Reached { budget, step, named, month } in reached {
+        let hold = budget.hold.as_ref().filter(|hold| hold.released.is_none());
+        // Released, the limit is not a thing to answer any more; a step the
+        // budget names is still one to know of.
+        if hold.is_none() && !named {
+            continue;
+        }
+        let least = if budget.assessment.lower_bound { "At least " } else { "" };
+        let limit = budget.monthly_usd.unwrap_or_default();
+        let mut text = format!("{least}{step}% of the ${limit:.2} for {month} is used. Counted: {}.", budget.counts.words());
+        if let Some(hold) = hold {
+            text.push_str(&format!(
+                " No new run starts in {} before {}, and what is running finishes. You can release one task, or the budget for the rest of the month.",
+                budget.scope,
+                shown(hold.until, tz)
+            ));
+        }
+        let class = if hold.is_some() { Class::Question } else { Class::Update };
+        let title = format!("The budget of {}", budget.scope);
+        let mut item = item(om::SOURCE_BUDGET, om::KIND_BUDGET, format!("budget:{}:{month}:{step}", budget.id), class, title, text, now);
+        item.severity = Some(if hold.is_some() { Severity::High } else { Severity::Medium });
+        item.scope = Some(budget.scope.clone());
+        item.href = format!("#{}/dir/budget", encode_segment(&budget.scope));
+        items.push(item);
+    }
+    items
+}
+
 /// The state of the backup, in at most two items: the archive, and the last
 /// test of one.
 fn from_backup(fact: &BackupFact, recorded: &[Recorded], tz: Tz) -> Vec<OwnerItem> {
@@ -388,7 +422,8 @@ fn from_bridges(bridges: &[ChannelBridge], used: &BTreeSet<&str>, now: DateTime<
 // =============================================================== the gather
 
 /// The sources a quick look leaves out.
-const SLOW: [&str; 5] = [om::SOURCE_CLOCK, om::SOURCE_DATES, om::SOURCE_ENVIRONMENTS, om::SOURCE_SKILLS, om::SOURCE_BACKUP];
+const SLOW: [&str; 6] =
+    [om::SOURCE_CLOCK, om::SOURCE_DATES, om::SOURCE_ENVIRONMENTS, om::SOURCE_SKILLS, om::SOURCE_BACKUP, om::SOURCE_BUDGET];
 
 impl Engine {
     /// Everything the owner should hear of now. A source that does not
@@ -421,7 +456,9 @@ impl Engine {
         take(om::SOURCE_BRIDGE, bridges.map(|fact| from_bridges(&fact.bridges, &used, now, tz)));
         take(om::SOURCE_INTAKE, self.l4_service().intake_board(None).await.map(|board| from_intake(&board)));
         if slow {
-            take(om::SOURCE_CLOCK, self.l6_service().policy_clock(None).await.map(|clock| from_clock(&clock, tz)));
+            let l6 = self.l6_service();
+            take(om::SOURCE_CLOCK, l6.policy_clock(None).await.map(|clock| from_clock(&clock, tz)));
+            take(om::SOURCE_BUDGET, l6.budgets_reached(now).await.map(|reached| from_budgets(&reached, now, tz)));
             take(om::SOURCE_DATES, self.important_dates(None).await.map(|r| from_dates(&r.entries, &credentials, tz)));
             let environments = crate::facts::infrastructure_environments(self).recent(now).await;
             take(om::SOURCE_ENVIRONMENTS, environments.map(|cards| from_environments(&cards, now, tz)));

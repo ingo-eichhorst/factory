@@ -325,6 +325,7 @@ impl<'a, P: Ports> Service<'a, P> {
                             ),
                             to: Some(now),
                             group_by: factory_kernel::CostGroupBy::Scope,
+                            ..Default::default()
                         },
                     )
                     .await?,

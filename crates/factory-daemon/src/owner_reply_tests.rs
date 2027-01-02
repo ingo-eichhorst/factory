@@ -215,6 +215,19 @@ async fn where_nobody_would_carry_it_out_the_line_says_where_to_do_it() {
     assert_eq!(rig.write("in-1", "2", Some("guid-1")).await, ReplyOutcome::Taken);
     assert_eq!(rig.line("guid-2").await, elsewhere);
 
+    // Nor may an agent release a budget (#471).
+    let mut used_up = item("budget:b:2026-11:100", Class::Question, "2026-11-02T09:00:00Z");
+    (used_up.source, used_up.kind) = (om::SOURCE_BUDGET.into(), om::KIND_BUDGET.into());
+    let rig = managed_with(MANAGED_MAC);
+    rig.pass_at(std::slice::from_ref(&used_up), Utc::now()).await;
+    assert_eq!(rig.carry(1).await.len(), 1, "it does not wait for the manager");
+    let message = rig.message(&used_up.key).await;
+    let refused = rig.says(&message.id, "go on", &[], false).await.unwrap_err();
+    assert!(refused.contains("only you can release a budget"), "{refused}");
+    assert_eq!(rig.write("in-1", "go on", Some("guid-1")).await, ReplyOutcome::Taken);
+    assert_eq!(rig.line("guid-2").await, elsewhere);
+    assert!(rig.carried().await.is_empty());
+
     // That a bridge is silent is on the phone, and no agent can start one.
     let mut silent = item("bridge:mac", Class::Urgent, "2026-11-02T09:00:00Z");
     (silent.source, silent.kind, silent.scope) = (om::SOURCE_BRIDGE.into(), om::KIND_BRIDGE.into(), None);

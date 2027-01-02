@@ -1,9 +1,9 @@
 //! L6 authored budget intent and pure monthly assessments (#164).
 //! Spend is an L4 fact; neither this catalogue nor its views invent prices
 //! or derive a limit from a provider plan. No aggregate store is maintained.
-use factory_kernel::{CostGroupBy, CostReport, CostRow};
+use factory_kernel::{BudgetLimit, CostGroupBy, CostReport, CostRow, SpendPrice};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub const MAX_CATALOGUE_BYTES: u64 = 1024 * 1024;
@@ -12,10 +12,61 @@ pub fn default_group_by() -> CostGroupBy {
     CostGroupBy::Scope
 }
 
+/// What follows when a budget reaches its limit (#471).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnExceeded {
+    /// It is said, and nothing follows.
+    #[default]
+    Report,
+    /// No new run starts in its scopes until the month is over, the limit is
+    /// raised, or a person releases it. Runs that are going finish.
+    Hold,
+}
+
+impl OnExceeded {
+    fn is_report(&self) -> bool {
+        *self == Self::Report
+    }
+}
+
+/// One scope's budget. Everything but the amount is opt-in.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MonthlyLimit {
     pub monthly_usd: f64,
+    #[serde(default, skip_serializing_if = "OnExceeded::is_report")]
+    pub on_exceeded: OnExceeded,
+    #[serde(default, skip_serializing_if = "SpendPrice::is_api")]
+    pub counts: SpendPrice,
+    /// The percentages of the limit at which the owner is told, once each.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub warn_at: BTreeSet<u32>,
+    /// The most one run may cost before it is stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_usd: Option<f64>,
+}
+
+impl MonthlyLimit {
+    /// Whether anybody is to hear of it before they look.
+    pub fn has_steps(&self) -> bool {
+        self.on_exceeded == OnExceeded::Hold || !self.warn_at.is_empty()
+    }
+
+    /// The highest step `spent` has reached, in percent of the limit. One
+    /// that holds always has a step at the limit itself: work that stops
+    /// starting is never only to be found by looking.
+    pub fn step(&self, spent: f64) -> Option<u32> {
+        let at_the_limit = (self.on_exceeded == OnExceeded::Hold).then_some(100);
+        let reached =
+            |step: &u32| spent.is_finite() && spent >= self.monthly_usd * f64::from(*step) / 100.0;
+        self.warn_at
+            .iter()
+            .copied()
+            .chain(at_the_limit)
+            .filter(reached)
+            .max()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,6 +75,10 @@ pub struct Catalogue {
     pub version: u32,
     #[serde(default, deserialize_with = "unique_scopes")]
     pub scopes: BTreeMap<String, MonthlyLimit>,
+    /// Ids of tasks no budget holds or stops, such as the backup. What they
+    /// use still counts.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub exempt_tasks: BTreeSet<String>,
 }
 
 impl Default for Catalogue {
@@ -31,6 +86,7 @@ impl Default for Catalogue {
         Self {
             version: 1,
             scopes: BTreeMap::new(),
+            exempt_tasks: BTreeSet::new(),
         }
     }
 }
@@ -80,8 +136,66 @@ impl Catalogue {
                     "scope {id:?}: monthly_usd must be finite and nonnegative"
                 ));
             }
+            if limit
+                .run_usd
+                .is_some_and(|usd| !usd.is_finite() || usd <= 0.0)
+            {
+                return Err(format!(
+                    "scope {id:?}: run_usd must be finite and above zero"
+                ));
+            }
+            if limit
+                .warn_at
+                .iter()
+                .any(|percent| !(1..=MAX_PERCENT).contains(percent))
+            {
+                return Err(format!(
+                    "scope {id:?}: warn_at takes percentages from 1 to {MAX_PERCENT}"
+                ));
+            }
+        }
+        if value
+            .exempt_tasks
+            .iter()
+            .any(|id| id.is_empty() || id.trim() != id)
+        {
+            return Err("exempt_tasks takes task ids, nonempty and unpadded".into());
         }
         Ok(value)
+    }
+
+    /// The budgets that can hold or stop `task`, out of those of the scopes in
+    /// `chain` (id and name, the root first): L4's input, with no spend and no
+    /// verdict in it. None for a task that is exempt.
+    pub fn limits_on(
+        &self,
+        task: &str,
+        chain: impl IntoIterator<Item = (String, String)>,
+    ) -> Vec<BudgetLimit> {
+        if self.exempt_tasks.contains(task) {
+            return Vec::new();
+        }
+        chain
+            .into_iter()
+            .filter_map(|(id, scope)| self.scopes.get(&id).map(|limit| limit.as_input(id, scope)))
+            .filter(|limit| limit.holds || limit.run_usd.is_some())
+            .collect()
+    }
+}
+
+/// Far enough past the limit to still tell one overrun from another.
+const MAX_PERCENT: u32 = 1000;
+
+impl MonthlyLimit {
+    pub fn as_input(&self, id: String, scope: String) -> BudgetLimit {
+        BudgetLimit {
+            id,
+            scope,
+            monthly_usd: self.monthly_usd,
+            counts: self.counts,
+            holds: self.on_exceeded == OnExceeded::Hold,
+            run_usd: self.run_usd,
+        }
     }
 }
 
@@ -120,6 +234,7 @@ pub fn load(root: &Path) -> Result<Catalogue, String> {
 }
 
 pub use factory_assurance::budget::{assess, Assessment, Month, State};
+pub use factory_kernel::{BudgetHold, BudgetRelease};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScopeBudget {
@@ -134,6 +249,33 @@ pub struct ScopeBudget {
     pub unattributed_runs: u32,
     pub daily: Vec<factory_kernel::DailySpend>,
     pub assessment: Assessment,
+    /// What `spent` was counted at. Every budget says it: work on a
+    /// subscription is not free, whichever it is (#471).
+    #[serde(default)]
+    pub counts: SpendPrice,
+    #[serde(default, skip_serializing_if = "OnExceeded::is_report")]
+    pub on_exceeded: OnExceeded,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_usd: Option<f64>,
+    /// The highest of its steps the known spend has reached, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u32>,
+    /// What L4 does about it, once it has reached a limit that holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<BudgetHold>,
+}
+
+/// A budget that has reached one of its steps.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reached {
+    pub budget: ScopeBudget,
+    /// In percent of the limit; the highest one reached.
+    pub step: u32,
+    /// The budget names this step. The limit of one that holds is a step
+    /// unnamed, too.
+    pub named: bool,
+    /// `2027-01`.
+    pub month: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -166,7 +308,11 @@ pub fn check_intent(config: &PolicyConfig, chain: impl IntoIterator<Item = (Stri
     };
     for (id, scope) in chain {
         if let Some(limit) = catalogue.scopes.get(&id) {
-            intent.caps.push((scope, limit.monthly_usd));
+            intent.caps.push(factory_assurance::evidence::BudgetCap {
+                scope,
+                monthly_usd: limit.monthly_usd,
+                counts: limit.counts,
+            });
         }
     }
     intent
@@ -183,7 +329,10 @@ mod tests {
         let chain = || [("parent-id".into(), "renamed-parent".into()), ("missing-id".into(), "middle".into()), ("child-id".into(), "child".into())];
         let config = PolicyConfig { catalogue: Some(catalogue), error: None };
         let intent = check_intent(&config, chain());
-        assert_eq!(intent.caps, [("renamed-parent".into(), 50.0), ("child".into(), 20.0)]);
+        assert_eq!(
+            intent.caps,
+            [("renamed-parent", 50.0).into(), ("child", 20.0).into()]
+        );
         assert_eq!(intent.error, None);
         let absent = check_intent(&PolicyConfig::default(), chain());
         assert!(absent.caps.is_empty());
@@ -209,11 +358,82 @@ mod tests {
             "version: 1\nscopes: {s: {monthly_usd: .inf}}",
             "version: 1\nscopes: {s: {monthly_usd: 1, guessed: 2}}",
             "version: 1\nscopes:\n  s: {monthly_usd: 1}\n  s: {monthly_usd: 2}",
+            "version: 1\nscopes: {s: {monthly_usd: 1, on_exceeded: stop}}",
+            "version: 1\nscopes: {s: {monthly_usd: 1, counts: tokens}}",
+            "version: 1\nscopes: {s: {monthly_usd: 1, warn_at: [0]}}",
+            "version: 1\nscopes: {s: {monthly_usd: 1, warn_at: [1001]}}",
+            "version: 1\nscopes: {s: {monthly_usd: 1, run_usd: 0}}",
+            "version: 1\nscopes: {s: {monthly_usd: 1, run_usd: .inf}}",
+            "version: 1\nexempt_tasks: ['']",
         ] {
             assert!(Catalogue::parse(raw).is_err(), "{raw}");
         }
         assert!(Catalogue::parse("version: 1\nscopes: {s: {monthly_usd: 0}}").is_ok());
     }
+    #[test]
+    fn a_catalogue_of_before_says_the_same_and_asks_for_nothing_new() {
+        let raw = "version: 1\nscopes:\n  stable-id: {monthly_usd: 50}\n";
+        let c = Catalogue::parse(raw).unwrap();
+        let limit = &c.scopes["stable-id"];
+        assert_eq!(
+            (limit.on_exceeded, limit.counts, limit.run_usd),
+            (OnExceeded::Report, SpendPrice::ApiPrice, None)
+        );
+        assert!(limit.warn_at.is_empty() && c.exempt_tasks.is_empty());
+        assert_eq!(
+            limit.step(1000.0),
+            None,
+            "nobody is told of a limit that did not ask for it"
+        );
+        assert!(
+            c.limits_on("any", [("stable-id".into(), "work".into())])
+                .is_empty(),
+            "nothing holds and nothing stops"
+        );
+        // What is written back has no key the file did not have.
+        assert_eq!(
+            serde_json::to_value(&c).unwrap(),
+            serde_json::json!({"version": 1, "scopes": {"stable-id": {"monthly_usd": 50.0}}})
+        );
+    }
+
+    #[test]
+    fn what_was_opted_into_reaches_l4_root_first_and_never_for_an_exempt_task() {
+        let c = Catalogue::parse(
+            "version: 1\nexempt_tasks: [backup]\nscopes:\n  top: {monthly_usd: 50, on_exceeded: hold, counts: plan_price}\n  \
+             mid: {monthly_usd: 20}\n  low: {monthly_usd: 5, run_usd: 2}\n  other: {monthly_usd: 1, on_exceeded: hold}\n",
+        )
+        .unwrap();
+        let chain = || ["top", "mid", "low"].map(|id| (id.to_string(), format!("scope-{id}")));
+        let limits = c.limits_on("work", chain());
+        assert_eq!(
+            limits
+                .iter()
+                .map(|l| (l.scope.as_str(), l.holds, l.run_usd))
+                .collect::<Vec<_>>(),
+            [("scope-top", true, None), ("scope-low", false, Some(2.0))]
+        );
+        assert_eq!(limits[0].counts, SpendPrice::PlanPrice);
+        assert!(c.limits_on("backup", chain()).is_empty());
+    }
+
+    #[test]
+    fn a_step_is_the_highest_reached_and_a_limit_that_holds_always_has_one() {
+        let c = Catalogue::parse("version: 1\nscopes:\n  a: {monthly_usd: 50, warn_at: [100, 80, 120]}\n  b: {monthly_usd: 50, on_exceeded: hold}\n  z: {monthly_usd: 0, on_exceeded: hold}\n").unwrap();
+        let step = |id: &str, spent| c.scopes[id].step(spent);
+        assert_eq!(
+            [39.99, 40.0, 50.0, 59.0, 61.0].map(|usd| step("a", usd)),
+            [None, Some(80), Some(100), Some(100), Some(120)]
+        );
+        assert_eq!([49.99, 50.0].map(|usd| step("b", usd)), [None, Some(100)]);
+        assert_eq!(
+            step("z", 0.0),
+            Some(100),
+            "a limit of zero is reached with nothing spent"
+        );
+        assert_eq!(step("a", f64::NAN), None);
+    }
+
     #[test]
     fn file_reads_do_not_create_intent_and_bad_intent_is_not_treated_as_absent() {
         let root = std::env::temp_dir().join(format!("factory-budget-{}", uuid::Uuid::new_v4()));

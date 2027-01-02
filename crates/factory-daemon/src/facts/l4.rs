@@ -49,5 +49,10 @@ pub(super) fn owner_messages_provider(engine: &Engine) -> factory_process::owner
 pub(super) fn measurement_provider(
     engine: &Engine,
 ) -> factory_process::measurements::MeasurementProvider<'_> {
-    crate::costs::measurement_provider(&engine.l4, engine.factory_snapshot().scope_tree())
+    crate::costs::measurement_provider(&engine.l4, &engine.factory_snapshot())
+}
+
+/// What L4 does about the budgets that hold (#471).
+pub(super) fn budget_holds_provider(engine: &Engine) -> factory_process::budget_hold::Provider<'_> {
+    engine.budget_holds()
 }

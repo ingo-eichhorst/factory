@@ -437,6 +437,17 @@ pub fn timeout_warning(limit_secs: i64, left_secs: i64) -> String {
     )
 }
 
+/// The same for a run that has used most of what one run may cost (#471).
+pub fn cost_warning(limit_usd: f64, used_usd: f64) -> String {
+    format!(
+        "Message from Factory: this run has used ${used_usd:.2} of the ${limit_usd:.2} one run may cost. When it \
+         goes over, it ends as failed, finished or not. Save your work now: commit it, and push it if this \
+         task has you push. Then report with the task report commands you were given: done if the work is \
+         finished; blocked, naming what is left or what you are waiting for, if it is not. This is the only \
+         warning."
+    )
+}
+
 impl AgentContext {
     pub fn binding(&self) -> Result<&TaskBinding> {
         self.task.as_ref().ok_or_else(|| {
@@ -623,7 +634,8 @@ impl AgentContext {
              without one of them, and nothing is still running in the background to \
              wake you, Factory may end the run as failed.\n\
              \n\
-             A run has a time limit. When about 80% of it is used, Factory types one \
+             A run has a time limit, and may have a cost limit. When about 80% of one \
+             is used, Factory types one \
              message into this session saying so: save your work and report then."
         );
         let explicit_note = if explicit {
