@@ -435,10 +435,6 @@ impl Provide<AttestedRun> for MeasurementProvider<'_> {
     }
 }
 
-/// Which group a run falls in, and a readable label when the key is an id.
-/// `workflow_names` is `spend`'s own memoised `workflow_id -> definition
-/// name` lookup -- empty, and never consulted, for every grouping but
-/// `Workflow`.
 /// The group a standing agent's use is in. Its own row wherever a group
 /// means runs, so that nobody reads the two as one.
 fn standing_key(group_by: CostGroupBy, used: &StandingUsage, scope: String) -> String {
@@ -450,6 +446,10 @@ fn standing_key(group_by: CostGroupBy, used: &StandingUsage, scope: String) -> S
     }
 }
 
+/// Which group a run falls in, and a readable label when the key is an id.
+/// `workflow_names` is `spend`'s own memoised `workflow_id -> definition
+/// name` lookup -- empty, and never consulted, for every grouping but
+/// `Workflow`.
 fn group_key(
     group_by: CostGroupBy,
     run: &Run,
