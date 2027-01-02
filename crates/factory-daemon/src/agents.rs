@@ -1396,6 +1396,18 @@ impl L3Service<'_> {
         }
     }
 
+    /// How many instances the declaration of `agent` wants now, if it still
+    /// has one.
+    fn wanted_count(&self, agent: &AgentSession) -> Option<u32> {
+        let declared = self.declared(&agent.scope, &agent.name).ok()?;
+        declared.lifetime.is_standing().then(|| declared.instance_count())
+    }
+
+    /// Above that count: left up by a scale-down because it was busy.
+    fn is_surplus(&self, agent: &AgentSession) -> bool {
+        self.wanted_count(agent).is_some_and(|count| agent.instance > count)
+    }
+
     /// Take away an instance its declaration no longer wants, after a
     /// scale-down -- if nobody would lose anything by it: its session is
     /// closed and its row goes. One that `kept_up_by` says is still worth
@@ -1411,8 +1423,7 @@ impl L3Service<'_> {
                 used = self.read_usage_briefly(&agent).await;
                 // Asking took a moment, and somebody may have given it work
                 // in it, or scaled its agent up again and counted on it.
-                let declared = self.declared(&agent.scope, &agent.name).ok().filter(|d| d.lifetime.is_standing());
-                if declared.is_some_and(|d| agent.instance <= d.instance_count()) {
+                if self.wanted_count(&agent).is_some_and(|count| agent.instance <= count) {
                     return Some(KeptUp::Wanted);
                 }
                 kept = self.kept_up_by(&agent).await;
@@ -1881,26 +1892,32 @@ impl L3Service<'_> {
     /// permanent agent that has said nothing for an hour is doing its job.
     pub async fn supervise_agents(&self) {
         let agents = self.state.agents.agents().await.unwrap_or_default();
-        let mut surplus = Vec::new();
+        let (surplus, agents): (Vec<_>, Vec<_>) = agents.into_iter().partition(|agent| self.is_surplus(agent));
+        // Taken away once they are not busy, and all at once: each is asked
+        // what it used first, and a silent observer is waited for once rather
+        // than once for each.
+        futures_util::future::join_all(surplus.into_iter().map(|listed| async move {
+            let Some(_held) = self.state.lifecycle.try_hold(&listed.id) else { return };
+            if let Ok(Some(agent)) = self.state.agents.get_agent(&listed.id).await {
+                if self.is_surplus(&agent) {
+                    self.drain(agent).await;
+                }
+            }
+        }))
+        .await;
         for listed in agents {
             // An instance somebody is starting, stopping or restarting right
             // now is theirs: its old session going away is not a death, and
             // starting it here would be the second start. Looked at again on
             // the next tick, from its row as it is then.
-            let Some(held) = self.state.lifecycle.try_hold(&listed.id) else {
+            let Some(_held) = self.state.lifecycle.try_hold(&listed.id) else {
                 continue;
             };
             let Ok(Some(agent)) = self.state.agents.get_agent(&listed.id).await else {
                 continue;
             };
-            let declaration = self.declared(&agent.scope, &agent.name).ok().filter(|d| d.lifetime.is_standing());
-            // Above the count its declaration wants: left up by a scale-down
-            // because it was busy, and taken away once it is not.
-            if declaration.as_ref().is_some_and(|d| agent.instance > d.instance_count()) {
-                surplus.push((held, agent));
-                continue;
-            }
-            if !agent.declared || agent.state == AgentState::Stopped {
+            // Scaled down since it was listed: the next tick's.
+            if !agent.declared || agent.state == AgentState::Stopped || self.is_surplus(&agent) {
                 continue;
             }
             if agent.state.is_live() {
@@ -1929,18 +1946,12 @@ impl L3Service<'_> {
 
             // Gone and permanent means bring it back -- this instance, not
             // the first.
+            let declaration = self.declared(&agent.scope, &agent.name).ok().filter(|d| d.lifetime.is_standing());
             if let Some(decl) = declaration.filter(|d| agent.lifetime == Lifetime::Permanent && d.autostart()) {
                 tracing::info!(agent = %agent.id, "restarting permanent agent");
                 self.bring_back_held(&agent, &decl).await;
             }
         }
-        // Last, and all at once: each is asked what it used first, and a
-        // silent observer is waited for once rather than once for each.
-        futures_util::future::join_all(surplus.into_iter().map(|(held, agent)| async move {
-            self.drain(agent).await;
-            drop(held);
-        }))
-        .await;
     }
 }
 
