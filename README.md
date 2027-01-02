@@ -10,24 +10,26 @@ API, and a web UI.
 
 This is a prototype. It runs, and the parts that do not work yet say so.
 
-## The five seams
+## The six seams
 
-Everything Factory can be pointed at something else is one of five traits, and
+Everything Factory can be pointed at something else is one of six traits, and
 the daemon cannot tell a built-in implementation from a plugin:
 
 | Adapter | What it decides | Ships with |
 | --- | --- | --- |
 | **Agent** | how a harness is started, what a task sounds like to it, and how to check it starts | `claude-code`, `pi`, `codex`, `opencode`, `shell` |
 | **Agent runtime** | where agents actually run | `herdr` |
+| **Session observer** | who says what the agent sessions on this host are doing and using — it only looks; one for the instance, `daemon.session_observer` | `herdr`, and `none` to switch it off |
 | **Task store** | where tasks live — the CRUD contract, chosen per scope | `sqlite` |
 | **Interface** | how the outside reaches the daemon | `cli` (unix socket), `http` (REST + WebSocket + UI), `telegram` (mounted for each channel with an `inbound:` block, not listed under `daemon.interfaces`) |
 | **Knowledge provider** | how the knowledge vault is searched — read side only | `keyword` |
 
 The public compatibility paths are in `crates/factory-core/src/adapter/`.
-The Agent and runtime traits are owned by L3's `factory-agents`, and the
-TaskStore trait by L4's `factory-process`, and KnowledgeProvider by L5's
+The session observer's trait, `Observer`, is owned by L2's
+`factory-environment`, the Agent and runtime traits by L3's `factory-agents`,
+the TaskStore trait by L4's `factory-process`, and KnowledgeProvider by L5's
 `factory-assurance`; the Interface seam is owned by the outside-stack
-`factory-interfaces`. Core canonically re-exports all five. None knows
+`factory-interfaces`. Core canonically re-exports all six. None knows
 about sqlite, herdr, axum, or any other concrete choice.
 
 ## Quickstart
@@ -744,7 +746,8 @@ is refused, since those tasks would be handed to this agent.
 
 A rename never interrupts work. It is refused, saying which, while a run on
 the agent is in flight, or while one of its standing instances is starting,
-working, waiting on an answer or has a person at it. Otherwise its idle
+working, waiting on an answer, has a person at it, or is being stopped or
+restarted by somebody else. Otherwise its idle
 standing instances are stopped and brought up again under the new name
 (`demo/scratch`, `demo/scratch#2`), each keeping its number and any role
 somebody gave it; one a person stopped stays stopped, and the count and
@@ -3262,7 +3265,7 @@ design §8 the same way a policy check does. `factory metrics` (or `GET
 | `reported.<source>.<metric>` | a scope's own domain data (Beleg coverage, unresolved transactions, booking lag, …), read from the JSON document the scope declared through `scope.metrics.source` | the declaring scope's own file, or its declared network dependency service over loopback (#333), read on request — see "A scope's own reported metrics" below (#278) |
 | `unit_cost` | API-equivalent USD spent per run ended `done` (failed and cancelled runs' cost included), trailing 28 days | each run's measured usage (`Run.usage`, #117) |
 | `tokens_per_run` | mean tokens of every type per finished run, trailing 28 days | each run's measured usage (`Run.usage`, #117) |
-| `cost_week` | known API-equivalent USD spent over runs *started* (not ended) in the trailing 7 days; no value if any run in the window is unknown, cost-unknown or partial | L4 `CostReport` fact port, the same read `factory cost`, Budget and `GET /api/costs` answer from (#164) |
+| `cost_week` | known API-equivalent USD spent over runs *started* (not ended), and by standing agents, in the trailing 7 days; no value if any of them in the window is unknown, cost-unknown or partial | L4 `CostReport` fact port, the same read `factory cost`, Budget and `GET /api/costs` answer from (#164) |
 | `estimate_accuracy` | share of finished runs with an `original_estimate` whose terminal wall time fell inside its `[low, high]`, trailing 28 days | each run's `original_estimate` and wall time (`Run.original_estimate`, #168) |
 | `ready_rate` | ready decisions over every intake decision event (ready, needs-info, wontfix, split), trailing 28 days | the task journal's intake decision events (#165) |
 | `needs_info_rate` | needs-info decisions over every intake decision event, trailing 28 days -- the same shared denominator as `ready_rate` | the task journal's intake decision events (#165) |
@@ -5584,16 +5587,35 @@ until the first ends or is cancelled.
 ### What a run used (#117)
 
 Every run records what it used — tokens by type, API-equivalent cost with the
-price table it was priced by, the model — as the **agent runtime** observed
-it. Factory is the process layer: it never reads a harness transcript, never
-learns a harness's file layout, and never talks to an observability tool
-directly. Usage reaches it through one door, `AgentRuntime::usage`, which
-answers in the versioned contract `factory_core::usage::SessionUsage`
-(schema 1, cumulative per harness session). A runtime with no source for it
-answers `None`.
+price table it was priced by, the model — as the **session observer** saw it.
+Factory never reads a harness transcript, never learns a harness's file
+layout, and never talks to an observability tool directly. Usage reaches it
+through one door, L2's `Observer` (#467), which answers in the versioned
+contract `factory_core::usage::SessionUsage` (schema 1, cumulative per harness
+session). L2 publishes the answer as the fact `SessionUsageFact`, and L3 and
+L4 read it there. An observer may also name a digest of its own record of a
+session; Factory keeps it with the run's readings.
 
-herdr answers through a plugin: whichever installed herdr plugin offers an
-action called `usage` (Irrlicht's) is invoked over herdr's socket API with the
+The observer answers four questions: `usage` of a session, the `sessions` on
+this host, how the AI `accounts` in use stand, and a session's tool `access`;
+`watch` is an early hint that one of them changed. Each answer is a value,
+"not supported", or an error with its reason, and an observer that is silent
+for five seconds has failed. Whatever is missing is *unknown* with that
+reason; no run fails for it, or waits longer than that. An observer hands over figures,
+states, ids and fixed codes, never what was said in a session, and its word
+is shown and kept as evidence but never authorises anything. Choose it in the
+root's `.factory/config.yaml`; a name nobody registered stops the daemon at
+startup, like `knowledge_provider`:
+
+```yaml
+daemon:
+  session_observer: herdr   # the default; `none` switches observing off
+```
+
+The built-in `herdr` observer lists sessions from herdr's own panes, and has
+no source for `accounts` and `access` yet. For usage it asks a plugin:
+whichever installed herdr plugin offers an action called `usage`
+(Irrlicht's) is invoked over herdr's socket API with the
 run's pane as `context.focused_pane_id` — the pane reaches the plugin as
 `HERDR_PANE_ID` — and its stdout is read back from the plugin command log.
 `herdr plugin action invoke` itself cannot be used: it has no pane argument
@@ -5606,8 +5628,9 @@ neither the harness's process nor its files. It is asked for its own account
 instead. Factory's per-run settings give a sandboxed `claude-code` run a
 status line, the documented place Claude Code hands out its session's running
 cost; the command behind it (`factory task usage-line`, which shows nothing)
-keeps that as a usage document in the sandbox, and the herdr runtime reads the
-file with `openshell sandbox exec` before the sandbox goes. So such a run has
+keeps that as a usage document in the sandbox, and L2 reads the file with
+`openshell sandbox exec` before the sandbox goes, whichever observer is
+chosen. So such a run has
 a cost, priced by `claude-code@<version>`, and no token counts: Claude Code
 gives a running total only of the money. It is the harness's own word from
 inside the sandbox, where the agent could write the file too, not an outside
@@ -5626,13 +5649,13 @@ difference between the baseline and the newest reading that answered — so a
 pane reused from an earlier run is never billed twice. Once a reading has seen
 the run end, a later one of the closed session changes nothing. Rules:
 
-- **Never a guessed number.** A count the runtime could not see is `?`, and a
-  total with one unknown part is unknown. A run whose runtime had no answer is
+- **Never a guessed number.** A count the observer could not see is `?`, and a
+  total with one unknown part is unknown. A run whose observer had no answer is
   `unknown` with the reason, never `$0.00`; so is an AI agent's run in whose
   pane no harness session was ever seen.
 - **A script is a measured zero.** The `shell` agent starts no model, so when
-  the runtime looked as its run ended and no reading ever saw a harness
-  session, the run used nothing: `$0.00`, marked `no_model`. A runtime that
+  the observer looked as its run ended and no reading ever saw a harness
+  session, the run used nothing: `$0.00`, marked `no_model`. An observer that
   could not look leaves it unknown. A harness the command starts itself is
   counted when a reading sees its session; one that came and went between two
   readings is missed. Spend counts a script's run; `unit_cost`,
@@ -5645,6 +5668,27 @@ the run end, a later one of the closed session changes nothing. Rules:
 - **Prices are snapshotted.** Every cost carries its `pricing_source`.
 - Subagents are listed apart from their parent in the contract and are added
   to it.
+
+**Standing agents are booked too (#467).** What a permanent or temporary agent
+uses outside any run is read every ten minutes while it is up and once more
+right before Factory ends its session, and kept as rows of its own: one per
+agent, provider account and hour. They stand in the same sums as the runs, by
+the time they were read — into the scope's and the provider's row, and as
+`<scope>/<agent> (standing)` or `(standing agents)` where a group means runs.
+`unit_cost`, `tokens_per_run` and every estimate stay about runs alone.
+
+- **Nothing is counted twice.** Use is counted per harness conversation. What
+  a run read of a conversation is the run's, and nothing of that conversation
+  is booked here while the run is open, so an agent that works on a run is in
+  the costs once.
+- **Nothing is made up.** What a conversation had used before booking began,
+  before its session was resumed or before anybody could look is not booked,
+  and the row says "at least". So does a session that ended without a last
+  reading, unless its conversation comes back and is read then.
+- **No answer is unknown, with the reason**, until a later reading answers;
+  cumulative figures make up for the gap then.
+- An agent whose harness starts no model is not asked. Sessions Factory did
+  not start are not booked.
 
 ```sh
 factory run show <run-id>        # the usage block
@@ -5664,9 +5708,12 @@ itself is gone (its workflow is unknown, never "standalone"). Both
 `factory cost` and `GET /api/costs` read the L4-owned `CostReport` fact port,
 the one path every consumer of spend -- CLI, HTTP, Budget and `cost_week` --
 calls. The plain schema lives in L0; aggregation lives in L4, with no second
-aggregate store. Sums are over the runs that knew the number, and beside them
-is how many did not: an unmeasured run is counted, never dropped and never
-free. The registry metrics `unit_cost`, `tokens_per_run`, `cost_week` and
+aggregate store. Sums are over the runs and standing agents that knew the
+number, and beside them is how many did not: an unmeasured one is counted,
+never dropped and never free. A row's `standing` says how many standing agents
+are in it, their part of the cost, and how many are unknown or a lower bound;
+a budget or `cost_week` with one of those is as incomplete as with an
+unmeasured run, so the month booking begins reads "at least". The registry metrics `unit_cost`, `tokens_per_run`, `cost_week` and
 `estimate_accuracy` (#168) read the same usage and run data (see "Goals").
 
 Each group's row also carries its own estimate-vs-actual (#168):
@@ -6646,7 +6693,7 @@ A hard **128-workspace cap per repository scope**, including retained and
 bench evidence, refuses new allocations rather than evicting live or unsaved
 work. Reuse remains available at the cap. Close and back up the retained work,
 or explicitly clean bench evidence, to free slots. Workspace commands do not
-change the five adapter traits; the broader crate-level ladder remains #193.
+change the adapter traits; the broader crate-level ladder remains #193.
 
 The real Codex/Claude owner-run resume gate above remains open; automated
 runtime doubles and shell integration do not substitute for that evidence.
@@ -7046,7 +7093,7 @@ rather than read off who is running now. Missing, stale, or unattributable
 readings say so rather than rendering as zero. The same
 snapshots supply per-run plan share and `factory cost --by provider`; Factory
 records token and API-equivalent cost measurements only when the configured
-agent runtime supplies them.
+session observer supplies them.
 
 The host half of the page is read live on every request, from `sysctl` and
 `libc` rather than a subprocess per field: model, chip, cores, memory, OS,
@@ -7423,6 +7470,11 @@ issue tracker instead of the local database.
 lines of Python. Copy it. `examples/plugins/file-store/` is the same for the
 task-store seam -- tasks in one JSON file, and a refusal of everything that
 belongs in the instance's ledger store instead.
+
+There is no plugin kind for a session observer yet: the registry takes
+built-in ones only, and the `herdr` observer already asks a herdr plugin for
+its `usage` action. That action's JSON is the #117 contract; an optional
+`digest` per session names the observer's own record of it.
 
 A plugin may not take the name of an adapter that already exists; the registry
 refuses the collision rather than silently shadowing a built-in.
@@ -8115,12 +8167,20 @@ stay the same. Attachment authorization and task journaling still sit outside
 L2 and now go through the L3-to-L2 command port and L2's service, as
 described under Architecture.
 
+L2 also owns the session observer seam (#467): the `Observer` trait and the
+provider that turns its answers into the facts `SessionUsageFact`,
+`ObservedSessionsFact`, `AccountStandingsFact` and `SessionAccessFact`. It is
+the one place that decides what a missing, failing or silent observer means,
+and the one that reads a sandboxed session's own account.
+
 L3's `factory-agents` owns standing-agent state, role resolution, harness
-health, both agent adapter traits and the cumulative session-usage contract.
-The opaque session identifier is L0 vocabulary. Core's existing runtime,
+health and both agent adapter traits. The opaque session identifier and the
+cumulative session-usage contract are L0 vocabulary. Core's existing runtime,
 role, harness, agent and usage paths are canonical re-exports. Run usage
 snapshots, differences and provider-window allocation remain process code;
-they do not move into the runtime observer. Roles are still resolved from
+they do not move into the session observer. L3 publishes each standing
+agent's readings as `StandingAgentUsageFact`; L4 books them in a ledger of its
+own (`standing_usage`). Roles are still resolved from
 the live scope chain and checked by the one router authorization check.
 
 L3's live AgentFact provider owns declaration deduplication, synthesized
@@ -8416,9 +8476,9 @@ the command ladder between them are in place (#193); see Architecture.
 
     crates/factory-kernel    L0: pure shared vocabulary and every live fact schema (Level/Fact, nested statuses, grants and evidence); no other factory-* dependency
     crates/factory-infrastructure L1: backup, running environments, renewal behaviour and their SQLite stores
-    crates/factory-environment    L2: sandbox planning, secrets, dependencies and credential expiry store
-    crates/factory-agents         L3: standing agents, roles, harness health, agent/runtime seams, dispatch context, session usage, scope memory and skills
-    crates/factory-process        L4: tasks, runs, workflows, intake/ready, generic gates, usage, occupancy, TaskStore, run evidence/provenance store and the scope page store (#343)
+    crates/factory-environment    L2: sandbox planning, secrets, dependencies, credential expiry store and the session observer seam (#467)
+    crates/factory-agents         L3: standing agents, roles, harness health, agent/runtime seams, dispatch context, scope memory and skills
+    crates/factory-process        L4: tasks, runs, workflows, intake/ready, generic gates, usage of runs and standing agents, occupancy, TaskStore, run evidence/provenance store and the scope page store (#343)
     crates/factory-assurance      L5: plan/check/Quality, metrics, benchmarks/datasets, benchmark store/timer and knowledge/provider seam
     crates/factory-direction      L6: authored policy, goals/scenarios/budgets, reporting clock, policy export/report data, GoalsStore and policy receipt store
     crates/factory-composition    outside stack: instance config/scope loading and dashboard/site/Line page projections

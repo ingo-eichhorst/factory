@@ -1,4 +1,4 @@
-//! `HerdrRuntime::usage` against a real herdr (#117).
+//! `HerdrObserver` against a real herdr (#117, #467).
 //!
 //! Two tests, each skipped -- with a line saying why -- when what it needs is
 //! not there:
@@ -16,9 +16,9 @@
 //!   own -- and when that session is not running or no plugin offers the
 //!   action.
 
-use factory_core::adapter::AgentRuntime;
+use factory_core::adapter::Observer;
 use factory_core::task::SessionRef;
-use factory_plugins::HerdrRuntime;
+use factory_plugins::HerdrObserver;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -119,8 +119,8 @@ async fn a_fixture_plugin_answers_through_an_isolated_herdr() {
         .expect("a root pane")
         .to_string();
 
-    let runtime = HerdrRuntime::with_bin("herdr").with_api_socket(herdr.socket());
-    let usage = runtime.usage(&session(&pane)).await.unwrap().expect("the fixture plugin answers");
+    let observer = HerdrObserver::with_bin("herdr").with_api_socket(herdr.socket());
+    let usage = observer.usage(&session(&pane)).await.unwrap().expect("the fixture plugin answers");
     assert_eq!(usage.handle.as_deref(), Some(pane.as_str()), "asked about the session's own pane");
     let s = &usage.sessions[0];
     assert_eq!(s.tokens.input, Some(1200));
@@ -130,9 +130,9 @@ async fn a_fixture_plugin_answers_through_an_isolated_herdr() {
 
     herdr.json(&["plugin", "unlink", "factory-usage-fixture"]);
     assert_eq!(
-        runtime.usage(&session(&pane)).await.unwrap(),
+        observer.usage(&session(&pane)).await.unwrap(),
         None,
-        "with no plugin offering usage the runtime has no source, which is not an error"
+        "with no plugin offering usage the observer has no source, which is not an error"
     );
 }
 
@@ -159,7 +159,7 @@ async fn an_installed_usage_plugin_answers_in_the_contract() {
         );
         return;
     }
-    let usage = HerdrRuntime::new()
+    let usage = HerdrObserver::new()
         .usage(&session(&pane))
         .await
         .expect("the installed plugin answers")

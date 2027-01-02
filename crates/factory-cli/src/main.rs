@@ -295,9 +295,10 @@ enum Command {
         scope: Option<String>,
     },
     /// What runs used and cost, summed per task, GitHub issue (`issue=<n>`
-    /// label), scope, agent, provider or workflow (#117, #164). Usage comes
-    /// from the agent runtime; a run it could not measure is counted as
-    /// unknown, never as free.
+    /// label), scope, agent, provider or workflow (#117, #164), and what
+    /// standing agents used beside them (#467), read about every ten
+    /// minutes. Usage comes from the session observer; what it could not
+    /// measure is counted as unknown, never as free.
     Cost {
         /// task, issue, scope, agent, provider or workflow.
         #[arg(long, default_value = "task")]
@@ -7820,6 +7821,7 @@ fn usage_from_status_line(
             active_seconds: None,
             subagents: Vec::new(),
             rate_limit: None,
+            digest: None,
             unavailable: unavailable.into(),
         }],
         ..SessionUsage::nothing()
@@ -8671,6 +8673,9 @@ fn usage_block(u: &factory_core::usage::RunUsage) -> String {
         u.sessions,
         if u.sessions == 1 { "" } else { "s" }
     ));
+    for (session, digest) in &u.digests {
+        s.push_str(&format!("\n  record     {digest} ({session})"));
+    }
     if let (Some(at), Some(point)) = (u.as_of, u.as_of_point) {
         s.push_str(&format!("\n  as of      {} ({})", at.format("%Y-%m-%d %H:%M:%S"), point.as_str()));
     }
@@ -8739,10 +8744,10 @@ fn task_usage_text(u: &factory_core::usage::TaskUsage) -> String {
     s.trim_end().to_string()
 }
 
-/// A group's cost, or `?` when not one of its runs had a measured cost --
+/// A group's cost, or `?` when nobody in it had a measured cost --
 /// a sum of nothing is not $0.00.
 fn sum_usd(row: &factory_core::usage::CostRow) -> String {
-    if row.runs_costed() == 0 {
+    if !row.has_cost() {
         "?".into()
     } else {
         fmt_usd(row.cost_usd)
@@ -8803,25 +8808,30 @@ fn costs_text(r: &factory_core::usage::CostReport) -> String {
         r.scope.as_deref().map(|sc| format!(", scope {sc}")).unwrap_or_default()
     );
     if r.unattributed_runs > 0 {
-        s.push_str(&format!("{} runs have unknown scope attribution; scoped sums may exclude their spend.\n", r.unattributed_runs));
+        s.push_str(&format!("{} runs or standing agents have unknown scope attribution; scoped sums may exclude their spend.\n", r.unattributed_runs));
     }
     if r.rows.is_empty() {
-        s.push_str("no runs in that window");
+        s.push_str("no runs in that window, and no standing agent read");
         return s;
     }
     let key_width = r.rows.iter().map(|row| row.key.chars().count().min(40)).max().unwrap_or(3).max(5);
     s.push_str(&format!(
-        "{:<key_width$}  {:>5}  {:>7}  {:>8}  {:>9}  {:<28}  {}\n",
-        "GROUP", "RUNS", "UNKNOWN", "TOKENS", "COST", "ESTIMATE", ""
+        "{:<key_width$}  {:>5}  {:>8}  {:>7}  {:>8}  {:>9}  {:<28}  {}\n",
+        "GROUP", "RUNS", "STANDING", "UNKNOWN", "TOKENS", "COST", "ESTIMATE", ""
     ));
     let line = |row: &factory_core::usage::CostRow| {
         let key: String = row.key.chars().take(40).collect();
         format!(
-            "{:<key_width$}  {:>5}  {:>7}  {:>8}  {:>9}  {:<28}  {}",
+            "{:<key_width$}  {:>5}  {:>8}  {:>7}  {:>8}  {:>9}  {:<28}  {}",
             key,
             row.runs,
-            row.runs_unknown + row.runs_cost_unknown,
-            if row.runs_unknown == row.runs { "?".to_string() } else { fmt_tokens(row.tokens.total()) },
+            row.standing.agents,
+            row.runs_unknown + row.runs_cost_unknown + row.standing.unknown,
+            if row.runs_unknown == row.runs && row.tokens.total() == 0 && !row.has_cost() {
+                "?".to_string()
+            } else {
+                fmt_tokens(row.tokens.total())
+            },
             sum_usd(row),
             estimate_vs_actual(row),
             row.label.as_deref().unwrap_or("")
@@ -8838,6 +8848,21 @@ fn costs_text(r: &factory_core::usage::CostReport) -> String {
             "\n\n{missing} of {} runs have no measured cost (UNKNOWN); the sums leave them out rather than count them as free.",
             r.total.runs
         ));
+    }
+    let standing = &r.total.standing;
+    if standing.agents > 0 {
+        let (agents, are) = if standing.agents == 1 { ("agent", "is") } else { ("agents", "are") };
+        s.push_str(&format!(
+            "\n\n{} standing {agents} {are} in these sums beside the runs, with {} of the cost.",
+            standing.agents,
+            if standing.agents > standing.unknown { fmt_usd(standing.cost_usd) } else { "?".into() }
+        ));
+        if standing.unknown > 0 {
+            s.push_str(&format!(" {} could not be measured.", standing.unknown));
+        }
+        if standing.partial > 0 {
+            s.push_str(&format!(" {} used at least what is shown.", standing.partial));
+        }
     }
     s.trim_end().to_string()
 }
@@ -11329,6 +11354,34 @@ mod tests {
         assert!(text.contains("issue=117"), "{text}");
         assert!(!text.contains("$0.00"), "a group with nothing measured is ?, not free: {text}");
         assert!(text.contains("1 of 1 runs have no measured cost"), "{text}");
+    }
+
+    #[test]
+    fn the_cost_table_counts_standing_agents_beside_the_runs() {
+        use factory_core::usage::{CostGroupBy, CostReport, CostRow, StandingSpend};
+        let report = |standing: StandingSpend, cost: f64| {
+            let mut row = CostRow::new("(standing agents)", None);
+            row.cost_usd = cost;
+            row.standing = standing;
+            CostReport {
+                basis: Default::default(), finished: None,
+                group_by: CostGroupBy::Task,
+                from: chrono::Utc::now() - chrono::Duration::days(30),
+                to: chrono::Utc::now(),
+                scope: None,
+                rows: vec![row.clone()],
+                total: row,
+                unattributed_runs: 0,
+                daily: Vec::new(),
+            }
+        };
+        let two = StandingSpend { agents: 2, unknown: 1, partial: 1, tokens_incomplete: 1, cost_usd: 3.0 };
+        let text = costs_text(&report(two, 3.0));
+        assert!(text.contains("2 standing agents are in these sums beside the runs, with $3.00 of the cost."), "{text}");
+        assert!(text.contains("1 could not be measured. 1 used at least what is shown."), "{text}");
+        let silent = StandingSpend { agents: 1, unknown: 1, ..Default::default() };
+        let text = costs_text(&report(silent, 0.0));
+        assert!(text.contains("with ? of the cost") && !text.contains("$0.00"), "nothing measured is ?, not free: {text}");
     }
 
     #[test]

@@ -95,6 +95,7 @@ const OWNERS: &[(&str, Owner)] = &[
     ("operations_report.rs", Wiring), // the Operations tab: L4 tasks and runs composed with L2/L3 attention
     ("operations.rs", L4),
     ("costs.rs", L4),
+    ("standing_usage.rs", L4), // what permanent agents used, booked beside the runs (#467)
     ("workspace_lifecycle.rs", L4),
     ("worktree.rs", L4),
     ("worktree/", L4),
@@ -234,7 +235,7 @@ const PAGE_BASELINE: &[(&str, &str, usize)] = &[
     ("facts/l2.rs", "services", 1),
     ("facts/l3.rs", "reach", 4),
     ("facts/l3.rs", "services", 1),
-    ("facts/l4.rs", "reach", 10),
+    ("facts/l4.rs", "reach", 8),
     ("facts/l5.rs", "providers", 1),
     ("facts/l5.rs", "reach", 2),
     ("facts/mod.rs", "providers", 2),

@@ -859,7 +859,7 @@ export function openHarness(id) {
 }
 
 function keptWords(why) {
-  return { working: "it is working", blocked: "it is waiting on an answer", attached: "a person is attached to it" }[why] || why;
+  return { working: "it is working", blocked: "it is waiting on an answer", attached: "a person is attached to it", wanted: "its agent was scaled up again" }[why] || why;
 }
 
 export function openAgentCreate(scope) {

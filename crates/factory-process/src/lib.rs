@@ -27,6 +27,7 @@ pub mod ready;
 pub mod recovery_journal;
 pub mod rename;
 pub mod run;
+pub mod standing_usage;
 pub mod store;
 pub mod supplied;
 pub mod task;

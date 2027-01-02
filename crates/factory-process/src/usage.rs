@@ -2,13 +2,13 @@
 //!
 //! Factory is the process layer and never reads a harness transcript, never
 //! learns a harness's file layout, and never talks to an observability tool
-//! directly (issue #117). Usage reaches it through one door only:
-//! `AgentRuntime::usage`, which answers with a [`SessionUsage`] -- the
-//! versioned L3 contract re-exported below, schema 1, owned by #117. herdr answers it by
-//! invoking an Irrlicht plugin's `usage` action; a runtime with no such
-//! source answers `None`, and that is an honest "unknown", never a zero.
+//! directly (issue #117). Usage reaches it through one door only: the L2
+//! fact `SessionUsageFact`, which carries a [`SessionUsage`] -- the
+//! versioned contract re-exported below, schema 1, owned by #117 -- from the
+//! session observer (#467). An observer with no source for it is an honest
+//! "unknown", never a zero.
 //!
-//! The runtime's numbers are *cumulative per harness session*. A run is
+//! The observer's numbers are *cumulative per harness session*. A run is
 //! bracketed by snapshots -- one at dispatch (the baseline), one at every
 //! turn end, one as the run ends -- kept append-only as [`UsageSnapshot`]s,
 //! and [`run_usage`] takes the difference. The baseline is what makes a
@@ -157,6 +157,11 @@ pub struct RunUsage {
     pub pricing_sources: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
+    /// The fingerprint of each harness session's own record as the newest
+    /// reading found it, by session id, where the observer gives one
+    /// (`HarnessUsage::digest`). The snapshots keep every earlier one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub digests: BTreeMap<String, String>,
     /// Harness sessions counted, subagents included.
     #[serde(default)]
     pub sessions: u32,
@@ -190,6 +195,7 @@ impl RunUsage {
             plan_share_unknowns: Vec::new(),
             pricing_sources: Vec::new(),
             models: Vec::new(),
+            digests: BTreeMap::new(),
             sessions: 0,
             baseline_at: None,
             as_of: None,
@@ -349,6 +355,35 @@ fn up_to_end(later: &[UsageSnapshot]) -> &[UsageSnapshot] {
     match ended {
         Some(at) => &later[..=at],
         None => later,
+    }
+}
+
+/// What one run read of one harness conversation, for whoever else follows
+/// that conversation (#467): from `first` to `last` it is the run's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunReading {
+    /// The run's baseline, when it already had the conversation.
+    pub first: Option<(DateTime<Utc>, HarnessUsage)>,
+    /// The newest reading the run's own usage is worked out from.
+    pub last: (DateTime<Utc>, HarnessUsage),
+    /// The run may still read more of it.
+    pub open: bool,
+}
+
+impl RunReading {
+    /// `None` when none of the run's readings has the conversation.
+    pub fn of(snapshots: &[UsageSnapshot], conversation: &str, open: bool) -> Option<Self> {
+        let mut ordered: Vec<UsageSnapshot> = snapshots.to_vec();
+        ordered.sort_by_key(|s| s.at);
+        let base = ordered.iter().position(|s| s.point == SnapshotPoint::Dispatch);
+        let seen = |s: &UsageSnapshot| {
+            let found = s.usage.as_ref()?.sessions.iter().find(|h| h.session_id == conversation)?;
+            Some((s.at, found.clone()))
+        };
+        let first = base.and_then(|at| seen(&ordered[at]));
+        let later = up_to_end(&ordered[base.map_or(0, |at| at + 1)..]);
+        let last = later.iter().rev().find_map(seen).or_else(|| first.clone())?;
+        Some(Self { first, last, open })
     }
 }
 
@@ -688,6 +723,11 @@ pub fn run_usage_with_prior(
         plan_share_unknowns: Vec::new(),
         pricing_sources: pricing.into_iter().collect(),
         models: models.into_iter().collect(),
+        digests: latest
+            .sessions
+            .iter()
+            .filter_map(|s| Some((s.session_id.clone(), s.digest.clone()?)))
+            .collect(),
         sessions: now.len() as u32,
         baseline_at: Some(base.at),
         as_of: Some(latest_snap.at),
@@ -1169,7 +1209,7 @@ pub fn allocate_plan_share(
 
 // -- rolling up ---------------------------------------------------------------
 
-pub use factory_kernel::{CostGroupBy, CostReport, CostRow, TokenSums};
+pub use factory_kernel::{CostGroupBy, CostReport, CostRow, StandingSpend, TokenSums};
 
 /// Presentation arithmetic stays outside the plain fact schema.
 pub trait TokenSumsExt {
@@ -1191,6 +1231,7 @@ pub trait CostRowExt {
         terminal_wall_seconds: Option<u64>,
     );
     fn runs_costed(&self) -> u32;
+    fn has_cost(&self) -> bool;
 }
 
 impl CostRowExt for CostRow {
@@ -1247,6 +1288,12 @@ impl CostRowExt for CostRow {
     /// Runs whose cost is fully in `cost_usd`.
     fn runs_costed(&self) -> u32 {
         self.runs - self.runs_unknown - self.runs_cost_unknown
+    }
+
+    /// Whether anything at all in this group has a measured cost: without
+    /// one, `cost_usd` is the sum of nothing and not $0.00.
+    fn has_cost(&self) -> bool {
+        self.runs_costed() > 0 || self.standing.agents > self.standing.unknown
     }
 }
 
@@ -1516,6 +1563,7 @@ mod tests {
             active_seconds: None,
             subagents: Vec::new(),
             rate_limit: None,
+            digest: None,
             unavailable: BTreeMap::new(),
         }
     }
@@ -2241,6 +2289,7 @@ mod tests {
                     active_seconds: None,
                     subagents: Vec::new(),
                     rate_limit,
+                    digest: None,
                     unavailable: BTreeMap::new(),
                 }],
             }),
