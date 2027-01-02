@@ -4,6 +4,43 @@ use factory_kernel::SessionRef;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Names and values to write on a session. `None` takes the name away.
+pub type SessionLabels = std::collections::BTreeMap<String, Option<String>>;
+
+/// How long writing them may take. They are for whoever looks from outside,
+/// so nothing waits long for them.
+const LABEL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What Factory writes on a session of its own (#468): the agent, and the run
+/// while one is going.
+pub fn owner_labels(scope: &str, agent: &str, run: Option<&str>) -> SessionLabels {
+    let word = |name: &str, value: Option<&str>| (format!("owner_{name}"), value.map(String::from));
+    [
+        word("system", Some(factory_kernel::SessionOwner::FACTORY)),
+        word("scope", Some(scope)),
+        word("agent", Some(agent)),
+        word("run", run),
+    ]
+    .into()
+}
+
+/// What it takes away when the run is over.
+pub fn run_is_over() -> SessionLabels {
+    [("owner_run".to_string(), None)].into()
+}
+
+/// Write `labels` on `session`, and say whether there is nothing left to try.
+/// A session works as well without them, so a failure is only logged.
+pub async fn write_labels(runtime: &dyn AgentRuntime, session: &SessionRef, labels: &SessionLabels) -> bool {
+    let problem = match tokio::time::timeout(LABEL_TIMEOUT, runtime.label(session, labels)).await {
+        Ok(Ok(_)) => return true,
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => format!("no answer within {} s", LABEL_TIMEOUT.as_secs()),
+    };
+    tracing::debug!(session = %session.handle, "could not write on the session whose it is: {problem}");
+    false
+}
+
 /// One process in the foreground of a session, as its runtime sees it --
 /// what a harness is asked about its own live conversation by
 /// (`Agent::live_conversation`). Only what the runtime says: never a guess
@@ -344,6 +381,14 @@ pub trait AgentRuntime: Send + Sync {
     /// drops falls back to it rather than the daemon going quiet.
     async fn watch(&self) -> Result<Option<RuntimeEventStream>> {
         Ok(None)
+    }
+
+    /// Write on the session whose it is, where anything that looks at it from
+    /// outside can read it (#468): `None` takes a label away. Hints for
+    /// whoever shows sessions, never a permission. `false`, the default, is
+    /// a runtime that has no place for them.
+    async fn label(&self, _session: &SessionRef, _labels: &SessionLabels) -> Result<bool> {
+        Ok(false)
     }
 
     /// The processes in the foreground of this session now, harness first

@@ -13,7 +13,7 @@ use factory_infrastructure::host_commands::HostCommands;
 use factory_environment::provision::{Note, Notes, PrepareRequest, Prepared, Provision, Reconcile, Refresh, Resolved, RunLedger};
 use factory_agents::harness::HeldTask;
 use factory_agents::roster::ScopeAgent;
-use factory_core::adapter::runtime::{RuntimeStatus, StartRequest};
+use factory_core::adapter::runtime::{owner_labels, write_labels, RuntimeStatus, StartRequest};
 use factory_kernel::{CommandPort, LaunchSpec, Result, SessionRef, L3};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -72,6 +72,8 @@ impl Assignments for L3Port<'_> {
                 launch: session.launch,
             })
             .await?;
+        let owner = owner_labels(&session.scope, &session.agent, Some(&session.run_id));
+        write_labels(&*runtime, &started, &owner).await;
         // A sandbox's teardown rides on the session so `close_session` can find it.
         started.meta.extend(meta);
         Ok(started)

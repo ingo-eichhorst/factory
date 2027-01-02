@@ -2387,6 +2387,51 @@ later scan shows: the item survives a scan that drops or resolves it
 running document that still mentions the vulnerability reports it
 `not_affected` or `false_positive`.
 
+## Agent observation
+
+The L2 Environment page's **Agent observation** tab (#468) lists every agent
+session on this host, in two lists:
+
+- **Live**: the sessions of agents Factory knows. One row each, with its scope,
+  agent and run, its state and since when, its model, tokens, cost and quota,
+  and whether it runs in a sandbox.
+- **Unassigned**: everybody else's, with the folder each works in and what it
+  has cost. A session somebody started by hand in a herdr pane is one.
+
+`factory observe [--scope S]` prints the same, and `GET
+/api/observe?scope=&wait=` answers it. With `wait=true`, as the CLI asks, the
+answer waits until every session has said what it used. Every agent may read it.
+Nothing that was said in a session is read for it, shown or kept.
+
+**Whose a session is.** Factory writes it on every session it starts, as
+labels of the herdr pane (source `factory`): `owner_system=factory`,
+`owner_scope`, `owner_agent`, and `owner_run` while a run is going. They are
+for other programs, such as Irrlicht. Any program on this host can write such
+a label, so Factory takes its own record first. A label alone puts a session
+in Live only when it names an agent that is declared, and the row then says
+"by its label only". Nothing is allowed or billed on a label.
+
+**Who says what.** The observer (`daemon.session_observer`) says which
+sessions there are and what they do, and its usage plugin what they used. Where
+a pane carries Irrlicht's labels, they come first: `irr_state`, `irr_reason`,
+`irr_since`, `irr_cost_usd`, `irr_tokens`, `irr_quota` and `irr_quota_reset`.
+Each is taken only in the form it has to have, so a sentence in one is dropped.
+Every row names who said each figure. One that nobody knows is a dash with the
+reason, a sum with an unknown part is "at least" that much, and what is missing
+altogether stands under the lists: no labels, no usage plugin, no observer.
+
+**What it costs to have it open.** One connection to herdr's events serves the
+whole instance, the push of agent states to Factory's own runs included; a look
+every half minute catches what no event told. A change is published as the
+event `sessions_observed` only while somebody looks, at most once a second, and
+nothing of it is stored. Sessions are asked what they used only for an open
+page or the CLI, at most once a minute each.
+
+**What it does not see.** The `herdr` observer knows herdr's panes. An agent in
+any other terminal is not listed, and the page says so. Since when a state
+lasts is kept in memory: after a daemon restart, or when nobody could look for
+90 seconds, it says "at least".
+
 ## Knowledge
 
 `<root>/.factory/knowledge/` is a vault Factory keeps — one Obsidian-compatible
@@ -7711,7 +7756,7 @@ every instance, plus `instance` for one), `POST /api/agents/stop-check` and
 `POST /api/agents/attach` (`{id}`; see "Task agents and standing agents"
 above), `POST /api/agents/harness` (`{id, harness, model, force}`, or `{id}`
 alone for the config's), `GET /api/harness-models?harness=`,
-`GET /api/agent-runtime`, `GET /api/environment`, `GET /api/infrastructure`,
+`GET /api/agent-runtime`, `GET /api/environment`, `GET /api/observe?scope=&wait=`, `GET /api/infrastructure`,
 `GET /api/backup`, `POST /api/backup/run`, `POST /api/backup/verify?snapshot=`,
 `GET`/`PUT /api/notifications`, `GET /api/owner-messages?show=&class=&limit=`,
 `GET /api/owner-messages/{id}`,
@@ -8383,7 +8428,13 @@ L2 also owns the session observer seam (#467): the `Observer` trait and the
 provider that turns its answers into the facts `SessionUsageFact`,
 `ObservedSessionsFact`, `AccountStandingsFact` and `SessionAccessFact`. It is
 the one place that decides what a missing, failing or silent observer means,
-and the one that reads a sandboxed session's own account.
+and the one that reads a sandboxed session's own account. Between two looks it
+remembers, in memory only, since when each session is in its state and what it
+last said it used (`observed_sessions`, #468). Whose a session is it reads from
+the session's labels, which L3 writes; it never asks L3. Agent observation is
+therefore a page outside the ladder: `observation_page.rs` gathers L2's
+sessions, L3's standing agents and L4's open runs, and
+`factory-composition/src/observation.rs` puts them together.
 
 L3's `factory-agents` owns standing-agent state, role resolution, harness
 health and both agent adapter traits. The opaque session identifier and the
@@ -8698,6 +8749,8 @@ the command ladder between them are in place (#193); see Architecture.
     crates/factory-core      compatibility re-export paths
     crates/factory-plugins   built-in adapters, the plugin host, the registry
     crates/factory-daemon    the six level services, the pages that compose them, the router, scheduler, interfaces, the binary
+    crates/factory-daemon/src/session_watch.rs    L2: the one loop that looks at this host's sessions (#468), and who is asked what they used
+    crates/factory-daemon/src/observation_page.rs the page that says whose each session is; putting it together is factory-composition/src/observation.rs
     crates/factory-cli       the `factory` binary
     ui/                      the web UI, compiled into the daemon
     ui/index.html              the page skeleton and the two view containers
@@ -8713,7 +8766,8 @@ the command ladder between them are in place (#193); see Architecture.
     ui/js/site-panel.js                                          the strip of problems and the side panel, as markup
     ui/js/{pages,pages-model}.js                                 the Pages view and page tiles' sandboxed frame, data hand-over and shaping (#343)
     ui/js/theme-boot.js                                          the theme, applied before the first paint; a file so the UI's CSP needs no inline script
-    ui/js/{sandboxes,secrets,dependencies}.js                    L2's three tabs
+    ui/js/{sandboxes,secrets,dependencies}.js                    three of L2's tabs
+    ui/js/{observation,observation-model}.js                     L2's Agent observation tab: Live and Unassigned (#468), and the pure half
     ui/js/secrets-model.js                                       the Secrets tab's declared catalogue (#244), pure
     ui/js/dependencies-model.js                                  Dependencies' pure shaping logic
     ui/js/skills-model.js                                        the Inbox's proposed skill changes (#339), pure

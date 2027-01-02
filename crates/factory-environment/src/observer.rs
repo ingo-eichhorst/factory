@@ -12,10 +12,11 @@
 //! decides what a missing, failing or silent observer means: the value is
 //! unknown, with the reason. No run is held up or failed for it.
 
+use crate::observed_sessions::SessionMemory;
 use crate::sandbox_runtime::{read_usage, Teardown, META_KEY};
 pub use factory_kernel::session_observation::{
-    AccessOutcome, AccountStanding, ObservedSession, ObservedState, SessionAccess, SessionOwner,
-    ToolAccess,
+    AccessOutcome, AccountStanding, ObservedSession, ObservedState, SessionAccess, SessionHints,
+    SessionOwner, StateSince, ToolAccess,
 };
 use factory_kernel::session_usage::SessionUsage;
 use factory_kernel::{
@@ -75,6 +76,12 @@ pub trait Observer: Send + Sync {
         Ok(None)
     }
 
+    /// Which part of this host's sessions `sessions` can see at all, in
+    /// words, when that is not every one of them.
+    fn sees(&self) -> Option<&str> {
+        None
+    }
+
     /// How each AI account in use on this host stands.
     async fn accounts(&self) -> Result<Option<Vec<AccountStanding>>> {
         Ok(None)
@@ -109,6 +116,8 @@ impl Observer for NoObserver {
 pub struct Provider {
     /// The one `daemon.session_observer` names, or why there is none.
     pub observer: Result<Arc<dyn Observer>>,
+    /// What L2 knows of the sessions from before.
+    pub memory: Arc<SessionMemory>,
 }
 
 impl Provider {
@@ -181,7 +190,11 @@ impl Provide<ObservedSessionsFact> for Provider {
     type Value = ObservedSessionsFact;
     type Error = FactoryError;
     async fn get(&self, _: &()) -> Result<ObservedSessionsFact> {
-        Ok(ObservedSessionsFact(self.ask("sessions", |o| async move { o.sessions().await }).await))
+        let mut told = self.ask("sessions", |o| async move { o.sessions().await }).await;
+        if let Some(sessions) = &mut told.value {
+            self.memory.note(sessions, chrono::Utc::now());
+        }
+        Ok(ObservedSessionsFact(told))
     }
 }
 
@@ -254,7 +267,7 @@ mod tests {
     }
 
     fn provider(observer: impl Observer + 'static) -> Provider {
-        Provider { observer: Ok(Arc::new(observer)) }
+        Provider { observer: Ok(Arc::new(observer)), memory: Default::default() }
     }
 
     async fn usage(provider: &Provider, session: &SessionRef) -> Observed<SessionUsage> {
@@ -288,6 +301,7 @@ mod tests {
         assert!(told.unknown.unwrap().contains("daemon.session_observer: none"));
         let missing = Provider {
             observer: Err(FactoryError::NoSuchAdapter { kind: "observer", name: "x".into(), available: "herdr".into() }),
+            memory: Default::default(),
         };
         let told = usage(&missing, &session()).await;
         assert!(told.value.is_none() && told.unknown.unwrap().contains("herdr"));
