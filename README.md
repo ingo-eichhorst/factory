@@ -139,6 +139,70 @@ log names the one it left.
 `lifetime` may also sit inside the singular `agent:` block, which is how
 instances written before standing agents existed already spell it.
 
+### Direct work: what a permanent agent does in its own conversation (#476)
+
+Much of what a permanent agent does has no task: somebody types into its
+session and it works. So that this is not invisible, the agent opens a task for
+it itself, in the same conversation:
+
+```sh
+factory work start "Sort the meeting notes" --estimate 40m
+factory work progress "half of them are in" --estimate 60m   # a new estimate is optional
+factory work waiting "which folder for the rest?"            # the time until it goes on is not working time
+factory work done "All sorted, two were duplicates."         # or: factory work failed "why"
+factory work status
+```
+
+This is an ordinary task with one run whose trigger is `direct`. It has a
+journal, an estimate, a result and a cost, and it is in every list. What is
+different about it:
+
+- **The session stays as it is.** The run is bound to the conversation it
+  belongs to, and nothing that happens to the run reaches it: cancelling or
+  deleting the task, a watchdog, a restart of the daemon or of the agent, all of
+  them end at most the task. It has no session of its own, no worktree, no
+  timeout and no slot of `max_sessions`.
+- **Factory cannot start it.** It is not run, retried, scheduled, moved to
+  another agent, reopened or answered from outside. Talk to the agent instead,
+  or create a new task.
+- **The owner hears nothing of it.** It raises no message, no escalation and no
+  task for the orchestrator: whoever it is for is in the conversation. A question
+  is a wait (`factory work waiting`), not a blocked run.
+- **Only the session itself says what it works on.** It is recognised by its own
+  token, one open task per session; a second `start` is refused and names the
+  open one. Of two instances of an agent each has its own.
+- **The estimate counts working time.** `start` without one is refused, and says
+  how the agent's last tasks compared with what it had expected.
+- **A task the agent creates meanwhile points back** to what it had open
+  (`created_from`).
+- **Work that nobody closes is closed after 24 hours without any work on it**, as
+  "no result reported", with the time at which it was last worked on.
+
+The agent knows all this from its guide. Three harnesses take part: Claude Code,
+codex and pi. With Claude Code the daemon also hears when a turn begins, uses a
+tool and ends, so a wait ends by itself when the agent works again, and an agent
+that has worked for two minutes without opening a task is reminded once in that
+turn. With the others the liveness record says when work goes on, and there is no
+reminder.
+
+What is kept of it is the declaration's choice:
+
+```yaml
+    - name: watcher
+      harness: claude-code
+      lifetime: permanent
+      track_work: times       # full (the default) | times | off
+```
+
+`times` is for an agent whose subjects are nobody's business: title, progress,
+question and result are dropped before anything is stored, journaled, published
+or logged, and what remains is "Direct work", when it began and ended, and how
+long it took. `off` keeps nothing, and the agent is not told of `factory work`.
+The setting is read on every call; the stricter of what held when the task was
+opened and what holds now counts. An agent that is already running learns of a
+changed setting, and of `factory work` at all, when it is restarted on its own
+conversation (`factory agent restart`).
+
 **A standing agent can keep several standing sessions (`#329`).** `instances:
 3` on a permanent or temporary declaration keeps three of it up side by side;
 absent means one, which is what every declaration written before this key
@@ -5814,6 +5878,13 @@ the time they were read — into the scope's and the provider's row, and as
   cumulative figures make up for the gap then.
 - An agent whose harness starts no model is not asked. Sessions Factory did
   not start are not booked.
+- **A task it opened for its own work (#476) has its own part.** The session is
+  read when the task is opened, every ten minutes and when it is closed. What it
+  used in between is the task's and not booked here, so a sum is the same
+  whether an agent opens tasks or not. A task whose start could not be read is
+  listed as unknown, and its use stays with the agent. `factory cost` and a
+  row's `direct` say how many such tasks are in a sum and what they cost, and
+  `factory cost --direct` (`direct=true` over HTTP) shows them alone.
 
 ```sh
 factory run show <run-id>        # the usage block
@@ -8190,9 +8261,11 @@ liveness bridge are all at zero. What remains counted is deliberate: the pages
   stop/output/input` take any instance's id, but the roster opens a terminal
   on, and stops, the declaration as a whole (#330). The Occupancy chart draws
   no lane per standing session yet (#331).
-- **A task always opens its own session**, even when it names a standing agent.
-  Sending work into an agent's existing session — so it keeps its context — is
-  a different feature, with its own questions about whose transcript is whose.
+- **A task you give always opens its own session**, even when it names a standing
+  agent. An agent can make a task of what it does in its own conversation (see
+  "Direct work"), but Factory cannot send a task into an existing session — so
+  it keeps its context — which is a different feature, with its own questions
+  about whose transcript is whose.
 - **The socket is the security boundary.** It is `0600` in `.factory/`, and the
   callback token only stops one running agent from closing another's run by
   mistake. Whatever runs as the same user can use it, and is the owner there.

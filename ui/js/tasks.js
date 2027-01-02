@@ -11,8 +11,8 @@ import { describeWorkflowOrigin } from "./workflows.js";
 import { entryKindLabel, entryTone } from "./operations-model.js";
 import { originText } from "./estimate-model.js";
 import { estimateComparisonView, newestRead, runUsageView, taskUsageLine } from "./usage-model.js";
-import { boardColumn, matchesFilter, closedAt, standing, taskActions, relationLabel, failKindLabel, CLOSE_REASONS, closeBody } from "./task-model.js";
-import { agentLink, confirmDialog, fold, menu, onMenu, refLinks, relPath, scopeLink, setHtml, shortId, timeText } from "./ui.js";
+import { boardColumn, matchesFilter, closedAt, standing, taskActions, relationLabel, failKindLabel, isDirect, createdFrom, CLOSE_REASONS, closeBody } from "./task-model.js";
+import { agentLink, confirmDialog, fold, menu, onMenu, refLinks, relPath, scopeLink, setHtml, shortId, taskLink, timeText } from "./ui.js";
 import { readTaskLayer, taskLayer } from "./ui-model.js";
 import { notStartedNote, waitingLabel } from "./pending-model.js";
 import { entryChoice, numbered, pickedLines, questionState } from "./choice-model.js";
@@ -100,6 +100,7 @@ function nowLine(t, column) {
     return { tone: "wait", html: `Waiting for an answer · ${ago(t.updated_at)}` };
   }
   if (column === "active") {
+    if (isDirect(t)) return s ? { tone: s.tone, html: esc(s.text) } : { html: `In its own conversation · started ${ago(t.last_run_at)}` };
     const verb = t.status === "dispatching" ? "Starting" : t.status === "verifying" ? "Verifying" : "Running";
     return { html: `${verb} · started ${ago(t.last_run_at)}` };
   }
@@ -197,9 +198,16 @@ function watchBoardEdges(board) {
   if (globalThis.ResizeObserver) new ResizeObserver(() => markBoardEdges(board)).observe(board);
 }
 
+/// How a task starts, in words: by what it waits for, its schedule, a person,
+/// or the agent's own hand.
+function howItStarts(t) {
+  if (isDirect(t)) return "direct work";
+  return waitingLabel(t, state.tasks) || (t.schedule ? scheduleWords(t.schedule) : "manual");
+}
+
 function tableRow(t) {
   const relation = relationLabel(t, state.tasks);
-  const when = waitingLabel(t, state.tasks) || (t.schedule ? scheduleWords(t.schedule) : "manual");
+  const when = howItStarts(t);
   return `
     <tr class="row" data-id="${esc(t.id)}" tabindex="0">
       <td><div class="title clamp2" title="${esc(t.title)}">${esc(t.title)}</div>
@@ -441,7 +449,9 @@ export function retimeTerminal() {
   const held = r && !r.session && !r.last_session;
   $("m-terminal").hidden = !r || held;
   $("m-noterm").hidden = !!r && !held;
-  $("m-noterm").textContent = held ? "This run has no session yet, so there is no terminal."
+  const own = isDirect(state.tasks.get(state.open));
+  $("m-noterm").textContent = own ? "This is work in the agent's own conversation. Its terminal is on the agent's page."
+    : held ? "This run has no session yet, so there is no terminal."
     : waiting ? `No run yet: ${waiting}. Starts automatically when released.`
     : "No run yet, so there is no terminal. Press Run to start one.";
   const live = r ? !TERMINAL.includes(r.status) : false;
@@ -490,13 +500,15 @@ function capitalised(text) { return text ? text[0].toUpperCase() + text.slice(1)
 
 function detailsHtml(t, r) {
   const rows = [["Id", shortId(t.id)], ["Scope", scopeLink(t.scope)], ["Agent", `${agentLink(t.scope, t.agent)} on ${esc(t.runtime)}`],
-    ["Schedule", `${esc(scheduleLabel(t.schedule))}${t.schedule_paused ? " (paused)" : ""}`]];
+    ["Schedule", isDirect(t) ? "none: the agent opened it for its own work" : `${esc(scheduleLabel(t.schedule))}${t.schedule_paused ? " (paused)" : ""}`]];
   if (t.next_run_at && !t.schedule_paused) rows.push(["Next run", timeText(t.next_run_at)]);
   if (t.estimate?.time) rows.push(["Estimate", `${shortSpan(t.estimate.time.low)}–${shortSpan(t.estimate.time.high)} (expected ${shortSpan(t.estimate.time.expected)})${t.estimate_origin ? ` · ${originText(t.estimate_origin)}` : ""}`]);
   else if (t.estimate_seconds) rows.push(["Estimate", shortSpan(t.estimate_seconds)]);
   if (t.ack_timeout_seconds) rows.push(["Acknowledge within", `${t.ack_timeout_seconds}s`]);
   if (t.timeout_seconds) rows.push(["Run timeout", `${t.timeout_seconds}s`]);
-  rows.push(["Worktree", t.worktree ? "its own git worktree" : "none"]);
+  const from = createdFrom(t, state.tasks);
+  if (from) rows.push(["Created during", taskLink(t.created_from, null, { label: from })]);
+  if (!isDirect(t)) rows.push(["Worktree", t.worktree ? "its own git worktree" : "none"]);
   if (t.knowledge_hints) rows.push(["Knowledge", "knowledge hints"]);
   if (t.deliver) rows.push(["Delivers", `its result to ${esc(t.deliver)} (owner-approved)`]);
   const labels = Object.entries(t.labels || {});
@@ -525,18 +537,20 @@ export function renderModal() {
     return;
   }
   view.head(`${refLinks(t.title, t.scope)} ${statusBadge(t.status)}`,
-    `${scopeLink(t.scope)} · ${agentLink(t.scope, t.agent)} · ${esc(waitingLabel(t, state.tasks) || scheduleWords(t.schedule))}${pausedTag(t)}`);
+    `${scopeLink(t.scope)} · ${agentLink(t.scope, t.agent)} · ${esc(isDirect(t) ? "direct work, in its own conversation" : waitingLabel(t, state.tasks) || scheduleWords(t.schedule))}${pausedTag(t)}`);
 
   const active = state.runs.find(r => !TERMINAL.includes(r.status));
   const can = taskActions(t, active);
   // Run or Cancel, whichever applies, is the one primary button; beside it
   // Reopen where that applies, else Edit. The rest is in the menu.
-  $("m-run").hidden = can.cancel;
+  $("m-run").hidden = can.cancel || isDirect(t);
   $("m-run").disabled = !can.run;
   $("m-run").className = "btn primary";
   $("m-cancel").hidden = !can.cancel;
   $("m-cancel").disabled = !can.cancel;
   $("m-cancel").className = "btn primary";
+  $("m-cancel").textContent = isDirect(t) ? "Close task" : "Cancel run";
+  $("m-cancel").title = isDirect(t) ? "Ends the task only. The agent's conversation goes on." : "";
   $("m-reopen").hidden = !can.reopen;
   $("m-edit").hidden = can.reopen;
   const items = [can.reopen && { label: "Edit", action: "edit" }, can.close && { label: "Close…", action: "close" }, { label: "Delete", action: "delete", danger: true }];

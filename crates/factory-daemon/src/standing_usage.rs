@@ -361,6 +361,83 @@ mod tests {
         }
     }
 
+    /// What the agent says about its own work, with its session's token.
+    async fn work(engine: &Arc<Engine>, call: factory_core::direct::WorkCall) -> Option<String> {
+        let token = crate::agents::tests::instance(engine, KEEPER).await.token;
+        let request = Request::Work(call.into());
+        match engine.handle(factory_core::protocol::Envelope { request, token }).await {
+            Response::Ok { data: Payload::Work { work } } => work.task,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn open() -> factory_core::direct::WorkCall {
+        factory_core::direct::WorkCall::Start { title: Some("Tidy up".into()), estimate_seconds: Some(600) }
+    }
+
+    async fn run_of(engine: &Arc<Engine>, task: &str) -> Run {
+        engine.l4.store.runs(task, 1).await.unwrap().remove(0)
+    }
+
+    #[tokio::test]
+    async fn its_own_work_has_what_was_used_while_it_was_open_and_the_rest_stays_with_the_agent() {
+        let (engine, stub, root) = up().await;
+        let l4 = || engine.l4_spawner();
+        stub.set_session_usage(KEEPER, used("a", 100, 1.0));
+        book(&engine).await;
+        let task = work(&engine, open()).await.unwrap();
+        l4().read_own_work().await;
+        stub.set_session_usage(KEEPER, used("a", 150, 1.5));
+        book(&engine).await;
+        let so_far = run_of(&engine, &task).await.usage.unwrap().cost_usd.unwrap();
+        assert!((so_far - 0.5).abs() < 1e-9, "a long task has a figure while it goes on: {so_far}");
+
+        stub.set_session_usage(KEEPER, used("a", 300, 3.0));
+        work(&engine, factory_core::direct::WorkCall::Done { text: None }).await;
+        l4().read_own_work().await;
+        stub.set_session_usage(KEEPER, used("a", 320, 3.2));
+        book(&engine).await;
+        let usage = run_of(&engine, &task).await.usage.unwrap();
+        assert!((usage.cost_usd.unwrap() - 2.0).abs() < 1e-9);
+        assert_eq!(usage.tokens.input, Some(200));
+
+        assert_eq!(groups(&engine, CostGroupBy::Agent).await, [("demo/keeper (standing)".into(), 320, 0, 1)]);
+        assert_eq!(groups(&engine, CostGroupBy::Workflow).await, [("(standing agents)".into(), 320, 0, 1)]);
+        let mut by_task = groups(&engine, CostGroupBy::Task).await;
+        by_task.sort_by_key(|row| row.1);
+        assert_eq!(by_task, [("(standing agents)".to_string(), 120, 0, 1), (task.clone(), 200, 0, 0)]);
+        let report = costs(&engine, CostGroupBy::Scope).await;
+        let direct = &report.total.direct;
+        assert_eq!((direct.tasks, direct.unknown, direct.partial, (direct.cost_usd * 100.0).round()), (1, 0, 0, 200.0));
+        assert_eq!((report.total.runs, report.total.estimated_runs), (0, 0), "no dispatched run, and no estimate of one");
+        assert_eq!(((report.daily[0].spent.cost_usd * 100.0).round(), report.daily[0].spent.direct.tasks), (320.0, 1));
+
+        let alone = Request::Costs { group_by: CostGroupBy::Agent, from: None, to: None, scope: None, direct: true };
+        let Response::Ok { data: Payload::Costs { report } } = engine.handle_request(alone).await else { panic!() };
+        assert_eq!(((report.total.cost_usd * 100.0).round(), report.total.standing.agents, report.rows.len()), (200.0, 0, 1));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn own_work_whose_start_was_not_read_is_unknown_and_its_use_stays_with_the_agent() {
+        let (engine, stub, root) = up().await;
+        stub.set_session_usage(KEEPER, used("a", 100, 1.0));
+        book(&engine).await;
+        stub.forget_usage(KEEPER);
+        let task = work(&engine, open()).await.unwrap();
+        engine.l4_spawner().read_own_work().await;
+        stub.set_session_usage(KEEPER, used("a", 300, 3.0));
+        book(&engine).await;
+        work(&engine, factory_core::direct::WorkCall::Done { text: None }).await;
+        engine.l4_spawner().read_own_work().await;
+        book(&engine).await;
+        let usage = run_of(&engine, &task).await.usage.expect("that nobody could say");
+        assert!(!usage.is_known());
+        let total = costs(&engine, CostGroupBy::Scope).await.total;
+        assert_eq!((total.cost_usd, total.direct.tasks, total.direct.unknown, total.direct.cost_usd), (3.0, 1, 1, 0.0));
+        std::fs::remove_dir_all(root).ok();
+    }
+
     #[tokio::test]
     async fn a_session_is_read_right_before_it_is_ended_and_says_so_when_it_was_not() {
         let (engine, stub, root) = up().await;

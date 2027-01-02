@@ -31,6 +31,7 @@ const FAIL_KINDS = {
   run_timeout: "ran past its timeout",
   blocked_timeout: "sat blocked with nobody answering",
   dispatch_failed: "dispatch failed",
+  no_result_reported: "no result was reported",
 };
 
 export function failKindLabel(kind) {
@@ -123,8 +124,24 @@ function pendingStanding(t) {
   return { tone: "wait", text: `waiting for ${count} prerequisite${count === 1 ? "" : "s"}`, detail: null };
 }
 
+/// What a permanent agent does in its own conversation (#476): a task that
+/// nothing starts, and whose end touches no session.
+export function isDirect(t) {
+  return !!t?.direct;
+}
+
+/// The direct task its creator had open when this one was made, as a title, or
+/// `null` for a task that came from nowhere in particular.
+export function createdFrom(t, tasks) {
+  if (!t?.created_from) return null;
+  return tasks?.get?.(t.created_from)?.title || t.created_from.slice(0, 8);
+}
+
 export function standing(t) {
   if (!t) return null;
+  if (isDirect(t) && t.status === "running" && t.direct.waiting_since) {
+    return { tone: "wait", text: "waiting for an answer in its own conversation", detail: null };
+  }
   if (hasFailed(t)) {
     const f = t.failure || {};
     const attempt = f.attempt ? `attempt ${f.attempt} ` : "last attempt ";
@@ -161,15 +178,18 @@ export function relationLabel(t, tasks) {
 /// active run as before; Close is for a task with none (a failure waits for
 /// exactly this) that is not closed already and not still in intake;
 /// Reopen is for a closed one, except intake's `wontfix`, which intake
-/// decides again.
+/// decides again. Direct work is only ever cancelled: that ends the task and
+/// leaves the conversation alone.
 export function taskActions(t, activeRun) {
   const active = !!activeRun;
   const intakeWontfix = t?.intake?.stage === "wontfix";
+  // Factory cannot start direct work (#476), so it offers neither.
+  const starts = !isDirect(t);
   return {
-    run: !active && t?.after == null,
+    run: !active && starts && t?.after == null,
     cancel: active,
     close: !active && !!t && !isClosed(t) && t.status !== "intake",
-    reopen: !active && isClosed(t) && !intakeWontfix,
+    reopen: !active && starts && isClosed(t) && !intakeWontfix,
   };
 }
 
