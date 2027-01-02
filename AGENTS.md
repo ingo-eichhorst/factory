@@ -135,6 +135,16 @@ Keep the root short: macOS caps a unix socket path at about 104 bytes, and a
 longer root moves the daemon's socket to the temp directory. `dev herdr server
 stop` ends the session when you are done.
 
+An agent with `sandbox: openshell` reaches past the throwaway's root: there is
+one OpenShell gateway per host, and the live instance uses the same one. When
+`openshell status -o json` does not answer `connected`, and names a loopback
+server or none, the daemon runs `launchctl kickstart` on the host's
+`sh.brew.openshell` (and `bootstrap` first when the job is not loaded); a fake
+CLI that answers nothing counts as such a gateway. So declare no such agent
+there, or set `openshell.cli` to a stand-in whose `status` names a server that
+is not local, for example `{"status":"unreachable","server":"https://gateway.invalid"}`:
+the agent then stays at `needs`, and nothing on the host is started.
+
 The `shell` agent runs the task's instructions as a shell command and reports
 the exit status and stdout, so the whole dispatch path can be exercised
 without spending a model call. Use it for anything that is not specifically
