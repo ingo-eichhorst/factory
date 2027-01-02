@@ -21,6 +21,12 @@ pub enum Event {
     ImportantDatesUpdated {
         at: DateTime<Utc>,
     },
+    /// Something about the agent sessions on this host is not as it was
+    /// (`#468`). Said only while somebody looks at them; what, is read from
+    /// the page.
+    SessionsObserved {
+        at: DateTime<Utc>,
+    },
     TaskCreated {
         task: Task,
     },
@@ -231,7 +237,9 @@ impl Event {
             | Event::WorkflowRunUpdated { .. }
             | Event::BenchRunUpdated { .. } => None,
             Event::AgentActivity { .. } => None,
-            Event::DaemonStarted { .. } | Event::ImportantDatesUpdated { .. } => None,
+            Event::DaemonStarted { .. }
+            | Event::ImportantDatesUpdated { .. }
+            | Event::SessionsObserved { .. } => None,
         }
     }
 }

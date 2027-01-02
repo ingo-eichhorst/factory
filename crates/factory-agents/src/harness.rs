@@ -13,6 +13,28 @@ use serde::{Deserialize, Serialize};
 /// beside the harness rows it is shown with.
 pub use factory_kernel::{CodexAgentModel, CodexModelSource, CodexModelsFact, CodexServedModel};
 
+/// What a program's own permission settings limit (#469), as far as the
+/// arguments it is started with say so. Never an argument itself: whoever
+/// reads this sees a word from the program's fixed list or none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OwnLimit {
+    /// Limited, in the mode the program has this name for.
+    Mode(&'static str),
+    /// An argument switches it off, or the program has none.
+    Off,
+    /// The arguments do not say. The program's own settings decide, and
+    /// Factory does not read them.
+    #[default]
+    NotSaid,
+}
+
+/// `OwnLimit` for each thing such a setting is about.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OwnLimits {
+    pub files: OwnLimit,
+    pub tools: OwnLimit,
+}
+
 /// What shows a harness starts at all: its command, `<harness> --version` for
 /// every built-in one, and the companion programs it is no use without. The first element is the program: a bare name is
 /// looked up on the daemon's `PATH` the way `execvp` would, a path containing

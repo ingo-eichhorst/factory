@@ -891,6 +891,22 @@ pub enum Request {
     /// changing anything.
     #[serde(rename = "environment")]
     Environment,
+    /// Every agent session on this host, with whose it is (`#468`). `wait`
+    /// stays until each session has said what it used, rather than answering
+    /// with what is known now.
+    #[serde(rename = "observe")]
+    Observe {
+        #[serde(default)]
+        scope: Option<String>,
+        #[serde(default)]
+        wait: bool,
+    },
+    /// What is enforced for every declared agent, and what happened (`#469`).
+    #[serde(rename = "observe.access")]
+    ObserveAccess {
+        #[serde(default)]
+        scope: Option<String>,
+    },
     #[serde(rename = "dependencies")]
     Dependencies { scope: String },
     #[serde(rename = "dependencies.vex")]
@@ -1825,6 +1841,8 @@ impl Request {
             // L2
             Request::TaskAttach { .. } |
             Request::Environment |
+            Request::Observe { .. } |
+            Request::ObserveAccess { .. } |
             Request::Dependencies { .. } |
             Request::DependenciesVex { .. } |
             Request::DependencyDocument { .. } |
@@ -2204,6 +2222,12 @@ pub enum Payload {
         /// The newest metadata changes, newest last.
         #[serde(default)]
         secret_changes: Vec<SecretChange>,
+    },
+    Observation {
+        report: factory_composition::observation::ObservationReport,
+    },
+    AgentAccess {
+        report: factory_composition::agent_access::AccessReport,
     },
     /// The answer to `Request::SecretSet`: the entry as it now stands.
     Secret {

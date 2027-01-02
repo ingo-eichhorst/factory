@@ -107,6 +107,9 @@ pub struct L2State {
     pub(crate) credential_expiries: crate::renewals::store::CredentialExpiryStore,
     /// The outbound channels' repeat ledger (`#337`).
     pub(crate) channels: crate::channels::ChannelState,
+    /// What is remembered of the sessions on this host between two looks
+    /// (`#468`).
+    pub(crate) sessions: Arc<factory_environment::observed_sessions::SessionMemory>,
 }
 
 /// L3 Agent: harness health.
@@ -123,6 +126,11 @@ pub struct L3State {
     /// One start, stop, restart or supervision of each standing instance at a
     /// time, so nothing starts one twice.
     pub(crate) lifecycle: crate::l3_service::Lifecycle,
+    /// Which session of each standing instance its owner was written on
+    /// (`#468`), by instance. Lost on restart, and then written again.
+    pub(crate) labelled: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// What agents did with the grants their role gives them (`#469`).
+    pub(crate) grant_use: factory_agents::grant_use::GrantUseStore,
     /// Which conversation each open chat is of, for a few seconds.
     pub(crate) chats: crate::agent_chat::Chats,
     /// One memory or skill write at a time (`#339`): each is a read, a

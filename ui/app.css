@@ -692,6 +692,7 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
   table.stack td > .disc, table.stack td > .sec-renew { display: inline-flex; }
   table.stack td > .sub { margin-left: 92px; }
   table.stack td > b + .sub, table.stack td > b ~ .sub { margin-left: 0; }
+  #view-observation td[data-label] > .sub:first-child { display: inline-block; margin-left: 0; max-width: calc(100% - 92px); }
 }
 
 /* One line a page cannot do without: what limits how far to trust it. */
@@ -704,6 +705,16 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
   border-radius: var(--r-1); font-size: var(--fs-3); line-height: 1.55; color: var(--ink-2); max-width: 86ch;
 }
 .env-note.warn { border-color: var(--wait); background: var(--wait-wash); color: var(--ink); }
+#observation-missing { margin-top: var(--sp-3); }
+/* What limits the two lists of sessions. Access has notes of its own. */
+#view-observation:has(#observation-access:not(.tab-off)) #observation-missing { display: none; }
+#observation-access > .env-note { margin: var(--sp-3) 14px; }
+.access-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); padding: var(--sp-3) 14px; }
+.access-tools .tfilter { margin: 0; }
+.access-pick { display: inline-flex; align-items: center; gap: var(--sp-2); margin: 0; }
+.access-pick select { width: auto; max-width: 100%; }
+table.access td { max-width: 46ch; vertical-align: top; }
+@media (max-width: 900px) { table.access td > strong + .sub, table.access td > strong ~ .sub { margin-left: 0; } table.access td { max-width: none; } }
 /* The fetch failed. Its own element rather than text put over a note, so the
    notes that hold whether or not it worked go on saying so beside it. */
 .env-note.bad { border-color: var(--fault); background: var(--fault-wash); color: var(--ink); }

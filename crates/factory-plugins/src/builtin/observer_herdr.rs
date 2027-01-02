@@ -16,19 +16,27 @@
 //! Nothing here waits for itself: `factory_environment::observer::Provider`
 //! bounds every answer, whichever observer gives it.
 
+use super::herdr_api::HerdrApi;
+use super::herdr_events::{Changed, HerdrEvents, PaneChange};
+use super::HerdrRuntime;
 use async_trait::async_trait;
-use factory_core::adapter::observer::{ObservedSession, ObservedState, Observer, SessionOwner};
+use chrono::{DateTime, Utc};
+use factory_core::adapter::observer::{
+    ObservedChange, ObservedChanges, ObservedSession, ObservedState, Observer, SessionHints, SessionOwner,
+};
 use factory_core::error::{FactoryError, Result};
 use factory_core::task::SessionRef;
 use factory_core::usage::SessionUsage;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc;
 
 const ADAPTER: &str = "herdr";
+/// Whose labels `irr_*` are.
+const HINTS_BY: &str = "irrlicht";
 /// The action a usage plugin offers -- the #117 contract's name for it.
 const USAGE_ACTION: &str = "usage";
 /// How far back `plugin.log.list` is read for the invocation's own entry.
@@ -36,11 +44,8 @@ const USAGE_ACTION: &str = "usage";
 const USAGE_LOG_WINDOW: u32 = 200;
 
 pub struct HerdrObserver {
-    bin: String,
-    /// herdr's API socket, as `herdr status` reported it -- resolved on the
-    /// first question and forgotten again if connecting to it fails, so a
-    /// herdr restart is picked up without restarting the daemon.
-    api_socket: Mutex<Option<PathBuf>>,
+    api: Arc<HerdrApi>,
+    events: Arc<HerdrEvents>,
 }
 
 impl HerdrObserver {
@@ -49,64 +54,24 @@ impl HerdrObserver {
     }
 
     pub fn with_bin(bin: impl Into<String>) -> Self {
-        Self { bin: bin.into(), api_socket: Mutex::new(None) }
+        Self::on(HerdrEvents::new(Arc::new(HerdrApi::new(bin))))
+    }
+
+    /// The observer beside `runtime`: on the same herdr, and on the one
+    /// subscription to its events.
+    pub fn beside(runtime: &HerdrRuntime) -> Self {
+        Self::on(runtime.events())
+    }
+
+    fn on(events: Arc<HerdrEvents>) -> Self {
+        Self { api: events.api().clone(), events }
     }
 
     /// Talk to this API socket rather than the one `herdr status` names.
     /// For tests, which stand up a fake herdr of their own.
     pub fn with_api_socket(self, socket: impl Into<PathBuf>) -> Self {
-        if let Ok(mut s) = self.api_socket.lock() {
-            *s = Some(socket.into());
-        }
+        self.api.set_socket(Some(socket.into()));
         self
-    }
-
-    async fn api_socket(&self) -> Result<PathBuf> {
-        if let Some(path) = self.api_socket.lock().ok().and_then(|s| s.clone()) {
-            return Ok(path);
-        }
-        let refused = |why: String| FactoryError::adapter(ADAPTER, why);
-        let answer = Command::new(&self.bin)
-            .args(["status", "--json"])
-            .kill_on_drop(true)
-            .output()
-            .await
-            .map_err(|e| refused(format!("running `{} status`: {e}", self.bin)))?;
-        let status: Value = serde_json::from_slice(&answer.stdout)
-            .map_err(|e| refused(format!("unreadable output from `herdr status`: {e}")))?;
-        let path = status
-            .pointer("/server/socket")
-            .and_then(Value::as_str)
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-            .ok_or_else(|| FactoryError::adapter(ADAPTER, "herdr status names no API socket"))?;
-        if let Ok(mut s) = self.api_socket.lock() {
-            *s = Some(path.clone());
-        }
-        Ok(path)
-    }
-
-    /// One request on herdr's socket API. A connection that fails forgets
-    /// the cached socket, so the next call asks `herdr status` again.
-    async fn api(&self, method: &str, params: Value) -> Result<Value> {
-        let socket = self.api_socket().await?;
-        match api_call(&socket, method, params).await {
-            Err(ApiError::Connect(e)) => {
-                if let Ok(mut s) = self.api_socket.lock() {
-                    *s = None;
-                }
-                Err(FactoryError::adapter(
-                    ADAPTER,
-                    format!("cannot reach herdr's API socket {}: {e}", socket.display()),
-                ))
-            }
-            Err(ApiError::Refused { code, message }) => Err(FactoryError::adapter(
-                ADAPTER,
-                format!("herdr refused `{method}`: {message} [{code}]"),
-            )),
-            Err(ApiError::Other(e)) => Err(FactoryError::adapter(ADAPTER, format!("herdr `{method}`: {e}"))),
-            Ok(v) => Ok(v),
-        }
     }
 
     /// Which plugin answers `usage`, if any does. Asked every time rather than
@@ -115,7 +80,7 @@ impl HerdrObserver {
     /// one is refused as ambiguous unless `FACTORY_HERDR_USAGE_PLUGIN` names
     /// the one to use.
     async fn usage_plugin(&self) -> Result<Option<String>> {
-        let listed = self.api("plugin.action.list", json!({})).await?;
+        let listed = self.api.call("plugin.action.list", json!({})).await?;
         let mut offering: Vec<String> = listed
             .get("actions")
             .and_then(Value::as_array)
@@ -148,7 +113,8 @@ impl HerdrObserver {
     /// Invoke `usage` for one pane and wait for what it printed.
     async fn invoke_usage(&self, plugin: &str, pane: &str) -> Result<String> {
         let invoked = self
-            .api(
+            .api
+            .call(
                 "plugin.action.invoke",
                 json!({
                     "plugin_id": plugin,
@@ -189,7 +155,8 @@ impl HerdrObserver {
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
             let logs = self
-                .api("plugin.log.list", json!({ "plugin_id": plugin, "limit": USAGE_LOG_WINDOW }))
+                .api
+                .call("plugin.log.list", json!({ "plugin_id": plugin, "limit": USAGE_LOG_WINDOW }))
                 .await?;
             if let Some(found) = logs
                 .get("logs")
@@ -236,9 +203,54 @@ fn observed(pane: &Value) -> Option<ObservedSession> {
             Some("blocked") => ObservedState::Blocked,
             _ => ObservedState::Unknown,
         },
+        since: None,
         cwd: text("/foreground_cwd").or_else(|| text("/cwd")),
         owner,
+        hints: hints(pane),
     })
+}
+
+/// Irrlicht's labels on a pane (ingo-eichhorst/Irrlicht#2373), or none.
+/// Each is taken only in the form it has to have: a figure that is none, a
+/// state nobody knows or a reason that is not one short code is left out, so
+/// no sentence can come in this way.
+fn hints(pane: &Value) -> Option<SessionHints> {
+    let label = |name: &str| pane.pointer(&format!("/tokens/irr_{name}")).and_then(Value::as_str).map(str::trim);
+    let figure = |name: &str| {
+        let text = label(name)?;
+        text.strip_suffix('%').unwrap_or(text).trim().parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0)
+    };
+    let said = SessionHints {
+        by: HINTS_BY.into(),
+        state: label("state").and_then(|word| match word {
+            "working" => Some(ObservedState::Working),
+            "waiting" | "blocked" => Some(ObservedState::Blocked),
+            "ready" | "idle" | "done" => Some(ObservedState::Idle),
+            _ => None,
+        }),
+        reason: label("reason").filter(|code| is_code(code)).map(String::from),
+        since: label("since").and_then(moment),
+        cost_usd: figure("cost_usd"),
+        tokens: label("tokens").and_then(|n| n.parse().ok()),
+        quota_used_percent: figure("quota"),
+        quota_resets_at: label("quota_reset").and_then(moment),
+    };
+    (said != SessionHints { by: HINTS_BY.into(), ..Default::default() }).then_some(said)
+}
+
+/// One short word of a fixed list, such as `permission_prompt`.
+fn is_code(text: &str) -> bool {
+    (1..=40).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// A moment as RFC 3339, or as seconds or milliseconds since 1970.
+fn moment(text: &str) -> Option<DateTime<Utc>> {
+    if let Ok(at) = DateTime::parse_from_rfc3339(text) {
+        return Some(at.to_utc());
+    }
+    let n: i64 = text.parse().ok().filter(|n| *n > 0)?;
+    // Milliseconds since 1970 have had twelve digits since 1973.
+    if n < 100_000_000_000 { DateTime::from_timestamp(n, 0) } else { DateTime::from_timestamp_millis(n) }
 }
 
 #[async_trait]
@@ -273,12 +285,35 @@ impl Observer for HerdrObserver {
     }
 
     async fn sessions(&self) -> Result<Option<Vec<ObservedSession>>> {
-        let listed = self.api("pane.list", json!({})).await?;
-        let panes = listed
-            .get("panes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| FactoryError::adapter(ADAPTER, "herdr's pane list names no panes"))?;
-        Ok(Some(panes.iter().filter_map(observed).collect()))
+        Ok(Some(self.api.panes().await?.iter().filter_map(observed).collect()))
+    }
+
+    fn sees(&self) -> Option<&str> {
+        Some("sessions in herdr's panes")
+    }
+
+    async fn watch(&self) -> Result<Option<ObservedChanges>> {
+        let mut changes = self.events.listen();
+        let (tell, told) = mpsc::channel(64);
+        tokio::spawn(async move {
+            loop {
+                let change = tokio::select! {
+                    change = changes.recv() => change,
+                    _ = tell.closed() => return,
+                };
+                let change = match change {
+                    Ok(PaneChange { pane, what: Changed::Figures }) => ObservedChange::Usage(pane),
+                    Ok(_) => ObservedChange::Sessions,
+                    // Too slow for some of them, so anything may have changed.
+                    Err(RecvError::Lagged(_)) => ObservedChange::Sessions,
+                    Err(RecvError::Closed) => return,
+                };
+                if tell.send(change).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Some(told))
     }
 }
 
@@ -292,43 +327,11 @@ fn truncate_reason(text: &str) -> String {
     }
 }
 
-enum ApiError {
-    /// The socket was not there to talk to.
-    Connect(std::io::Error),
-    /// herdr answered, with an error.
-    Refused { code: String, message: String },
-    Other(String),
-}
-
-/// One newline-delimited JSON request on herdr's API socket, and its one
-/// line of answer, unwrapped to its `result`.
-async fn api_call(socket: &Path, method: &str, params: Value) -> std::result::Result<Value, ApiError> {
-    let mut stream = tokio::net::UnixStream::connect(socket).await.map_err(ApiError::Connect)?;
-    let request = json!({ "id": format!("factory:{method}"), "method": method, "params": params });
-    let mut line = serde_json::to_vec(&request).map_err(|e| ApiError::Other(e.to_string()))?;
-    line.push(b'\n');
-    stream.write_all(&line).await.map_err(|e| ApiError::Other(e.to_string()))?;
-    let mut reader = BufReader::new(stream);
-    let mut answer = String::new();
-    reader
-        .read_line(&mut answer)
-        .await
-        .map_err(|e| ApiError::Other(e.to_string()))?;
-    let value: Value = serde_json::from_str(answer.trim())
-        .map_err(|e| ApiError::Other(format!("unreadable answer: {e}")))?;
-    if let Some(err) = value.get("error") {
-        return Err(ApiError::Refused {
-            code: err.get("code").and_then(Value::as_str).unwrap_or("error").to_string(),
-            message: err.get("message").and_then(Value::as_str).unwrap_or_default().to_string(),
-        });
-    }
-    Ok(value.get("result").cloned().unwrap_or(Value::Null))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex as StdMutex};
+    use std::sync::Mutex as StdMutex;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
 
     fn pane() -> SessionRef {
@@ -478,7 +481,7 @@ mod tests {
         let rt = HerdrObserver::with_bin("/nonexistent/herdr").with_api_socket("/tmp/fh-not-there.sock");
         let err = rt.usage(&pane()).await.unwrap_err().to_string();
         assert!(err.contains("cannot reach"), "{err}");
-        assert!(rt.api_socket.lock().unwrap().is_none(), "the next read asks herdr status again");
+        assert!(rt.api.known_socket().is_none(), "the next read asks herdr status again");
     }
 
     #[tokio::test]
@@ -516,11 +519,37 @@ mod tests {
         assert!(!kept.contains("about") && !kept.contains("same") && !kept.contains("free text"), "{kept}");
     }
 
+    #[test]
+    fn irrlichts_labels_are_read_as_figures_states_and_codes() {
+        let seen = observed(&json!({ "pane_id": "w1:p1", "agent": "claude", "agent_status": "idle", "tokens": {
+            "irr_state": "waiting", "irr_reason": "permission_prompt", "irr_since": "2027-01-02T03:00:00Z",
+            "irr_cost_usd": "1.25", "irr_tokens": "61000", "irr_quota": "42.5%", "irr_quota_reset": "1798870000",
+        } })).unwrap();
+        assert_eq!(seen.state, ObservedState::Idle, "herdr's own word stays herdr's");
+        let hints = seen.hints.unwrap();
+        assert_eq!((hints.by.as_str(), hints.state, hints.reason.as_deref()), ("irrlicht", Some(ObservedState::Blocked), Some("permission_prompt")));
+        assert_eq!((hints.cost_usd, hints.tokens, hints.quota_used_percent), (Some(1.25), Some(61_000), Some(42.5)));
+        assert_eq!(hints.since.unwrap().to_rfc3339(), "2027-01-02T03:00:00+00:00");
+        assert_eq!(hints.quota_resets_at, DateTime::from_timestamp(1_798_870_000, 0));
+        assert_eq!(moment("1798870000000"), DateTime::from_timestamp(1_798_870_000, 0), "milliseconds as well");
+    }
+
+    #[test]
+    fn a_label_in_another_form_is_left_out_and_no_sentence_comes_in() {
+        let seen = observed(&json!({ "pane_id": "w1:p1", "agent": "claude", "tokens": {
+            "irr_state": "pondering the question", "irr_reason": "you asked me to delete it", "irr_since": "just now",
+            "irr_cost_usd": "a lot", "irr_tokens": "-3", "irr_quota": "NaN", "irr_note": "what was said",
+        } })).unwrap();
+        assert_eq!(seen.hints, None, "nothing in them can be used");
+        let one = observed(&json!({ "pane_id": "w1:p1", "agent": "claude", "tokens": { "irr_cost_usd": "-1", "irr_tokens": "7" } }));
+        let hints = one.unwrap().hints.unwrap();
+        assert_eq!((hints.cost_usd, hints.tokens), (None, Some(7)));
+    }
+
     #[tokio::test]
     async fn accounts_and_access_have_no_source_yet() {
         let observer = HerdrObserver::with_bin("/nonexistent/herdr");
         assert!(observer.accounts().await.unwrap().is_none());
         assert!(observer.access(&pane()).await.unwrap().is_none());
-        assert!(observer.watch().await.unwrap().is_none());
     }
 }
