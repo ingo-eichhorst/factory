@@ -71,6 +71,7 @@ pub(crate) fn measurement_provider<'a>(
         &l4.standing_usage,
         snapshot.scope_tree(),
     )
+    .tracking(crate::direct::tracked_agents(snapshot))
     .with_accounts(snapshot.config.infrastructure.billing())
 }
 

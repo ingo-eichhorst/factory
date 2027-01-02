@@ -6484,6 +6484,33 @@ fn pct(v: f64) -> String {
     format!("{:.0}%", v * 100.0)
 }
 
+/// What permanent agents did in their own conversations (#476), and that none of
+/// it is in the figures above it.
+fn direct_text(d: &factory_core::direct_figures::DirectFigures, days: i64) -> String {
+    let mut out = format!("\nDIRECT WORK  last {days}d, permanent agents' own tasks; in no figure above\n");
+    if d.is_empty() {
+        out.push_str("  none, and nobody was seen working without a task\n");
+        return out;
+    }
+    let row = |name: &str, text: String| format!("  {name:<20} {text}\n");
+    let waiting = if d.waiting > 0 { format!(" ({} waiting for an answer)", d.waiting) } else { String::new() };
+    out.push_str(&row("open now", format!("{}{waiting}", d.open)));
+    let ended = [(d.done, "done"), (d.failed, "failed"), (d.cancelled, "cancelled"), (d.no_result, "closed without a result")];
+    let ended: Vec<String> = ended.iter().filter(|(n, _)| *n > 0).map(|(n, how)| format!("{n} {how}")).collect();
+    out.push_str(&row("ended", if ended.is_empty() { "none".into() } else { ended.join(", ") }));
+    out.push_str(&row("waited for an answer", secs(d.waited_seconds as f64)));
+    let worked = (d.tracked_seconds + d.untracked_seconds) as f64;
+    out.push_str(&row(
+        "working time",
+        d.tracked_share().map(|share| format!("{}, {} of it as tasks", secs(worked), pct(share))).unwrap_or_else(|| "none seen".into()),
+    ));
+    out.push_str(&row(
+        "estimate accuracy",
+        d.accuracy().map(|a| format!("{} ({} of {} within range)", pct(a), d.within_estimate, d.estimated)).unwrap_or_else(|| "--".into()),
+    ));
+    out
+}
+
 /// `factory stats` / `factory stats summary`.
 fn stats_text(report: &OperationsReport) -> String {
     let mut out = format!(
@@ -6600,6 +6627,8 @@ fn stats_text(report: &OperationsReport) -> String {
         }
         out.push_str(&format!("  scrapped by why      {}\n", kinds.join(", ")));
     }
+
+    out.push_str(&direct_text(&report.direct, days));
 
     if !report.schedules.is_empty() {
         out.push_str("\nSCHEDULES\n");

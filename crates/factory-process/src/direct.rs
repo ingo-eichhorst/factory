@@ -120,9 +120,16 @@ impl DirectRun {
         now - quiet_since >= Duration::hours(CLOSE_AFTER_HOURS)
     }
 
-    fn waited(&self, until: DateTime<Utc>) -> Vec<Stretch> {
+    pub(crate) fn waited(&self, until: DateTime<Utc>) -> Vec<Stretch> {
         self.waits.iter().map(|w| (w.from, w.to.unwrap_or(until).min(until))).collect()
     }
+}
+
+/// The scope and the agent a standing session's id names: `<scope>/<name>`, or
+/// `<scope>/<name>#<n>`. A name has neither a `/` nor a `#` in it.
+pub fn whose(subject: &str) -> (&str, &str) {
+    let agent = subject.rsplit_once('#').map_or(subject, |(agent, _)| agent);
+    agent.rsplit_once('/').unwrap_or(("", agent))
 }
 
 /// What a task carries to say that it is direct work, and whether it waits.
@@ -362,6 +369,11 @@ pub fn working(changes: &[StatusChange], from: DateTime<Utc>, until: DateTime<Ut
         }
     }
     (out, observed)
+}
+
+/// Whether work that was last seen at `last` is still the same turn at `now`.
+pub(crate) fn same_turn(last: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    now - last <= Duration::seconds(SAME_TURN_SECONDS)
 }
 
 /// Work without a task: what of `work` no run of the session covers, in

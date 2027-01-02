@@ -2,9 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  rowLanes, rowStyle, laneStyle, concurrency, blockedStretches, blockedNote, waitingShare,
+  rowLanes, rowStyle, laneStyle, concurrency, waitingShare, barOf, stateOf, cardOf, untrackedCard, planCard,
   blockLanes, sessionsOf, blockOffset, isStanding, groupRows, visibleGroups, stateClass, lifetimeBadge,
-  uptimeBands, uptimeNote, uptimeMarks, standingUtil, slotsLabel, sessionLabel,
+  uptimeBands, uptimeNote, uptimeMarks, standingNow, trackedShare, standingDetail, slotsLabel, sessionLabel,
+  untrackedStretches, LEGEND, legendOf, fitsTitle,
   MIN_SPAN, MAX_SPAN, tickStep, tickTimes, liveView, resolveWindow, settle, isPreset, zoomAround, pan,
   panByPixels, wheelFactor, fractionAt, buttonAnchor, windowQuery, overlaps,
 } from "../js/occupancy-model.js";
@@ -39,48 +40,94 @@ test("garbage in a lane field never becomes a style", () => {
   assert.equal(laneStyle({ lane: -1 }), "");
 });
 
-// -- blocked stretches (#121) -------------------------------------------------
+// -- a run as a bar (#121, #476) ----------------------------------------------
 
 const T0 = Date.parse("2026-09-25T16:20:39Z");
 const iso = (secs) => new Date(T0 + secs * 1000).toISOString();
 const span = (secs) => `${Math.round(secs)}s`;
+const at = (secs) => T0 + secs * 1000;
+const say = { words: span, when: (ms) => `@${(ms - T0) / 1000}` };
+const rowsOf = (card) => Object.fromEntries(card.rows);
 
-test("a run that never blocked has no stretches and no note", () => {
+test("a bar ends where the run did, and an open one at now", () => {
   const run = { from: iso(0), to: iso(60), status: "done" };
-  assert.deepEqual(blockedStretches(run, T0 + 90e3), []);
-  assert.deepEqual(blockedStretches({ ...run, segments: [] }, T0 + 90e3), []);
-  assert.equal(blockedNote([], span), "");
+  assert.deepEqual(barOf(run, at(90)), { from: at(0), to: at(60), waits: [], passed: null, outline: null });
+  assert.equal(barOf({ from: iso(0), status: "running" }, at(90)).to, at(90));
+  assert.equal(barOf({ from: iso(95), status: "pending" }, at(90)).to, at(95), "a clock a little behind makes no bar backwards");
 });
 
-test("a finished run keeps the wait it spent blocked", () => {
-  // #121's own run: blocked 16:20:50, done 16:25:18.
-  const run = { from: iso(0), to: iso(279), status: "done", segments: [{ status: "blocked", from: iso(11), to: iso(279) }] };
-  const waits = blockedStretches(run, T0 + 999e3);
-  assert.deepEqual(waits, [{ from: T0 + 11e3, to: T0 + 279e3, seconds: 268 }]);
-  assert.equal(blockedNote(waits, span), "blocked 268s waiting for a human");
+test("its waits are inside it, whoever waited, and garbage draws nothing", () => {
+  const wait = (status, from, to) => ({ status, from: iso(from), ...(to === undefined ? {} : { to: iso(to) }) });
+  const ended = { from: iso(0), to: iso(279), status: "done", segments: [wait("blocked", 11, 300), wait("waiting", 2, 5)] };
+  assert.deepEqual(barOf(ended, at(999)).waits, [{ from: at(11), to: at(279), open: false }, { from: at(2), to: at(5), open: false }]);
+  const open = { from: iso(0), status: "running", segments: [wait("waiting", 5)] };
+  assert.deepEqual(barOf(open, at(30)).waits, [{ from: at(5), to: at(30), open: true }]);
+  const odd = { from: iso(0), to: iso(10), segments: [null, wait("running", 1, 2), wait("blocked", 5, 5)] };
+  assert.deepEqual(barOf(odd, at(20)).waits, []);
 });
 
-test("an open wait runs to now, and never past the run", () => {
-  const open = { from: iso(0), status: "blocked", segments: [{ status: "blocked", from: iso(5) }] };
-  assert.deepEqual(blockedStretches(open, T0 + 30e3), [{ from: T0 + 5e3, to: T0 + 30e3, seconds: 25 }]);
-  const ended = { from: iso(0), to: iso(20), status: "cancelled", segments: [{ status: "blocked", from: iso(5), to: iso(40) }] };
-  assert.equal(blockedStretches(ended, T0 + 60e3)[0].to, T0 + 20e3);
+test("an estimate is an outline ahead of the bar, and a mark on it once it is used up", () => {
+  const run = { from: iso(0), status: "running", estimate_seconds: 100 };
+  assert.deepEqual(barOf({ ...run, expected_end: iso(100) }, at(40)).outline, { from: at(40), to: at(100) });
+  // Between two polls the clock walks past it.
+  assert.equal(barOf({ ...run, expected_end: iso(100) }, at(120)).outline, null);
+  const late = barOf({ ...run, passed_at: iso(100) }, at(150));
+  assert.deepEqual([late.passed, late.outline], [at(100), null]);
+  // Its agent gave a new one: both are true then.
+  const again = barOf({ ...run, passed_at: iso(100), expected_end: iso(200) }, at(150));
+  assert.deepEqual([again.passed, again.outline], [at(100), { from: at(150), to: at(200) }]);
+  const done = barOf({ ...run, to: iso(130), status: "done", passed_at: iso(100), expected_end: iso(200) }, at(150));
+  assert.deepEqual([done.passed, done.outline], [at(100), null], "nothing is expected of one that ended");
 });
 
-test("several waits are named together", () => {
-  const run = {
-    from: iso(0), to: iso(100), status: "done",
-    segments: [{ status: "blocked", from: iso(10), to: iso(40) }, { status: "blocked", from: iso(60), to: iso(70) }],
-  };
-  const waits = blockedStretches(run, T0 + 200e3);
-  assert.equal(waits.length, 2);
-  assert.equal(blockedNote(waits, span), "blocked 2× for 40s waiting for a human");
+test("waiting for a person is one state, however the run says it", () => {
+  const waiting = { status: "running", from: iso(0), segments: [{ status: "waiting", from: iso(5) }] };
+  assert.equal(stateOf(waiting), "waits");
+  assert.equal(stateOf({ status: "blocked", from: iso(0) }), "waits");
+  assert.equal(stateOf({ ...waiting, segments: [{ status: "waiting", from: iso(5), to: iso(9) }] }), "running", "it was answered");
+  assert.equal(stateOf({ ...waiting, to: iso(20), status: "cancelled" }), "cancelled", "it ended while it waited");
+  assert.equal(stateOf({ status: "pending", from: iso(0) }), "pending");
 });
 
-test("garbage segments draw nothing", () => {
-  const run = { from: iso(0), to: iso(10), segments: [null, { status: "running", from: iso(1), to: iso(2) }, { status: "blocked", from: iso(5), to: iso(5) }] };
-  assert.deepEqual(blockedStretches(run, T0 + 20e3), []);
-  assert.deepEqual(blockedStretches(null, T0), []);
+test("the card of a standing agent's own task says what was worked, not what passed", () => {
+  const own = { title: "Sort the post", trigger: "direct", from: iso(0), status: "running", estimate_seconds: 60, worked_seconds: 40,
+    segments: [{ status: "waiting", from: iso(20), to: iso(50) }, { status: "waiting", from: iso(70) }], expected_end: iso(110), attempt: 1 };
+  const card = cardOf(own, "helper", at(90), say);
+  assert.equal(card.sub, "helper · from the chat · waits for you");
+  assert.deepEqual(rowsOf(card), { Worked: "40s, estimated 60s", "Expected end": "@110, if it goes on now", "Waited for you": "50s", Time: "since @0" });
+  const left = cardOf({ ...own, segments: [], idle_since: iso(30) }, "helper", at(90), say);
+  assert.match(left.sub, /open, and nobody has worked on it since @30$/);
+  const ended = cardOf({ ...own, to: iso(100), status: "done", result: "Three letters are left.", expected_end: undefined }, "helper", at(200), say);
+  assert.deepEqual(rowsOf(ended), { Worked: "40s, estimated 60s", "Waited for you": "60s", Time: "@0 – @100", Result: "Three letters are left." });
+});
+
+test("the card of a task agent's run says how long it took, and makes nothing up", () => {
+  const run = { title: "Build", trigger: "schedule", from: iso(0), status: "running", attempt: 2 };
+  assert.deepEqual(rowsOf(cardOf(run, "sh", at(30), say)), { "So far": "30s", Time: "since @0", Attempt: "2" }, "no estimate, no claim about one");
+  const late = { ...run, estimate_seconds: 20, passed_at: iso(20), attempt: 1 };
+  assert.equal(rowsOf(cardOf(late, "sh", at(30), say))["So far"], "30s, estimated 20s, which is used up");
+  const failed = cardOf({ ...late, to: iso(25), status: "failed", result: "no disk" }, "sh", at(30), say);
+  assert.deepEqual(rowsOf(failed), { Took: "25s, estimated 20s", Time: "@0 – @25", Reason: "no disk" });
+  assert.equal(failed.sub, "sh · on schedule · failed");
+});
+
+test("work without a task and a schedule's promise have cards of their own", () => {
+  const session = { untracked: [{ from: iso(0), to: iso(150) }, { from: iso(200) }, { from: iso(9), to: iso(9) }] };
+  const free = untrackedStretches(session, at(330));
+  assert.deepEqual(free, [{ from: at(0), to: at(150), open: false }, { from: at(200), to: at(330), open: true }]);
+  assert.deepEqual(untrackedStretches({}, at(1)), []);
+  assert.deepEqual(rowsOf(untrackedCard(free[1], "helper", say)), { Time: "@200 – now", Worked: "130s" });
+  const plan = { title: "Sweep", at: iso(60), estimate_seconds: 30, estimate_reason: "from 9 runs of its own" };
+  assert.deepEqual(rowsOf(planCard(plan, "sh", say)), { Starts: "@60", Estimated: "30s (from 9 runs of its own)" });
+  assert.equal(rowsOf(planCard({ ...plan, user_estimate: true }, "sh", say)).Estimated, "30s");
+  assert.deepEqual(rowsOf(planCard({ title: "x", at: iso(60) }, "sh", say)), { Starts: "@60" });
+});
+
+test("the legend names what was drawn and nothing else", () => {
+  assert.deepEqual(legendOf(new Set(["passed", "running"])).map(([kind]) => kind), ["running", "passed"]);
+  assert.deepEqual(legendOf(new Set()), []);
+  assert.equal(new Set(LEGEND.map(([kind]) => kind)).size, LEGEND.length);
+  assert.deepEqual([fitsTitle(20), fitsTitle(80)], [false, true]);
 });
 
 test("the waiting share is of busy time, and absent without a wait", () => {
@@ -250,28 +297,35 @@ const taskRow = (agent, extra = {}) => ({
   blocks: [], planned: [], busy_seconds: 0, blocked_seconds: 0, lanes: 1, live: 0, ...extra,
 });
 
-test("a standing agent up the whole window reads up 100% and its state, never idle", () => {
-  const util = standingUtil(standingRow(), UP_HOUR);
-  assert.equal(util.text, "up 100% · ready");
-  assert.deepEqual([util.up, util.state], ["up 100%", "ready"]);
-  assert.equal(util.runs, null, "no run, no runs share");
-  assert.doesNotMatch(util.text, /idle/);
-  // Idle on the screen is still up: the runtime's word is not the util column's.
-  const quiet = standingRow({ sessions: [{ subject: "s", uptime: [{ from: iso(0) }], spans: [{ status: "idle", from: iso(0) }] }] });
-  assert.equal(standingUtil(quiet, UP_HOUR).text, "up 100% · ready");
+test("a standing agent says what it does now, and a wait comes first", () => {
+  const sessions = (...doing) => ({ sessions: doing.map((d, i) => ({ subject: `s/a#${i + 1}`, uptime: [], spans: [], ...(d ? { doing: d } : {}) })) });
+  const said = (extra) => { const { text, short, tone } = standingNow(standingRow(extra)); return [text, short, tone]; };
+  assert.deepEqual(said({}), ["ready", "ready", "ready"]);
+  assert.deepEqual(said(sessions("working")), ["working", "working", "working"]);
+  assert.deepEqual(said(sessions("working", "working", null)), ["2 working", "2 working", "working"]);
+  assert.deepEqual(said(sessions("waiting")), ["waits for you", "waits", "waits"]);
+  assert.deepEqual(said(sessions("waiting", "working")), ["waits for you", "waits", "waits"]);
+  assert.equal(standingNow(standingRow(sessions("waiting", "working"))).title, "2 sessions: 1 waiting for you, 1 working");
+  assert.deepEqual(said({ ...sessions("working"), state: "gone" }), ["gone", "gone", "gone"], "what is not up does nothing");
+  assert.equal(standingNow(taskRow("codex")), null, "a task row keeps its busy share");
 });
 
-test("a standing row's runs are a share of their own beside its uptime", () => {
-  const util = standingUtil(standingRow({ busy_seconds: 720, up_seconds: 1800 }), UP_HOUR);
-  assert.equal(util.text, "up 50% · ready");
-  assert.equal(util.runs, 20);
+test("under it is how much of its work belongs to a task, or why there is no such figure", () => {
+  const share = (extra) => trackedShare(standingRow({ track: "full", ...extra }), span);
+  assert.equal(share({}), null, "it did not work in this window");
+  const some = share({ working_seconds: 300, tracked_seconds: 200 });
+  assert.deepEqual([some.pct, some.text, some.title], [67, "67% tracked", "200s of the 300s it worked in this window belong to a task."]);
+  assert.match(share({ working_seconds: 300, track: "times" }).title, /no titles and no texts/);
+  assert.equal(share({ working_seconds: 300, track: "off" }).text, "not tracked");
+  assert.match(share({ working_seconds: 300, track: "unable" }).title, /claude-code cannot tell Factory/);
+  assert.equal(trackedShare(taskRow("codex"), span), null);
 });
 
-test("a standing agent with no uptime in the window says only what it is now", () => {
-  const stopped = standingUtil(standingRow({ up_seconds: 0, state: "stopped", sessions: [] }), UP_HOUR);
-  assert.deepEqual([stopped.text, stopped.up], ["stopped", null]);
-  assert.equal(standingUtil(standingRow({ up_seconds: 0 }), 0).text, "ready", "a window wholly ahead");
-  assert.equal(standingUtil(taskRow("codex"), UP_HOUR), null, "a task row keeps its busy share");
+test("how long it was up, its own runs and its slots are behind that", () => {
+  assert.equal(standingDetail(standingRow({ busy_seconds: 720, up_seconds: 1800 }), UP_HOUR),
+    "up 50% of the window; its task runs held it 20% of the window; holds 1 of its 5 sessions (max_sessions), as admission counts them");
+  assert.match(standingDetail(standingRow({ up_seconds: 0 }), UP_HOUR), /^no uptime recorded in this window/);
+  assert.match(standingDetail(standingRow(), 0), /^holds 1/, "a window wholly ahead has no share");
 });
 
 test("permanent and temporary rows are marked; a task row is not", () => {
@@ -339,7 +393,7 @@ test("two standing sessions of one agent are two lanes, its runs below them", ()
   assert.equal(sessionsOf(two).length, 2);
   assert.equal(rowLanes(two), 2, "no run: the sessions are the whole row");
   assert.equal(rowStyle(two), ` style="--lanes:2"`);
-  assert.equal(sessionLabel(two, two.sessions[1], 1), "company/business-factory-claude#2");
+  assert.equal(sessionLabel(two, two.sessions[1], 1), "business-factory-claude#2");
   assert.equal(sessionLabel(standingRow(), standingRow().sessions[0], 0), "", "one session needs no name");
 
   const busy = { ...two, blocks: [{ lane: 0 }, { lane: 1 }], lanes: 2 };

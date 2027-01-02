@@ -109,6 +109,7 @@ use chrono::{DateTime, Duration, Utc};
 use factory_agents::agent::{AgentSession, AgentState, Lifetime};
 use factory_assurance::metrics::MetricId;
 use factory_process::choice::{self, Choice};
+use factory_process::direct_figures::DirectFigures;
 use factory_process::run::{FailKind, Run, RunStatus, Trigger};
 use factory_process::task::{Estimate, EstimateFrom, Schedule, Task, TaskEntry, TaskStatus};
 use serde::{Deserialize, Serialize};
@@ -284,6 +285,10 @@ pub struct OperationsReport {
     /// handed over records them yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded_since: Option<DateTime<Utc>>,
+    /// What permanent agents did in their own conversations over the health
+    /// window (#476). In no other part of this report.
+    #[serde(default, skip_serializing_if = "DirectFigures::is_empty")]
+    pub direct: DirectFigures,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1429,6 +1434,8 @@ pub fn report(input: &OperationsInput<'_>) -> OperationsReport {
         },
         schedules,
         recorded_since: since,
+        // Counted by L4, and put in by who is asked for the whole report.
+        direct: DirectFigures::default(),
     }
 }
 
