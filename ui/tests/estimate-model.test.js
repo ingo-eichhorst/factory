@@ -38,12 +38,25 @@ test("an untouched proposal is taken as it is, a changed one is somebody's own",
   const before = boxes({ expected: "1 h 20 min", low: "50 min", high: "3 h" });
   assert.deepEqual(readEstimate({ ...before }, before, false), { estimate_seconds: null, estimate: null, estimate_auto: true });
   assert.deepEqual(readEstimate({ ...before, expected: "1h" }, before, false),
-    { estimate_seconds: 3600, estimate: { time: { low: 3000, expected: 3600, high: 10800 } } });
+    { estimate_seconds: 3600, estimate: null }, "the range behind it was the proposal's");
+});
+
+test("correcting the time alone is never refused over a range nobody opened", () => {
+  const before = boxes({ expected: "1 h 20 min", low: "50 min", high: "3 h", costLow: "1", cost: "2", costHigh: "3" });
+  assert.deepEqual(readEstimate({ ...before, expected: "6h" }, before, false), { estimate_seconds: 21600, estimate: null });
+  // A task's own cost is not lost by an edit of its time.
+  assert.deepEqual(readEstimate({ ...before, expected: "6h" }, before, true).estimate.cost, { low: 1, expected: 2, high: 3 });
+  // A range somebody did change is theirs, and is checked.
+  assert.throws(() => readEstimate({ ...before, expected: "6h", high: "4h" }, before, false), /ordered/);
 });
 
 test("saving another field of a task leaves its estimate alone", () => {
   const before = boxes({ expected: "40 min" });
   assert.deepEqual(readEstimate({ ...before }, before, true), { estimate_seconds: null, estimate: null });
+});
+
+test("an old finished task without an estimate can still be edited", () => {
+  assert.deepEqual(readEstimate(boxes({}), boxes({}), true), { estimate_seconds: null, estimate: null });
 });
 
 test("no estimate, or one that is not a time, is refused with words", () => {

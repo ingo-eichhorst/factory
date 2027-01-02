@@ -160,6 +160,8 @@ struct Unsized {
     files: Vec<ReceivedFile>,
     refused: Vec<String>,
     at: Instant,
+    /// The messages that asked how long, for a reply to one of them.
+    questions: Vec<i64>,
 }
 
 /// How long the work may take, as a tap or a message says it.
@@ -572,7 +574,13 @@ impl Gateway {
 
     /// Send `text` to the owner, as an answer to `message`. A text too long
     /// for ten Telegram messages goes as a file instead.
+    /// Answer on the channel.
     async fn say(&self, message: Option<i64>, text: String, buttons: Vec<Button>) {
+        self.send(message, text, buttons).await;
+    }
+
+    /// Answer on the channel. The ids of what went out.
+    async fn send(&self, message: Option<i64>, text: String, buttons: Vec<Button>) -> Vec<i64> {
         let (text, files, _staged) = match ch::split_text(&text) {
             Err(_) if !text.trim().is_empty() => match self.stage(&text) {
                 Ok(staged) => (
@@ -585,8 +593,13 @@ impl Gateway {
             _ => (text, Vec::new(), None),
         };
         let request = Request::Notify { channel: self.channel.clone(), text, files, reply_to: message, buttons };
-        if let Err((_, why)) = self.ask(request).await {
-            tracing::warn!(channel = %self.channel, "could not answer on the channel: {why}");
+        match self.ask(request).await {
+            Ok(Payload::Notified { notified }) => notified.message_ids,
+            Ok(_) => Vec::new(),
+            Err((_, why)) => {
+                tracing::warn!(channel = %self.channel, "could not answer on the channel: {why}");
+                Vec::new()
+            }
         }
     }
 
@@ -722,8 +735,18 @@ impl Gateway {
                     }
                 }
                 if let Some(seconds) = only_length(&text).filter(|_| files.is_empty()) {
-                    let newest = self.state.lock().unwrap().unsized_messages.last().map(|u| u.id.clone());
-                    if let Some(id) = newest {
+                    // A reply is about the message it replies to; a time on
+                    // its own about the last one asked.
+                    let meant = {
+                        let state = self.state.lock().unwrap();
+                        let mut waiting = state.unsized_messages.iter().rev();
+                        match reply_to {
+                            Some(to) => waiting.find(|u| u.message == to || u.questions.contains(&to)),
+                            None => waiting.next(),
+                        }
+                        .map(|u| u.id.clone())
+                    };
+                    if let Some(id) = meant {
                         return self.sized(&id, Length::Seconds(seconds), Some(message)).await;
                     }
                 }
@@ -748,6 +771,7 @@ impl Gateway {
                             files,
                             refused,
                             at: Instant::now(),
+                            questions: Vec::new(),
                         };
                         match length {
                             Some(seconds) => self.converse(&asked, Length::Seconds(seconds)).await,
@@ -958,7 +982,7 @@ impl Gateway {
             None => LENGTHS.iter().map(|s| button(estimates::words(*s), s.to_string())).collect(),
         };
         let said = self.words.how_long(usual.as_ref(), proposal.map_or(0, |p| p.samples));
-        let message = asked.message;
+        let (id, message) = (asked.id.clone(), asked.message);
         {
             let mut state = self.state.lock().unwrap();
             state.unsized_messages.retain(|u| u.at.elapsed() < PROPOSAL_TTL);
@@ -967,7 +991,10 @@ impl Gateway {
             }
             state.unsized_messages.push(asked);
         }
-        self.say(Some(message), said, buttons).await;
+        let sent = self.send(Some(message), said, buttons).await;
+        if let Some(asked) = self.state.lock().unwrap().unsized_messages.iter_mut().find(|u| u.id == id) {
+            asked.questions = sent;
+        }
     }
 
     async fn length_pressed(&self, pressed: &str, message: Option<i64>) {
