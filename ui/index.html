@@ -37,7 +37,7 @@
     <button id="lv-imp" class="lvl" data-level="imp" data-lv="5" title="L5 · Benchmarks, knowledge and quality">Improvement</button>
     <button id="lv-proc" class="lvl" data-level="proc" data-lv="4" title="L4 · Tasks, intake, workflows, line, operations">Process</button>
     <button id="lv-harn" class="lvl" data-level="harn" data-lv="3" title="L3 · Who may work">Agent</button>
-    <button id="lv-env" class="lvl" data-level="env" data-lv="2" title="L2 · Sandboxes, secrets and dependencies">Environment</button>
+    <button id="lv-env" class="lvl" data-level="env" data-lv="2" title="L2 · Sandboxes, secrets and dependencies, and the sessions on this host">Environment</button>
     <button id="lv-infra" class="lvl" data-level="infra" data-lv="1" title="L1 · Host, daemon, Doctor, backup and Mac">Infrastructure</button>
   </nav>
   <span class="meta conn"><span class="dot" id="dot"></span><span id="conn">connecting</span></span>
@@ -75,6 +75,7 @@
   <button id="tab-sandboxes" hidden>Sandboxes</button>
   <button id="tab-secrets" hidden>Secrets</button>
   <button id="tab-dependencies" hidden>Dependencies</button>
+  <button id="tab-observation" hidden>Agent observation</button>
   <button id="tab-benchmarks" hidden>Benchmarks</button>
   <button id="tab-knowledge" hidden>Knowledge</button>
   <button id="tab-quality" hidden>Quality</button>
@@ -829,6 +830,22 @@
         <div class="dep-documents" id="dependencies-observations"></div>
       </div>
     </div>
+  </div>
+
+  <div id="view-observation" hidden>
+    <div class="bar">
+      <h2>Agent observation</h2>
+      <span class="sub" id="observation-counts"></span>
+      <span class="sp"></span>
+      <button class="btn" id="observation-refresh">Refresh</button>
+    </div>
+    <template data-help="observation"><p>Every agent session on this host: whose it is, what it does and what it has used. Factory knows the sessions it started itself. For any other one it has only the labels on it, which any program on this host can write, so nothing is allowed or billed on them.</p>
+      <p>Tokens and cost are those of the whole conversation a session is in. What was said in it is never read.</p></template>
+    <p class="env-note bad" id="observation-error" hidden></p>
+    <div id="observation-tabs"></div>
+    <section id="observation-live"></section>
+    <section id="observation-unassigned" class="tab-off"></section>
+    <div id="observation-missing"></div>
   </div>
 
 <div id="view-benchmarks" hidden>

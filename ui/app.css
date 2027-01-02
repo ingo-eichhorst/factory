@@ -692,6 +692,7 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
   table.stack td > .disc, table.stack td > .sec-renew { display: inline-flex; }
   table.stack td > .sub { margin-left: 92px; }
   table.stack td > b + .sub, table.stack td > b ~ .sub { margin-left: 0; }
+  #view-observation td[data-label] > .sub:first-child { display: inline-block; margin-left: 0; max-width: calc(100% - 92px); }
 }
 
 /* One line a page cannot do without: what limits how far to trust it. */
@@ -704,6 +705,7 @@ label.checkrow input[type="checkbox"], label.checkrow input[type="radio"] { widt
   border-radius: var(--r-1); font-size: var(--fs-3); line-height: 1.55; color: var(--ink-2); max-width: 86ch;
 }
 .env-note.warn { border-color: var(--wait); background: var(--wait-wash); color: var(--ink); }
+#observation-missing { margin-top: var(--sp-3); }
 /* The fetch failed. Its own element rather than text put over a note, so the
    notes that hold whether or not it worked go on saying so beside it. */
 .env-note.bad { border-color: var(--fault); background: var(--fault-wash); color: var(--ink); }

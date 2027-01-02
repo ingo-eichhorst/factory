@@ -27,6 +27,8 @@ A daemon that gives tasks to coding agents and watches what happens.
     crates/factory-daemon/src/owner_items.rs  the page that gathers what the outbox reports, and its timer; a new source of messages is added here
     crates/factory-daemon/src/owner_reply.rs  L4: what the owner writes back on a channel (#463), from the bridge and from Telegram; the reading is pure in factory-process/src/owner_messages/replies.rs
     crates/factory-daemon/src/channel_bridge.rs  L2: the queue of a channel with a bridge, its claims and its reports
+    crates/factory-daemon/src/session_watch.rs    L2: the one loop that looks at this host's sessions (#468), and who is asked what they used
+    crates/factory-daemon/src/observation_page.rs the page that says whose each session is; putting it together is factory-composition/src/observation.rs
     crates/factory-cli       the `factory` binary
     crates/factory-cli/src/bridge/  `factory bridge imessage` (#463): Messages and its database, read-only; the state file other programs read is taken.rs
     ui/                      the web UI, compiled into the daemon
@@ -56,7 +58,8 @@ A daemon that gives tasks to coding agents and watches what happens.
     ui/js/site-panel.js                                          the strip of problems and the side panel, as markup
     ui/js/{pages,pages-model}.js                                 the Pages view and page tiles' sandboxed frame, data hand-over and shaping (#343)
     ui/js/theme-boot.js                                          the theme, applied before the first paint; a file so the UI's CSP needs no inline script
-    ui/js/{sandboxes,secrets,dependencies}.js                    L2's three tabs
+    ui/js/{sandboxes,secrets,dependencies}.js                    three of L2's tabs
+    ui/js/{observation,observation-model}.js                     L2's Agent observation tab: Live and Unassigned (#468), and the pure half
     ui/js/secrets-model.js                                       the Secrets tab's declared catalogue (#244), pure
     ui/js/dependencies-model.js                                  Dependencies' pure shaping logic
     ui/js/service-observations-model.js                           Dependencies' partial enforcement evidence and endpoint joins (#157), pure

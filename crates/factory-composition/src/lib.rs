@@ -7,4 +7,5 @@ pub mod building;
 pub mod config;
 pub mod daily_report;
 pub mod dashboard;
+pub mod observation;
 pub mod operations;
